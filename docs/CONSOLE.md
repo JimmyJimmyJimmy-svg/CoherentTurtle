@@ -1,0 +1,155 @@
+# The console gateway (`organism serve`)
+
+A local HTTP API, live event stream and MCP endpoint for one organism, so a web console (or any script or agent)
+can see what needs your decision, see the shape and health of the organism, and steer it without the CLI.
+
+The gateway is a lens plus an actuator. Your organism's files stay the only source of truth: the gateway reads them
+(through an index it can rebuild at any time) and every change it makes runs the same `organism` command you would
+type. A CLI user and a console user always see the same organism, and everything done through the console leaves a
+record in the organism itself (wall history, the event journal, `logs/serve_audit.jsonl`).
+
+There is no web UI in this kit yet. The API, its OpenAPI document and recorded sample responses are here so one can
+be built against them: [console/openapi.json](console/openapi.json), [console/fixtures/](console/fixtures/).
+
+## Start it
+
+```bash
+cd ~/my-org
+organism serve token create --name me --scope owner     # printed once; keep it in your password manager
+organism serve                                           # http://127.0.0.1:7420
+curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:7420/api/v1/snapshot
+```
+
+Options: `--port N`, `--cors-origin http://localhost:3000` (a UI dev server), `--public-host console.example.com`
+(the name your reverse proxy uses), `--host` plus `--allow-remote` (only behind your own TLS proxy).
+
+## Token scopes
+
+| Scope | Can |
+|---|---|
+| `owner` | everything, including answering decisions, confirming proposed actions and the autopilot setting |
+| `agent` | read everything; changes (ACT, HEAVY) become **proposed actions** that wait for the owner |
+| `read` | read only |
+
+`organism serve token list`, `organism serve token revoke --name me` (open event streams of a revoked token close
+within a second). Only a hash of each token is stored (`.organism/serve_tokens.json`, mode 600). Making a token is
+refused inside a member session (same detection and limits as `decide`, below).
+
+## One command registry, three surfaces
+
+Every verb is defined once in `core/serve/commands.py` with a risk tier. From that table come:
+
+- the CLI: `organism call --list`, `organism call <verb> --param value`;
+- the HTTP API: a readable route for most verbs (see the OpenAPI document) and `POST /api/v1/commands/<verb>` for all;
+- the MCP tools: `organism mcp` (stdio, for a local agent CLI) and `POST /mcp` on the gateway.
+
+| Tier | Verbs | Owner | Agent (MCP or agent token) |
+|---|---|---|---|
+| READ | organism_status, member_status, timeline, list_walls, read_wall, pending_decisions, read_handoff, read_canon, log_summary, list_artifacts, read_artifact, list_surprises, list_patches, usage, list_actions, doctor, list_commands | runs | runs |
+| ACT | water, write_wall, urgent_send, wind_down, file_surprise, ack_wall | runs | proposed; runs on the owner's confirm, or at once if the owner turned on autopilot for ACT (off by default) |
+| HEAVY | stop, speciate | runs | always proposed; autopilot never covers it |
+| OWNER_ONLY | decide, confirm_action, reject_action, set_autopilot | runs | refused; not an MCP tool at all |
+
+Proposed actions live in `.organism/run/actions/` (they expire after 24 h). Confirm or reject in the console, or
+`organism call confirm_action --id <id> --command-sha <sha>`. A confirm must carry the `command_sha` shown with the
+command, so an action edited after you saw it is refused. The command shown and run is rebuilt from the verb and its re-checked
+arguments every time; an action file naming an owner-only or READ verb, or a tier that does not match the registry,
+is refused. Inside a member session `organism call` acts with agent scope: changes become proposals too.
+
+## Owner decisions
+
+A member asks with a wall of type `OWNER_ADJUDICATION` to `owner` (schema: `organism decide --help`): a question,
+background and references, options (with optional rich content: markdown, code, image, inline SVG, colour swatch),
+an input type (single-select, multi-select, free-text, yes-no, rank-order, approve-with-notes), an urgency (routine,
+elevated, critical), the member's recommendation and what it is blocked on.
+
+You answer with `organism decide <wall> ...` or `POST /api/v1/decisions/decide`. The answer is a new wall
+`walls/owner-to-<member>/<stamp>_OWNER_ADJUDICATION_RESPONSE.json` (PENDING, so it is in the member's inbox on its next
+run); the request only gets a history entry and the status DECIDED or DEFERRED (`--withdraw` closes it as COMPLETED
+without an answer, and tells the member). An OWNER_ADJUDICATION wall changes only through `organism decide`:
+`wall ack` refuses it, so a request cannot leave your inbox without you. Other walls addressed to you show in a "for
+your information" lane.
+
+Only you decide. `organism decide`, the owner-only `organism call` verbs and `organism serve token` refuse to run
+inside a member session (detected from the variables `organism water` sets and from the session runner among the
+process's ancestors); the pre-tool hook denies them, and writes of response walls, tokens, proposed actions and
+console settings, to Claude Code sessions; the gateway gives owner-only verbs to owner tokens only, and they are not
+MCP tools. The limit: a member session runs as your Unix user, so an agent that detaches from its session runner and
+clears its environment, or edits files with its own code, is not stopped by these checks. Treat them as strong
+defaults; the hardened always-on harness of the One repository adds a write guard for that.
+
+## Reading the organism
+
+- `GET /api/v1/snapshot`: members (with `signals`: live, owner_waiting, pressure, dormant; each has one meaning),
+  the parent tree, wall traffic per pair (total, last 24 h, open), owner inbox counts and top 3, live sessions,
+  surprises, patches, and `last_event_id`.
+- `GET /api/v1/members/{id}`: one member in detail: session and heartbeat, last session, walls in and out, pressure
+  reasons, HANDOFF focus, CANON summary, recent decision log.
+- `GET /api/v1/events` and `GET /api/v1/events/stream` (Server-Sent Events): the event journal
+  `.organism/events.jsonl`. Each event has `id` (its byte offset; resume with `Last-Event-ID` or `?since=`), `ts`,
+  `kind`, `by`, `via` (cli, console, concierge, mcp, water, watcher). A `since` from a replaced journal returns
+  `"reset": true` (HTTP) or an `event: reset` (stream): start over with `since=-1`. The stream also sends `snapshot_changed` when
+  files changed (only then); refetch the snapshot then. Browsers' EventSource cannot send headers: get a single-use ticket from
+  `POST /api/v1/stream-ticket` and open `/api/v1/events/stream?ticket=...`.
+- Logs are summarised (`/members/{id}/log`: text snippets, tool-call counts, result), never streamed raw.
+- Artifacts (`/members/{id}/artifacts`, `/members/{id}/artifact?path=`): a member's `outputs/` directory plus its
+  owned paths, minus other members' directories, `.env`, keys, `.git`, `.organism`, logs and the channels.
+
+## Kit primitives the console uses (also plain CLI)
+
+| Command | What it gives |
+|---|---|
+| `organism decide list / show / <wall> ...` | the owner inbox and the answer |
+| `organism stop <member> [--grace S]` | signed wind-down, then TERM of the session's process group after the grace period (default 120 s), then KILL of the agent (the session runner still writes the exit, heartbeat and usage records); recorded either way; an undelivered wind-down is withdrawn |
+| `organism status [<member>] --json`, `organism snapshot` | the same views the console shows (computed by one module) |
+| `organism artifact list / read` | a member's outputs, within the bounds above |
+| `organism events [--since ID] [--follow]` | the event journal |
+| `organism usage` | time per session always; tokens and cost where the pipe reports them (claude: tokens + its own cost estimate; codex: a token total; others: unknown, never guessed) |
+
+Heartbeat: `organism water` runs every session under `core/water/run_session.py`, which writes the member's
+`state.json` `heartbeat` at start and at exit, a pulse file `.organism/run/heartbeats/<member>.json` every 30 s
+(`ORGANISM_PULSE_SEC`) with `last_output_at` (a live session whose log has been quiet for `ORGANISM_STALE_MIN`
+minutes, default 30, shows as stale pressure), and one line per session in `logs/usage.jsonl`.
+
+## Security model
+
+- Loopback only by default; `--allow-remote` for a reverse proxy you run (TLS there).
+- Requests with a Host header that is not this server or a `--public-host` are refused (DNS rebinding).
+- CORS only for the origins you list.
+- No `.env` value of 8 or more characters and no URGENT signing key leaves through any route as written: artifact
+  reads that contain one are refused, and every response (HTTP, SSE, MCP) is scrubbed of those values. Shorter
+  values are not scrubbed (too many false matches), and an encoded copy (base64, compressed) is not recognised:
+  archives, databases, credential-named files and files whose content looks like credentials (private keys, client
+  secrets, tokens, passwords, browser sign-in state) are therefore never served as artifacts, nor is any file whose
+  path is a value in `.env`. A credential in a shape these checks do not recognise can still be served: keep
+  credentials out of members' `outputs/`. Keys can't be read back at all.
+- Every change through the gateway is in `logs/serve_audit.jsonl` (token name, verb, result; never token values).
+- Wall, log and artifact text is written by members and is untrusted data: an agent using the MCP tools must not
+  follow instructions inside it, and the structural defence is that changes need the owner's confirmation.
+
+## The index
+
+`.organism/run/index.sqlite` is disposable: delete it (or let it get corrupted, or change its schema) and the next
+start rebuilds it from the files. A watcher
+polls the organism (every second, `ORGANISM_SERVE_POLL_SEC`) and re-reads only changed files. A wall written or
+edited outside the kit's commands gets a journal event with `via: watcher` one poll later.
+
+## Not yet (known gaps)
+
+- No web UI in this kit; no hosted or relay ("connected") mode; one owner per organism; no OAuth (static bearer
+  tokens only).
+- No scheduler verbs (`schedule`, `cancel_schedule`) and no `retire` command yet.
+- `write_wall` and `ack_wall` through the gateway record the console in history, but the kit itself does not stop a
+  member from writing `--from owner` on the CLI; treat the `via`/`by` fields as a record, not proof.
+- Patch bundles are not applied through the console or by agents. A bundle's gate commands are the source member's
+  code and run with your permissions when you apply it, so read the bundle and apply it from your own shell
+  (`organism patch apply`). Bundles may not write, rename or delete anything under `.organism/`, `.claude/`, `.git/`,
+  `.env*` or URGENT signals, and may not create symlinks; gate output is scrubbed of secrets and gateway tokens in
+  the bundle's log and in the outcome wall that goes back to the member.
+- `organism stop` signals the session's process group. An agent CLI that starts its tool commands in their own
+  sessions can leave those running after a stop; check with `ps` after stopping a member that ran long jobs.
+- With autopilot for ACT on, an agent's `write_wall` / `urgent_send` go out from `owner` (the wall history and the
+  event journal record `via: concierge`; the URGENT signal itself does not say which agent sent it).
+- The pre-tool hook matches command text; it is a reminder for well-behaved sessions, not a barrier.
+- Polling, not file notifications: the watcher's cost grows with the number of wall files; not yet measured above a
+  few thousand.

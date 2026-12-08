@@ -21,10 +21,11 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import pil  # noqa: E402
 from pil import oc  # noqa: E402
+import organism_events as events  # noqa: E402
 
 
 def write_wall(root: Path, src: str, dst: str, typ: str, payload: dict, citations: list[str], ab: dict,
-               status: str = "PENDING") -> Path:
+               status: str = "PENDING", extra: dict | None = None) -> Path:
     eps = pil.endpoints(root)
     for e in (src, dst):
         if e not in eps:
@@ -37,19 +38,45 @@ def write_wall(root: Path, src: str, dst: str, typ: str, payload: dict, citation
         oc.die("at least one --cite is required (F-DRIFT-3)")
     if not pil.anti_binder_ok(ab):
         oc.die("--anti-binder, --why-rejected and --resurrection are all required (F-DRIFT-5)")
+    if typ == "OWNER_ADJUDICATION_RESPONSE":
+        oc.die("OWNER_ADJUDICATION_RESPONSE walls are written only by `organism decide` (the owner's answer)")
+    if typ == "OWNER_ADJUDICATION":
+        import adjudication
+        if dst != "owner":
+            oc.die("an OWNER_ADJUDICATION wall goes to 'owner' (--to owner)")
+        probs = adjudication.payload_problems(payload)
+        if probs:
+            oc.die("OWNER_ADJUDICATION payload: " + "; ".join(probs) + " (see `organism decide --help`)")
+        status = "PENDING"
     stamp, now = oc.utc_stamp(), oc.utc_now()
     p = pil.unique_path(root / "walls" / f"{src}-to-{dst}", f"{stamp}_{typ}")
     w = {"id": f"{src}-to-{dst}_{p.stem}", "source": src, "target": dst, "type": typ, "status": status,
          "created_at": now, "citations": citations, "payload": payload, "result": None, "anti_binder": ab,
-         "history": [{"status": status, "at": now, "by": src}]}
+         "history": [{"status": status, "at": now, "by": src, **_via()}]}
+    if extra:
+        w.update(extra)
     pil.write_json(p, w)
+    events.emit(root, "wall_written", path=str(p.relative_to(root)), source=src, target=dst, type=typ, status=status,
+                urgency=(payload.get("urgency") if typ == "OWNER_ADJUDICATION" else None))
     return p
 
 
-def ack(path: Path, status: str, by: str | None, result: str | None) -> dict:
+def _via() -> dict:
+    """History entries made through the console or the concierge say so (plain CLI entries stay as before)."""
+    import os
+    v = os.environ.get("ORGANISM_VIA")
+    return {"via": v} if v and v != "cli" else {}
+
+
+def ack(path: Path, status: str, by: str | None, result: str | None, _decide: bool = False) -> dict:
     w = pil.read_json(path)
     if not isinstance(w, dict):
         oc.die(f"{path} is not a readable wall")
+    if status in pil.DECIDE_ONLY and not _decide:
+        oc.die(f"{status} is set only by `organism decide` (the owner's answer to an OWNER_ADJUDICATION wall)")
+    if w.get("type") == "OWNER_ADJUDICATION" and not _decide:
+        oc.die("an OWNER_ADJUDICATION wall changes only through `organism decide` (answer, --defer or --withdraw), "
+               "so a decision cannot leave the owner's inbox without the owner")
     cur = w.get("status", "PENDING")
     if status not in pil.WALL_FLOW.get(cur, set()):
         oc.die(f"{cur} -> {status} is not an allowed transition (allowed: {sorted(pil.WALL_FLOW.get(cur, []))})")
@@ -62,8 +89,14 @@ def ack(path: Path, status: str, by: str | None, result: str | None) -> dict:
     w["updated_at"] = now
     if result is not None:
         w["result"] = result
-    w.setdefault("history", []).append({"status": status, "at": now, "by": by or w.get("target")})
+    w.setdefault("history", []).append({"status": status, "at": now, "by": by or w.get("target"), **_via()})
     pil.write_json(path, w)
+    try:
+        rel = str(Path(path).resolve().relative_to(oc.org_root().resolve()))
+    except ValueError:
+        rel = str(path)
+    events.emit(oc.org_root(), "wall_status", path=rel, status=status, previous=cur, type=w.get("type"),
+                by=by or w.get("target"))
     return w
 
 
@@ -126,7 +159,7 @@ def main(argv: list[str]) -> int:
     if cmd == "ack":
         ap = argparse.ArgumentParser(prog="organism wall ack")
         ap.add_argument("file")
-        ap.add_argument("--status", required=True, choices=sorted(pil.WALL_FLOW))
+        ap.add_argument("--status", required=True, choices=sorted(set(pil.WALL_FLOW) - pil.DECIDE_ONLY))
         ap.add_argument("--by")
         ap.add_argument("--result")
         a = ap.parse_args(rest)

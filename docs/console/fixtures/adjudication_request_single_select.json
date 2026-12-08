@@ -1,0 +1,74 @@
+{
+  "path": "walls/sub-billing-to-owner/2026-12-08T18-21-42Z_OWNER_ADJUDICATION.json",
+  "wall": {
+    "id": "sub-billing-to-owner_2026-12-08T18-21-42Z_OWNER_ADJUDICATION",
+    "source": "sub-billing",
+    "target": "owner",
+    "type": "OWNER_ADJUDICATION",
+    "status": "PENDING",
+    "created_at": "2026-12-08T18:21:42Z",
+    "citations": [
+      "F-CT-6: supplier choice is the owner's"
+    ],
+    "payload": {
+      "question": "Which supplier should we use for flour from April?",
+      "context": {
+        "background": "Two quotes came in. Mill A is cheaper; Mill B delivered on time all of last year.",
+        "wall_references": [
+          {
+            "path": "walls/sub-billing-to-steward-ops",
+            "label": "quote comparison"
+          }
+        ],
+        "canon_citations": [
+          "F-CT-6: the owner decides suppliers"
+        ]
+      },
+      "options": [
+        {
+          "id": "mill-a",
+          "label": "Mill A",
+          "description": "cheaper, two late deliveries last year",
+          "custom_element": {
+            "kind": "markdown",
+            "content": "**cheaper**, lead time three days"
+          }
+        },
+        {
+          "id": "mill-b",
+          "label": "Mill B",
+          "description": "on time all year",
+          "recommended": true,
+          "custom_element": {
+            "kind": "markdown",
+            "content": "**on time all year**, lead time two days"
+          }
+        },
+        {
+          "id": "split",
+          "label": "Split between both",
+          "description": "keeps a fallback"
+        }
+      ],
+      "input_type": "single-select",
+      "urgency": "elevated",
+      "recommendation": "Mill B: a late flour delivery costs more than the saving.",
+      "blocked_dispatches": [
+        "sub-billing: April purchase order"
+      ]
+    },
+    "result": null,
+    "anti_binder": {
+      "statement": "do it without asking",
+      "why_rejected": "not mine to decide",
+      "resurrection_condition": "the owner delegates this kind of decision"
+    },
+    "history": [
+      {
+        "status": "PENDING",
+        "at": "2026-12-08T18:21:42Z",
+        "by": "sub-billing"
+      }
+    ]
+  }
+}

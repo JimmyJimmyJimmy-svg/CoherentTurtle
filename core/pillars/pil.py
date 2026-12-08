@@ -11,6 +11,7 @@ HERE = Path(__file__).resolve().parent
 KIT = HERE.parents[1]
 sys.path[:0] = [str(KIT / "lib"), str(KIT / "core" / "registry")]
 import organism_common as oc  # noqa: E402
+import organism_events as events  # noqa: E402,F401  (re-exported for the pillar scripts)
 
 ENDPOINTS_EXTRA = {"owner", "all"}          # valid wall endpoints that are not registry members
 TYPE_RX = re.compile(r"^[A-Z][A-Z0-9_]{1,47}$")
@@ -18,14 +19,17 @@ DESC_RX = re.compile(r"^[a-z0-9][a-z0-9_-]{0,47}$")
 RULE_ID_RX = re.compile(r"\b(?:F-CT-\d+|F-DRIFT-\d+|SA-\d+b?|SW-\d+)\b")
 
 WALL_FLOW = {
-    "PENDING": {"ACCEPTED", "IN_PROGRESS", "COMPLETED", "FAILED", "ESCALATED"},
+    "PENDING": {"ACCEPTED", "IN_PROGRESS", "COMPLETED", "FAILED", "ESCALATED", "DECIDED", "DEFERRED"},
     "ACCEPTED": {"IN_PROGRESS", "COMPLETED", "FAILED"},
     "IN_PROGRESS": {"COMPLETED", "FAILED"},
     "FAILED": {"RETRY", "ESCALATED"},
     "RETRY": {"ACCEPTED", "IN_PROGRESS", "COMPLETED", "FAILED"},
     "ESCALATED": {"COMPLETED"},
     "COMPLETED": set(),
+    "DECIDED": set(),                 # owner adjudications only; set by `organism decide`, never by `wall ack`
+    "DEFERRED": {"DECIDED", "COMPLETED"},
 }
+DECIDE_ONLY = {"DECIDED", "DEFERRED"}
 MAX_RETRY = 3
 SURPRISE_FLOW = {"REPORTED": {"ACKNOWLEDGED", "INTEGRATED", "DEFERRED"},
                  "ACKNOWLEDGED": {"INTEGRATED", "DEFERRED"},
@@ -89,6 +93,9 @@ def wall_problems(w) -> list[str]:
         probs.append("citations empty (F-DRIFT-3)")
     if w.get("status") not in WALL_FLOW:
         probs.append(f"unknown status {w.get('status')!r}")
+    if w.get("type") == "OWNER_ADJUDICATION":
+        import adjudication
+        probs += adjudication.request_problems(w)
     return probs
 
 

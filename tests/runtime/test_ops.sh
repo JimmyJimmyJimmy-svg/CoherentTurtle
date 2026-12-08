@@ -4,7 +4,7 @@
 source "$(dirname "$0")/lib.sh"
 check "organism help" organism help
 check_rc "unknown command" 2 organism nope
-for c in init doctor speciate water wall surprise patch archive refresh prune urgent rules hooks agents-md wake cron backup; do
+for c in init doctor speciate water wall surprise patch archive refresh prune urgent rules hooks agents-md wake cron backup decide stop artifact events usage serve mcp call; do
   check "$c --help" organism $c --help
 done
 new_org zeta

@@ -111,6 +111,7 @@ def _new_member(kind: str, mid: str, parent_id: str, binder: str, pipe: str, own
         {"statement": f"keep this work inside {parent_id}",
          "why_rejected": "the parent cannot hold this scope in one context alongside its own work",
          "resurrection_condition": "the member stays idle or its scope merges back within a few cycles"})
+    pil.events.emit(root, "speciated", member=mid, member_kind=kind, parent=parent_id, dir=d)
     print(f"speciate: {kind} '{mid}' at {d} (level {level}, parent {parent_id}, pipe {pipe})")
     print(f"speciate: seed wall {seed.relative_to(root)}")
     print(f"next: organism water {mid} --task \"...\"   (certify: organism speciate certify request {mid} ...)")

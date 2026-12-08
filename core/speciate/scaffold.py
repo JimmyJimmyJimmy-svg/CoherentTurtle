@@ -1,5 +1,5 @@
 """scaffold.py — write the standard files of one member: CLAUDE.md (+ AGENTS.md symlink), CANON.md,
-.swarms/state.json, .swarms/HANDOFF.md. Used by `organism init` (root) and `organism speciate` (stewards, sub-roots).
+.swarms/state.json, .swarms/HANDOFF.md, outputs/ (the member's artifacts). Used by `organism init` (root) and `organism speciate` (stewards, sub-roots).
 Existing files are never overwritten."""
 from __future__ import annotations
 
@@ -45,6 +45,9 @@ def write_member(root: Path, m: dict, *, name: str, anti_binder: str, parent_cla
     d.mkdir(parents=True, exist_ok=True)
     (d / ".swarms").mkdir(exist_ok=True)
     created: list[Path] = []
+    if not (d / "outputs").exists():          # artifact convention: what this member produces for others
+        (d / "outputs").mkdir()
+        (d / "outputs" / ".keep").touch()
     owns = m.get("owns", [])
     v = {"ID": m["id"], "NAME": name, "KIT": str(KIT), "BINDER": m["binder"], "PARENT": m.get("parent") or "owner",
          "PARENT_CLAUDE": parent_claude, "PIPE": m["pipe"], "LEVEL": m["level"], "CREATED_AT": m["created_at"],

@@ -1,0 +1,7 @@
+{
+  "status": "confirmation_required",
+  "action_id": "20261208T182146Z-2cad19d6",
+  "command": "organism urgent send sub-support --message 'Wrap up for today.' --from owner --wind-down",
+  "command_sha": "63bcbbfa6a988fe0",
+  "message": "The owner must confirm this in the console (or: organism call confirm_action --id 20261208T182146Z-2cad19d6). Tell the owner what you proposed and why."
+}

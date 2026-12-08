@@ -1,0 +1,47 @@
+{
+  "path": "walls/owner-to-sub-billing/2026-12-08T18-21-46Z_OWNER_ADJUDICATION_RESPONSE.json",
+  "wall": {
+    "id": "owner-to-sub-billing_2026-12-08T18-21-46Z_OWNER_ADJUDICATION_RESPONSE",
+    "source": "owner",
+    "target": "sub-billing",
+    "type": "OWNER_ADJUDICATION_RESPONSE",
+    "status": "PENDING",
+    "created_at": "2026-12-08T18:21:46Z",
+    "in_reply_to": "walls/sub-billing-to-owner/2026-12-08T18-21-42Z_OWNER_ADJUDICATION.json",
+    "citations": [
+      "F-CT-6: the owner is the binder on this decision"
+    ],
+    "payload": {
+      "request": "walls/sub-billing-to-owner/2026-12-08T18-21-42Z_OWNER_ADJUDICATION.json",
+      "request_id": "sub-billing-to-owner_2026-12-08T18-21-42Z_OWNER_ADJUDICATION",
+      "question": "Which supplier should we use for flour from April?",
+      "input_type": "single-select",
+      "response": {
+        "decision": "mill-b",
+        "notes": "Reliability first.",
+        "selected_option_ids": [
+          "mill-b"
+        ],
+        "rank_order": [],
+        "decided_at": "2026-12-08T18:21:46Z",
+        "decided_by": "owner",
+        "via": "console"
+      },
+      "message": "The owner answered your question: mill-b. Notes: Reliability first.. Act on it, then mark this wall COMPLETED with organism wall ack."
+    },
+    "result": null,
+    "anti_binder": {
+      "statement": "the member decides for the owner when no answer comes",
+      "why_rejected": "the owner is the binder on decisions they were asked to make",
+      "resurrection_condition": "an explicit, scoped, revocable owner policy delegating this kind of decision"
+    },
+    "history": [
+      {
+        "status": "PENDING",
+        "at": "2026-12-08T18:21:46Z",
+        "by": "owner",
+        "via": "console"
+      }
+    ]
+  }
+}

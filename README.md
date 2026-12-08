@@ -15,6 +15,7 @@ behind the rules on day one, so you don't have to build them yourself.
 | Operations | crontab generator, host watchdogs, encrypted backup and restore, `doctor` | `core/cron/`, `core/backup/`, `core/doctor/` |
 | Integrations | Stripe, Supabase, Vercel, Telegram, Resend, Namecheap DNS, Google (GA4 / Search Console), Cloudflare Tunnel, GitHub: each with setup guide, minimum permissions, read-only smoke test | `integrations/` |
 | Browser checks | `organism browser`: headless Chromium for every member. Layout and legibility checks at 5 widths, route x state x width x theme capture, runtime errors, real user journeys that check the request body the page sends, an independent design-review loop with a 5-pass limit, shared browser slots with a memory guard. Bundled fixture site. Why: [docs/BROWSER.md](docs/BROWSER.md) | `integrations/browser/` |
+| Console gateway | `organism serve`: local HTTP API, live event stream and MCP tools for a web console or an agent. Owner decisions (`organism decide`), stop, heartbeats, artifacts, event journal, usage ledger. One command registry for CLI, HTTP and MCP; owner-only verbs never reach agents. No UI yet: OpenAPI + sample responses for building one. [docs/CONSOLE.md](docs/CONSOLE.md) | `core/serve/` |
 | Theory | why the rules are what they are: coherence and the three budgets, the seeding protocol, speciation triggers, coordination canon, patterns | `theory/` |
 
 ## Quick start
@@ -32,7 +33,7 @@ organism water sub-billing --task "Read your seed wall and write a handshake wal
 
 Then follow [docs/QUICKSTART.md](docs/QUICKSTART.md). Next steps: [docs/SPECIATION.md](docs/SPECIATION.md) (when and
 how to grow), [docs/OPERATIONS.md](docs/OPERATIONS.md) (cron, hooks, backups, failover),
-[docs/INTEGRATIONS.md](docs/INTEGRATIONS.md) (keys and smoke tests), [theory/README.md](theory/README.md).
+[docs/INTEGRATIONS.md](docs/INTEGRATIONS.md) (keys and smoke tests), [docs/CONSOLE.md](docs/CONSOLE.md) (the console gateway), [theory/README.md](theory/README.md).
 
 ## Your keys
 

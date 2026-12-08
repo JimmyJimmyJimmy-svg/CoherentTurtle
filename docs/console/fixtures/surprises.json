@@ -1,0 +1,15 @@
+{
+  "surprises": [
+    {
+      "path": "surprises/sub-support/2026-12-08T18-21-43Z_a-wholesale-customer-asked-for-invoices-.json",
+      "originator": "sub-support",
+      "status": "REPORTED",
+      "urgency": "elevated",
+      "created_at": "2026-12-08T18:21:43Z",
+      "last_seen": "2026-12-08T18:21:43Z",
+      "count": 1,
+      "affects": "sub-billing",
+      "direction": "A wholesale customer asked for invoices in a format we do not produce (UBL XML)."
+    }
+  ]
+}

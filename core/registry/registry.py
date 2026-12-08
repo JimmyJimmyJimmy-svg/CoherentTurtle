@@ -4,7 +4,8 @@
   organism registry validate          exit 1 and list problems if the registry breaks a rule
   organism registry list              one line per member
   organism registry get <id> [field]  JSON of a member (or one field)
-  organism status [<id>]              members, live sessions and pending inbound walls
+  organism status [<id>] [--json]     members, live sessions and pending inbound walls (--json: full member views)
+  organism snapshot                   the whole-organism snapshot the console shows (JSON)
 """
 from __future__ import annotations
 
@@ -55,6 +56,21 @@ def main(argv: list[str]) -> int:
             print(v if isinstance(v, str) else json.dumps(v))
         else:
             print(json.dumps(m, indent=2))
+        return 0
+    if cmd == "snapshot":
+        import snapshot
+        import organism_events as events
+        last = events.tail(root, 1)
+        print(json.dumps(snapshot.organism_snapshot(root, last_event_id=last[-1]["id"] if last else None), indent=2))
+        return 0
+    if cmd == "status" and "--json" in argv:
+        import snapshot
+        want = next((a for a in argv[1:] if not a.startswith("--")), None)
+        snap = snapshot.organism_snapshot(root)
+        ms = [m for m in snap["members"] if not want or m["id"] == want]
+        if want and not ms:
+            reg.must_get(r, want)
+        print(json.dumps(ms[0] if want else ms, indent=2))
         return 0
     if cmd == "status":
         want = argv[1] if len(argv) > 1 else None

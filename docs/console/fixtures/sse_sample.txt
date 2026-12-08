@@ -1,0 +1,11 @@
+retry: 3000
+
+id: 5511
+event: wall_written
+data: {"ts": "2026-12-08T18:21:46Z", "kind": "wall_written", "by": "owner", "via": "console", "path": "walls/owner-to-sub-billing/2026-12-08T18-21-46Z_OWNER_ADJUDICATION_RESPONSE.json", "source": "owner", "target": "sub-billing", "type": "OWNER_ADJUDICATION_RESPONSE", "status": "PENDING", "id": 5511}
+
+id: 5778
+event: wall_status
+data: {"ts": "2026-12-08T18:21:46Z", "kind": "wall_status", "by": "owner", "via": "console", "path": "walls/sub-billing-to-owner/2026-12-08T18-21-42Z_OWNER_ADJUDICATION.json", "status": "DECIDED", "previous": "PENDING", "type": "OWNER_ADJUDICATION", "id": 5778}
+
+id: 6007

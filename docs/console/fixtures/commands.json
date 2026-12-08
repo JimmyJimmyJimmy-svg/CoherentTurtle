@@ -1,0 +1,822 @@
+{
+  "commands": [
+    {
+      "name": "organism_status",
+      "tier": "READ",
+      "summary": "Snapshot of the whole organism: members, live sessions, owner inbox counts, wall traffic, surprises.",
+      "mcp_tool": true,
+      "http": {
+        "method": "GET",
+        "path": "/api/v1/snapshot"
+      },
+      "cli": "organism call organism_status",
+      "params": []
+    },
+    {
+      "name": "member_status",
+      "tier": "READ",
+      "summary": "One member in detail: session and heartbeat, walls in and out, pressure, HANDOFF focus, CANON summary.",
+      "mcp_tool": true,
+      "http": {
+        "method": "GET",
+        "path": "/api/v1/members/{member}"
+      },
+      "cli": "organism call member_status",
+      "params": [
+        {
+          "name": "member",
+          "type": "string",
+          "required": true,
+          "help": "member id"
+        }
+      ]
+    },
+    {
+      "name": "timeline",
+      "tier": "READ",
+      "summary": "Events from the journal, oldest first (since = last event id seen; omit for the latest).",
+      "mcp_tool": true,
+      "http": {
+        "method": "GET",
+        "path": "/api/v1/events"
+      },
+      "cli": "organism call timeline",
+      "params": [
+        {
+          "name": "since",
+          "type": "integer",
+          "required": false,
+          "help": ""
+        },
+        {
+          "name": "limit",
+          "type": "integer",
+          "required": false,
+          "help": "",
+          "default": 200
+        },
+        {
+          "name": "kind",
+          "type": "string",
+          "required": false,
+          "help": ""
+        },
+        {
+          "name": "member",
+          "type": "string",
+          "required": false,
+          "help": ""
+        }
+      ]
+    },
+    {
+      "name": "list_walls",
+      "tier": "READ",
+      "summary": "Walls (newest first), filtered by to/from/status/type.",
+      "mcp_tool": true,
+      "http": {
+        "method": "GET",
+        "path": "/api/v1/walls"
+      },
+      "cli": "organism call list_walls",
+      "params": [
+        {
+          "name": "to",
+          "type": "string",
+          "required": false,
+          "help": ""
+        },
+        {
+          "name": "from",
+          "type": "string",
+          "required": false,
+          "help": ""
+        },
+        {
+          "name": "status",
+          "type": "string",
+          "required": false,
+          "help": ""
+        },
+        {
+          "name": "type",
+          "type": "string",
+          "required": false,
+          "help": ""
+        },
+        {
+          "name": "limit",
+          "type": "integer",
+          "required": false,
+          "help": "",
+          "default": 200
+        }
+      ]
+    },
+    {
+      "name": "read_wall",
+      "tier": "READ",
+      "summary": "One wall in full (JSON).",
+      "mcp_tool": true,
+      "http": {
+        "method": "GET",
+        "path": "/api/v1/wall"
+      },
+      "cli": "organism call read_wall",
+      "params": [
+        {
+          "name": "path",
+          "type": "string",
+          "required": true,
+          "help": "wall file relative to the organism, e.g. walls/a-to-b/<file>.json"
+        }
+      ]
+    },
+    {
+      "name": "pending_decisions",
+      "tier": "READ",
+      "summary": "The owner inbox: OWNER_ADJUDICATION requests (most urgent, then oldest) and the for-your-information lane.",
+      "mcp_tool": true,
+      "http": {
+        "method": "GET",
+        "path": "/api/v1/decisions"
+      },
+      "cli": "organism call pending_decisions",
+      "params": []
+    },
+    {
+      "name": "read_handoff",
+      "tier": "READ",
+      "summary": "A member's .swarms/HANDOFF.md.",
+      "mcp_tool": true,
+      "http": {
+        "method": "GET",
+        "path": "/api/v1/members/{member}/handoff"
+      },
+      "cli": "organism call read_handoff",
+      "params": [
+        {
+          "name": "member",
+          "type": "string",
+          "required": true,
+          "help": "member id"
+        }
+      ]
+    },
+    {
+      "name": "read_canon",
+      "tier": "READ",
+      "summary": "A member's CANON.md.",
+      "mcp_tool": true,
+      "http": {
+        "method": "GET",
+        "path": "/api/v1/members/{member}/canon"
+      },
+      "cli": "organism call read_canon",
+      "params": [
+        {
+          "name": "member",
+          "type": "string",
+          "required": true,
+          "help": "member id"
+        }
+      ]
+    },
+    {
+      "name": "log_summary",
+      "tier": "READ",
+      "summary": "Summary of a member's latest session log (text snippets, tool-call counts, result); never the raw stream.",
+      "mcp_tool": true,
+      "http": {
+        "method": "GET",
+        "path": "/api/v1/members/{member}/log"
+      },
+      "cli": "organism call log_summary",
+      "params": [
+        {
+          "name": "member",
+          "type": "string",
+          "required": true,
+          "help": "member id"
+        }
+      ]
+    },
+    {
+      "name": "list_artifacts",
+      "tier": "READ",
+      "summary": "A member's output files (outputs/ plus its owned paths; never .env, keys or other members' files).",
+      "mcp_tool": true,
+      "http": {
+        "method": "GET",
+        "path": "/api/v1/members/{member}/artifacts"
+      },
+      "cli": "organism call list_artifacts",
+      "params": [
+        {
+          "name": "member",
+          "type": "string",
+          "required": true,
+          "help": "member id"
+        }
+      ]
+    },
+    {
+      "name": "read_artifact",
+      "tier": "READ",
+      "summary": "One artifact file (text, or base64 for binary; 200 KB cap; refused if it holds a secret).",
+      "mcp_tool": true,
+      "http": {
+        "method": "GET",
+        "path": "/api/v1/members/{member}/artifact"
+      },
+      "cli": "organism call read_artifact",
+      "params": [
+        {
+          "name": "member",
+          "type": "string",
+          "required": true,
+          "help": "member id"
+        },
+        {
+          "name": "path",
+          "type": "string",
+          "required": true,
+          "help": ""
+        }
+      ]
+    },
+    {
+      "name": "list_surprises",
+      "tier": "READ",
+      "summary": "Open surprises (critical first); status= or all=true for others.",
+      "mcp_tool": true,
+      "http": {
+        "method": "GET",
+        "path": "/api/v1/surprises"
+      },
+      "cli": "organism call list_surprises",
+      "params": [
+        {
+          "name": "status",
+          "type": "string",
+          "required": false,
+          "help": ""
+        },
+        {
+          "name": "all",
+          "type": "boolean",
+          "required": false,
+          "help": ""
+        }
+      ]
+    },
+    {
+      "name": "list_patches",
+      "tier": "READ",
+      "summary": "Patch bundles: pending, applied, rejected.",
+      "mcp_tool": true,
+      "http": {
+        "method": "GET",
+        "path": "/api/v1/patches"
+      },
+      "cli": "organism call list_patches",
+      "params": []
+    },
+    {
+      "name": "usage",
+      "tier": "READ",
+      "summary": "Session time, tokens and reported cost per member (where the pipe reports them).",
+      "mcp_tool": true,
+      "http": {
+        "method": "GET",
+        "path": "/api/v1/usage"
+      },
+      "cli": "organism call usage",
+      "params": [
+        {
+          "name": "member",
+          "type": "string",
+          "required": false,
+          "help": ""
+        },
+        {
+          "name": "since",
+          "type": "string",
+          "required": false,
+          "help": "UTC time, e.g. 2026-12-01T00:00:00Z"
+        }
+      ]
+    },
+    {
+      "name": "list_actions",
+      "tier": "READ",
+      "summary": "Actions proposed by agents that wait for the owner's confirmation.",
+      "mcp_tool": true,
+      "http": {
+        "method": "GET",
+        "path": "/api/v1/actions"
+      },
+      "cli": "organism call list_actions",
+      "params": [
+        {
+          "name": "status",
+          "type": "string",
+          "required": false,
+          "help": "",
+          "enum": [
+            "PROPOSED",
+            "CONFIRMED",
+            "REJECTED",
+            "EXPIRED",
+            "FAILED"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "doctor",
+      "tier": "READ",
+      "summary": "Run `organism doctor` (tools, pipes, registry, hooks, rules, which keys are set: names only).",
+      "mcp_tool": true,
+      "http": {
+        "method": "GET",
+        "path": "/api/v1/doctor"
+      },
+      "cli": "organism call doctor",
+      "params": []
+    },
+    {
+      "name": "list_commands",
+      "tier": "READ",
+      "summary": "Every verb with its tier and parameters.",
+      "mcp_tool": true,
+      "http": {
+        "method": "GET",
+        "path": "/api/v1/commands"
+      },
+      "cli": "organism call list_commands",
+      "params": []
+    },
+    {
+      "name": "water",
+      "tier": "ACT",
+      "summary": "Start a session for a member with a task.",
+      "mcp_tool": true,
+      "http": {
+        "method": "POST",
+        "path": "/api/v1/commands/water"
+      },
+      "cli": "organism call water",
+      "params": [
+        {
+          "name": "member",
+          "type": "string",
+          "required": true,
+          "help": "member id"
+        },
+        {
+          "name": "task",
+          "type": "string",
+          "required": true,
+          "help": ""
+        },
+        {
+          "name": "pipe",
+          "type": "string",
+          "required": false,
+          "help": ""
+        },
+        {
+          "name": "model",
+          "type": "string",
+          "required": false,
+          "help": ""
+        }
+      ]
+    },
+    {
+      "name": "write_wall",
+      "tier": "ACT",
+      "summary": "Write a wall (routine handoff) between two endpoints; default from=owner.",
+      "mcp_tool": true,
+      "http": {
+        "method": "POST",
+        "path": "/api/v1/commands/write_wall"
+      },
+      "cli": "organism call write_wall",
+      "params": [
+        {
+          "name": "to",
+          "type": "string",
+          "required": true,
+          "help": ""
+        },
+        {
+          "name": "type",
+          "type": "string",
+          "required": true,
+          "help": ""
+        },
+        {
+          "name": "from",
+          "type": "string",
+          "required": false,
+          "help": ""
+        },
+        {
+          "name": "message",
+          "type": "string",
+          "required": false,
+          "help": ""
+        },
+        {
+          "name": "payload",
+          "type": "object",
+          "required": false,
+          "help": ""
+        },
+        {
+          "name": "cite",
+          "type": "array",
+          "required": false,
+          "help": ""
+        },
+        {
+          "name": "anti_binder",
+          "type": "string",
+          "required": true,
+          "help": ""
+        },
+        {
+          "name": "why_rejected",
+          "type": "string",
+          "required": true,
+          "help": ""
+        },
+        {
+          "name": "resurrection",
+          "type": "string",
+          "required": true,
+          "help": ""
+        }
+      ]
+    },
+    {
+      "name": "urgent_send",
+      "tier": "ACT",
+      "summary": "Signed URGENT signal to a member (delivered at its next tool call).",
+      "mcp_tool": true,
+      "http": {
+        "method": "POST",
+        "path": "/api/v1/commands/urgent_send"
+      },
+      "cli": "organism call urgent_send",
+      "params": [
+        {
+          "name": "member",
+          "type": "string",
+          "required": true,
+          "help": "member id"
+        },
+        {
+          "name": "message",
+          "type": "string",
+          "required": true,
+          "help": ""
+        },
+        {
+          "name": "wind_down",
+          "type": "boolean",
+          "required": false,
+          "help": ""
+        }
+      ]
+    },
+    {
+      "name": "wind_down",
+      "tier": "ACT",
+      "summary": "Ask a member to finish its current step, write HANDOFF.md and close (polite stop).",
+      "mcp_tool": true,
+      "http": {
+        "method": "POST",
+        "path": "/api/v1/commands/wind_down"
+      },
+      "cli": "organism call wind_down",
+      "params": [
+        {
+          "name": "member",
+          "type": "string",
+          "required": true,
+          "help": "member id"
+        },
+        {
+          "name": "message",
+          "type": "string",
+          "required": false,
+          "help": ""
+        }
+      ]
+    },
+    {
+      "name": "file_surprise",
+      "tier": "ACT",
+      "summary": "File a surprise (a disturbance nobody planned for).",
+      "mcp_tool": true,
+      "http": {
+        "method": "POST",
+        "path": "/api/v1/commands/file_surprise"
+      },
+      "cli": "organism call file_surprise",
+      "params": [
+        {
+          "name": "direction",
+          "type": "string",
+          "required": true,
+          "help": ""
+        },
+        {
+          "name": "urgency",
+          "type": "string",
+          "required": false,
+          "help": "",
+          "enum": [
+            "routine",
+            "elevated",
+            "critical"
+          ]
+        },
+        {
+          "name": "affects",
+          "type": "string",
+          "required": false,
+          "help": ""
+        },
+        {
+          "name": "originator",
+          "type": "string",
+          "required": false,
+          "help": ""
+        },
+        {
+          "name": "anti_binder",
+          "type": "string",
+          "required": true,
+          "help": ""
+        }
+      ]
+    },
+    {
+      "name": "ack_wall",
+      "tier": "ACT",
+      "summary": "Move a wall along its lifecycle (ACCEPTED, IN_PROGRESS, COMPLETED, FAILED, RETRY, ESCALATED).",
+      "mcp_tool": true,
+      "http": {
+        "method": "POST",
+        "path": "/api/v1/commands/ack_wall"
+      },
+      "cli": "organism call ack_wall",
+      "params": [
+        {
+          "name": "path",
+          "type": "string",
+          "required": true,
+          "help": "wall file relative to the organism, e.g. walls/a-to-b/<file>.json"
+        },
+        {
+          "name": "status",
+          "type": "string",
+          "required": true,
+          "help": "",
+          "enum": [
+            "ACCEPTED",
+            "IN_PROGRESS",
+            "COMPLETED",
+            "FAILED",
+            "RETRY",
+            "ESCALATED"
+          ]
+        },
+        {
+          "name": "result",
+          "type": "string",
+          "required": false,
+          "help": ""
+        },
+        {
+          "name": "by",
+          "type": "string",
+          "required": false,
+          "help": ""
+        }
+      ]
+    },
+    {
+      "name": "stop",
+      "tier": "HEAVY",
+      "summary": "Stop a member's live session: wind-down signal, then terminate after the grace period.",
+      "mcp_tool": true,
+      "http": {
+        "method": "POST",
+        "path": "/api/v1/commands/stop"
+      },
+      "cli": "organism call stop",
+      "params": [
+        {
+          "name": "member",
+          "type": "string",
+          "required": true,
+          "help": "member id"
+        },
+        {
+          "name": "grace",
+          "type": "number",
+          "required": false,
+          "help": ""
+        }
+      ]
+    },
+    {
+      "name": "speciate",
+      "tier": "HEAVY",
+      "summary": "Grow a new member (steward or subroot) within the bounds.",
+      "mcp_tool": true,
+      "http": {
+        "method": "POST",
+        "path": "/api/v1/commands/speciate"
+      },
+      "cli": "organism call speciate",
+      "params": [
+        {
+          "name": "kind",
+          "type": "string",
+          "required": true,
+          "help": "",
+          "enum": [
+            "steward",
+            "subroot"
+          ]
+        },
+        {
+          "name": "name",
+          "type": "string",
+          "required": true,
+          "help": ""
+        },
+        {
+          "name": "binder",
+          "type": "string",
+          "required": true,
+          "help": ""
+        },
+        {
+          "name": "parent",
+          "type": "string",
+          "required": false,
+          "help": ""
+        },
+        {
+          "name": "anti_binder",
+          "type": "string",
+          "required": false,
+          "help": ""
+        },
+        {
+          "name": "task",
+          "type": "string",
+          "required": false,
+          "help": ""
+        }
+      ]
+    },
+    {
+      "name": "decide",
+      "tier": "OWNER_ONLY",
+      "summary": "Answer an OWNER_ADJUDICATION wall. Owner only; never an agent tool.",
+      "mcp_tool": false,
+      "http": {
+        "method": "POST",
+        "path": "/api/v1/decisions/decide"
+      },
+      "cli": "organism call decide",
+      "params": [
+        {
+          "name": "path",
+          "type": "string",
+          "required": true,
+          "help": ""
+        },
+        {
+          "name": "option",
+          "type": "array",
+          "required": false,
+          "help": ""
+        },
+        {
+          "name": "rank",
+          "type": "array",
+          "required": false,
+          "help": ""
+        },
+        {
+          "name": "answer",
+          "type": "string",
+          "required": false,
+          "help": "",
+          "enum": [
+            "yes",
+            "no",
+            "approve",
+            "reject"
+          ]
+        },
+        {
+          "name": "text",
+          "type": "string",
+          "required": false,
+          "help": ""
+        },
+        {
+          "name": "notes",
+          "type": "string",
+          "required": false,
+          "help": ""
+        },
+        {
+          "name": "defer",
+          "type": "boolean",
+          "required": false,
+          "help": ""
+        },
+        {
+          "name": "withdraw",
+          "type": "boolean",
+          "required": false,
+          "help": ""
+        }
+      ]
+    },
+    {
+      "name": "confirm_action",
+      "tier": "OWNER_ONLY",
+      "summary": "Run an action an agent proposed. command_sha = the value shown with the command (list_actions), so what runs is exactly what you saw.",
+      "mcp_tool": false,
+      "http": {
+        "method": "POST",
+        "path": "/api/v1/actions/{id}/confirm"
+      },
+      "cli": "organism call confirm_action",
+      "params": [
+        {
+          "name": "id",
+          "type": "string",
+          "required": true,
+          "help": ""
+        },
+        {
+          "name": "command_sha",
+          "type": "string",
+          "required": true,
+          "help": ""
+        }
+      ]
+    },
+    {
+      "name": "reject_action",
+      "tier": "OWNER_ONLY",
+      "summary": "Reject an action an agent proposed.",
+      "mcp_tool": false,
+      "http": {
+        "method": "POST",
+        "path": "/api/v1/actions/{id}/reject"
+      },
+      "cli": "organism call reject_action",
+      "params": [
+        {
+          "name": "id",
+          "type": "string",
+          "required": true,
+          "help": ""
+        }
+      ]
+    },
+    {
+      "name": "set_autopilot",
+      "tier": "OWNER_ONLY",
+      "summary": "Let agents run ACT-tier actions without confirmation (HEAVY always asks).",
+      "mcp_tool": false,
+      "http": {
+        "method": "POST",
+        "path": "/api/v1/settings/autopilot"
+      },
+      "cli": "organism call set_autopilot",
+      "params": [
+        {
+          "name": "act",
+          "type": "boolean",
+          "required": true,
+          "help": ""
+        }
+      ]
+    }
+  ]
+}

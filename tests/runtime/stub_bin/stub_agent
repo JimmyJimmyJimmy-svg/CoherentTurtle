@@ -8,6 +8,13 @@ if [[ -n "${STUB_ARGV_LOG:-}" ]]; then printf '%s\n' "${STUB_NAME:-$(basename "$
 [[ -n "${STUB_SLEEP:-}" ]] && sleep "$STUB_SLEEP"
 printf '{"type":"system","stub":"%s","member":"%s","cwd":"%s"}\n' "${STUB_NAME:-$(basename "$0")}" "${ORGANISM_MEMBER:-}" "$PWD"
 echo OK > ok.txt
+# STUB_INBOX_LOG=F: record what this session finds in its inbox (proves a decision reaches the member's next run)
+if [[ -n "${STUB_INBOX_LOG:-}" && -n "${ORGANISM_MEMBER:-}" ]]; then
+  organism wall list --to "$ORGANISM_MEMBER" --status PENDING > "$STUB_INBOX_LOG" 2>&1
+  for f in $(organism wall list --to "$ORGANISM_MEMBER" --status PENDING --json | jq -r '.[].file'); do
+    jq -c '{type, payload}' "$ORGANISM_ROOT/$f" >> "$STUB_INBOX_LOG"
+  done
+fi
 if [[ -n "${ORGANISM_MEMBER:-}" ]]; then
   parent="$(organism registry get "$ORGANISM_MEMBER" parent)"
   [[ -z "$parent" || "$parent" == null ]] && parent=owner

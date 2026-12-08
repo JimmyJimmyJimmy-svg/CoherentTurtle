@@ -12,7 +12,8 @@ usage: organism <command> [args]   (every command takes --help)
 
   init <dir> [--name N]             create a new organism in <dir>
   doctor                            check tools, pipes, registry, hooks, rules, keys
-  status [<member-id>]              members, live sessions, pending walls
+  status [<member-id>] [--json]     members, live sessions, pending walls (--json: heartbeat, pressure, signals)
+  snapshot                          the whole-organism snapshot (JSON) the console shows
   speciate steward|subroot|certify  grow a new member (bounds: depth <= 3, children <= 5, disjoint owns)
   water <member-id> --task "..."    start a session for a member [--pipe P --model M --dry-run --wait --force]
   wall write|list|ack|check         walls: routine handoffs between members
@@ -22,6 +23,15 @@ usage: organism <command> [args]   (every command takes --help)
   refresh                           rebuild the four dashboards (walls, patches, surprises, archive)
   prune                             move old finished walls out of the live channels
   urgent send|verify                signed URGENT signal to one member
+  decide list|show|<wall> ...       the owner answers an OWNER_ADJUDICATION wall (owner only)
+  stop <member-id> [--grace S]      wind a live session down; terminate it after the grace period
+  artifact list|read <member-id>    a member's output files (never .env, keys or other members' files)
+  events [--since ID] [--follow]    the event journal (.organism/events.jsonl)
+  usage [--member ID]               time, tokens and reported cost per member (logs/usage.jsonl)
+  serve [--port N]                  the console gateway: HTTP API + event stream + MCP on 127.0.0.1
+  serve token create|list|revoke    bearer tokens for the gateway (owner | agent | read)
+  mcp                               the agent tools over MCP stdio (no owner-only verbs)
+  call <verb> [--param value ...]   any command-registry verb (`organism call --list`)
   rules render|check                regenerate / check the one-source rule copies
   hooks install                     write .claude/settings.json hooks for this organism
   agents-md [--report]              repair AGENTS.md -> CLAUDE.md mirrors
@@ -41,6 +51,15 @@ case "$cmd" in
   init)      exec $PY "$KIT/core/init/init.py" "$@" ;;
   doctor)    exec bash "$KIT/core/doctor/doctor.sh" "$@" ;;
   status)    exec $PY "$KIT/core/registry/registry.py" status "$@" ;;
+  snapshot)  exec $PY "$KIT/core/registry/registry.py" snapshot "$@" ;;
+  decide)    exec $PY "$KIT/core/pillars/adjudication.py" "$@" ;;
+  stop)      exec $PY "$KIT/core/registry/stop.py" "$@" ;;
+  artifact)  exec $PY "$KIT/core/registry/artifacts.py" "$@" ;;
+  events)    exec $PY "$KIT/core/registry/events_cli.py" "$@" ;;
+  usage)     exec $PY "$KIT/core/registry/usage.py" "$@" ;;
+  serve)     exec $PY "$KIT/core/serve/server.py" "$@" ;;
+  mcp)       exec $PY "$KIT/core/serve/mcp.py" "$@" ;;
+  call)      exec $PY "$KIT/core/serve/commands.py" "$@" ;;
   registry)  exec $PY "$KIT/core/registry/registry.py" "$@" ;;
   speciate)  exec $PY "$KIT/core/speciate/speciate.py" "$@" ;;
   water)     exec bash "$KIT/core/water/water.sh" "$@" ;;

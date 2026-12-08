@@ -105,3 +105,42 @@ def require_cmd(*cmds: str) -> None:
     missing = [c for c in cmds if shutil.which(c) is None]
     if missing:
         die(f"missing command(s): {' '.join(missing)}")
+
+
+SESSION_MARKERS = ("ORGANISM_MEMBER", "WATERING_DOMAIN", "ORGANISM_PIPE_USED")
+
+
+def member_session() -> str | None:
+    """The member whose agent session this process runs in, or None for the owner's own shell.
+    Two signals: the variables `organism water` exports, and (harder to shed) an ancestor process that is the session
+    runner core/water/run_session.py. A session that detaches itself from its runner and clears its environment is not
+    caught; owner-only gates built on this are a strong default, not a sandbox (see docs/CONSOLE.md)."""
+    for k in SESSION_MARKERS:
+        if os.environ.get(k):
+            return os.environ[k]
+    pid = os.getpid()
+    for _ in range(64):
+        try:
+            stat = Path(f"/proc/{pid}/stat").read_text()
+            ppid = int(stat.rsplit(")", 1)[1].split()[1])
+        except (OSError, ValueError, IndexError):
+            return None
+        if ppid <= 1:
+            return None
+        try:
+            cmd = Path(f"/proc/{ppid}/cmdline").read_bytes().split(b"\0")
+        except OSError:
+            return None
+        if any(c.endswith(b"core/water/run_session.py") for c in cmd):
+            i = next(n for n, c in enumerate(cmd) if c.endswith(b"core/water/run_session.py"))
+            return cmd[i + 1].decode(errors="replace") if len(cmd) > i + 1 else "unknown-member"
+        pid = ppid
+    return None
+
+
+def refuse_in_member_session(what: str) -> None:
+    m = member_session()
+    if m:
+        why = next((f"${k} is set" for k in SESSION_MARKERS if os.environ.get(k)), "its session runner is an ancestor")
+        die(f"{what} is owner-only: this shell is member '{m}'s agent session ({why}). A member can explain and recommend, "
+            "never decide (F-CT-6). Run it from your own shell or the console.", 3)

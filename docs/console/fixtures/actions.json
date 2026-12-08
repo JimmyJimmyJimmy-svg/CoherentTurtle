@@ -1,0 +1,21 @@
+{
+  "actions": [
+    {
+      "id": "20261208T182146Z-2cad19d6",
+      "verb": "wind_down",
+      "tier": "ACT",
+      "args": {
+        "member": "sub-support",
+        "message": "Wrap up for today."
+      },
+      "command": "organism urgent send sub-support --message 'Wrap up for today.' --from owner --wind-down",
+      "status": "PROPOSED",
+      "proposed_by": "agent:concierge",
+      "via": "concierge",
+      "proposed_at": "2026-12-08T18:21:46Z",
+      "reason": null,
+      "command_sha": "63bcbbfa6a988fe0"
+    }
+  ],
+  "autopilot_act": false
+}

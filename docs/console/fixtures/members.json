@@ -1,0 +1,678 @@
+{
+  "root": {
+    "id": "root",
+    "kind": "root",
+    "level": 0,
+    "parent": null,
+    "dir": ".",
+    "pipe": "claude",
+    "model": null,
+    "status": "ACTIVE",
+    "binder": "Keep the bakery's orders, invoices and customer mail running without the owner chasing them.",
+    "owns": [
+      "**"
+    ],
+    "certified": true,
+    "children": [
+      "steward-ops",
+      "steward-growth"
+    ],
+    "phase": "BASELINE",
+    "session": {
+      "live": false,
+      "pids": [],
+      "pipe": null,
+      "started_at": null,
+      "last_pulse": null,
+      "last_output_at": null,
+      "stale": false
+    },
+    "last_session": null,
+    "walls": {
+      "pending_in": 0,
+      "open_out": 2,
+      "owner_waiting": 0,
+      "failed_or_escalated": 0
+    },
+    "pressure": [],
+    "signals": {
+      "live": false,
+      "owner_waiting": false,
+      "pressure": false,
+      "dormant": false
+    },
+    "last_activity_at": "2026-12-08T18:21:39Z",
+    "handoff_focus": "# Handoff — root\nWritten by a session before it closes, read first by the next one. Replace every section; keep it under a page.\n## Focus\n(one paragraph: what is being done, at what stage, and why this direction)\n## Open loops\n(from `active_loops` in state.json: id, what it waits for, what to do on success / failure / timeout)\n## Decision context\n(the last three decisions, with the reason and the alternative rejected)\n## Next actions (priority order)\n1.\n2.\n3.\n## Avoid\n(dead ends already tried, traps, decisions already rejected)",
+    "canon_summary": "# CANON — root\nWhat this member knows and has built. Read it before any design, experiment or fix (F-CT-14). Update it before you\nclose a session: a finding that is not written here is lost to the next session. Every snapshot is kept in\n`archive/root/` (hourly, only when the content changed).\nTier labels (SW-3): PRELIMINARY (one session), PROVISIONAL (several same-model sessions), VALIDATED (three or more\ninputs, at least one decorrelated, and evidence from more than one setting).\n## Identity\n- Binder: Keep the bakery's orders, invoices and customer mail running without the owner chasing them.\n- Created: 2026-12-08T18:21:39Z · Parent: owner\n## Current version\n- v0 — created by speciation.\n## Key findings\n(numbered; each with tier and evidence path)\n## Current frontier\n(what is being worked on now)\n## Deprecated\n(what was tried and rejected, and why — this is what stops re-derivation)\n## ...",
+    "recent_walls_in": [],
+    "recent_walls_out": [
+      {
+        "path": "walls/root-to-steward-growth/2026-12-08T18-21-39Z_SEED.json",
+        "channel": "root-to-steward-growth",
+        "source": "root",
+        "target": "steward-growth",
+        "type": "SEED",
+        "status": "PENDING",
+        "created_at": "2026-12-08T18:21:39Z",
+        "updated_at": null,
+        "urgency": null,
+        "summary": "Read your charter, CANON.md and state.json; write a handshake wall to your parent (binder, owned paths, anti-binder); then wait for work.",
+        "valid_adjudication": false,
+        "input_type": null,
+        "mtime": 1796754099.7488813
+      },
+      {
+        "path": "walls/root-to-steward-ops/2026-12-08T18-21-39Z_SEED.json",
+        "channel": "root-to-steward-ops",
+        "source": "root",
+        "target": "steward-ops",
+        "type": "SEED",
+        "status": "PENDING",
+        "created_at": "2026-12-08T18:21:39Z",
+        "updated_at": null,
+        "urgency": null,
+        "summary": "Read your charter, CANON.md and state.json; write a handshake wall to your parent (binder, owned paths, anti-binder); then wait for work.",
+        "valid_adjudication": false,
+        "input_type": null,
+        "mtime": 1796754099.620877
+      }
+    ],
+    "decision_log_tail": []
+  },
+  "steward-ops": {
+    "id": "steward-ops",
+    "kind": "steward",
+    "level": 1,
+    "parent": "root",
+    "dir": "stewards/ops",
+    "pipe": "claude",
+    "model": null,
+    "status": "ACTIVE",
+    "binder": "Orders and invoices go out correct and on time.",
+    "owns": [
+      "stewards/ops/**"
+    ],
+    "certified": false,
+    "children": [
+      "sub-billing",
+      "sub-support"
+    ],
+    "phase": "BASELINE",
+    "session": {
+      "live": false,
+      "pids": [],
+      "pipe": null,
+      "started_at": null,
+      "last_pulse": null,
+      "last_output_at": null,
+      "stale": false
+    },
+    "last_session": null,
+    "walls": {
+      "pending_in": 2,
+      "open_out": 4,
+      "owner_waiting": 1,
+      "failed_or_escalated": 1
+    },
+    "pressure": [
+      {
+        "kind": "failed_or_escalated_walls",
+        "count": 1,
+        "paths": [
+          "walls/sub-support-to-steward-ops/2026-12-08T18-21-42Z_REQUEST.json"
+        ]
+      }
+    ],
+    "signals": {
+      "live": false,
+      "owner_waiting": true,
+      "pressure": true,
+      "dormant": false
+    },
+    "last_activity_at": "2026-12-08T18:21:43Z",
+    "handoff_focus": "# Handoff — steward-ops\nWritten by a session before it closes, read first by the next one. Replace every section; keep it under a page.\n## Focus\n(one paragraph: what is being done, at what stage, and why this direction)\n## Open loops\n(from `active_loops` in state.json: id, what it waits for, what to do on success / failure / timeout)\n## Decision context\n(the last three decisions, with the reason and the alternative rejected)\n## Next actions (priority order)\n1.\n2.\n3.\n## Avoid\n(dead ends already tried, traps, decisions already rejected)",
+    "canon_summary": "# CANON — steward-ops\nWhat this member knows and has built. Read it before any design, experiment or fix (F-CT-14). Update it before you\nclose a session: a finding that is not written here is lost to the next session. Every snapshot is kept in\n`archive/steward-ops/` (hourly, only when the content changed).\nTier labels (SW-3): PRELIMINARY (one session), PROVISIONAL (several same-model sessions), VALIDATED (three or more\ninputs, at least one decorrelated, and evidence from more than one setting).\n## Identity\n- Binder: Orders and invoices go out correct and on time.\n- Created: 2026-12-08T18:21:39Z · Parent: root\n## Current version\n- v0 — created by speciation.\n## Key findings\n(numbered; each with tier and evidence path)\n## Current frontier\n(what is being worked on now)\n## Deprecated\n(what was tried and rejected, and why — this is what stops re-derivation)\n## Decisions in force\n(at most 20; ...",
+    "recent_walls_in": [
+      {
+        "path": "walls/sub-support-to-steward-ops/2026-12-08T18-21-42Z_REQUEST.json",
+        "channel": "sub-support-to-steward-ops",
+        "source": "sub-support",
+        "target": "steward-ops",
+        "type": "REQUEST",
+        "status": "FAILED",
+        "created_at": "2026-12-08T18:21:42Z",
+        "updated_at": "2026-12-08T18:21:42Z",
+        "urgency": null,
+        "summary": "Need the wholesale price list to answer enquiries.",
+        "valid_adjudication": false,
+        "input_type": null,
+        "mtime": 1796754102.5249748
+      },
+      {
+        "path": "walls/sub-billing-to-steward-ops/2026-12-08T18-21-40Z_REPORT.json",
+        "channel": "sub-billing-to-steward-ops",
+        "source": "sub-billing",
+        "target": "steward-ops",
+        "type": "REPORT",
+        "status": "PENDING",
+        "created_at": "2026-12-08T18:21:40Z",
+        "updated_at": null,
+        "urgency": null,
+        "summary": "stub session done",
+        "valid_adjudication": false,
+        "input_type": null,
+        "mtime": 1796754100.9409215
+      },
+      {
+        "path": "walls/root-to-steward-ops/2026-12-08T18-21-39Z_SEED.json",
+        "channel": "root-to-steward-ops",
+        "source": "root",
+        "target": "steward-ops",
+        "type": "SEED",
+        "status": "PENDING",
+        "created_at": "2026-12-08T18:21:39Z",
+        "updated_at": null,
+        "urgency": null,
+        "summary": "Read your charter, CANON.md and state.json; write a handshake wall to your parent (binder, owned paths, anti-binder); then wait for work.",
+        "valid_adjudication": false,
+        "input_type": null,
+        "mtime": 1796754099.620877
+      }
+    ],
+    "recent_walls_out": [
+      {
+        "path": "walls/steward-ops-to-owner/2026-12-08T18-21-43Z_OWNER_ADJUDICATION.json",
+        "channel": "steward-ops-to-owner",
+        "source": "steward-ops",
+        "target": "owner",
+        "type": "OWNER_ADJUDICATION",
+        "status": "PENDING",
+        "created_at": "2026-12-08T18:21:43Z",
+        "updated_at": null,
+        "urgency": "critical",
+        "summary": "Rank next month's priorities",
+        "valid_adjudication": true,
+        "input_type": "rank-order",
+        "mtime": 1796754103.0649931
+      },
+      {
+        "path": "walls/steward-ops-to-sub-support/2026-12-08T18-21-42Z_REQUEST.json",
+        "channel": "steward-ops-to-sub-support",
+        "source": "steward-ops",
+        "target": "sub-support",
+        "type": "REQUEST",
+        "status": "PENDING",
+        "created_at": "2026-12-08T18:21:42Z",
+        "updated_at": null,
+        "urgency": null,
+        "summary": "Answer the three open wholesale enquiries.",
+        "valid_adjudication": false,
+        "input_type": null,
+        "mtime": 1796754102.2089643
+      },
+      {
+        "path": "walls/steward-ops-to-sub-support/2026-12-08T18-21-40Z_SEED.json",
+        "channel": "steward-ops-to-sub-support",
+        "source": "steward-ops",
+        "target": "sub-support",
+        "type": "SEED",
+        "status": "PENDING",
+        "created_at": "2026-12-08T18:21:40Z",
+        "updated_at": null,
+        "urgency": null,
+        "summary": "Read your charter, CANON.md and state.json; write a handshake wall to your parent (binder, owned paths, anti-binder); then wait for work.",
+        "valid_adjudication": false,
+        "input_type": null,
+        "mtime": 1796754100.0608919
+      },
+      {
+        "path": "walls/steward-ops-to-sub-billing/2026-12-08T18-21-39Z_SEED.json",
+        "channel": "steward-ops-to-sub-billing",
+        "source": "steward-ops",
+        "target": "sub-billing",
+        "type": "SEED",
+        "status": "PENDING",
+        "created_at": "2026-12-08T18:21:39Z",
+        "updated_at": null,
+        "urgency": null,
+        "summary": "Read your charter, CANON.md and state.json; write a handshake wall to your parent (binder, owned paths, anti-binder); then wait for work.",
+        "valid_adjudication": false,
+        "input_type": null,
+        "mtime": 1796754099.920887
+      }
+    ],
+    "decision_log_tail": []
+  },
+  "steward-growth": {
+    "id": "steward-growth",
+    "kind": "steward",
+    "level": 1,
+    "parent": "root",
+    "dir": "stewards/growth",
+    "pipe": "claude",
+    "model": null,
+    "status": "ACTIVE",
+    "binder": "New customers find us and come back.",
+    "owns": [
+      "stewards/growth/**"
+    ],
+    "certified": false,
+    "children": [
+      "sub-content"
+    ],
+    "phase": "BASELINE",
+    "session": {
+      "live": false,
+      "pids": [],
+      "pipe": null,
+      "started_at": null,
+      "last_pulse": null,
+      "last_output_at": null,
+      "stale": false
+    },
+    "last_session": null,
+    "walls": {
+      "pending_in": 2,
+      "open_out": 2,
+      "owner_waiting": 1,
+      "failed_or_escalated": 0
+    },
+    "pressure": [],
+    "signals": {
+      "live": false,
+      "owner_waiting": true,
+      "pressure": false,
+      "dormant": false
+    },
+    "last_activity_at": "2026-12-08T18:21:43Z",
+    "handoff_focus": "# Handoff — steward-growth\nWritten by a session before it closes, read first by the next one. Replace every section; keep it under a page.\n## Focus\n(one paragraph: what is being done, at what stage, and why this direction)\n## Open loops\n(from `active_loops` in state.json: id, what it waits for, what to do on success / failure / timeout)\n## Decision context\n(the last three decisions, with the reason and the alternative rejected)\n## Next actions (priority order)\n1.\n2.\n3.\n## Avoid\n(dead ends already tried, traps, decisions already rejected)",
+    "canon_summary": "# CANON — steward-growth\nWhat this member knows and has built. Read it before any design, experiment or fix (F-CT-14). Update it before you\nclose a session: a finding that is not written here is lost to the next session. Every snapshot is kept in\n`archive/steward-growth/` (hourly, only when the content changed).\nTier labels (SW-3): PRELIMINARY (one session), PROVISIONAL (several same-model sessions), VALIDATED (three or more\ninputs, at least one decorrelated, and evidence from more than one setting).\n## Identity\n- Binder: New customers find us and come back.\n- Created: 2026-12-08T18:21:39Z · Parent: root\n## Current version\n- v0 — created by speciation.\n## Key findings\n(numbered; each with tier and evidence path)\n## Current frontier\n(what is being worked on now)\n## Deprecated\n(what was tried and rejected, and why — this is what stops re-derivation)\n## Decisions in force\n(at most 20; compr...",
+    "recent_walls_in": [
+      {
+        "path": "walls/sub-content-to-steward-growth/2026-12-08T18-21-42Z_REPORT.json",
+        "channel": "sub-content-to-steward-growth",
+        "source": "sub-content",
+        "target": "steward-growth",
+        "type": "REPORT",
+        "status": "PENDING",
+        "created_at": "2026-12-08T18:21:42Z",
+        "updated_at": null,
+        "urgency": null,
+        "summary": "stub session done",
+        "valid_adjudication": false,
+        "input_type": null,
+        "mtime": 1796754102.1049607
+      },
+      {
+        "path": "walls/root-to-steward-growth/2026-12-08T18-21-39Z_SEED.json",
+        "channel": "root-to-steward-growth",
+        "source": "root",
+        "target": "steward-growth",
+        "type": "SEED",
+        "status": "PENDING",
+        "created_at": "2026-12-08T18:21:39Z",
+        "updated_at": null,
+        "urgency": null,
+        "summary": "Read your charter, CANON.md and state.json; write a handshake wall to your parent (binder, owned paths, anti-binder); then wait for work.",
+        "valid_adjudication": false,
+        "input_type": null,
+        "mtime": 1796754099.7488813
+      }
+    ],
+    "recent_walls_out": [
+      {
+        "path": "walls/steward-growth-to-owner/2026-12-08T18-21-43Z_REPORT.json",
+        "channel": "steward-growth-to-owner",
+        "source": "steward-growth",
+        "target": "owner",
+        "type": "REPORT",
+        "status": "PENDING",
+        "created_at": "2026-12-08T18:21:43Z",
+        "updated_at": null,
+        "urgency": null,
+        "summary": "Weekly: 2 posts published, 41 new newsletter sign-ups.",
+        "valid_adjudication": false,
+        "input_type": null,
+        "mtime": 1796754103.2009976
+      },
+      {
+        "path": "walls/steward-growth-to-sub-content/2026-12-08T18-21-40Z_SEED.json",
+        "channel": "steward-growth-to-sub-content",
+        "source": "steward-growth",
+        "target": "sub-content",
+        "type": "SEED",
+        "status": "PENDING",
+        "created_at": "2026-12-08T18:21:40Z",
+        "updated_at": null,
+        "urgency": null,
+        "summary": "Read your charter, CANON.md and state.json; write a handshake wall to your parent (binder, owned paths, anti-binder); then wait for work.",
+        "valid_adjudication": false,
+        "input_type": null,
+        "mtime": 1796754100.2048967
+      }
+    ],
+    "decision_log_tail": []
+  },
+  "sub-billing": {
+    "id": "sub-billing",
+    "kind": "subroot",
+    "level": 2,
+    "parent": "steward-ops",
+    "dir": "stewards/ops/sub-roots/sub-billing",
+    "pipe": "claude",
+    "model": null,
+    "status": "ACTIVE",
+    "binder": "Every invoice is right and sent within a day.",
+    "owns": [
+      "stewards/ops/sub-roots/sub-billing/**"
+    ],
+    "certified": false,
+    "children": [],
+    "phase": "BASELINE",
+    "session": {
+      "live": false,
+      "pids": [],
+      "pipe": null,
+      "started_at": null,
+      "last_pulse": null,
+      "last_output_at": null,
+      "stale": false
+    },
+    "last_session": {
+      "started_at": "2026-12-08T18:21:40Z",
+      "ended_at": "2026-12-08T18:21:40Z",
+      "rc": 0,
+      "seconds": 0.2,
+      "pipe": "claude"
+    },
+    "walls": {
+      "pending_in": 1,
+      "open_out": 2,
+      "owner_waiting": 1,
+      "failed_or_escalated": 0
+    },
+    "pressure": [
+      {
+        "kind": "open_surprises",
+        "count": 1,
+        "paths": [
+          "surprises/sub-support/2026-12-08T18-21-43Z_a-wholesale-customer-asked-for-invoices-.json"
+        ]
+      }
+    ],
+    "signals": {
+      "live": false,
+      "owner_waiting": true,
+      "pressure": true,
+      "dormant": false
+    },
+    "last_activity_at": "2026-12-08T18:21:42Z",
+    "handoff_focus": "# Handoff — sub-billing\nWritten by a session before it closes, read first by the next one. Replace every section; keep it under a page.\n## Focus\n(one paragraph: what is being done, at what stage, and why this direction)\n## Open loops\n(from `active_loops` in state.json: id, what it waits for, what to do on success / failure / timeout)\n## Decision context\n(the last three decisions, with the reason and the alternative rejected)\n## Next actions (priority order)\n1.\n2.\n3.\n## Avoid\n(dead ends already tried, traps, decisions already rejected)",
+    "canon_summary": "# CANON — sub-billing\nWhat this member knows and has built. Read it before any design, experiment or fix (F-CT-14). Update it before you\nclose a session: a finding that is not written here is lost to the next session. Every snapshot is kept in\n`archive/sub-billing/` (hourly, only when the content changed).\nTier labels (SW-3): PRELIMINARY (one session), PROVISIONAL (several same-model sessions), VALIDATED (three or more\ninputs, at least one decorrelated, and evidence from more than one setting).\n## Identity\n- Binder: Every invoice is right and sent within a day.\n- Created: 2026-12-08T18:21:39Z · Parent: steward-ops\n## Current version\n- v0 — created by speciation.\n## Key findings\n(numbered; each with tier and evidence path)\n## Current frontier\n(what is being worked on now)\n## Deprecated\n(what was tried and rejected, and why — this is what stops re-derivation)\n## Decisions in force\n(at most...",
+    "recent_walls_in": [
+      {
+        "path": "walls/steward-ops-to-sub-billing/2026-12-08T18-21-39Z_SEED.json",
+        "channel": "steward-ops-to-sub-billing",
+        "source": "steward-ops",
+        "target": "sub-billing",
+        "type": "SEED",
+        "status": "PENDING",
+        "created_at": "2026-12-08T18:21:39Z",
+        "updated_at": null,
+        "urgency": null,
+        "summary": "Read your charter, CANON.md and state.json; write a handshake wall to your parent (binder, owned paths, anti-binder); then wait for work.",
+        "valid_adjudication": false,
+        "input_type": null,
+        "mtime": 1796754099.920887
+      }
+    ],
+    "recent_walls_out": [
+      {
+        "path": "walls/sub-billing-to-owner/2026-12-08T18-21-42Z_OWNER_ADJUDICATION.json",
+        "channel": "sub-billing-to-owner",
+        "source": "sub-billing",
+        "target": "owner",
+        "type": "OWNER_ADJUDICATION",
+        "status": "PENDING",
+        "created_at": "2026-12-08T18:21:42Z",
+        "updated_at": null,
+        "urgency": "elevated",
+        "summary": "Which supplier should we use for flour from April?",
+        "valid_adjudication": true,
+        "input_type": "single-select",
+        "mtime": 1796754102.6809802
+      },
+      {
+        "path": "walls/sub-billing-to-steward-ops/2026-12-08T18-21-40Z_REPORT.json",
+        "channel": "sub-billing-to-steward-ops",
+        "source": "sub-billing",
+        "target": "steward-ops",
+        "type": "REPORT",
+        "status": "PENDING",
+        "created_at": "2026-12-08T18:21:40Z",
+        "updated_at": null,
+        "urgency": null,
+        "summary": "stub session done",
+        "valid_adjudication": false,
+        "input_type": null,
+        "mtime": 1796754100.9409215
+      }
+    ],
+    "decision_log_tail": []
+  },
+  "sub-support": {
+    "id": "sub-support",
+    "kind": "subroot",
+    "level": 2,
+    "parent": "steward-ops",
+    "dir": "stewards/ops/sub-roots/sub-support",
+    "pipe": "claude",
+    "model": null,
+    "status": "ACTIVE",
+    "binder": "Customer mail answered within a day.",
+    "owns": [
+      "stewards/ops/sub-roots/sub-support/**"
+    ],
+    "certified": false,
+    "children": [],
+    "phase": "BASELINE",
+    "session": {
+      "live": true,
+      "pids": [
+        3783188
+      ],
+      "pipe": "claude",
+      "started_at": "2026-12-08T18:21:44Z",
+      "last_pulse": "2026-12-08T18:21:46Z",
+      "last_output_at": "2026-12-08T18:21:44Z",
+      "stale": false
+    },
+    "last_session": {
+      "started_at": "2026-12-08T18:21:44Z",
+      "ended_at": null,
+      "rc": null,
+      "seconds": null,
+      "pipe": "claude"
+    },
+    "walls": {
+      "pending_in": 2,
+      "open_out": 0,
+      "owner_waiting": 0,
+      "failed_or_escalated": 1
+    },
+    "pressure": [
+      {
+        "kind": "failed_or_escalated_walls",
+        "count": 1,
+        "paths": [
+          "walls/sub-support-to-steward-ops/2026-12-08T18-21-42Z_REQUEST.json"
+        ]
+      },
+      {
+        "kind": "open_surprises",
+        "count": 1,
+        "paths": [
+          "surprises/sub-support/2026-12-08T18-21-43Z_a-wholesale-customer-asked-for-invoices-.json"
+        ]
+      }
+    ],
+    "signals": {
+      "live": true,
+      "owner_waiting": false,
+      "pressure": true,
+      "dormant": false
+    },
+    "last_activity_at": "2026-12-08T18:21:46Z",
+    "handoff_focus": "# Handoff — sub-support\nWritten by a session before it closes, read first by the next one. Replace every section; keep it under a page.\n## Focus\n(one paragraph: what is being done, at what stage, and why this direction)\n## Open loops\n(from `active_loops` in state.json: id, what it waits for, what to do on success / failure / timeout)\n## Decision context\n(the last three decisions, with the reason and the alternative rejected)\n## Next actions (priority order)\n1.\n2.\n3.\n## Avoid\n(dead ends already tried, traps, decisions already rejected)",
+    "canon_summary": "# CANON — sub-support\nWhat this member knows and has built. Read it before any design, experiment or fix (F-CT-14). Update it before you\nclose a session: a finding that is not written here is lost to the next session. Every snapshot is kept in\n`archive/sub-support/` (hourly, only when the content changed).\nTier labels (SW-3): PRELIMINARY (one session), PROVISIONAL (several same-model sessions), VALIDATED (three or more\ninputs, at least one decorrelated, and evidence from more than one setting).\n## Identity\n- Binder: Customer mail answered within a day.\n- Created: 2026-12-08T18:21:40Z · Parent: steward-ops\n## Current version\n- v0 — created by speciation.\n## Key findings\n(numbered; each with tier and evidence path)\n## Current frontier\n(what is being worked on now)\n## Deprecated\n(what was tried and rejected, and why — this is what stops re-derivation)\n## Decisions in force\n(at most 20; comp...",
+    "recent_walls_in": [
+      {
+        "path": "walls/steward-ops-to-sub-support/2026-12-08T18-21-42Z_REQUEST.json",
+        "channel": "steward-ops-to-sub-support",
+        "source": "steward-ops",
+        "target": "sub-support",
+        "type": "REQUEST",
+        "status": "PENDING",
+        "created_at": "2026-12-08T18:21:42Z",
+        "updated_at": null,
+        "urgency": null,
+        "summary": "Answer the three open wholesale enquiries.",
+        "valid_adjudication": false,
+        "input_type": null,
+        "mtime": 1796754102.2089643
+      },
+      {
+        "path": "walls/steward-ops-to-sub-support/2026-12-08T18-21-40Z_SEED.json",
+        "channel": "steward-ops-to-sub-support",
+        "source": "steward-ops",
+        "target": "sub-support",
+        "type": "SEED",
+        "status": "PENDING",
+        "created_at": "2026-12-08T18:21:40Z",
+        "updated_at": null,
+        "urgency": null,
+        "summary": "Read your charter, CANON.md and state.json; write a handshake wall to your parent (binder, owned paths, anti-binder); then wait for work.",
+        "valid_adjudication": false,
+        "input_type": null,
+        "mtime": 1796754100.0608919
+      }
+    ],
+    "recent_walls_out": [
+      {
+        "path": "walls/sub-support-to-steward-ops/2026-12-08T18-21-42Z_REQUEST.json",
+        "channel": "sub-support-to-steward-ops",
+        "source": "sub-support",
+        "target": "steward-ops",
+        "type": "REQUEST",
+        "status": "FAILED",
+        "created_at": "2026-12-08T18:21:42Z",
+        "updated_at": "2026-12-08T18:21:42Z",
+        "urgency": null,
+        "summary": "Need the wholesale price list to answer enquiries.",
+        "valid_adjudication": false,
+        "input_type": null,
+        "mtime": 1796754102.5249748
+      }
+    ],
+    "decision_log_tail": []
+  },
+  "sub-content": {
+    "id": "sub-content",
+    "kind": "subroot",
+    "level": 2,
+    "parent": "steward-growth",
+    "dir": "stewards/growth/sub-roots/sub-content",
+    "pipe": "claude",
+    "model": null,
+    "status": "ACTIVE",
+    "binder": "One useful post a week.",
+    "owns": [
+      "stewards/growth/sub-roots/sub-content/**"
+    ],
+    "certified": false,
+    "children": [],
+    "phase": "BASELINE",
+    "session": {
+      "live": false,
+      "pids": [],
+      "pipe": null,
+      "started_at": null,
+      "last_pulse": null,
+      "last_output_at": null,
+      "stale": false
+    },
+    "last_session": {
+      "started_at": "2026-12-08T18:21:41Z",
+      "ended_at": "2026-12-08T18:21:42Z",
+      "rc": 0,
+      "seconds": 0.2,
+      "pipe": "claude"
+    },
+    "walls": {
+      "pending_in": 1,
+      "open_out": 2,
+      "owner_waiting": 1,
+      "failed_or_escalated": 0
+    },
+    "pressure": [],
+    "signals": {
+      "live": false,
+      "owner_waiting": true,
+      "pressure": false,
+      "dormant": false
+    },
+    "last_activity_at": "2026-12-08T18:21:42Z",
+    "handoff_focus": "# Handoff — sub-content\nWritten by a session before it closes, read first by the next one. Replace every section; keep it under a page.\n## Focus\n(one paragraph: what is being done, at what stage, and why this direction)\n## Open loops\n(from `active_loops` in state.json: id, what it waits for, what to do on success / failure / timeout)\n## Decision context\n(the last three decisions, with the reason and the alternative rejected)\n## Next actions (priority order)\n1.\n2.\n3.\n## Avoid\n(dead ends already tried, traps, decisions already rejected)",
+    "canon_summary": "# CANON — sub-content\nWhat this member knows and has built. Read it before any design, experiment or fix (F-CT-14). Update it before you\nclose a session: a finding that is not written here is lost to the next session. Every snapshot is kept in\n`archive/sub-content/` (hourly, only when the content changed).\nTier labels (SW-3): PRELIMINARY (one session), PROVISIONAL (several same-model sessions), VALIDATED (three or more\ninputs, at least one decorrelated, and evidence from more than one setting).\n## Identity\n- Binder: One useful post a week.\n- Created: 2026-12-08T18:21:40Z · Parent: steward-growth\n## Current version\n- v0 — created by speciation.\n## Key findings\n(numbered; each with tier and evidence path)\n## Current frontier\n(what is being worked on now)\n## Deprecated\n(what was tried and rejected, and why — this is what stops re-derivation)\n## Decisions in force\n(at most 20; compress older...",
+    "recent_walls_in": [
+      {
+        "path": "walls/steward-growth-to-sub-content/2026-12-08T18-21-40Z_SEED.json",
+        "channel": "steward-growth-to-sub-content",
+        "source": "steward-growth",
+        "target": "sub-content",
+        "type": "SEED",
+        "status": "PENDING",
+        "created_at": "2026-12-08T18:21:40Z",
+        "updated_at": null,
+        "urgency": null,
+        "summary": "Read your charter, CANON.md and state.json; write a handshake wall to your parent (binder, owned paths, anti-binder); then wait for work.",
+        "valid_adjudication": false,
+        "input_type": null,
+        "mtime": 1796754100.2048967
+      }
+    ],
+    "recent_walls_out": [
+      {
+        "path": "walls/sub-content-to-owner/2026-12-08T18-21-42Z_OWNER_ADJUDICATION.json",
+        "channel": "sub-content-to-owner",
+        "source": "sub-content",
+        "target": "owner",
+        "type": "OWNER_ADJUDICATION",
+        "status": "PENDING",
+        "created_at": "2026-12-08T18:21:42Z",
+        "updated_at": null,
+        "urgency": "routine",
+        "summary": "Publish the spring menu post this Friday?",
+        "valid_adjudication": true,
+        "input_type": "approve-with-notes",
+        "mtime": 1796754102.888987
+      },
+      {
+        "path": "walls/sub-content-to-steward-growth/2026-12-08T18-21-42Z_REPORT.json",
+        "channel": "sub-content-to-steward-growth",
+        "source": "sub-content",
+        "target": "steward-growth",
+        "type": "REPORT",
+        "status": "PENDING",
+        "created_at": "2026-12-08T18:21:42Z",
+        "updated_at": null,
+        "urgency": null,
+        "summary": "stub session done",
+        "valid_adjudication": false,
+        "input_type": null,
+        "mtime": 1796754102.1049607
+      }
+    ],
+    "decision_log_tail": []
+  }
+}

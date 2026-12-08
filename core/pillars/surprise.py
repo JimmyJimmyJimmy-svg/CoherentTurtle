@@ -54,6 +54,8 @@ def file_surprise(root: Path, originator: str, direction: str, urgency: str, aff
                     s["urgency"] = urgency
                 s["payload"]["disturbance_direction"] = direction
                 pil.write_json(f, s)
+                pil.events.emit(root, "surprise_filed", path=str(f.relative_to(root)), originator=originator,
+                                urgency=s["urgency"], count=s["count"])
                 return f
     desc = desc or re.sub(r"[^a-z0-9]+", "-", direction.lower()).strip("-")[:40] or "surprise"
     p = pil.unique_path(root / "surprises" / originator, f"{oc.utc_stamp()}_{desc}")
@@ -67,6 +69,8 @@ def file_surprise(root: Path, originator: str, direction: str, urgency: str, aff
                          "resurrection_condition": ab.get("resurrection_condition") or "the same condition recurs after integration"},
          "history": [{"status": "REPORTED", "at": now, "by": originator}]}
     pil.write_json(p, s)
+    pil.events.emit(root, "surprise_filed", path=str(p.relative_to(root)), originator=originator, urgency=urgency,
+                    count=1)
     return p
 
 
@@ -134,6 +138,11 @@ def main(argv: list[str]) -> int:
         s["updated_at"] = now
         s.setdefault("history", []).append({"status": a.status, "at": now, "by": a.by, "note": a.note})
         pil.write_json(p, s)
+        try:
+            rel = str(p.resolve().relative_to(root.resolve()))
+        except ValueError:
+            rel = str(p)
+        pil.events.emit(root, "surprise_triaged", path=rel, status=a.status, by=a.by)
         print(f"{p.name}: {a.status}")
         return 0
     print(__doc__, file=sys.stderr)

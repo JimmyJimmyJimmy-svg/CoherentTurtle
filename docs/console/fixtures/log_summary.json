@@ -1,0 +1,13 @@
+{
+  "member": "sub-billing",
+  "log": "logs/sub-billing-2026-12-08T18-21-40Z.jsonl",
+  "size": 171,
+  "modified_at": "2026-12-08T18:21:40Z",
+  "items": [],
+  "tool_calls": {},
+  "result": {
+    "result": "OK",
+    "is_error": null,
+    "num_turns": null
+  }
+}

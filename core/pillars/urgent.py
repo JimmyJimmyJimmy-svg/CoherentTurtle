@@ -71,6 +71,7 @@ def main(argv: list[str]) -> int:
                         "action": "WIND_DOWN" if a.wind_down else "READ_AND_ACT", "message": a.message})
         p = root / "walls" / f"URGENT_{a.target}.json"
         pil.write_json(p, d)
+        pil.events.emit(root, "urgent_sent", member=a.target, action=d["action"], by=a.src)
         print(p.relative_to(root))
         return 0
     if cmd == "verify":

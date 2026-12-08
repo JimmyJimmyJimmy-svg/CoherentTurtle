@@ -61,6 +61,15 @@ def alive(root: Path, member: str | None = None) -> list[dict]:
     return [e for e in live if member is None or e.get("member") == member]
 
 
+def alive_readonly(root: Path, member: str | None = None) -> list[dict]:
+    """Like alive() but never rewrites active.json (readers such as the console must not create file churn)."""
+    try:
+        data = json.loads(_file(root).read_text())
+    except (OSError, ValueError):
+        return []
+    return [e for e in data if isinstance(e, dict) and is_alive(e) and (member is None or e.get("member") == member)]
+
+
 def register(root: Path, member: str, pid: int, pipe: str, log: str) -> None:
     entry = {"pid": pid, "member": member, "pipe": pipe, "started_at": oc.utc_now(), "log": log,
              "proc_start": proc_start(pid)}

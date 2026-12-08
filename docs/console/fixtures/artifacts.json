@@ -1,0 +1,45 @@
+{
+  "member": "sub-content",
+  "artifacts": [
+    {
+      "path": "stewards/growth/sub-roots/sub-content/AGENTS.md",
+      "size": 8253,
+      "modified_at": "2026-12-08T18:21:40Z"
+    },
+    {
+      "path": "stewards/growth/sub-roots/sub-content/CANON.md",
+      "size": 993,
+      "modified_at": "2026-12-08T18:21:40Z"
+    },
+    {
+      "path": "stewards/growth/sub-roots/sub-content/CLAUDE.md",
+      "size": 8253,
+      "modified_at": "2026-12-08T18:21:40Z"
+    },
+    {
+      "path": "stewards/growth/sub-roots/sub-content/ok.txt",
+      "size": 3,
+      "modified_at": "2026-12-08T18:21:41Z"
+    },
+    {
+      "path": "stewards/growth/sub-roots/sub-content/.swarms/HANDOFF.md",
+      "size": 549,
+      "modified_at": "2026-12-08T18:21:40Z"
+    },
+    {
+      "path": "stewards/growth/sub-roots/sub-content/.swarms/state.json",
+      "size": 924,
+      "modified_at": "2026-12-08T18:21:42Z"
+    },
+    {
+      "path": "stewards/growth/sub-roots/sub-content/outputs/.keep",
+      "size": 0,
+      "modified_at": "2026-12-08T18:21:40Z"
+    },
+    {
+      "path": "stewards/growth/sub-roots/sub-content/outputs/spring-menu.md",
+      "size": 52,
+      "modified_at": "2026-12-08T18:21:43Z"
+    }
+  ]
+}

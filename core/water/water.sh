@@ -15,8 +15,9 @@
 #   --resume    continue an existing Claude Code session (claude pipe only).
 # Gates before a real start: one live session per member (exit 2), at most $ORGANISM_MAX_SESSIONS live sessions in
 # the organism (default 4; exit 4), at least $ORGANISM_MIN_FREE_MB MB of free memory (default 500; exit 3).
-# Real runs log to logs/<member>-<stamp>.jsonl, register in .organism/run/active.json and append one line to
-# logs/water_audit.jsonl (no prompt text, no key values). Only the keys the pipe needs are exported from .env.
+# Real runs log to logs/<member>-<stamp>.jsonl, register in .organism/run/active.json, append to
+# logs/water_audit.jsonl (no prompt text, no key values) and .organism/events.jsonl, and run under run_session.py
+# (heartbeat, usage ledger logs/usage.jsonl, exit record). Only the keys the pipe needs are exported from .env.
 set -euo pipefail
 HERE="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 # shellcheck source=../../lib/common.sh
@@ -126,14 +127,20 @@ fi
 mkdir -p "$ROOT/logs" "$ROOT/.organism/run"
 SESS="$KIT/core/registry/sessions.py"
 audit() {  # audit <event> [pid] [rc]
-  $PY - "$ROOT/logs/water_audit.jsonl" "$1" "$MEMBER" "$PIPE" "${MODEL:-}" "${2:-}" "${3:-}" "$LOG" <<'PY'
+  $PY - "$ROOT/logs/water_audit.jsonl" "$1" "$MEMBER" "$PIPE" "${MODEL:-}" "${2:-}" "${3:-}" "$LOG" "$KIT/lib" "$ROOT" <<'PY'
 import json, sys, time
-f, ev, mem, pipe, model, pid, rc, log = sys.argv[1:9]
+f, ev, mem, pipe, model, pid, rc, log, lib, root = sys.argv[1:11]
 e = {"ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "event": ev, "member": mem, "pipe": pipe,
      "model": model or None, "log": log}
 if pid: e["pid"] = int(pid)
 if rc: e["rc"] = int(rc)
 open(f, "a").write(json.dumps(e) + "\n")
+sys.path.insert(0, lib)
+import organism_events as events
+kind = {"launched": "watered", "forced_stop": "stopped"}.get(ev, "water_refused" if ev.startswith("refused") else None)
+if kind:
+    events.emit(root, kind, member=mem, pipe=pipe, pid=int(pid) if pid else None,
+                reason=ev if kind != "watered" else None, outcome="forced" if ev == "forced_stop" else None)
 PY
 }
 
@@ -143,9 +150,9 @@ if [[ -n "$alive" ]]; then
   if [[ "$FORCE" -ne 1 ]]; then
     audit refused_alive; die "member $MEMBER already has a live session (pid $alive); use --force to replace it, or 'organism urgent send $MEMBER' to reach it" 2
   fi
-  for p in ${alive//,/ }; do kill -TERM "$p" 2>/dev/null || true; done
+  for p in ${alive//,/ }; do kill -TERM -- "-$p" 2>/dev/null || kill -TERM "$p" 2>/dev/null || true; done
   for _ in $(seq 20); do [[ -z "$($PY "$SESS" alive "$MEMBER")" ]] && break; sleep 0.5; done
-  for p in ${alive//,/ }; do kill -KILL "$p" 2>/dev/null || true; done
+  for p in ${alive//,/ }; do kill -KILL -- "-$p" 2>/dev/null || kill -KILL "$p" 2>/dev/null || true; done
   audit forced_stop "${alive%%,*}"
 fi
 max="${ORGANISM_MAX_SESSIONS:-4}"; n="$($PY "$SESS" count)"
@@ -159,7 +166,8 @@ export_from_env "${DISPATCH_KEYS[@]}"
 export ORGANISM_MEMBER="$MEMBER" WATERING_DOMAIN="$MEMBER" ORGANISM_PIPE_USED="$PIPE"
 export PATH="$KIT/bin:$PATH"
 cd "$MDIR"
-setsid nohup "${DISPATCH_CMD[@]}" >"$LOG" 2>&1 </dev/null &
+# run_session.py keeps the heartbeat, the usage ledger and the exit record (it passes signals to the agent)
+setsid nohup $PY "$HERE/run_session.py" "$MEMBER" "$PIPE" "${MODEL:--}" "$LOG" -- "${DISPATCH_CMD[@]}" >"$LOG" 2>&1 </dev/null &
 PID=$!
 $PY "$SESS" register "$MEMBER" "$PID" "$PIPE" "$LOG"
 audit launched "$PID"
@@ -168,7 +176,6 @@ echo "WATERING $MEMBER pipe=$PIPE pid=$PID"
 echo "  log: $LOG"
 if [[ "$WAIT" -eq 1 ]]; then
   rc=0; wait "$PID" || rc=$?
-  audit exited "$PID" "$rc"
   echo "  exit: $rc"
   exit "$rc"
 fi

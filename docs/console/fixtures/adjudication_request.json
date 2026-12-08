@@ -1,0 +1,49 @@
+{
+  "path": "walls/steward-ops-to-owner/2026-12-08T18-21-43Z_OWNER_ADJUDICATION.json",
+  "wall": {
+    "id": "steward-ops-to-owner_2026-12-08T18-21-43Z_OWNER_ADJUDICATION",
+    "source": "steward-ops",
+    "target": "owner",
+    "type": "OWNER_ADJUDICATION",
+    "status": "PENDING",
+    "created_at": "2026-12-08T18:21:43Z",
+    "citations": [
+      "F-CT-6: priorities are the owner's"
+    ],
+    "payload": {
+      "question": "Rank next month's priorities",
+      "context": {
+        "background": "Pick the order we work in."
+      },
+      "options": [
+        {
+          "id": "wholesale",
+          "label": "Wholesale accounts"
+        },
+        {
+          "id": "website",
+          "label": "New website"
+        },
+        {
+          "id": "loyalty",
+          "label": "Loyalty cards"
+        }
+      ],
+      "input_type": "rank-order",
+      "urgency": "critical"
+    },
+    "result": null,
+    "anti_binder": {
+      "statement": "do it without asking",
+      "why_rejected": "not mine to decide",
+      "resurrection_condition": "the owner delegates this kind of decision"
+    },
+    "history": [
+      {
+        "status": "PENDING",
+        "at": "2026-12-08T18:21:43Z",
+        "by": "steward-ops"
+      }
+    ]
+  }
+}
