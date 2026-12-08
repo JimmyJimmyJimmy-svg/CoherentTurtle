@@ -23,11 +23,19 @@ const PRESSURE = {
 };
 const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
 
-/** 'yes' / 'no' for a yes-no option: the label the owner reads wins, then the id; null when neither says */
+/** 'yes' / 'no' for a yes-no option, from its id and its label's first word; null when neither says or they disagree
+ *  (e.g. id 'yes' with label "No problem, ship it": the console will not guess, the owner answers with the CLI) */
 function yesNo(o) {
   if (!o) return null;
   const t = (v) => /^(y|yes|true)$/i.test(v) ? 'yes' : /^(n|no|false)$/i.test(v) ? 'no' : null;
-  return t(String(o.label || '').trim().split(/[\s,.;:!]/)[0]) || t(String(o.id || ''));
+  const byId = t(String(o.id || '').trim()), byLabel = t(String(o.label || '').trim().split(/[\s,.;:!]/)[0]);
+  if (byId && byLabel && byId !== byLabel) return null;
+  return byId || byLabel;
+}
+/** a yes-no question the console can answer: exactly one option means yes and exactly one means no */
+function yesNoMappable(d) {
+  const v = (d.options || []).map(yesNo);
+  return v.filter(x => x === 'yes').length === 1 && v.filter(x => x === 'no').length === 1 && v.every(Boolean);
 }
 
 function actionLabel(verb, a) {
@@ -79,7 +87,7 @@ class Store {
     const [snap, pend, walls, arts, settings, usageMonth, usageAll, me, acts] = await Promise.all([
       seedApi.get('/snapshot'), seedApi.get('/decisions'), seedApi.get('/walls', { limit: 400 }),
       seedApi.get('/artifacts', { limit: 150 }), seedApi.get('/settings'), seedApi.get('/usage', { since }),
-      seedApi.get('/usage'), this.me ? Promise.resolve(this.me) : seedApi.session(), seedApi.get('/actions').catch(() => ({ actions: [] }))]);
+      seedApi.get('/usage'), this.me ? Promise.resolve(this.me) : seedApi.session(), seedApi.get('/actions').catch(() => null)]);
     this.me = me;
     // full text for every open decision (question, options, recommendation); cached by path + status
     await Promise.all(pend.decisions.map(async (d) => {
@@ -88,7 +96,8 @@ class Store {
       const r = await seedApi.get('/wall', { path: d.path }).catch(() => null);
       if (r && r.wall) this.full[d.path] = { k, wall: r.wall };
     }));
-    this.raw = { snap, pend, walls, arts, settings, usageMonth, usageAll, acts };
+    // a failed /actions read keeps the last good list (never 'no proposals'), so open cards are not closed by mistake
+    this.raw = { snap, pend, walls, arts, settings, usageMonth, usageAll, acts: acts || (this.raw && this.raw.acts) || { actions: [] }, actsOk: !!acts };
     this.emit();
     const open = Object.keys(this.detail);
     for (const id of open) this.loadMember(id, true);
@@ -107,7 +116,7 @@ class Store {
   emit() { if (this.raw) this.onData(this.adapt()); }
 
   adapt() {
-    const { snap, pend, walls, arts, settings, usageMonth, usageAll, acts } = this.raw;
+    const { snap, pend, walls, arts, settings, usageMonth, usageAll, acts, actsOk } = this.raw;
     const byMember = {};
     for (const a of arts.artifacts) (byMember[a.by] = byMember[a.by] || []).push(a.path);
     const members = snap.members.map((m) => {
@@ -158,7 +167,7 @@ class Store {
       fyi: pend.fyi.map(f => ({ id: f.path, from: f.source, text: String(f.summary || lc(f.type)).slice(0, 140), age: agoShort(minsSince(f.created_at)) })),
       artifacts: arts.artifacts.map(a => ({ id: a.id, by: a.by, title: a.title, path: a.path, kind: a.kind, mins: minsSince(a.created_at), isNew: a.is_new, summary: a.summary || a.path })),
       settings: { autopilot_act: !!settings.autopilot_act },
-      actions: (acts.actions || []).filter(a => a.status === 'PROPOSED' && a.command && a.command_sha),
+      actions: (acts.actions || []).filter(a => a.status === 'PROPOSED' && a.command && a.command_sha), actionsFresh: actsOk,
       lastDecisionLine: lastAns ? 'last decision ' + agoShort(minsSince(lastAns.created_at)) + ' ago · answered ' + lastAns.target : 'no decisions answered yet',
       me: { orgName: (snap.organism && snap.organism.name) || 'organism', identity: (this.me && this.me.name) || 'owner',
         spendMonth: !tm.sessions || tm.unreported_sessions >= tm.sessions ? '—' : (tm.unreported_sessions ? '≥ ' : '') + '$' + (cost < 10 ? cost.toFixed(2) : Math.round(cost)),
@@ -245,7 +254,7 @@ class Component extends DCLogic {
     let theme = null;
     try { theme = localStorage.getItem('seedling.theme'); } catch (e) { theme = null; }
     this.setState({ panel, settingsOpen: p.dock === 'settings', theme: theme === 'light' || theme === 'dark' ? theme : null });
-    this.store = new Store((D) => { this.setState(s => ({ D, members: D.members.map(m => ({ ...m })), autopilot: D.settings.autopilot_act, loadErr: null, toast: s.D.loaded ? s.toast : null })); this.mergeProposals(D.actions); },
+    this.store = new Store((D) => { this.setState(s => ({ D, members: D.members.map(m => ({ ...m })), autopilot: D.settings.autopilot_act, loadErr: null, toast: s.D.loaded ? s.toast : null })); this.mergeProposals(D.actions, D.actionsFresh); },
       (live) => this.setState({ live }));
     this.store.onError = (msg, n) => {
       this.setState({ loadErr: msg });
@@ -295,7 +304,7 @@ class Component extends DCLogic {
     if (d.input === 'text') return a.text.trim().length > 0;
     if (d.input === 'rank') return true;
     if (d.input === 'approve') return a.sel.length === 1 && (a.sel[0] === 'approve' || a.text.trim().length > 0);
-    if (d.input === 'yesno') return a.sel.length === 1 && !!yesNo(d.options.find(x => x.id === a.sel[0]));
+    if (d.input === 'yesno') return a.sel.length === 1;   // an unmappable question still reaches decide(), which explains
     return a.sel.length >= 1;
   }
   decide(d) {
@@ -310,8 +319,8 @@ class Component extends DCLogic {
     if (d.input === 'single' || d.input === 'multi') { body.option = a.sel; if (note) body.notes = note; }
     else if (d.input === 'rank') body.rank = a.order;
     else if (d.input === 'yesno') {
-      body.answer = yesNo(d.options.find(x => x.id === a.sel[0]));
-      if (!body.answer) { this.toast('can’t tell yes from no here; answer with organism decide', 'var(--red)'); return; }
+      body.answer = yesNoMappable(d) ? yesNo(d.options.find(x => x.id === a.sel[0])) : null;
+      if (!body.answer) { this.toast('these options don’t clearly say yes or no; answer from the shell: organism decide ' + d.id + ' --yes | --no', 'var(--red)'); return; }
       if (note) body.notes = note;
     }
     else if (d.input === 'approve') { body.answer = a.sel[0] === 'approve' ? 'approve' : 'reject'; if (note) body.notes = note; }
@@ -380,9 +389,9 @@ class Component extends DCLogic {
   }
 
   /** open proposals from /api/v1/actions that are not in the thread yet become cards; opens the thread once */
-  mergeProposals(actions) {
+  mergeProposals(actions, fresh) {
     const open = new Set((actions || []).map(a => a.id));
-    if (this.state.chat.some(m => m.card && m.card.id && m.state === 'open' && !open.has(m.card.id)))
+    if (fresh !== false && this.state.chat.some(m => m.card && m.card.id && m.state === 'open' && !open.has(m.card.id)))
       this.setState(s => ({ chat: s.chat.map(m => m.card && m.card.id && m.state === 'open' && !open.has(m.card.id) ? { ...m, state: 'elsewhere' } : m) }));
     const have = new Set(this.state.chat.filter(m => m.card && m.card.id).map(m => m.card.id));
     const add = (actions || []).filter(a => !have.has(a.id));

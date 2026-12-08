@@ -135,8 +135,8 @@ def ask(root: Path, message: str, ctx_in: dict, ctx: dict) -> dict:
     where = _where(ctx_in)
     if where:
         prompt_parts.append(where)
-    prompt_parts.append("autopilot for small actions is " + ("ON: water, message, urgent and wind down run at once; stop "
-                        "and create are still proposals" if autopilot else "OFF: every change is a proposal") + ".")
+    prompt_parts.append("autopilot for small actions is " + ("ON: water, message, urgent, wind down, file a surprise and "
+                        "update a message's status run at once; stop and create are still proposals" if autopilot else "OFF: every change is a proposal") + ".")
     prompt_parts.append("the owner asks: " + message.strip())
     cfg = {"mcpServers": {"organism": {"type": "http", "url": mcp["url"],
                                        "headers": {"Authorization": f"Bearer {mcp['token']}"}}}}

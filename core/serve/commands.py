@@ -784,6 +784,13 @@ def run(root: Path, name: str, args: dict, ctx: dict) -> dict:
     if tier == OWNER_ONLY and scope != "owner":
         raise CommandError(f"'{name}' is owner-only", 403)
     a = validate(v, args or {})
+    if name == "write_wall" and scope == "agent":
+        # a member's message goes out under its own name; only the owner's own agents (concierge) write as owner
+        actor = str(ctx.get("actor") or "")
+        if re.fullmatch(MEMBER_RX, actor) and actor not in ("owner", "mcp-stdio"):
+            if a.get("from") not in (None, "", actor):
+                raise CommandError(f"a member writes walls as itself ('{actor}'), not as '{a['from']}'", 403)
+            a["from"] = actor
     if tier == READ or (v["read"] and tier == OWNER_ONLY):
         try:
             return v["read"](root, a, ctx)
