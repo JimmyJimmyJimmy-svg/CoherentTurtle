@@ -1,7 +1,15 @@
 # Third-party software
 
-No third-party code is bundled in this repository. The toolkit is bash and Python standard library only, plus
-Node.js scripts for the optional browser module.
+Bundled (shipped in this repository, for the web console in `core/serve/console/`; nothing is fetched from a CDN):
+
+| Component | Files | Licence |
+|---|---|---|
+| Preact 10.29.2 | `core/serve/console/vendor/preact.min.js` | MIT, Copyright (c) 2015-present Jason Miller; text in `vendor/preact.LICENSE.txt` |
+| Space Grotesk (latin, 300/400/500; via Fontsource 5.3.1) | `core/serve/console/fonts/space-grotesk-*.woff2` | SIL Open Font License 1.1, Copyright 2020 The Space Grotesk Project Authors; text in `fonts/OFL-SpaceGrotesk.txt` |
+| IBM Plex Mono (latin, 400/500; via Fontsource 5.3.2) | `core/serve/console/fonts/ibm-plex-mono-*.woff2` | SIL Open Font License 1.1, Copyright 2017 IBM Corp.; text in `fonts/OFL-IBMPlexMono.txt` |
+
+Everything else in the toolkit is bash and Python standard library only, plus Node.js scripts for the optional
+browser module.
 
 You install these yourself, under their own licences and terms, and only the ones you use:
 

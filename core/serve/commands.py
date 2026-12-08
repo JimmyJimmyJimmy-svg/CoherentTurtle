@@ -238,6 +238,115 @@ def _commands(root, a, ctx):
     return {"commands": [describe(v) for v in VERBS.values()]}
 
 
+# ------------------------------------------------------------------ console views (org-wide artifacts, seen marks)
+SCAFFOLD_FILES = {"CLAUDE.md", "AGENTS.md", "GEMINI.md", "CANON.md", ".keep", ".gitkeep"}
+ART_KIND = {"code": {"py", "ts", "tsx", "js", "jsx", "mjs", "sh", "sql", "go", "rs", "java", "rb", "php", "c", "h",
+                     "cpp", "css", "html", "swift", "kt"},
+            "data": {"json", "jsonl", "csv", "tsv", "yaml", "yml", "xml", "parquet", "ndjson"}}
+
+
+def _seen_file(root: Path) -> Path:
+    return root / ".organism" / "console_seen.json"
+
+
+def _seen(root: Path) -> dict:
+    try:
+        s = json.loads(_seen_file(root).read_text())
+        return s if isinstance(s, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+_SUMMARY_CACHE: dict = {}
+
+
+def _art_summary(root: Path, member: str, rel: str, size: int, mtime: str = "") -> str:
+    key = (str(root), member, rel, size, mtime)
+    if key not in _SUMMARY_CACHE:
+        if len(_SUMMARY_CACHE) > 5000:
+            _SUMMARY_CACHE.clear()
+        _SUMMARY_CACHE[key] = _art_summary_read(root, member, rel, size)
+    return _SUMMARY_CACHE[key]
+
+
+def _art_summary_read(root: Path, member: str, rel: str, size: int) -> str:
+    import artifacts
+    if size > 200_000:
+        return ""
+    try:
+        r = artifacts.read_artifact(root, member, rel)
+    except artifacts.ArtifactError:
+        return ""
+    if r.get("binary"):
+        return ""
+    for line in (r.get("text") or "").splitlines():
+        t = line.strip().lstrip("#>*- ").strip()
+        if t and not t.startswith(("---", "```", "{", "[")):
+            return t[:200]
+    return ""
+
+
+def _recent_artifacts(root, a, ctx):
+    """Files members made, newest first, across the organism: outputs/ and owned paths, minus the kit's own
+    scaffolding (CLAUDE.md, CANON.md, .swarms/ ...). Same bounds as list_artifacts; summary = first text line."""
+    import artifacts
+    import reg
+    r = reg.load(root)
+    rows = []
+    for m in r.get("members", []):
+        try:
+            lst = artifacts.list_artifacts(root, m["id"])
+        except artifacts.ArtifactError:
+            continue
+        for f in lst:
+            parts = f["path"].split("/")
+            if parts[-1] in SCAFFOLD_FILES or ".swarms" in parts or parts[-1].startswith("."):
+                continue
+            rows.append(dict(f, member=m["id"]))
+    rows.sort(key=lambda f: f["modified_at"], reverse=True)
+    rows = rows[: _limit(a)]
+    seen = _seen(root)
+    marks = seen.get("seen") or {}
+    last = seen.get("last_seen_at")
+    out = []
+    for f in rows:
+        name = f["path"].rsplit("/", 1)[-1]
+        ext = name.rsplit(".", 1)[-1].lower() if "." in name else ""
+        kind = "code" if ext in ART_KIND["code"] else "data" if ext in ART_KIND["data"] else "doc"
+        title = re.sub(r"[-_]+", " ", name.rsplit(".", 1)[0] if "." in name else name).strip() or name
+        new = (last is None or f["modified_at"] > last) and marks.get(f["path"]) != f["modified_at"]
+        out.append({"id": f["path"], "by": f["member"], "title": title, "path": f["path"], "kind": kind,
+                    "created_at": f["modified_at"], "size": f["size"], "is_new": bool(new),
+                    "summary": _art_summary(root, f["member"], f["path"], f["size"], f["modified_at"])})
+    return {"artifacts": out, "last_seen_at": last}
+
+
+def _mark_artifacts_seen(root, a, ctx):
+    s = _seen(root)
+    marks = s.get("seen") if isinstance(s.get("seen"), dict) else {}
+    if a.get("all"):
+        s["last_seen_at"] = oc.utc_now()
+        marks = {}
+    else:
+        cur = {x["id"]: x["created_at"] for x in _recent_artifacts(root, {"limit": 1000}, ctx)["artifacts"]}
+        for p in a.get("paths") or []:
+            if isinstance(p, str) and p in cur:
+                marks[p] = cur[p]
+    s["seen"] = dict(list(marks.items())[-2000:])
+    oc.atomic_write(_seen_file(root), json.dumps(s, indent=1) + "\n")
+    return {"ok": True, "last_seen_at": s.get("last_seen_at"), "marked": len(a.get("paths") or [])}
+
+
+def _console_settings(root, a, ctx):
+    s = settings(root)
+    return {"autopilot_act": bool(s.get("autopilot_act", False)), "updated_at": s.get("updated_at")}
+
+
+def _concierge(root, a, ctx):
+    import concierge
+    return concierge.ask(root, a["message"], a.get("context") or {}, ctx)
+
+
 # ------------------------------------------------------------------ change verbs: argv for `organism ...`
 def _cites(a):
     c = a.get("cite") or []
@@ -388,6 +497,11 @@ VERBS = {v["name"]: v for v in [
       read=_doctor, http=("GET", "/api/v1/doctor")),
     V("list_commands", READ, "Every verb with its tier and parameters.", read=_commands,
       http=("GET", "/api/v1/commands")),
+    V("recent_artifacts", READ, "Files the members made, newest first, across the organism (outputs/ and owned paths, "
+      "minus the kit's own files), with a one-line summary and whether the owner has seen them.",
+      [P("limit", "integer", default=200)], read=_recent_artifacts, http=("GET", "/api/v1/artifacts")),
+    V("console_settings", READ, "Console settings (autopilot for ACT-tier agent actions).", read=_console_settings,
+      http=("GET", "/api/v1/settings")),
     # ACT
     V("water", ACT, "Start a session for a member with a task.",
       [MEMBER, P("task", required=True, maxlen=TEXT_MAX), P("pipe"), P("model")], argv=_argv_water),
@@ -426,6 +540,11 @@ VERBS = {v["name"]: v for v in [
       read=_confirm_action, http=("POST", "/api/v1/actions/{id}/confirm"), timeout=900),
     V("reject_action", OWNER_ONLY, "Reject an action an agent proposed.", [P("id", required=True)],
       read=_reject_action, http=("POST", "/api/v1/actions/{id}/reject")),
+    V("mark_artifacts_seen", OWNER_ONLY, "Mark artifacts as seen by the owner (paths), or everything up to now (all).",
+      [P("paths", "array"), P("all", "boolean")], read=_mark_artifacts_seen, http=("POST", "/api/v1/artifacts/seen")),
+    V("concierge", OWNER_ONLY, "Ask the concierge (an agent with READ tools whose changes are proposals you confirm).",
+      [P("message", required=True, maxlen=4000), P("context", "object")], read=_concierge,
+      http=("POST", "/api/v1/concierge"), timeout=240),
     V("set_autopilot", OWNER_ONLY, "Let agents run ACT-tier actions without confirmation (HEAVY always asks).",
       [P("act", "boolean", required=True)], read=_set_autopilot, http=("POST", "/api/v1/settings/autopilot")),
 ]}

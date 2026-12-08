@@ -1,0 +1,618 @@
+
+<div data-sd-theme="{{ theme }}" ref="{{ setRoot }}" onClick="{{ voidClick }}" data-screen-label="seedling console" style="position: absolute; inset: 0; overflow: hidden; background: var(--field); color: var(--ink); font-family: 'Space Grotesk', system-ui, sans-serif;">
+
+  <div style="position: absolute; inset: 0; pointer-events: none; background-image: linear-gradient(var(--grid) 1px, transparent 1px), linear-gradient(90deg, var(--grid) 1px, transparent 1px); background-size: 56px 56px; mask-image: radial-gradient(ellipse 62% 62% at 50% 50%, #000 30%, transparent 80%);"></div>
+
+  <!-- ===== the field: the organism ===== -->
+  <sc-if value="{{ showMap }}" hint-placeholder-val="{{ true }}">
+    <div style="position: absolute; left: 0; top: 0; bottom: 0; right: {{ mapRight }}px; display: flex; align-items: center; justify-content: center; transition: right 0.6s cubic-bezier(0.4,0,0.2,1);">
+      <div style="position: relative; width: {{ latW }}px; height: {{ latH }}px; flex-shrink: 0; transition: width 0.6s ease, height 0.6s ease;">
+        <svg viewBox="0 0 1000 700" preserveAspectRatio="none" style="position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none;">
+          <circle cx="500" cy="350" r="178" fill="none" stroke="var(--hair2)" stroke-width="1"></circle>
+          <circle cx="500" cy="350" r="300" fill="none" stroke="var(--hair2)" stroke-width="1" stroke-dasharray="2 7"></circle>
+          <sc-for list="{{ traffic }}" as="t" hint-placeholder-count="4">
+            <path d="{{ t.d }}" fill="none" stroke="var(--green)" stroke-width="{{ t.w }}" stroke-linecap="round" stroke-dasharray="1 11" opacity="{{ t.o }}" style="animation: flow {{ t.dur }}s linear infinite; transition: opacity 0.5s ease;"></path>
+          </sc-for>
+          <sc-for list="{{ tree }}" as="e" hint-placeholder-count="6">
+            <line x1="{{ e.x1 }}" y1="{{ e.y1 }}" x2="{{ e.x2 }}" y2="{{ e.y2 }}" stroke="{{ e.col }}" stroke-width="{{ e.w }}" opacity="{{ e.o }}" style="transition: opacity 0.5s ease;"></line>
+          </sc-for>
+        </svg>
+        <sc-for list="{{ nodes }}" as="n" hint-placeholder-count="8">
+          <div onClick="{{ n.go }}" onMouseEnter="{{ n.enter }}" onMouseLeave="{{ leaveNode }}" style="position: absolute; left: {{ n.left }}%; top: {{ n.top }}%; width: 0; height: 0; cursor: pointer; opacity: {{ n.o }}; transition: opacity 0.5s ease;">
+            <sc-if value="{{ n.live }}" hint-placeholder-val="{{ false }}"><span style="position: absolute; left: 0; top: 0; width: {{ n.size }}px; height: {{ n.size }}px; border-radius: {{ n.radius }}; background: var(--blueGlow); transform: translate(-50%,-50%); animation: livepulse 2.8s ease-out infinite;"></span></sc-if>
+            <span style="position: absolute; left: 0; top: 0; width: {{ n.hit }}px; height: {{ n.hit }}px; transform: translate(-50%,-50%); border-radius: 50%;"></span>
+            <span style="position: absolute; left: 0; top: 0; width: {{ n.size }}px; height: {{ n.size }}px; transform: translate(-50%,-50%) rotate({{ n.rot }}deg); border-radius: {{ n.radius }}; border: 1px {{ n.bstyle }} {{ n.ring }}; background: {{ n.fill }}; box-shadow: {{ n.glow }}; transition: all 0.6s ease;"></span>
+            <sc-if value="{{ n.inner }}" hint-placeholder-val="{{ false }}"><span style="position: absolute; left: 0; top: 0; width: 8px; height: 8px; transform: translate(-50%,-50%) rotate(45deg); border: 1px solid var(--ink); opacity: 0.85;"></span></sc-if>
+            <sc-if value="{{ n.pressure }}" hint-placeholder-val="{{ false }}"><span style="position: absolute; left: {{ n.pOff }}px; top: {{ n.pOffN }}px; width: 5px; height: 5px; border-radius: 50%; background: var(--red); box-shadow: 0 0 6px 0 var(--red); animation: breathe 1.8s ease-in-out infinite;"></span></sc-if>
+            <sc-if value="{{ n.badge }}" hint-placeholder-val="{{ false }}"><span style="position: absolute; left: {{ n.bOff }}px; top: {{ n.bOffN }}px; display: flex; align-items: center; gap: 4px; animation: goldPulse 2.6s ease-in-out infinite;"><span style="width: 6px; height: 6px; transform: rotate(45deg); background: var(--gold); box-shadow: 0 0 8px 1px var(--goldLine);"></span><span style="font-family: 'IBM Plex Mono', monospace; font-size: 9px; color: var(--gold);">{{ n.badgeN }}</span></span></sc-if>
+            <span style="position: absolute; left: 0; top: {{ n.labelY }}px; transform: translateX(-50%); font-family: 'IBM Plex Mono', monospace; font-weight: 500; font-size: {{ n.fs }}px; letter-spacing: 0.06em; white-space: nowrap; color: {{ n.labelInk }}; text-shadow: var(--tshadow); pointer-events: none;">{{ n.name }}</span>
+          </div>
+        </sc-for>
+        <sc-if value="{{ hoverShow }}" hint-placeholder-val="{{ false }}">
+          <div style="position: absolute; left: {{ hov.left }}%; top: {{ hov.top }}%; transform: translate(-50%, 0); margin-top: 38px; z-index: 4; pointer-events: none; padding: 9px 12px; border-radius: 10px; background: var(--glassHi); backdrop-filter: blur(12px); box-shadow: 0 10px 30px var(--shade); display: flex; flex-direction: column; gap: 3px; width: max-content; max-width: 220px; animation: fadein 0.2s ease;">
+            <span style="font-size: 12.5px; line-height: 1.4; color: var(--ink);">{{ hov.binder }}</span>
+            <span style="font-family: 'IBM Plex Mono', monospace; font-size: 9.5px; letter-spacing: 0.04em; color: var(--mute);">{{ hov.activity }}</span>
+          </div>
+        </sc-if>
+      </div>
+    </div>
+  </sc-if>
+
+  <!-- members list (mobile map) -->
+  <sc-if value="{{ showList }}" hint-placeholder-val="{{ false }}">
+    <div class="sd-scroll" style="position: absolute; inset: 64px 0 84px 0; overflow-y: auto; padding: 8px 20px 20px; display: flex; flex-direction: column; gap: 22px;">
+      <sc-for list="{{ memberGroups }}" as="mg" hint-placeholder-count="3">
+        <div style="display: flex; flex-direction: column; gap: 2px;">
+          <div style="font-family: 'IBM Plex Mono', monospace; font-size: 9.5px; letter-spacing: 0.16em; color: var(--mute); padding-bottom: 6px;">{{ mg.label }}</div>
+          <sc-for list="{{ mg.rows }}" as="mr" hint-placeholder-count="3">
+            <button onClick="{{ mr.go }}" style="display: flex; align-items: center; gap: 14px; width: 100%; min-height: 52px; padding: 6px 2px 6px {{ mr.indent }}px; border: none; background: none; text-align: left; cursor: pointer; color: var(--ink); font-family: 'Space Grotesk', sans-serif;">
+              <span style="position: relative; width: 10px; height: 10px; flex-shrink: 0; border-radius: 50%; border: 1px {{ mr.bstyle }} {{ mr.ring }}; background: {{ mr.fill }}; box-shadow: {{ mr.glow }};"></span>
+              <span style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px;">
+                <span style="font-family: 'IBM Plex Mono', monospace; font-size: 12px; letter-spacing: 0.04em;">{{ mr.name }}</span>
+                <span style="font-size: 12px; color: var(--mute); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">{{ mr.binder }}</span>
+              </span>
+              <sc-if value="{{ mr.pressure }}" hint-placeholder-val="{{ false }}"><span style="width: 5px; height: 5px; border-radius: 50%; background: var(--red);"></span></sc-if>
+              <sc-if value="{{ mr.badge }}" hint-placeholder-val="{{ false }}"><span style="display: flex; align-items: center; gap: 4px;"><span style="width: 6px; height: 6px; transform: rotate(45deg); background: var(--gold);"></span><span style="font-family: 'IBM Plex Mono', monospace; font-size: 10px; color: var(--gold);">{{ mr.badgeN }}</span></span></sc-if>
+            </button>
+          </sc-for>
+        </div>
+      </sc-for>
+    </div>
+  </sc-if>
+
+  <!-- ===== decisions: the field waits behind ===== -->
+  <div style="position: absolute; inset: 0; z-index: 3; background: var(--veil); opacity: {{ veilO }}; pointer-events: none; transition: opacity 0.6s ease;"></div>
+  <sc-if value="{{ showBoard }}" hint-placeholder-val="{{ false }}">
+    <div class="sd-scroll" onClick="{{ stop }}" style="position: absolute; inset: 0; z-index: 4; overflow-y: auto; animation: fadein 0.45s ease;">
+      <div style="max-width: 600px; margin: 0 auto; padding: {{ boardPadTop }}px 20px 140px; display: flex; flex-direction: column; gap: 16px;">
+        <div style="display: flex; flex-direction: column; align-items: center; gap: 10px; padding-bottom: 10px; text-align: center;">
+          <span style="width: 9px; height: 9px; transform: rotate(45deg); border: 1px solid var(--goldLine); background: var(--goldFill);"></span>
+          <span style="font-size: 22px; font-weight: 300; letter-spacing: -0.005em;">{{ boardTitle }}</span>
+          <span style="font-size: 13px; color: var(--mute);">{{ boardSub }}</span>
+        </div>
+
+        <sc-if value="{{ boardLoading }}" hint-placeholder-val="{{ false }}">
+          <sc-for list="{{ skeletons }}" as="sk" hint-placeholder-count="3">
+            <div style="padding: 22px; border-radius: 16px; background: var(--glass); display: flex; flex-direction: column; gap: 12px;">
+              <div style="width: 26%; height: 8px; border-radius: 4px; background: var(--hair); animation: shimmer 1.6s ease-in-out infinite;"></div>
+              <div style="width: 74%; height: 14px; border-radius: 4px; background: var(--hair); animation: shimmer 1.6s ease-in-out infinite 0.15s;"></div>
+              <div style="width: 90%; height: 8px; border-radius: 4px; background: var(--hair2); animation: shimmer 1.6s ease-in-out infinite 0.3s;"></div>
+            </div>
+          </sc-for>
+        </sc-if>
+
+        <sc-if value="{{ boardEmpty }}" hint-placeholder-val="{{ false }}">
+          <div style="padding: 40px 20px; display: flex; flex-direction: column; align-items: center; gap: 10px; text-align: center;">
+            <div style="font-size: 17px; font-weight: 300;">nothing waiting on you</div>
+            <div style="font-family: 'IBM Plex Mono', monospace; font-size: 10px; letter-spacing: 0.06em; color: var(--mute);">{{ lastDecisionLine }}</div>
+          </div>
+        </sc-if>
+
+        <sc-for list="{{ cards }}" as="c" hint-placeholder-count="3">
+          <div onClick="{{ stop }}" style="padding: 22px 24px; border-radius: 18px; background: var(--glass); backdrop-filter: blur(14px); box-shadow: 0 18px 50px var(--shade); display: flex; flex-direction: column; gap: 12px; font-family: 'Space Grotesk', sans-serif; animation: fadein 0.4s ease;">
+            <div style="display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--mute);">
+              <button onClick="{{ c.openFrom }}" style="display: inline-flex; align-items: center; gap: 8px; border: none; background: none; padding: 0; cursor: pointer; color: var(--ink2); font-family: 'Space Grotesk', sans-serif; font-size: 12.5px;" style-hover="color: var(--ink);"><span style="width: 7px; height: 7px; border-radius: 50%; border: 1px {{ c.gStyle }} {{ c.glyphRing }}; background: {{ c.glyphFill }};"></span>{{ c.from }}</button>
+              <span>&middot; {{ c.age }}</span>
+              <span style="flex: 1;"></span>
+              <sc-if value="{{ c.critical }}" hint-placeholder-val="{{ false }}"><span style="display: inline-flex; align-items: center; gap: 6px; color: var(--red);"><span style="width: 5px; height: 5px; border-radius: 50%; background: var(--red); animation: breathe 1.8s ease-in-out infinite;"></span>urgent</span></sc-if>
+            </div>
+            <div style="font-size: 19px; line-height: 1.35; text-wrap: pretty;">{{ c.question }}</div>
+            <div style="font-size: 14px; line-height: 1.6; color: var(--ink2); text-wrap: pretty;">{{ c.context }}</div>
+
+            <sc-if value="{{ c.open }}" hint-placeholder-val="{{ true }}">
+              <div style="display: flex; flex-direction: column; gap: 4px; padding-top: 6px;">
+                <sc-if value="{{ c.isList }}" hint-placeholder-val="{{ true }}">
+                  <sc-for list="{{ c.options }}" as="o" hint-placeholder-count="2">
+                    <button onClick="{{ o.go }}" style="display: flex; align-items: center; gap: 14px; width: 100%; text-align: left; padding: 11px 14px; border: 1px solid {{ o.pairBorder }}; border-radius: 12px; background: {{ o.bg }}; cursor: pointer; color: var(--ink); font-family: 'Space Grotesk', sans-serif; transition: all 0.2s ease;" style-hover="background: var(--sel);">
+                      <span style="width: 8px; height: 8px; flex-shrink: 0; transform: rotate({{ o.markRot }}deg); border: 1px solid {{ o.markBorder }}; background: {{ o.markFill }};"></span>
+                      <span style="flex: 1; min-width: 0; font-size: 14.5px;">{{ o.label }}</span>
+                      <span style="font-size: 12.5px; color: var(--mute);">{{ o.detail }}</span>
+                    </button>
+                  </sc-for>
+                </sc-if>
+                <sc-if value="{{ c.isPair }}" hint-placeholder-val="{{ false }}">
+                  <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 6px;">
+                    <sc-for list="{{ c.options }}" as="o" hint-placeholder-count="2">
+                      <button onClick="{{ o.go }}" style="padding: 12px; border: 1px solid {{ o.pairBorder }}; border-radius: 12px; background: {{ o.bg }}; color: var(--ink); font-size: 14.5px; cursor: pointer; font-family: 'Space Grotesk', sans-serif; transition: all 0.2s ease;">{{ o.label }}</button>
+                    </sc-for>
+                  </div>
+                </sc-if>
+                <sc-if value="{{ c.isRank }}" hint-placeholder-val="{{ false }}">
+                  <sc-for list="{{ c.ranked }}" as="o" hint-placeholder-count="3">
+                    <div style="display: flex; align-items: center; gap: 14px; padding: 6px 4px 6px 14px; border: 1px solid var(--hair2); border-radius: 12px;">
+                      <span style="width: 12px; font-size: 13px; color: var(--mute);">{{ o.n }}</span>
+                      <span style="flex: 1; min-width: 0; font-size: 14.5px;">{{ o.label }}</span>
+                      <span style="font-size: 12.5px; color: var(--mute);">{{ o.detail }}</span>
+                      <button onClick="{{ o.up }}" title="move up" style="width: 30px; height: 30px; border: none; border-radius: 8px; background: none; color: var(--ink2); cursor: pointer; opacity: {{ o.upO }};" style-hover="background: var(--sel);">&uarr;</button>
+                      <button onClick="{{ o.down }}" title="move down" style="width: 30px; height: 30px; border: none; border-radius: 8px; background: none; color: var(--ink2); cursor: pointer; opacity: {{ o.downO }};" style-hover="background: var(--sel);">&darr;</button>
+                    </div>
+                  </sc-for>
+                </sc-if>
+                <sc-if value="{{ c.hasText }}" hint-placeholder-val="{{ false }}">
+                  <textarea value="{{ c.text }}" onChange="{{ c.onText }}" placeholder="{{ c.textPh }}" rows="3" style="width: 100%; resize: vertical; padding: 12px 14px; border: 1px solid var(--hair); border-radius: 12px; background: transparent; color: var(--ink); font-family: 'Space Grotesk', sans-serif; font-size: 14px; line-height: 1.5; outline: none;"></textarea>
+                </sc-if>
+                <div style="font-size: 12.5px; line-height: 1.5; color: var(--mute); padding-top: 6px;">{{ c.recLine }}</div>
+                <div style="display: flex; align-items: center; gap: 18px; padding-top: 8px;">
+                  <button onClick="{{ c.decide }}" style="padding: 9px 22px; border: 1px solid var(--goldLine); border-radius: 20px; background: var(--goldFill); color: var(--gold); font-family: 'Space Grotesk', sans-serif; font-size: 13.5px; cursor: {{ c.decideCursor }}; opacity: {{ c.decideO }}; transition: opacity 0.25s ease;">decide</button>
+                  <button onClick="{{ c.defer }}" style="border: none; background: none; padding: 0; color: var(--mute); font-family: 'Space Grotesk', sans-serif; font-size: 13px; cursor: pointer;" style-hover="color: var(--ink2);">later</button>
+                  <span style="flex: 1;"></span>
+                  <sc-if value="{{ c.collapsible }}" hint-placeholder-val="{{ false }}"><button onClick="{{ c.collapse }}" style="border: none; background: none; padding: 0; color: var(--mute); font-family: 'Space Grotesk', sans-serif; font-size: 12.5px; cursor: pointer;">fold</button></sc-if>
+                </div>
+              </div>
+            </sc-if>
+
+            <sc-if value="{{ c.done }}" hint-placeholder-val="{{ false }}">
+              <div style="display: flex; align-items: center; gap: 12px; padding-top: 4px; font-size: 13.5px; color: var(--ink2);">
+                <span style="width: 6px; height: 6px; transform: rotate(45deg); background: var(--ink2);"></span>
+                <span style="flex: 1; min-width: 0;">{{ c.doneLine }}</span>
+                <sc-if value="{{ c.canWake }}" hint-placeholder-val="{{ false }}">
+                  <button onClick="{{ c.wake }}" style="padding: 7px 16px; border: 1px solid var(--hair); border-radius: 18px; background: none; color: var(--ink); font-family: 'Space Grotesk', sans-serif; font-size: 12.5px; cursor: pointer;">wake {{ c.from }}</button>
+                </sc-if>
+              </div>
+            </sc-if>
+          </div>
+        </sc-for>
+
+        <sc-if value="{{ hasGroups }}" hint-placeholder-val="{{ true }}">
+          <div style="display: flex; flex-direction: column; padding-top: 18px; font-family: 'Space Grotesk', sans-serif;">
+            <div style="font-size: 13px; color: var(--mute); padding: 0 2px 10px;">also waiting</div>
+            <sc-for list="{{ groups }}" as="g" hint-placeholder-count="2">
+              <sc-for list="{{ g.rows }}" as="row" hint-placeholder-count="1">
+                <button onClick="{{ row.go }}" style="display: flex; align-items: center; gap: 14px; width: 100%; padding: 13px 2px; border: none; border-top: 1px solid var(--hair2); background: none; cursor: pointer; text-align: left; color: var(--ink); font-family: 'Space Grotesk', sans-serif;">
+                  <span style="flex: 1; min-width: 0; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">{{ row.question }}</span>
+                  <span style="font-size: 12.5px; color: var(--mute);">{{ row.from }} &middot; {{ row.age }}</span>
+                </button>
+              </sc-for>
+            </sc-for>
+          </div>
+        </sc-if>
+
+        <sc-if value="{{ hasFyi }}" hint-placeholder-val="{{ true }}">
+          <div style="display: flex; flex-direction: column; padding-top: 18px; font-family: 'Space Grotesk', sans-serif;">
+            <div style="display: flex; align-items: center; padding: 0 2px 10px;">
+              <span style="font-size: 13px; color: var(--mute);">for your information</span>
+              <span style="flex: 1;"></span>
+              <button onClick="{{ ackAll }}" style="border: none; background: none; padding: 0; color: var(--ink2); font-family: 'Space Grotesk', sans-serif; font-size: 12.5px; cursor: pointer;">clear</button>
+            </div>
+            <sc-for list="{{ fyi }}" as="f" hint-placeholder-count="3">
+              <div style="display: flex; align-items: center; gap: 14px; padding: 12px 2px; border-top: 1px solid var(--hair2);">
+                <span style="flex: 1; min-width: 0; font-size: 13.5px; color: var(--ink2);">{{ f.text }}</span>
+                <span style="font-size: 12.5px; color: var(--mute);">{{ f.from }} &middot; {{ f.age }}</span>
+              </div>
+            </sc-for>
+          </div>
+        </sc-if>
+      </div>
+    </div>
+  </sc-if>
+
+  <!-- artifacts: what the swarm made, grouped by branch -->
+  <sc-if value="{{ showArt }}" hint-placeholder-val="{{ false }}">
+    <div class="sd-scroll" onClick="{{ stop }}" style="position: absolute; inset: 0; z-index: 4; overflow-y: auto; animation: fadein 0.45s ease;">
+      <div style="max-width: 560px; margin: 0 auto; padding: {{ boardPadTop }}px 20px 140px; display: flex; flex-direction: column; gap: 30px;">
+        <div style="display: flex; align-items: flex-end; gap: 12px;">
+          <div style="flex: 1; display: flex; flex-direction: column; gap: 6px;">
+            <span style="font-size: 22px; font-weight: 300; letter-spacing: -0.005em;">artifacts</span>
+            <span style="font-family: 'IBM Plex Mono', monospace; font-size: 9.5px; letter-spacing: 0.1em; color: var(--mute);">{{ artSub }}</span>
+          </div>
+          <div style="display: flex; gap: 2px; padding: 3px; border-radius: 16px; background: var(--card);">
+            <button onClick="{{ artAllGo }}" style="padding: 5px 12px; border: none; border-radius: 13px; background: {{ artAllBg }}; color: var(--ink); font-family: 'IBM Plex Mono', monospace; font-size: 10px; cursor: pointer;">all</button>
+            <button onClick="{{ artNewGo }}" style="padding: 5px 12px; border: none; border-radius: 13px; background: {{ artNewBg }}; color: var(--ink); font-family: 'IBM Plex Mono', monospace; font-size: 10px; cursor: pointer;">new</button>
+          </div>
+        </div>
+        <sc-if value="{{ artEmpty }}" hint-placeholder-val="{{ false }}"><div style="padding: 30px 0; font-size: 14px; font-weight: 300; color: var(--ink2);">nothing new since you last looked</div></sc-if>
+        <sc-for list="{{ artGroups }}" as="g" hint-placeholder-count="3">
+          <div style="display: flex; flex-direction: column;">
+            <div style="padding: 0 0 8px 2px; font-family: 'IBM Plex Mono', monospace; font-size: 9.5px; letter-spacing: 0.16em; color: var(--mute);">{{ g.label }}</div>
+            <sc-for list="{{ g.rows }}" as="it" hint-placeholder-count="2">
+              <div style="display: flex; flex-direction: column; border-top: 1px solid var(--hair2);">
+                <button onClick="{{ it.toggle }}" style="display: flex; align-items: center; gap: 14px; width: 100%; padding: 13px 2px; border: none; background: none; cursor: pointer; text-align: left; color: var(--ink); font-family: 'Space Grotesk', sans-serif;">
+                  <svg width="12" height="13" viewBox="0 0 12 13" fill="none" style="flex-shrink: 0; color: var(--mute);"><path d="{{ it.icon }}" stroke="currentColor" stroke-width="1" stroke-linejoin="round"></path></svg>
+                  <span style="flex: 1; min-width: 0; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">{{ it.title }}</span>
+                  <span style="flex-shrink: 0; font-family: 'IBM Plex Mono', monospace; font-size: 9.5px; color: var(--mute);">{{ it.by }}</span>
+                  <span style="flex-shrink: 0; width: 30px; text-align: right; font-family: 'IBM Plex Mono', monospace; font-size: 9.5px; color: var(--mute);">{{ it.age }}</span>
+                  <span style="flex-shrink: 0; width: 6px; height: 6px; border-radius: 50%; background: var(--gold); opacity: {{ it.newO }};"></span>
+                </button>
+                <sc-if value="{{ it.open }}" hint-placeholder-val="{{ false }}">
+                  <div style="display: flex; flex-direction: column; gap: 10px; padding: 0 2px 16px 26px; animation: fadein 0.2s ease;">
+                    <span style="font-size: 13px; line-height: 1.55; color: var(--ink2); text-wrap: pretty;">{{ it.summary }}</span>
+                    <div style="display: flex; align-items: center; gap: 18px;">
+                      <button onClick="{{ it.openGo }}" style="padding: 6px 14px; border: 1px solid var(--hair); border-radius: 14px; background: none; color: var(--ink); font-family: 'IBM Plex Mono', monospace; font-size: 9.5px; cursor: pointer;">open</button>
+                      <button onClick="{{ it.why }}" style="border: none; background: none; padding: 0; color: var(--mute); font-family: 'IBM Plex Mono', monospace; font-size: 9.5px; cursor: pointer;" style-hover="color: var(--ink2);">ask why</button>
+                      <span style="flex: 1;"></span>
+                      <span style="font-family: 'IBM Plex Mono', monospace; font-size: 9px; color: var(--mute);">{{ it.path }}</span>
+                    </div>
+                  </div>
+                </sc-if>
+              </div>
+            </sc-for>
+          </div>
+        </sc-for>
+      </div>
+    </div>
+  </sc-if>
+
+  <!-- component sheet -->
+  <sc-if value="{{ showSheet }}" hint-placeholder-val="{{ false }}">
+    <div class="sd-scroll" style="position: absolute; inset: 0; z-index: 4; overflow-y: auto;">
+      <div style="max-width: 620px; margin: 0 auto; padding: 86px 22px 140px; display: flex; flex-direction: column; gap: 34px;">
+        <div style="display: flex; flex-direction: column; gap: 14px;">
+          <span style="font-family: 'IBM Plex Mono', monospace; font-size: 9.5px; letter-spacing: 0.16em; color: var(--mute);">node &mdash; core is activity, gold is you, red is pressure</span>
+          <div style="display: flex; flex-wrap: wrap; gap: 44px; padding: 26px 10px 8px;">
+            <sc-for list="{{ glyphSamples }}" as="gs" hint-placeholder-count="6">
+              <div style="display: flex; flex-direction: column; align-items: center; gap: 22px;">
+                <div style="position: relative; width: 0; height: 0;">
+                  <sc-if value="{{ gs.live }}" hint-placeholder-val="{{ false }}"><span style="position: absolute; left: 0; top: 0; width: 14px; height: 14px; border-radius: 50%; background: var(--blueGlow); transform: translate(-50%,-50%); animation: livepulse 2.8s ease-out infinite;"></span></sc-if>
+                  <span style="position: absolute; left: 0; top: 0; width: 14px; height: 14px; border-radius: 50%; transform: translate(-50%,-50%); border: 1px {{ gs.bstyle }} {{ gs.ring }}; background: {{ gs.fill }}; box-shadow: {{ gs.glow }};"></span>
+                  <sc-if value="{{ gs.pressure }}" hint-placeholder-val="{{ false }}"><span style="position: absolute; left: -12px; top: -12px; width: 5px; height: 5px; border-radius: 50%; background: var(--red); box-shadow: 0 0 6px 0 var(--red);"></span></sc-if>
+                  <sc-if value="{{ gs.badge }}" hint-placeholder-val="{{ false }}"><span style="position: absolute; left: 9px; top: -14px; display: flex; align-items: center; gap: 4px;"><span style="width: 6px; height: 6px; transform: rotate(45deg); background: var(--gold); box-shadow: 0 0 8px 1px var(--goldLine);"></span><span style="font-family: 'IBM Plex Mono', monospace; font-size: 9px; color: var(--gold);">1</span></span></sc-if>
+                </div>
+                <span style="font-family: 'IBM Plex Mono', monospace; font-size: 9.5px; letter-spacing: 0.06em; color: var(--mute);">{{ gs.label }}</span>
+              </div>
+            </sc-for>
+          </div>
+        </div>
+        <div style="display: flex; flex-direction: column; gap: 14px;">
+          <span style="font-family: 'IBM Plex Mono', monospace; font-size: 9.5px; letter-spacing: 0.16em; color: var(--mute);">status &middot; urgency</span>
+          <div style="display: flex; flex-wrap: wrap; gap: 22px; align-items: center; font-family: 'IBM Plex Mono', monospace; font-size: 10px; letter-spacing: 0.06em;">
+            <span style="display: inline-flex; align-items: center; gap: 7px; color: var(--ink);"><span style="width: 6px; height: 6px; border-radius: 50%; background: var(--blue); box-shadow: 0 0 6px 1px var(--blueGlow);"></span>working</span>
+            <span style="display: inline-flex; align-items: center; gap: 7px; color: var(--ink2);"><span style="width: 6px; height: 6px; border-radius: 50%; border: 1px solid var(--ink2);"></span>idle</span>
+            <span style="display: inline-flex; align-items: center; gap: 7px; color: var(--mute);"><span style="width: 6px; height: 6px; border-radius: 50%; border: 1px dashed var(--mute);"></span>dormant</span>
+            <span style="display: inline-flex; align-items: center; gap: 7px; color: var(--red);"><span style="width: 5px; height: 5px; border-radius: 50%; background: var(--red);"></span>critical &middot; stuck</span>
+            <span style="color: var(--mute);">elevated</span>
+            <span style="color: var(--mute);">routine</span>
+          </div>
+        </div>
+        <div style="display: flex; flex-direction: column; gap: 14px;">
+          <span style="font-family: 'IBM Plex Mono', monospace; font-size: 9.5px; letter-spacing: 0.16em; color: var(--mute);">actions &mdash; owner, quiet, heavy</span>
+          <div style="display: flex; flex-wrap: wrap; gap: 14px; align-items: center;">
+            <span style="display: inline-flex; align-items: center; gap: 9px; padding: 9px 18px; border: 1px solid var(--goldLine); border-radius: 20px; background: var(--goldFill); color: var(--gold); font-family: 'IBM Plex Mono', monospace; font-size: 11px; letter-spacing: 0.06em;"><span style="width: 5px; height: 5px; transform: rotate(45deg); background: var(--gold);"></span>decide</span>
+            <span style="padding: 9px 16px; border: 1px solid var(--hair); border-radius: 20px; color: var(--ink); font-family: 'IBM Plex Mono', monospace; font-size: 11px; letter-spacing: 0.06em;">water</span>
+            <span style="color: var(--mute); font-family: 'IBM Plex Mono', monospace; font-size: 10.5px; letter-spacing: 0.06em;">defer</span>
+            <span style="padding: 9px 16px; border: 1px solid var(--red); border-radius: 20px; color: var(--red); font-family: 'IBM Plex Mono', monospace; font-size: 11px; letter-spacing: 0.06em;">stop</span>
+            <span style="padding: 9px 16px; border-radius: 20px; background: var(--red); color: var(--onInk); font-family: 'IBM Plex Mono', monospace; font-size: 11px; letter-spacing: 0.06em;">yes, stop it</span>
+          </div>
+        </div>
+        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 16px;">
+          <div style="display: flex; flex-direction: column; gap: 12px;">
+            <span style="font-family: 'IBM Plex Mono', monospace; font-size: 9.5px; letter-spacing: 0.16em; color: var(--mute);">empty</span>
+            <div style="padding: 26px 14px; border-radius: 16px; background: var(--glass); display: flex; flex-direction: column; align-items: center; gap: 8px; text-align: center;"><span style="font-size: 14.5px; font-weight: 300;">nothing waiting on you</span><span style="font-family: 'IBM Plex Mono', monospace; font-size: 9.5px; color: var(--mute);">last decision 2h ago</span></div>
+          </div>
+          <div style="display: flex; flex-direction: column; gap: 12px;">
+            <span style="font-family: 'IBM Plex Mono', monospace; font-size: 9.5px; letter-spacing: 0.16em; color: var(--mute);">loading</span>
+            <div style="padding: 22px; border-radius: 16px; background: var(--glass); display: flex; flex-direction: column; gap: 11px;"><div style="width: 30%; height: 8px; border-radius: 4px; background: var(--hair); animation: shimmer 1.6s ease-in-out infinite;"></div><div style="width: 80%; height: 12px; border-radius: 4px; background: var(--hair); animation: shimmer 1.6s ease-in-out infinite 0.2s;"></div></div>
+          </div>
+          <div style="display: flex; flex-direction: column; gap: 12px;">
+            <span style="font-family: 'IBM Plex Mono', monospace; font-size: 9.5px; letter-spacing: 0.16em; color: var(--mute);">toast</span>
+            <div style="align-self: flex-start; display: inline-flex; align-items: center; gap: 9px; padding: 10px 16px; border-radius: 22px; background: var(--glassHi); box-shadow: 0 10px 30px var(--shade); font-size: 13px;"><span style="width: 6px; height: 6px; transform: rotate(45deg); background: var(--gold);"></span>decision recorded</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </sc-if>
+
+  <!-- ===== chrome: floating pills ===== -->
+  <div onClick="{{ stop }}" style="position: absolute; left: 18px; top: 16px; z-index: 10; display: flex; align-items: center; gap: 12px; padding: 7px 8px 7px 14px; border-radius: 30px; background: var(--glass); backdrop-filter: blur(14px);">
+    <button onClick="{{ toggleSettings }}" title="account &amp; settings" style="display: inline-flex; align-items: center; gap: 10px; margin: -5px -6px; padding: 5px 8px; border: none; border-radius: 14px; background: {{ setBg }}; cursor: pointer; transition: background 0.2s ease;" style-hover="background: var(--sel);"><span style="position: relative; width: 12px; height: 12px; flex-shrink: 0;"><span style="position: absolute; inset: 0; transform: rotate(45deg); border: 1px solid var(--ink2);"></span><span style="position: absolute; inset: 3.5px; transform: rotate(45deg); background: var(--ink);"></span></span><sc-if value="{{ wide }}" hint-placeholder-val="{{ true }}"><span style="font-family: 'IBM Plex Mono', monospace; font-size: 10.5px; letter-spacing: 0.12em; color: var(--ink2);">{{ orgName }}</span></sc-if><span style="color: var(--mute); font-size: 9px; transform: rotate({{ setRot }}deg); transition: transform 0.2s ease;">&rsaquo;</span></button>
+    <span style="width: 1px; height: 16px; background: var(--hair);"></span>
+    <div style="display: flex; align-items: center; gap: 2px;">
+      <button onClick="{{ goLattice }}" style="padding: 6px {{ tabPadX }}px; border: none; border-radius: 16px; background: {{ mapTabBg }}; color: {{ mapTabInk }}; font-family: 'IBM Plex Mono', monospace; font-size: 10.5px; letter-spacing: {{ tabLs }}em; cursor: pointer; transition: all 0.3s ease;">{{ mapWord }}</button>
+      <button onClick="{{ goArt }}" style="display: inline-flex; align-items: center; gap: 7px; padding: 6px {{ tabPadX }}px; border: none; border-radius: 16px; background: {{ artTabBg }}; color: {{ artTabInk }}; font-family: 'IBM Plex Mono', monospace; font-size: 10.5px; letter-spacing: {{ tabLs }}em; cursor: pointer; transition: all 0.3s ease;">artifacts<sc-if value="{{ hasNewArt }}" hint-placeholder-val="{{ true }}"><span style="display: inline-flex; align-items: center; gap: 4px; color: var(--gold);"><span style="width: 5px; height: 5px; border-radius: 50%; background: var(--gold); animation: goldPulse 2.6s ease-in-out infinite;"></span>{{ newArtCount }}</span></sc-if></button>
+      <button onClick="{{ goBoard }}" style="display: inline-flex; align-items: center; gap: 7px; padding: 6px {{ tabPadX }}px; border: none; border-radius: 16px; background: {{ boardTabBg }}; color: {{ boardTabInk }}; font-family: 'IBM Plex Mono', monospace; font-size: 10.5px; letter-spacing: {{ tabLs }}em; cursor: pointer; transition: all 0.3s ease;">decisions<sc-if value="{{ hasPending }}" hint-placeholder-val="{{ true }}"><span style="display: inline-flex; align-items: center; gap: 4px; color: var(--gold);"><span style="width: 5px; height: 5px; transform: rotate(45deg); background: var(--gold); animation: goldPulse 2.6s ease-in-out infinite;"></span>{{ pendingCount }}</span></sc-if></button>
+    </div>
+  </div>
+
+  <div onClick="{{ stop }}" style="position: absolute; right: 18px; top: {{ livePillTop }}px; z-index: 10; display: flex; align-items: center; gap: 14px; padding: 7px 8px 7px 16px; border-radius: 30px; background: var(--glass); backdrop-filter: blur(14px);">
+    <button onClick="{{ toggleLive }}" title="what's working right now" style="display: inline-flex; align-items: center; gap: 7px; padding: 5px 10px; margin: -5px -4px; border: none; border-radius: 14px; background: {{ liveBg }}; cursor: pointer; font-family: 'IBM Plex Mono', monospace; font-size: 10.5px; color: var(--ink2); transition: background 0.2s ease;" style-hover="background: var(--sel);"><span style="width: 6px; height: 6px; border-radius: 50%; background: var(--blue); box-shadow: 0 0 8px 1px var(--blueGlow); animation: breathe 2.4s ease-in-out infinite;"></span>{{ liveCount }}<sc-if value="{{ wide }}" hint-placeholder-val="{{ true }}"><span style="color: var(--mute);">working</span></sc-if><span style="color: var(--mute); font-size: 9px; transform: rotate({{ liveRot }}deg); transition: transform 0.2s ease;">&rsaquo;</span></button>
+    <sc-if value="{{ wide }}" hint-placeholder-val="{{ true }}"><span title="{{ connTitle }}" style="display: inline-flex; align-items: center; gap: 6px; font-family: 'IBM Plex Mono', monospace; font-size: 10px; color: var(--mute);"><span style="width: 4px; height: 4px; border-radius: 50%; background: {{ connDot }}; opacity: 0.7;"></span>{{ connWord }}</span></sc-if>
+    
+  </div>
+
+  <!-- settings dropdown -->
+  <sc-if value="{{ settingsOpen }}" hint-placeholder-val="{{ false }}">
+    <div onClick="{{ stop }}" style="position: absolute; left: 18px; top: 62px; z-index: 12; width: min(330px, calc(100% - 36px)); padding: 18px 18px 20px; border-radius: 16px; background: var(--glassHi); backdrop-filter: blur(16px); box-shadow: 0 20px 60px var(--shade); display: flex; flex-direction: column; gap: 20px; animation: fadein 0.2s ease;">
+      <div style="display: flex; align-items: center; gap: 12px; padding: 12px; margin: -4px -4px 0; border-radius: 12px; background: var(--card);">
+        <span style="width: 36px; height: 36px; flex-shrink: 0; display: flex; align-items: center; justify-content: center; border-radius: 50%; background: var(--sel); font-family: 'IBM Plex Mono', monospace; font-size: 13px; color: var(--ink);">{{ ownerInitial }}</span>
+        <div style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px;">
+          <span style="font-size: 14px;">{{ orgName }}</span>
+          <span style="font-family: 'IBM Plex Mono', monospace; font-size: 9.5px; letter-spacing: 0.04em; color: var(--mute);">{{ ownerEmail }} &middot; owner</span>
+        </div>
+        <button onClick="{{ renameGo }}" style="border: none; background: none; padding: 0; color: var(--ink2); font-family: 'IBM Plex Mono', monospace; font-size: 9.5px; cursor: pointer;">rename</button>
+      </div>
+      <div style="display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 6px;">
+        <sc-for list="{{ acctStats }}" as="st" hint-placeholder-count="3">
+          <div style="display: flex; flex-direction: column; gap: 4px; padding: 10px 11px; border-radius: 10px; background: var(--card);"><span style="font-size: 15px; font-weight: 300;">{{ st.v }}</span><span style="font-family: 'IBM Plex Mono', monospace; font-size: 8.5px; letter-spacing: 0.1em; color: var(--mute);">{{ st.k }}</span></div>
+        </sc-for>
+      </div>
+      <div style="display: flex; flex-direction: column; gap: 8px;">
+        <span style="font-family: 'IBM Plex Mono', monospace; font-size: 9.5px; letter-spacing: 0.16em; color: var(--mute);">access key</span>
+        <div style="display: flex; align-items: center; gap: 10px;"><span style="flex: 1; font-family: 'IBM Plex Mono', monospace; font-size: 11px; color: var(--ink2);">{{ accessKey }}</span><button onClick="{{ replaceKeyGo }}" style="border: none; background: none; padding: 0; color: var(--ink2); font-family: 'IBM Plex Mono', monospace; font-size: 10px; cursor: pointer;">replace</button></div>
+      </div>
+      <div style="display: flex; flex-direction: column; gap: 8px;">
+        <div style="display: flex; align-items: center; gap: 12px;">
+          <span style="flex: 1; font-size: 13.5px;">autopilot for small actions</span>
+          <button onClick="{{ toggleAutopilot }}" style="position: relative; width: 36px; height: 20px; border-radius: 10px; border: 1px solid var(--hair); background: {{ apTrack }}; cursor: pointer; padding: 0; transition: background 0.25s ease;"><span style="position: absolute; top: 2px; left: {{ apKnob }}px; width: 14px; height: 14px; border-radius: 50%; background: {{ apKnobFill }}; transition: left 0.25s ease;"></span></button>
+        </div>
+        <span style="font-size: 12px; line-height: 1.55; color: var(--mute); text-wrap: pretty;">agents (the concierge, and members using the organism’s tools) may water, message, send urgent signals, wind down, file surprises and update message status without asking. stopping and creating always ask.</span>
+      </div>
+      <div style="display: flex; align-items: center; gap: 12px;">
+        <span style="flex: 1; font-size: 13.5px;">theme</span>
+        <div style="display: flex; gap: 2px;">
+          <button onClick="{{ setDark }}" style="padding: 5px 11px; border: none; border-radius: 14px; background: {{ darkBg }}; color: var(--ink); font-family: 'IBM Plex Mono', monospace; font-size: 10px; cursor: pointer;">dark</button>
+          <button onClick="{{ setLight }}" style="padding: 5px 11px; border: none; border-radius: 14px; background: {{ lightBg }}; color: var(--ink); font-family: 'IBM Plex Mono', monospace; font-size: 10px; cursor: pointer;">light</button>
+        </div>
+      </div>
+      <div style="display: flex; align-items: center; padding-top: 12px; border-top: 1px solid var(--hair2);">
+        <button onClick="{{ switchGo }}" style="border: none; background: none; padding: 0; color: var(--ink2); font-family: 'IBM Plex Mono', monospace; font-size: 10px; letter-spacing: 0.04em; cursor: pointer;">switch organism</button>
+        <span style="flex: 1;"></span>
+        <button onClick="{{ signOut }}" style="border: none; background: none; padding: 0; color: var(--mute); font-family: 'IBM Plex Mono', monospace; font-size: 10px; letter-spacing: 0.04em; cursor: pointer;">sign out</button>
+      </div>
+    </div>
+  </sc-if>
+
+  <!-- working now dropdown -->
+  <sc-if value="{{ liveOpen }}" hint-placeholder-val="{{ false }}">
+    <div onClick="{{ stop }}" style="position: absolute; right: 18px; top: {{ liveDropTop }}px; z-index: 12; width: min(360px, calc(100% - 36px)); max-height: min(70vh, 560px); display: flex; flex-direction: column; border-radius: 16px; background: var(--glassHi); backdrop-filter: blur(16px); box-shadow: 0 20px 60px var(--shade); animation: fadein 0.2s ease;">
+      <div style="flex-shrink: 0; display: flex; align-items: center; gap: 9px; padding: 15px 18px 8px;">
+        <span style="width: 6px; height: 6px; border-radius: 50%; background: var(--blue); box-shadow: 0 0 8px 1px var(--blueGlow);"></span>
+        <span style="font-family: 'IBM Plex Mono', monospace; font-size: 9px; letter-spacing: 0.18em; color: var(--mute);">working now</span>
+        <span style="flex: 1;"></span>
+        <span style="font-family: 'IBM Plex Mono', monospace; font-size: 9.5px; color: var(--mute);">{{ liveCount }} of {{ memberCount }}</span>
+      </div>
+      <div class="sd-scroll" style="flex: 1; min-height: 0; overflow-y: auto; padding: 4px 10px 10px; display: flex; flex-direction: column; gap: 6px;">
+        <sc-for list="{{ liveRows }}" as="lr" hint-placeholder-count="3">
+          <button onClick="{{ lr.go }}" style="display: flex; flex-direction: column; gap: 8px; width: 100%; padding: 12px 12px 11px; border: none; border-radius: 12px; background: var(--card); cursor: pointer; text-align: left; color: var(--ink); font-family: 'Space Grotesk', sans-serif; transition: background 0.2s ease;" style-hover="background: var(--sel);">
+            <div style="display: flex; align-items: center; gap: 10px; width: 100%;">
+              <span style="position: relative; width: 8px; height: 8px; flex-shrink: 0;"><span style="position: absolute; inset: 0; border-radius: 50%; background: var(--blue); box-shadow: 0 0 10px 1px var(--blueGlow);"></span></span>
+              <span style="font-family: 'IBM Plex Mono', monospace; font-size: 12px; letter-spacing: 0.04em;">{{ lr.name }}</span>
+              <span style="font-family: 'IBM Plex Mono', monospace; font-size: 9px; color: var(--mute);">{{ lr.parent }}</span>
+              <span style="flex: 1;"></span>
+              <span style="font-family: 'IBM Plex Mono', monospace; font-size: 9.5px; color: {{ lr.durInk }};">{{ lr.dur }}</span>
+            </div>
+            <span style="padding-left: 18px; font-size: 13px; line-height: 1.45; color: var(--ink2);">{{ lr.focus }}</span>
+            <span style="margin-left: 18px; height: 2px; border-radius: 1px; background: var(--hair2); overflow: hidden; display: block; width: calc(100% - 18px);"><span style="display: block; height: 100%; width: {{ lr.pct }}%; background: {{ lr.barCol }}; border-radius: 1px;"></span></span>
+          </button>
+        </sc-for>
+        <sc-if value="{{ liveNone }}" hint-placeholder-val="{{ false }}"><div style="padding: 22px 8px; text-align: center; font-size: 13px; color: var(--mute);">nothing is working right now</div></sc-if>
+      </div>
+      <sc-if value="{{ hasIdleLine }}" hint-placeholder-val="{{ true }}">
+        <div style="flex-shrink: 0; padding: 10px 18px 14px; border-top: 1px solid var(--hair2); font-family: 'IBM Plex Mono', monospace; font-size: 9.5px; letter-spacing: 0.04em; color: var(--mute);">{{ idleLine }}</div>
+      </sc-if>
+    </div>
+  </sc-if>
+
+  <!-- ===== contextual panel: member / message ===== -->
+  <sc-if value="{{ panelShade }}" hint-placeholder-val="{{ false }}"><div onClick="{{ closePanel }}" style="position: absolute; inset: 0; z-index: 13; background: var(--shade); animation: fadein 0.25s ease;"></div></sc-if>
+  <sc-if value="{{ panelOpen }}" hint-placeholder-val="{{ false }}">
+    <div onClick="{{ stop }}" style="{{ panelStyle }}">
+      <sc-if value="{{ narrow }}" hint-placeholder-val="{{ false }}"><div onClick="{{ closePanel }}" style="display: flex; justify-content: center; padding: 10px 0 0; cursor: pointer;"><span style="width: 36px; height: 3px; border-radius: 2px; background: var(--hair);"></span></div></sc-if>
+      <div style="flex-shrink: 0; display: flex; align-items: center; gap: 10px; padding: 14px 16px 6px;">
+        <sc-if value="{{ panelBack }}" hint-placeholder-val="{{ false }}"><button onClick="{{ panelBackGo }}" title="back" style="border: none; background: none; padding: 0 4px 0 0; color: var(--ink2); cursor: pointer; font-size: 14px;">&larr;</button></sc-if>
+        <span style="font-family: 'IBM Plex Mono', monospace; font-size: 9.5px; letter-spacing: 0.16em; color: var(--mute);">{{ panelKind }}</span>
+        <span style="flex: 1;"></span>
+        <button onClick="{{ closePanel }}" title="close" style="border: none; background: none; color: var(--mute); font-size: 16px; cursor: pointer; padding: 0 2px; line-height: 1;">&times;</button>
+      </div>
+
+      <sc-if value="{{ isMember }}" hint-placeholder-val="{{ true }}">
+        <div class="sd-scroll" style="flex: 1; min-height: 0; overflow-y: auto; padding: 4px 14px 16px; display: flex; flex-direction: column; gap: 10px;">
+
+          <div style="display: flex; flex-direction: column; gap: 12px; padding: 6px 4px 10px;">
+            <div style="display: flex; align-items: center; gap: 12px;">
+              <span style="position: relative; width: 30px; height: 30px; flex-shrink: 0; display: flex; align-items: center; justify-content: center; border-radius: 50%; background: var(--card);"><span style="width: 10px; height: 10px; border-radius: 50%; border: 1px {{ mem.bstyle }} {{ mem.ring }}; background: {{ mem.fill }}; box-shadow: {{ mem.glow }};"></span></span>
+              <div style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px;">
+                <span style="font-family: 'IBM Plex Mono', monospace; font-size: 15px; letter-spacing: 0.04em;">{{ mem.name }}</span>
+                <span style="font-family: 'IBM Plex Mono', monospace; font-size: 9.5px; letter-spacing: 0.06em; color: var(--mute);">{{ mem.parentLine }}</span>
+              </div>
+              <span style="display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 12px; background: var(--card); font-family: 'IBM Plex Mono', monospace; font-size: 9.5px; letter-spacing: 0.08em; color: {{ mem.statusInk }};"><span style="width: 5px; height: 5px; border-radius: 50%; background: {{ mem.statusInk }};"></span>{{ mem.status }}</span>
+            </div>
+            <div style="font-size: 17px; font-weight: 300; line-height: 1.45; text-wrap: pretty;">{{ mem.binder }}</div>
+            <sc-if value="{{ mem.pressure }}" hint-placeholder-val="{{ false }}">
+              <div style="display: flex; align-items: center; gap: 9px; padding: 9px 12px; border-radius: 10px; background: var(--redFill); font-size: 12.5px; color: var(--red);"><span style="width: 5px; height: 5px; border-radius: 50%; background: var(--red); animation: breathe 1.8s ease-in-out infinite;"></span>{{ mem.pressureText }}</div>
+            </sc-if>
+          </div>
+
+          <div style="display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap: 6px;">
+            <sc-for list="{{ mem.tiles }}" as="t" hint-placeholder-count="4">
+              <button onClick="{{ t.go }}" style="display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 7px; height: 62px; border: 1px solid {{ t.border }}; border-radius: 12px; background: {{ t.bg }}; color: {{ t.ink }}; cursor: pointer; transition: all 0.2s ease;" style-hover="color: var(--ink);">
+                <svg width="15" height="15" viewBox="0 0 16 16" fill="none"><path d="{{ t.d }}" stroke="currentColor" stroke-width="1.1" stroke-linejoin="round" stroke-linecap="round"></path></svg>
+                <span style="font-family: 'IBM Plex Mono', monospace; font-size: 9.5px; letter-spacing: 0.05em;">{{ t.label }}</span>
+              </button>
+            </sc-for>
+          </div>
+
+          <sc-if value="{{ mem.composing }}" hint-placeholder-val="{{ false }}">
+            <div style="display: flex; flex-direction: column; gap: 10px; padding: 14px 16px; border-radius: 14px; background: var(--card); gap: 12px; animation: fadein 0.25s ease;">
+              <span style="font-family: 'IBM Plex Mono', monospace; font-size: 9px; letter-spacing: 0.18em; color: var(--mute);">{{ mem.composeLabel }}</span>
+              <textarea value="{{ mem.composeText }}" onChange="{{ mem.composeInput }}" rows="2" placeholder="{{ mem.composePh }}" style="width: 100%; resize: none; padding: 0; border: none; background: transparent; color: var(--ink); font-family: 'Space Grotesk', sans-serif; font-size: 14px; line-height: 1.5; outline: none;"></textarea>
+              <div style="display: flex; align-items: center; justify-content: flex-end; gap: 16px;">
+                <button onClick="{{ mem.composeCancel }}" style="border: none; background: none; padding: 0; color: var(--mute); font-family: 'IBM Plex Mono', monospace; font-size: 10px; cursor: pointer;">cancel</button>
+                <button onClick="{{ mem.composeSend }}" style="padding: 7px 16px; border: none; border-radius: 16px; background: var(--ink); color: var(--onInk); font-family: 'IBM Plex Mono', monospace; font-size: 10px; letter-spacing: 0.06em; cursor: pointer;">{{ mem.composeWord }}</button>
+              </div>
+            </div>
+          </sc-if>
+
+          <div style="display: flex; flex-direction: column; gap: 10px; padding: 14px 16px; border-radius: 14px; background: var(--card);">
+            <span style="font-family: 'IBM Plex Mono', monospace; font-size: 9px; letter-spacing: 0.18em; color: var(--mute);">now</span>
+            <span style="font-size: 14.5px; line-height: 1.45;">{{ mem.focus }}</span>
+            <sc-if value="{{ mem.hasNext }}" hint-placeholder-val="{{ true }}">
+              <div style="display: flex; flex-direction: column; gap: 6px; padding-top: 2px;">
+                <sc-for list="{{ mem.next }}" as="nx" hint-placeholder-count="2">
+                  <div style="display: flex; gap: 10px; align-items: baseline; font-size: 12.5px; line-height: 1.5; color: var(--ink2);"><span style="width: 4px; height: 4px; flex-shrink: 0; transform: translateY(-2px) rotate(45deg); border: 1px solid var(--mute);"></span>{{ nx.t }}</div>
+                </sc-for>
+              </div>
+            </sc-if>
+            <span style="font-family: 'IBM Plex Mono', monospace; font-size: 9.5px; letter-spacing: 0.04em; color: var(--mute); padding-top: 2px;">{{ mem.sessionLine }}</span>
+          </div>
+
+          <div style="display: flex; flex-direction: column; gap: 10px; padding: 14px 16px; border-radius: 14px; background: var(--card); gap: 4px;">
+            <div style="display: flex; align-items: center; padding-bottom: 4px;"><span style="font-family: 'IBM Plex Mono', monospace; font-size: 9px; letter-spacing: 0.18em; color: var(--mute);">messages</span><span style="flex: 1;"></span><span style="font-family: 'IBM Plex Mono', monospace; font-size: 9px; color: var(--mute);">latest</span></div>
+            <sc-for list="{{ mem.walls }}" as="w" hint-placeholder-count="2">
+              <button onClick="{{ w.go }}" style="display: flex; align-items: center; gap: 12px; width: calc(100% + 12px); margin: 0 -6px; padding: 8px 6px; border: none; border-radius: 9px; background: none; cursor: pointer; text-align: left; color: var(--ink); font-family: 'Space Grotesk', sans-serif;" style-hover="background: var(--sel);">
+                <span style="width: 22px; height: 22px; flex-shrink: 0; display: flex; align-items: center; justify-content: center; border-radius: 50%; background: var(--card); font-size: 10px; color: {{ w.dirInk }};">{{ w.dir }}</span>
+                <span style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px;">
+                  <span style="font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">{{ w.text }}</span>
+                  <span style="font-family: 'IBM Plex Mono', monospace; font-size: 9px; letter-spacing: 0.04em; color: var(--mute);">{{ w.meta }}</span>
+                </span>
+                <span style="color: var(--mute); font-size: 12px;">&rsaquo;</span>
+              </button>
+            </sc-for>
+            <sc-if value="{{ mem.noWalls }}" hint-placeholder-val="{{ false }}"><span style="font-size: 12.5px; color: var(--mute);">quiet for the last day</span></sc-if>
+          </div>
+
+          <div style="display: flex; flex-direction: column; gap: 10px; padding: 14px 16px; border-radius: 14px; background: var(--card);">
+            <span style="font-family: 'IBM Plex Mono', monospace; font-size: 9px; letter-spacing: 0.18em; color: var(--mute);">last session</span>
+            <span style="font-size: 13px; line-height: 1.6; color: var(--ink2); text-wrap: pretty;">{{ mem.log }}</span>
+            <sc-if value="{{ mem.hasOutputs }}" hint-placeholder-val="{{ true }}">
+              <div style="display: flex; flex-wrap: wrap; gap: 6px; padding-top: 2px;">
+                <sc-for list="{{ mem.outputs }}" as="o" hint-placeholder-count="1"><span style="display: inline-flex; align-items: center; gap: 6px; padding: 5px 9px; border-radius: 8px; background: var(--card); font-family: 'IBM Plex Mono', monospace; font-size: 9.5px; color: var(--ink2);"><svg width="9" height="10" viewBox="0 0 9 10" fill="none"><path d="M1 .5h4.5L8 3v6.5H1z" stroke="currentColor" stroke-width="0.9"></path></svg>{{ o.f }}</span></sc-for>
+              </div>
+            </sc-if>
+          </div>
+
+          <sc-if value="{{ mem.stopping }}" hint-placeholder-val="{{ false }}">
+            <div style="display: flex; flex-direction: column; gap: 12px; padding: 14px 16px; border-radius: 14px; background: var(--redFill); animation: fadein 0.25s ease;">
+              <span style="font-size: 13px; line-height: 1.55;">stop {{ mem.name }} now? its session ends immediately and anything it hasn&rsquo;t saved is lost.</span>
+              <div style="display: flex; align-items: center; justify-content: flex-end; gap: 16px;">
+                <button onClick="{{ mem.composeCancel }}" style="border: none; background: none; padding: 0; color: var(--ink2); font-family: 'IBM Plex Mono', monospace; font-size: 10px; cursor: pointer;">keep it running</button>
+                <button onClick="{{ mem.stopConfirm }}" style="padding: 7px 16px; border: none; border-radius: 16px; background: var(--red); color: var(--onInk); font-family: 'IBM Plex Mono', monospace; font-size: 10px; letter-spacing: 0.06em; cursor: pointer;">yes, stop it</button>
+              </div>
+            </div>
+          </sc-if>
+          <sc-if value="{{ mem.notStopping }}" hint-placeholder-val="{{ true }}">
+            <button onClick="{{ mem.stopGo }}" style="display: flex; align-items: center; justify-content: center; gap: 8px; height: 40px; border: 1px solid var(--redFill); border-radius: 12px; background: none; color: var(--red); font-family: 'IBM Plex Mono', monospace; font-size: 10px; letter-spacing: 0.08em; cursor: pointer; opacity: 0.85;" style-hover="background: var(--redFill); opacity: 1;"><span style="width: 7px; height: 7px; border: 1px solid currentColor; border-radius: 1px;"></span>stop {{ mem.name }}</button>
+          </sc-if>
+        </div>
+      </sc-if>
+
+      <sc-if value="{{ isWall }}" hint-placeholder-val="{{ false }}">
+        <div class="sd-scroll" style="flex: 1; min-height: 0; overflow-y: auto; padding: 4px 14px 16px; display: flex; flex-direction: column; gap: 10px;">
+          <div style="display: flex; flex-direction: column; gap: 12px; padding: 6px 4px 10px;">
+            <div style="display: flex; align-items: center; gap: 10px;">
+              <button onClick="{{ wall.fromGo }}" style="padding: 5px 11px; border: none; border-radius: 14px; background: var(--card); color: var(--ink); font-family: 'IBM Plex Mono', monospace; font-size: 11px; letter-spacing: 0.04em; cursor: pointer;">{{ wall.from }}</button>
+              <svg width="26" height="8" viewBox="0 0 26 8" fill="none"><path d="M0 4h24M20 1l4 3-4 3" stroke="var(--mute)"></path></svg>
+              <button onClick="{{ wall.toGo }}" style="padding: 5px 11px; border: none; border-radius: 14px; background: var(--card); color: var(--ink); font-family: 'IBM Plex Mono', monospace; font-size: 11px; letter-spacing: 0.04em; cursor: pointer;">{{ wall.to }}</button>
+              <span style="flex: 1;"></span>
+              <span style="font-family: 'IBM Plex Mono', monospace; font-size: 9.5px; color: var(--mute);">{{ wall.time }}</span>
+            </div>
+            <div style="font-size: 17px; font-weight: 300; line-height: 1.5; text-wrap: pretty;">{{ wall.text }}</div>
+            <div style="display: flex; gap: 6px;">
+              <span style="padding: 4px 10px; border-radius: 12px; background: var(--card); font-family: 'IBM Plex Mono', monospace; font-size: 9.5px; letter-spacing: 0.06em; color: var(--ink2);">{{ wall.type }}</span>
+              <span style="display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 12px; background: var(--card); font-family: 'IBM Plex Mono', monospace; font-size: 9.5px; letter-spacing: 0.06em; color: {{ wall.statusInk }};"><span style="width: 5px; height: 5px; border-radius: 50%; background: {{ wall.statusInk }};"></span>{{ wall.status }}</span>
+            </div>
+          </div>
+          <div style="display: flex; flex-direction: column; gap: 10px; padding: 14px 16px; border-radius: 14px; background: var(--card);">
+            <button onClick="{{ togglePayload }}" style="display: flex; align-items: center; width: 100%; border: none; background: none; padding: 0; cursor: pointer;"><span style="font-family: 'IBM Plex Mono', monospace; font-size: 9px; letter-spacing: 0.18em; color: var(--mute);">details</span><span style="flex: 1;"></span><span style="display: inline-block; color: var(--mute); transform: rotate({{ payloadRot }}deg); transition: transform 0.2s ease;">&rsaquo;</span></button>
+            <sc-if value="{{ payloadOpen }}" hint-placeholder-val="{{ true }}">
+              <div style="display: flex; flex-direction: column;">
+                <sc-for list="{{ wall.payload }}" as="kv" hint-placeholder-count="3">
+                  <div style="display: flex; align-items: baseline; gap: 14px; padding: 7px 0; border-top: 1px solid var(--hair2);"><span style="width: 92px; flex-shrink: 0; font-family: 'IBM Plex Mono', monospace; font-size: 9.5px; color: var(--mute);">{{ kv.k }}</span><span style="flex: 1; min-width: 0; font-size: 12.5px; word-break: break-word;">{{ kv.v }}</span></div>
+                </sc-for>
+              </div>
+            </sc-if>
+          </div>
+          <sc-if value="{{ wall.hasFiles }}" hint-placeholder-val="{{ false }}">
+            <div style="display: flex; flex-direction: column; gap: 10px; padding: 14px 16px; border-radius: 14px; background: var(--card);">
+              <span style="font-family: 'IBM Plex Mono', monospace; font-size: 9px; letter-spacing: 0.18em; color: var(--mute);">cited</span>
+              <div style="display: flex; flex-wrap: wrap; gap: 6px;">
+                <sc-for list="{{ wall.files }}" as="f" hint-placeholder-count="1"><a href="#" onClick="{{ stopLink }}" style="display: inline-flex; align-items: center; gap: 6px; padding: 5px 9px; border-radius: 8px; background: var(--card); font-family: 'IBM Plex Mono', monospace; font-size: 9.5px;"><svg width="9" height="10" viewBox="0 0 9 10" fill="none"><path d="M1 .5h4.5L8 3v6.5H1z" stroke="currentColor" stroke-width="0.9"></path></svg>{{ f.f }}</a></sc-for>
+              </div>
+            </div>
+          </sc-if>
+          <div style="display: flex; flex-direction: column; gap: 10px; padding: 14px 16px; border-radius: 14px; background: var(--card); gap: 0;">
+            <span style="font-family: 'IBM Plex Mono', monospace; font-size: 9px; letter-spacing: 0.18em; color: var(--mute); padding-bottom: 10px;">history</span>
+            <sc-for list="{{ wall.history }}" as="h" hint-placeholder-count="3">
+              <div style="display: flex; gap: 14px;">
+                <div style="display: flex; flex-direction: column; align-items: center; width: 7px;">
+                  <span style="width: 5px; height: 5px; margin-top: 6px; transform: rotate(45deg); background: {{ h.dot }};"></span>
+                  <span style="flex: 1; width: 1px; background: var(--hair); opacity: {{ h.lineO }};"></span>
+                </div>
+                <div style="flex: 1; display: flex; align-items: baseline; gap: 12px; padding-bottom: 12px;">
+                  <span style="flex: 1; font-size: 12.5px;">{{ h.what }}</span>
+                  <span style="font-family: 'IBM Plex Mono', monospace; font-size: 9px; color: var(--mute);">{{ h.when }}</span>
+                </div>
+              </div>
+            </sc-for>
+          </div>
+        </div>
+      </sc-if>
+    </div>
+  </sc-if>
+
+  <!-- ===== concierge: always bottom center ===== -->
+  <div onClick="{{ stop }}" style="position: absolute; left: 50%; bottom: 18px; transform: translateX(-50%); z-index: {{ conZ }}; width: min(580px, calc(100% - 28px)); display: flex; flex-direction: column; gap: 10px;">
+    <sc-if value="{{ threadShow }}" hint-placeholder-val="{{ false }}">
+      <div style="display: flex; flex-direction: column; border-radius: 18px; background: var(--glassHi); backdrop-filter: blur(16px); box-shadow: 0 20px 60px var(--shade); max-height: {{ threadMax }}; animation: fadein 0.3s ease;">
+        <div style="flex-shrink: 0; display: flex; align-items: center; padding: 12px 16px 2px;">
+          <span style="font-family: 'IBM Plex Mono', monospace; font-size: 9.5px; letter-spacing: 0.16em; color: var(--mute);">concierge</span>
+          <span style="flex: 1;"></span>
+          <button onClick="{{ conCollapse }}" title="fold" style="border: none; background: none; padding: 0 2px; color: var(--mute); cursor: pointer; font-size: 13px;">&#8964;</button>
+        </div>
+        <div ref="{{ setChat }}" class="sd-scroll" style="flex: 1; min-height: 0; overflow-y: auto; padding: 10px 18px 16px; display: flex; flex-direction: column; gap: 16px;">
+          <sc-for list="{{ chat }}" as="m" hint-placeholder-count="0">
+            <sc-if value="{{ m.you }}" hint-placeholder-val="{{ false }}">
+              <div style="align-self: flex-end; max-width: 84%; padding: 9px 14px; border-radius: 14px 14px 4px 14px; background: var(--sel); font-size: 13px; line-height: 1.5;">{{ m.text }}</div>
+            </sc-if>
+            <sc-if value="{{ m.bot }}" hint-placeholder-val="{{ false }}">
+              <div style="display: flex; flex-direction: column; gap: 10px; animation: fadein 0.3s ease;">
+                <div style="font-size: 13.5px; line-height: 1.65; text-wrap: pretty;">{{ m.text }}</div>
+                <sc-if value="{{ m.hasChips }}" hint-placeholder-val="{{ false }}">
+                  <div style="display: flex; flex-wrap: wrap; gap: 6px;">
+                    <sc-for list="{{ m.chips }}" as="ch" hint-placeholder-count="2">
+                      <button onClick="{{ ch.go }}" style="display: inline-flex; align-items: center; gap: 7px; padding: 5px 11px; border: 1px solid var(--hair); border-radius: 14px; background: none; color: var(--ink2); font-family: 'IBM Plex Mono', monospace; font-size: 9.5px; letter-spacing: 0.04em; cursor: pointer;" style-hover="color: var(--ink); border-color: var(--ink2);">
+                        <span style="width: 5px; height: 5px; border-radius: {{ ch.shape }}; border: 1px solid currentColor;"></span>{{ ch.label }}
+                      </button>
+                    </sc-for>
+                  </div>
+                </sc-if>
+                <sc-if value="{{ m.hasCard }}" hint-placeholder-val="{{ false }}">
+                  <div style="display: flex; flex-direction: column; gap: 11px; padding: 14px 16px; border-radius: 14px; background: {{ m.cardBg }}; border: 1px solid {{ m.cardBorder }};">
+                    <span style="font-family: 'IBM Plex Mono', monospace; font-size: 9.5px; letter-spacing: 0.12em; color: {{ m.tierInk }};">{{ m.tierNote }}</span>
+                    <div style="font-family: 'IBM Plex Mono', monospace; font-size: 11.5px; line-height: 1.6;">{{ m.action }}</div>
+                    <sc-if value="{{ m.hasPreview }}" hint-placeholder-val="{{ false }}">
+                      <div style="display: flex; flex-direction: column; gap: 4px;">
+                        <sc-for list="{{ m.preview }}" as="pv" hint-placeholder-count="2"><span style="font-size: 12.5px; line-height: 1.5; color: var(--ink2);">&rarr; {{ pv.t }}</span></sc-for>
+                      </div>
+                    </sc-if>
+                    <sc-if value="{{ m.cardOpen }}" hint-placeholder-val="{{ true }}">
+                      <div style="display: flex; align-items: center; gap: 14px;">
+                        <button onClick="{{ m.confirm }}" style="{{ m.confirmStyle }}">{{ m.confirmWord }}</button>
+                        <button onClick="{{ m.cancel }}" style="border: none; background: none; padding: 0; color: var(--mute); font-family: 'IBM Plex Mono', monospace; font-size: 10.5px; cursor: pointer;">cancel</button>
+                      </div>
+                    </sc-if>
+                    <sc-if value="{{ m.cardClosed }}" hint-placeholder-val="{{ false }}"><span style="font-family: 'IBM Plex Mono', monospace; font-size: 9.5px; letter-spacing: 0.06em; color: var(--mute);">{{ m.cardResult }}</span></sc-if>
+                  </div>
+                </sc-if>
+                <sc-if value="{{ m.hasDraft }}" hint-placeholder-val="{{ false }}">
+                  <div style="display: flex; flex-direction: column; gap: 9px; padding: 14px 16px; border-radius: 14px; border: 1px dashed var(--goldLine);">
+                    <span style="font-family: 'IBM Plex Mono', monospace; font-size: 9.5px; letter-spacing: 0.12em; color: var(--gold);">a draft for you &middot; {{ m.draftFor }}</span>
+                    <span style="font-size: 13.5px; line-height: 1.55;">{{ m.draft }}</span>
+                    <button onClick="{{ m.toBoard }}" style="align-self: flex-start; border: none; background: none; padding: 0; color: var(--ink2); font-family: 'IBM Plex Mono', monospace; font-size: 10px; letter-spacing: 0.04em; cursor: pointer;">submit it in decisions &rarr;</button>
+                  </div>
+                </sc-if>
+              </div>
+            </sc-if>
+          </sc-for>
+          <sc-if value="{{ chatBusy }}" hint-placeholder-val="{{ false }}"><span style="font-family: 'IBM Plex Mono', monospace; font-size: 12px; color: var(--mute); letter-spacing: 0.24em;">&middot;&middot;&middot;</span></sc-if>
+        </div>
+      </div>
+    </sc-if>
+    <sc-if value="{{ promptsShow }}" hint-placeholder-val="{{ false }}">
+      <div style="display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; animation: fadein 0.25s ease;">
+        <sc-for list="{{ prompts }}" as="p" hint-placeholder-count="3">
+          <button onClick="{{ p.go }}" style="padding: 7px 13px; border: none; border-radius: 16px; background: var(--glass); backdrop-filter: blur(12px); color: var(--ink2); font-family: 'IBM Plex Mono', monospace; font-size: 10px; letter-spacing: 0.04em; cursor: pointer;" style-hover="color: var(--ink);">{{ p.text }}</button>
+        </sc-for>
+      </div>
+    </sc-if>
+    <div style="display: flex; align-items: center; gap: 10px; padding: 6px 6px 6px 18px; border-radius: 28px; background: var(--glassHi); backdrop-filter: blur(16px); box-shadow: 0 12px 36px var(--shade);">
+      <span style="width: 7px; height: 7px; flex-shrink: 0; transform: rotate(45deg); border: 1px solid var(--goldLine); background: var(--goldFill);"></span>
+      <input value="{{ chatInput }}" onChange="{{ chatInputGo }}" onKeyDown="{{ chatKey }}" onFocus="{{ conFocus }}" placeholder="ask your organism" style="flex: 1; min-width: 0; padding: 9px 0; border: none; background: transparent; color: var(--ink); font-family: 'Space Grotesk', sans-serif; font-size: 13.5px; outline: none;">
+      <button onClick="{{ chatSendGo }}" title="send" style="width: 36px; height: 36px; flex-shrink: 0; border: 1px solid var(--goldLine); border-radius: 50%; background: var(--goldFill); color: var(--gold); cursor: pointer; font-size: 13px;">&uarr;</button>
+    </div>
+  </div>
+
+  <sc-if value="{{ toastShow }}" hint-placeholder-val="{{ false }}">
+    <div style="position: absolute; left: 50%; top: 70px; z-index: 30; display: inline-flex; align-items: center; gap: 9px; padding: 9px 16px; border-radius: 22px; background: var(--glassHi); backdrop-filter: blur(14px); box-shadow: 0 10px 30px var(--shade); font-size: 12.5px; animation: toastin 0.3s ease; white-space: nowrap;">
+      <span style="width: 6px; height: 6px; transform: rotate(45deg); background: {{ toastDot }};"></span>{{ toastText }}
+    </div>
+  </sc-if>
+</div>

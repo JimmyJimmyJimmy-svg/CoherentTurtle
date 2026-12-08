@@ -46,6 +46,16 @@ MAX_BODY = 1_000_000
 MAX_STREAMS = 16
 SCOPES = ("owner", "agent", "read")
 TICKET_TTL = 60
+SESSION_COOKIE = "seedling_session"
+SESSION_TTL = 14 * 86400
+LOGIN_MAX_FAILS = 10          # per client per LOGIN_WINDOW seconds
+LOGIN_WINDOW = 600
+CONSOLE_DIR = HERE / "console"
+STATIC_TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
+                ".css": "text/css; charset=utf-8", ".woff2": "font/woff2", ".svg": "image/svg+xml",
+                ".txt": "text/plain; charset=utf-8", ".png": "image/png", ".ico": "image/x-icon"}
+CSP = ("default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; "
+       "connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
 
 
 # ------------------------------------------------------------------ tokens
@@ -102,6 +112,14 @@ def check_token(root: Path, tok: str) -> dict | None:
 def token_active(root: Path, tok: dict) -> bool:
     """A token (record) is still valid: not revoked since the request or stream began."""
     return any(t.get("sha256") == tok.get("sha256") and not t.get("revoked_at") for t in load_tokens(root))
+
+
+# ------------------------------------------------------------------ browser sessions (console)
+# The console never keeps the token: it is exchanged once (POST /api/v1/session) for an HttpOnly, SameSite=Strict
+# cookie naming a random session id. Sessions live only in this process's memory (keyed by a hash of the id, holding
+# the hash of the token they came from): nothing on disk that a member session could forge, and revoking the token
+# ends its sessions. A gateway restart signs every browser out. POSTs made with the cookie must carry the session's
+# CSRF value in X-CSRF-Token, and an Origin header, when sent, must be this server.
 
 
 # ------------------------------------------------------------------ OpenAPI (generated from the registry)
@@ -266,6 +284,14 @@ class Gateway:
         self.cors = set(cors)
         self.tickets: dict = {}
         self.tlock = threading.Lock()
+        self.slock = threading.Lock()
+        self.sessions: dict = {}
+        self.login_fails: dict = {}
+        self.host = "127.0.0.1"
+        # the concierge's own token: scope agent, held only in this process's memory (never written anywhere)
+        self.concierge_secret = "sdl_a_" + secrets.token_urlsafe(32)
+        self.concierge_tok = {"name": "concierge", "scope": "agent", "sha256": _h(self.concierge_secret),
+                              "ephemeral": True}
         self.streams = threading.BoundedSemaphore(MAX_STREAMS)
         self.stop = threading.Event()
         self.routes = []
@@ -288,6 +314,49 @@ class Gateway:
             self.tickets = {k: v for k, v in self.tickets.items() if v[1] > now}
             self.tickets[t] = (tok, now + TICKET_TTL)
         return t
+
+    def new_session(self, tok: dict) -> tuple[str, str]:
+        sid, csrf = secrets.token_urlsafe(32), secrets.token_urlsafe(24)
+        with self.slock:
+            now = time.time()
+            self.sessions = {k: v for k, v in self.sessions.items() if v["expires_ts"] > now}
+            self.sessions[_h(sid)] = {"token_sha256": tok["sha256"], "token_name": tok["name"], "csrf": csrf,
+                                      "created_at": oc.utc_now(), "expires_ts": now + SESSION_TTL}
+        return sid, csrf
+
+    def session(self, sid: str):
+        """(token record, session record) for a live session id, else (None, None)."""
+        if not sid:
+            return None, None
+        with self.slock:
+            rec = self.sessions.get(_h(sid))
+        if not rec or rec["expires_ts"] <= time.time():
+            return None, None
+        for t in load_tokens(self.root):
+            if not t.get("revoked_at") and hmac.compare_digest(t.get("sha256", ""), rec.get("token_sha256", "")):
+                return t, rec
+        return None, None
+
+    def end_session(self, sid: str) -> None:
+        with self.slock:
+            self.sessions.pop(_h(sid), None)
+
+    def login_blocked(self, who: str) -> bool:
+        now = time.time()
+        with self.tlock:
+            n, t0 = self.login_fails.get(who, (0, now))
+            if now - t0 > LOGIN_WINDOW:
+                n, t0 = 0, now
+                self.login_fails[who] = (0, now)
+            return n >= LOGIN_MAX_FAILS
+
+    def login_failed(self, who: str) -> None:
+        now = time.time()
+        with self.tlock:
+            n, t0 = self.login_fails.get(who, (0, now))
+            if now - t0 > LOGIN_WINDOW:
+                n, t0 = 0, now
+            self.login_fails[who] = (n + 1, t0)
 
     def use_ticket(self, t: str):
         with self.tlock:
@@ -315,17 +384,74 @@ def make_handler(gw: Gateway):
                 self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type, Last-Event-ID")
                 self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
 
-        def send_json(self, code: int, obj):
+        def send_json(self, code: int, obj, cookies: list | None = None):
             body = json.dumps(mcp.redact_obj(gw.root, obj), ensure_ascii=False, indent=1).encode()
             self.send_response(code)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
+            for c in cookies or []:
+                self.send_header("Set-Cookie", c)
             self._cors()
             self.end_headers()
             if self.command != "HEAD":
                 self.wfile.write(body)
+
+        def send_bytes(self, code: int, body: bytes, ctype: str, cache: str = "no-store", extra: dict | None = None):
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", cache)
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("Content-Security-Policy", CSP)
+            for k, v in (extra or {}).items():
+                self.send_header(k, v)
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(body)
+
+        def static(self, path: str) -> None:
+            rel = "index.html" if path in ("/", "/index.html") else path[len("/console/"):]
+            if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*", rel or ""):
+                return self.err(404, "not found")
+            f = (CONSOLE_DIR / rel).resolve()
+            if CONSOLE_DIR.resolve() not in f.parents or not f.is_file() or f.suffix not in STATIC_TYPES:
+                return self.err(404, "not found")
+            cache = "no-cache" if f.suffix in (".html", ".js", ".css") else "public, max-age=604800"
+            self.send_bytes(200, f.read_bytes(), STATIC_TYPES[f.suffix], cache)
+
+        def cookie(self, name: str) -> str:
+            for part in (self.headers.get("Cookie") or "").split(";"):
+                k, _, v = part.strip().partition("=")
+                if k == name:
+                    return v
+            return ""
+
+        def client(self) -> str:
+            peer = self.client_address[0] if self.client_address else ""
+            if _loopback(peer):        # behind the owner's own reverse proxy
+                return (self.headers.get("X-Real-IP") or peer).strip()   # your proxy sets it (docs/CONSOLE.md)
+            return peer
+
+        def secure(self) -> bool:
+            peer = self.client_address[0] if self.client_address else ""
+            return _loopback(peer) and (self.headers.get("X-Forwarded-Proto") or "").lower() == "https"
+
+        def set_cookie(self, sid: str, max_age: int) -> str:
+            return (f"{SESSION_COOKIE}={sid}; Path=/; HttpOnly; SameSite=Strict; Max-Age={max_age}"
+                    + ("; Secure" if self.secure() else ""))
+
+        def origin_ok(self) -> bool:
+            o = self.headers.get("Origin")
+            if not o:
+                return True
+            if o in gw.cors:
+                return True
+            host = self.headers.get("Host") or ""
+            return o in (f"http://{host}", f"https://{host}")
 
         def err(self, code: int, msg: str):
             self.send_json(code, {"error": msg})
@@ -334,10 +460,25 @@ def make_handler(gw: Gateway):
             return (self.headers.get("Host") or "") in gw.allowed_hosts
 
         def auth(self):
+            """Token record from the bearer header, or from the console session cookie (self.sess set)."""
+            self.sess = None
             h = self.headers.get("Authorization") or ""
             if h.startswith("Bearer "):
-                return check_token(gw.root, h[7:].strip())
-            return None
+                t = h[7:].strip()
+                if t and hmac.compare_digest(_h(t), gw.concierge_tok["sha256"]):
+                    return gw.concierge_tok
+                return check_token(gw.root, t)
+            tok, rec = gw.session(self.cookie(SESSION_COOKIE))
+            if tok:
+                self.sess = rec
+            return tok
+
+        def csrf_ok(self) -> bool:
+            """Cookie-authenticated changes need the session's CSRF value and a same-origin Origin (if sent)."""
+            if self.sess is None:
+                return True
+            return self.origin_ok() and hmac.compare_digest(self.headers.get("X-CSRF-Token") or "",
+                                                           self.sess.get("csrf", ""))
 
         def body(self):
             try:
@@ -357,9 +498,13 @@ def make_handler(gw: Gateway):
                 raise commands.CommandError("body is not JSON")
 
         def ctx(self, tok: dict) -> dict:
+            host = gw.host if gw.host not in ("0.0.0.0", "::", "[::]", "localhost") else "127.0.0.1"
+            host = f"[{host.strip('[]')}]" if ":" in host else host
             return {"surface": "http", "scope": tok["scope"], "actor": f"{tok['scope']}:{tok['name']}",
                     "actor_label": "owner" if tok["scope"] == "owner" else f"agent:{tok['name']}",
-                    "via": "console" if tok["scope"] == "owner" else "concierge", "index": gw.index}
+                    "via": "console" if tok["scope"] == "owner" else "concierge", "index": gw.index,
+                    "concierge_mcp": {"url": f"http://{host}:{gw.port}/mcp", "token": gw.concierge_secret,
+                                      "actor": f"agent:{gw.concierge_tok['name']}"}}
 
         # ---------------- verbs
         def do_OPTIONS(self):
@@ -386,14 +531,31 @@ def make_handler(gw: Gateway):
                 return self.send_json(200, {"ok": True, "service": "seedling-gateway", "api": "v1"})
             if method == "GET" and path in ("/openapi.json", "/api/v1/openapi.json"):
                 return self.send_json(200, openapi())
+            if method == "GET" and (path in ("/", "/index.html") or path.startswith("/console/")):
+                return self.static(path)
+            if method == "POST" and path == "/api/v1/session":
+                return self.login()
             if method == "GET" and path == "/api/v1/events/stream":
                 tok = self.auth() or (gw.use_ticket(q.get("ticket", "")) if isinstance(q.get("ticket"), str) else None)
-                if not tok or not token_active(gw.root, tok):
-                    return self.err(401, "bearer token or stream ticket required")
+                if not tok or tok.get("ephemeral") or not token_active(gw.root, tok):
+                    return self.err(401, "bearer token, console session or stream ticket required")
                 return self.stream(q, tok)
             tok = self.auth()
             if not tok:
                 return self.err(401, "Authorization: Bearer <token> required (organism serve token create)")
+            if method == "POST" and not self.csrf_ok():
+                return self.err(403, "missing or wrong X-CSRF-Token (or a cross-site Origin) for a console session")
+            if path == "/api/v1/session":
+                return self.send_json(200, {"scope": tok["scope"], "name": tok["name"],
+                                            "csrf": self.sess.get("csrf") if self.sess else None,
+                                            "via": "session" if self.sess else "bearer"})
+            if method == "POST" and path == "/api/v1/session/logout":
+                if self.sess is not None:
+                    gw.end_session(self.cookie(SESSION_COOKIE))
+                return self.send_json(200, {"ok": True}, cookies=[self.set_cookie("", 0)])
+            m_raw = re.match(r"^/api/v1/members/([a-z][a-z0-9-]{0,23})/artifact/raw$", path)
+            if method == "GET" and m_raw:
+                return self.raw_artifact(tok, m_raw.group(1), q.get("path"))
             verb, args = None, {}
             try:
                 if method == "POST" and path == "/api/v1/stream-ticket":
@@ -402,6 +564,13 @@ def make_handler(gw: Gateway):
                     msg = self.body()
                     c = self.ctx(tok)
                     c["via"] = "mcp"
+                    for m1 in (msg if isinstance(msg, list) else [msg]):
+                        if isinstance(m1, dict) and m1.get("method") == "tools/call" and isinstance(m1.get("params"), dict):
+                            vn = m1["params"].get("name")
+                            vv = commands.VERBS.get(vn) if isinstance(vn, str) else None
+                            if vv is None or vv["tier"] != commands.READ:
+                                gw.audit(token=tok["name"], scope=tok["scope"], method="POST", path="/mcp", verb=vn,
+                                         ok=None, note="mcp tools/call (result in the journal / actions)")
                     if isinstance(msg, list):
                         resp = [r for r in (mcp.handle(gw.root, m, c) for m in msg) if r is not None]
                     else:
@@ -441,6 +610,45 @@ def make_handler(gw: Gateway):
                     gw.audit(token=tok["name"], scope=tok["scope"], method=method, path=path, verb=verb,
                              ok=False, error=str(e))
                 return self.err(e.status, str(e))
+
+        def login(self):
+            who = self.client()
+            if gw.login_blocked(who):
+                return self.err(429, "too many failed sign-ins; wait ten minutes")
+            if not self.origin_ok():
+                return self.err(403, "cross-site sign-in refused")
+            try:
+                b = self.body()
+            except commands.CommandError as e:
+                return self.err(e.status, str(e))
+            t = b.get("token") if isinstance(b, dict) else None
+            tok = check_token(gw.root, t.strip()) if isinstance(t, str) and len(t) < 200 else None
+            if not tok or tok.get("scope") not in ("owner", "read"):
+                gw.login_failed(who)
+                time.sleep(0.4)
+                gw.audit(token=None, scope=None, method="POST", path="/api/v1/session", verb="sign_in", ok=False,
+                         client=who)
+                return self.err(401, "that token isn't valid here (owner or read tokens sign in to the console)")
+            sid, csrf = gw.new_session(tok)
+            gw.audit(token=tok["name"], scope=tok["scope"], method="POST", path="/api/v1/session", verb="sign_in",
+                     ok=True, client=who)
+            return self.send_json(200, {"scope": tok["scope"], "name": tok["name"], "csrf": csrf},
+                                  cookies=[self.set_cookie(sid, SESSION_TTL)])
+
+        def raw_artifact(self, tok: dict, member: str, rel):
+            """An artifact as plain text, for the console's "open" (same checks as read_artifact)."""
+            if not isinstance(rel, str):
+                return self.err(400, "path required")
+            try:
+                r = commands.run(gw.root, "read_artifact", {"member": member, "path": rel}, self.ctx(tok))
+            except commands.CommandError as e:
+                return self.err(e.status, str(e))
+            if r.get("binary"):
+                return self.err(415, "binary file: not shown in the browser")
+            from organism_secrets import redact
+            text = redact(gw.root, r.get("text") or "") + ("\n\n[truncated at 200 KB]" if r.get("truncated") else "")
+            return self.send_bytes(200, text.encode(), "text/plain; charset=utf-8",
+                                   extra={"Content-Disposition": "inline"})
 
         def stream(self, q: dict, tok: dict):
             if not gw.streams.acquire(blocking=False):
@@ -517,6 +725,7 @@ def _loopback(host: str) -> bool:
 
 def serve(root: Path, host: str, port: int, public_hosts: list[str], cors: list[str], ready=None) -> None:
     gw = Gateway(root, port, public_hosts, cors)
+    gw.host = host.strip("[]")
     httpd = ThreadingHTTPServer((host.strip("[]"), port), make_handler(gw))
     httpd.daemon_threads = True
     real_port = httpd.server_address[1]

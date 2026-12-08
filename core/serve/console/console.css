@@ -1,0 +1,23 @@
+/* seedling console: tokens, keyframes and base rules copied verbatim from the reference (Seedling Console.dc.html
+   <helmet>); fonts are served from this folder (SIL OFL 1.1, see fonts/OFL-*.txt), never from a CDN. */
+@font-face { font-family: 'Space Grotesk'; font-style: normal; font-weight: 300; font-display: swap; src: url(fonts/space-grotesk-latin-300-normal.woff2) format('woff2'); }
+@font-face { font-family: 'Space Grotesk'; font-style: normal; font-weight: 400; font-display: swap; src: url(fonts/space-grotesk-latin-400-normal.woff2) format('woff2'); }
+@font-face { font-family: 'Space Grotesk'; font-style: normal; font-weight: 500; font-display: swap; src: url(fonts/space-grotesk-latin-500-normal.woff2) format('woff2'); }
+@font-face { font-family: 'IBM Plex Mono'; font-style: normal; font-weight: 400; font-display: swap; src: url(fonts/ibm-plex-mono-latin-400-normal.woff2) format('woff2'); }
+@font-face { font-family: 'IBM Plex Mono'; font-style: normal; font-weight: 500; font-display: swap; src: url(fonts/ibm-plex-mono-latin-500-normal.woff2) format('woff2'); }
+html, body { margin: 0; padding: 0; height: 100%; background: #0a0c11; }
+* { box-sizing: border-box; }
+a { color: var(--ink2); text-decoration: none; }
+a:hover { color: var(--ink); }
+[data-sd-theme="dark"] { --field: radial-gradient(ellipse 70% 70% at 50% 46%, #151924 0%, #10121a 55%, #0a0c11 100%); --g0: #0a0c11; --glass: rgba(12,15,22,0.74); --glassHi: rgba(16,20,29,0.9); --ink: rgba(228,236,252,0.95); --ink2: rgba(178,192,220,0.8); --mute: rgba(150,166,196,0.55); --hair: rgba(150,170,210,0.16); --hair2: rgba(150,170,210,0.07); --blue: rgb(170,196,250); --blueGlow: rgba(170,196,250,0.22); --gold: rgb(232,194,106); --goldFill: rgba(232,194,106,0.1); --goldLine: rgba(232,194,106,0.34); --red: rgb(214,122,108); --redFill: rgba(214,122,108,0.1); --green: rgb(140,184,150); --sel: rgba(170,196,250,0.07); --card: rgba(150,170,210,0.05); --grid: rgba(150,170,210,0.022); --onInk: #0a0c11; --shade: rgba(3,4,8,0.6); --veil: radial-gradient(ellipse 80% 80% at 50% 40%, rgba(10,12,17,0.8) 0%, rgba(9,11,15,0.94) 100%); --tshadow: 0 1px 5px rgba(5,7,11,0.95), 0 0 2px rgba(5,7,11,1); }
+[data-sd-theme="light"] { --field: radial-gradient(ellipse 70% 70% at 50% 46%, #fbfaf6 0%, #f3f1ea 55%, #e9e6dd 100%); --g0: #f3f1ea; --glass: rgba(252,251,248,0.78); --glassHi: rgba(255,255,255,0.94); --ink: rgba(20,24,34,0.92); --ink2: rgba(56,64,86,0.78); --mute: rgba(90,100,124,0.6); --hair: rgba(40,52,84,0.15); --hair2: rgba(40,52,84,0.07); --blue: rgb(60,98,192); --blueGlow: rgba(60,98,192,0.18); --gold: rgb(164,116,14); --goldFill: rgba(196,146,40,0.12); --goldLine: rgba(164,116,14,0.38); --red: rgb(176,76,64); --redFill: rgba(176,76,64,0.09); --green: rgb(74,134,96); --sel: rgba(60,98,192,0.06); --card: rgba(40,52,84,0.04); --grid: rgba(40,52,84,0.04); --onInk: #fbfaf6; --shade: rgba(30,34,44,0.14); --veil: radial-gradient(ellipse 80% 80% at 50% 40%, rgba(246,244,238,0.82) 0%, rgba(240,237,230,0.95) 100%); --tshadow: 0 1px 4px rgba(250,249,245,0.95), 0 0 2px rgba(250,249,245,1); }
+@keyframes livepulse { 0% { transform: translate(-50%,-50%) scale(1); opacity: 0.55; } 100% { transform: translate(-50%,-50%) scale(2.6); opacity: 0; } }
+@keyframes breathe { 0%,100% { opacity: 0.5; } 50% { opacity: 1; } }
+@keyframes flow { to { stroke-dashoffset: -48; } }
+@keyframes goldPulse { 0%,100% { opacity: 0.75; } 50% { opacity: 1; } }
+@keyframes shimmer { 0%,100% { opacity: 0.4; } 50% { opacity: 0.85; } }
+@keyframes toastin { from { opacity: 0; transform: translate(-50%, 6px); } to { opacity: 1; transform: translate(-50%, 0); } }
+@keyframes fadein { from { opacity: 0; transform: translateY(5px); } to { opacity: 1; transform: translateY(0); } }
+.sd-scroll { scrollbar-width: thin; scrollbar-color: var(--hair) transparent; }
+textarea::placeholder, input::placeholder { color: var(--mute); }
+html,body{height:100%;margin:0}#dc-root,#dc-root>.sc-host{height:100%}

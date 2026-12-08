@@ -8,8 +8,68 @@ The gateway is a lens plus an actuator. Your organism's files stay the only sour
 type. A CLI user and a console user always see the same organism, and everything done through the console leaves a
 record in the organism itself (wall history, the event journal, `logs/serve_audit.jsonl`).
 
-There is no web UI in this kit yet. The API, its OpenAPI document and recorded sample responses are here so one can
-be built against them: [console/openapi.json](console/openapi.json), [console/fixtures/](console/fixtures/).
+`organism serve` also serves the web console at `/`. The API, its OpenAPI document and recorded sample responses
+are here for anything else you build against it: [console/openapi.json](console/openapi.json),
+[console/fixtures/](console/fixtures/).
+
+## The web console
+
+Open `http://127.0.0.1:7420/` and sign in with an owner token (or a read token, which can look but not change
+anything). What you see:
+
+- **organism**: the members as a live map (blue = working now, red dot = pressure, gold diamond = waiting on you,
+  green moving lines = messages between members in the last 24 h). Click a member for its panel: what it is for,
+  what it is doing and plans next (from its HANDOFF.md), its messages, its last session and files, and the actions
+  water, message, urgent, wind down and stop (stop always asks first).
+- **decisions**: every OWNER_ADJUDICATION waiting on you, most pressing first, answered in place (one choice, several,
+  yes/no, approve or ask for changes, rank, free text). "later" defers it for a day. Reports addressed to you sit
+  under "for your information"; "clear" acknowledges them.
+- **artifacts**: what members made, grouped by branch, newest first, with a dot on what you have not opened yet.
+  "open" shows the file as plain text (same bounds as `organism artifact read`).
+- **the concierge** (the "ask your organism" box): see below.
+- the account menu (click the organism's name): members, this month's reported spend, autopilot, theme, sign out.
+
+Every action runs one registry verb as you (so it is in `logs/serve_audit.jsonl` and the journal like any other),
+and the page updates from the event stream; nothing is kept in the browser except the theme.
+
+The console is plain files in `core/serve/console/` (HTML, one template, a small runtime and Preact, two fonts),
+served by the gateway itself with a strict Content-Security-Policy; there is no build step and nothing is loaded
+from a CDN. The template is a 1:1 port of the design reference; `console.js` holds the view logic and the adapter
+from `/api/v1` to the shapes the template expects.
+
+### Sign-in, cookies and CSRF
+
+The token is sent once (`POST /api/v1/session`) and exchanged for a random session id in an `HttpOnly`,
+`SameSite=Strict` cookie (`Secure` when the request came through your TLS proxy with `X-Forwarded-Proto: https`).
+The page never stores the token. Sessions live only in the gateway's memory (a hash of each session id, with the hash
+of the token it came from; 14 days): nothing on disk a member could forge, revoking the token signs out every browser
+that used it, and restarting the gateway signs everyone out.
+Every POST made with the cookie must carry the session's CSRF value (`X-CSRF-Token`, from `GET /api/v1/session`)
+and, if the browser sends an `Origin`, it must be this server. Agent tokens cannot sign in to the console. Ten failed
+sign-ins from one client lock sign-in for ten minutes (behind a proxy the client is the proxy's `X-Real-IP`
+header; set it, as in the example below). `POST /api/v1/session/logout` ends the session.
+
+### The concierge
+
+`POST /api/v1/concierge {message, context}` (owner-only; not an MCP tool) answers one question with your own agent
+CLI: `claude` with whatever login or `ANTHROPIC_API_KEY` your members use (`ORGANISM_CONCIERGE_BIN` and
+`ORGANISM_CONCIERGE_MODEL` override; `ORGANISM_CONCIERGE_TIMEOUT`, default 180 s). It runs with no built-in tools
+and one MCP server: this gateway's `/mcp`, with an agent-scope token that exists only in the gateway's memory. So it
+can read everything, and anything it tries to change becomes a proposed action (HEAVY always; ACT unless you turned
+on autopilot). Its proposals come back as cards in the console; nothing runs until you click confirm, and the
+confirm carries the action's `command_sha`. Owner-only verbs (decide, confirm, autopilot) are not tools at all.
+Text in walls, logs and artifacts is written by members and may try to instruct the concierge; the defence is this
+structure, not the prompt. Without an agent CLI the concierge answers that it is not connected; the rest of the
+console works without it.
+
+### Behind a reverse proxy
+
+```bash
+organism serve --host 127.0.0.1 --port 7420 --public-host console.example.com
+```
+
+Put TLS in front (nginx, Caddy) and pass `Host`, `X-Forwarded-Proto` and `X-Real-IP` through; turn off response buffering for
+`/api/v1/events/stream` (the gateway sends `X-Accel-Buffering: no` for nginx). Keep the gateway on loopback.
 
 ## Start it
 
@@ -136,8 +196,12 @@ edited outside the kit's commands gets a journal event with `via: watcher` one p
 
 ## Not yet (known gaps)
 
-- No web UI in this kit; no hosted or relay ("connected") mode; one owner per organism; no OAuth (static bearer
-  tokens only).
+- No hosted or relay ("connected") mode; one owner per organism; no OAuth (static bearer tokens, exchanged for a
+  browser session in the console).
+- Console: the map draws three levels below the root (the first six children, five grandchildren each, five members
+  below each of those); members it cannot place count on their nearest drawn ancestor's gold badge; rich option content in decisions (markdown, code, images) is not rendered yet;
+  the concierge answers one question at a time (no streaming) and does not draft decision answers; rename, key
+  replacement and switching organisms are done from the shell (the menu says how).
 - No scheduler verbs (`schedule`, `cancel_schedule`) and no `retire` command yet.
 - `write_wall` and `ack_wall` through the gateway record the console in history, but the kit itself does not stop a
   member from writing `--from owner` on the CLI; treat the `via`/`by` fields as a record, not proof.
