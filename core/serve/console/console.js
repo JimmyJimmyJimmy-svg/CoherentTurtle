@@ -10,6 +10,11 @@ const { DCLogic } = window.dcLite;
 const minsSince = (iso) => { const t = Date.parse(iso || ''); return isNaN(t) ? 0 : Math.max(0, Math.round((Date.now() - t) / 60000)); };
 const agoWords = (m) => m < 1 ? 'just now' : m < 60 ? m + ' min ago' : m < 1440 ? Math.round(m / 60) + ' h ago' : Math.round(m / 1440) + ' d ago';
 const agoShort = (m) => m < 60 ? m + 'm' : m < 1440 ? Math.round(m / 60) + 'h' : Math.round(m / 1440) + 'd';
+/** the AI providers by pipe id (round 2: the owner reads 'AI provider', the CLI says 'pipe') */
+const PROV_LABEL = { claude: 'Claude', codex: 'Codex', gemini: 'Gemini', antigravity: 'Antigravity', open: 'Open models' };
+const PROV_IDS = ['claude', 'codex', 'gemini', 'antigravity', 'open'];
+const readyInk = (r) => r === true ? 'var(--blue)' : r === false ? 'var(--red)' : 'var(--mute)';
+const readyWord = (r) => r === true ? 'ready' : r === false ? 'not ready' : 'not checked';
 const lc = (s) => String(s || '').toLowerCase().replace(/_/g, ' ');
 /** seconds as people say them: '1 s', '45 s', '3 min', '2 h' (a 0.3 s session is not '1 min') */
 const durWords = (sec) => { const x = Number(sec); if (!isFinite(x) || x < 0) return ''; return x < 1 ? 'under a second' : x < 60 ? Math.round(x) + ' s' : x < 3600 ? Math.round(x / 60) + ' min' : (x / 3600).toFixed(x < 36000 ? 1 : 0).replace(/\.0$/, '') + ' h'; };
@@ -173,7 +178,7 @@ class Store {
       const next = section(det.handoff, 'next').map(l => l.replace(/^(\d+[.)]|[-*])\s*/, '')).filter(Boolean).slice(0, 4);
       const lr = det.log && det.log.result;
       const logText = lr && lr.result ? lr.result : det.log && det.log.items && det.log.items.length ? String(det.log.items[det.log.items.length - 1].text || '') : '';
-      return { name: m.id, parent: m.parent || null, binder: String(m.binder || '').replace(/\.$/, '') || '—', status, session, last, liveTask, pipe: String(m.pipe || 'claude').split(':')[0],
+      return { name: m.id, parent: m.parent || null, binder: String(m.binder || '').replace(/\.$/, '') || '—', status, session, last, liveTask, pipe: String(m.pipe || 'claude').split(':')[0], pipeFull: String(m.pipe || 'claude'), pipeChoice: String(m.pipe_choice || 'default'), pipeLocked: !!m.pipe_locked,
         sessionStartedAt: live ? m.session.started_at : null,
         usualSessionMin: u && u.sessions ? Math.max(5, Math.round(u.seconds / u.sessions / 60)) : 40,
         pressure: (m.pressure || []).map(p => (PRESSURE[p.kind] || (() => lc(p.kind)))(p)),
@@ -200,7 +205,7 @@ class Store {
     const created = new Date(Date.parse(snap.organism && snap.organism.created_at || ''));
     const host = location.hostname;
     return {
-      loaded: true, members, walls: W, decisions, conn,
+      loaded: true, members, walls: W, decisions, conn, defaultPipe: (snap.organism && snap.organism.default_pipe) || 'claude',
       traffic: this.traffic(walls.walls),
       fyi: pend.fyi.map(f => ({ id: f.path, from: f.source, text: String(f.summary || lc(f.type)).slice(0, 140), age: agoShort(minsSince(f.created_at)) })),
       artifacts: arts.artifacts.map(a => ({ id: a.id, by: a.by, title: a.title, path: a.path, kind: a.kind, mins: minsSince(a.created_at), isNew: a.is_new, summary: a.summary || a.path })),
@@ -286,11 +291,13 @@ class Component extends DCLogic {
   state = { theme: null, view: null, panel: null, members: null, decided: {}, deferred: {}, expanded: {}, ans: {}, fyiAcked: false,
     chat: [], chatInput: '', chatBusy: false, conOpen: false, hover: null, toast: null, autopilot: false, settingsOpen: false, liveOpen: false, artSeen: {}, artOpen: null, artNewOnly: false,
     payloadOpen: true, compose: null, composeText: '', W: 1200, H: 800,
-    starting: {}, connOpen: false, renaming: false, renameText: '', keyHelp: false, feedOpen: {}, feedAll: false,
+    starting: {}, connOpen: false, renaming: false, renameText: '', feedOpen: {}, feedAll: false,
+    sheet: null, prov: null, provLoading: false, provEdit: null, provVal: '', provBusy: {}, signin: null, provFor: null,
+    keys: null, keysLoading: false, keyName: '', keyScope: 'owner', keyMade: null, keyCopied: '', keyConfirm: null, keyBusy: false,
     D: Store.empty(), live: false };
 
   componentDidMount() {
-    this._esc = (e) => { if (e.key !== 'Escape') return; const S = this.state; if (S.connOpen) this.setState({ connOpen: false }); else if (S.liveOpen) this.setState({ liveOpen: false }); else if (S.settingsOpen) this.setState({ settingsOpen: false, renaming: false }); else if (S.panel) this.setState({ panel: null, compose: null }); };
+    this._esc = (e) => { if (e.key !== 'Escape') return; const S = this.state; if (S.sheet) this.closeSheet(); else if (S.liveOpen) this.setState({ liveOpen: false }); else if (S.settingsOpen) this.setState({ settingsOpen: false, renaming: false }); else if (S.panel) this.setState({ panel: null, compose: null }); };
     document.addEventListener('keydown', this._esc);
     const p = this.props;
     const panel = p.dock === 'member' && p.dockId ? { kind: 'member', id: p.dockId } : p.dock === 'wall' && p.dockId ? { kind: 'wall', id: p.dockId } : null;
@@ -337,7 +344,99 @@ class Component extends DCLogic {
   dress(m) { return m && this.state.starting[m.name] && m.status !== 'working' ? { ...m, status: 'working', starting: true, session: 'starting a session…' } : m; }
   /** the agent this swarm runs on is known to be not signed in (the console then explains instead of watering) */
   connBlocked(m) { const c = this.state.D.conn, a = c && c.agents && m && c.agents[m.pipe || 'claude']; return !!(a && a.connected === false); }
-  agentWord(m) { return { claude: 'Claude', codex: 'Codex', gemini: 'Gemini', antigravity: 'Antigravity', open: 'the open model' }[(m && m.pipe) || 'claude'] || 'the agent'; }
+  agentWord(m) { return PROV_LABEL[(m && m.pipe) || 'claude'] || 'the AI provider'; }
+  /** settings sheet: AI providers and access keys (round 2). Values typed here go to the server once and are wiped
+   * from the page's state right after; nothing the server stores is ever read back. */
+  openSheet(tab) { this.setState({ sheet: tab, settingsOpen: false, liveOpen: false, connOpen: false }); if (tab === 'keys') this.loadKeys(); else this.loadProv(true); }
+  closeSheet() { this.setState({ sheet: null, provEdit: null, provVal: '', keyMade: null, keyCopied: '', keyConfirm: null, signin: this.state.signin && this.state.signin.url ? this.state.signin : null }); }
+  loadProv(refresh) {
+    if (!this.state.prov) this.setState({ provLoading: true });
+    return seedApi.get('/providers', refresh ? { refresh: true } : undefined).then(p => this.setState({ prov: p, provLoading: false }))
+      .catch(e => { this.setState({ provLoading: false }); this.toast('could not read the AI providers: ' + e.message, 'var(--red)', 8000); });
+  }
+  provChanged() { this.store.connFresh = true; this.store.refresh(0); return this.loadProv(true); }
+  busy(k, v) { this.setState(s => ({ provBusy: { ...s.provBusy, [k]: v } })); }
+  saveCred(p, f) {
+    const v = (this.state.provVal || '').trim();
+    if (!v) return this.toast('paste the ' + f.label + ' first');
+    this.busy('save:' + f.name, true);
+    seedApi.post('/providers/credential', { provider: p.id, name: f.name, value: v }).then(() => {
+      this.setState({ provEdit: null, provVal: '' });
+      const all = p.fields.every(x => x.name === f.name || x.set);
+      this.toast(p.label + ': ' + f.label + ' saved' + (all ? '; testing it now…' : ''), 'var(--blue)', 5000);
+      return this.provChanged().then(() => { if (all) this.testProv(p); });
+    }).catch(e => this.toast('not saved: ' + e.message, 'var(--red)', 9000)).finally(() => this.busy('save:' + f.name, false));
+  }
+  removeCred(p, f) {
+    seedApi.post('/providers/credential/remove', { provider: p.id, name: f.name }).then(() => {
+      this.setState({ provEdit: null, provVal: '' }); this.toast(p.label + ': ' + f.label + ' removed', 'var(--ink2)', 5000); return this.provChanged();
+    }).catch(e => this.toast('not removed: ' + e.message, 'var(--red)', 9000));
+  }
+  testProv(p) {
+    this.busy('test:' + p.id, true);
+    seedApi.post('/providers/test', { provider: p.id }).then(r => {
+      if (r.passed) this.toast(p.label + ' works: the test call went through', 'var(--blue)', 6000);
+      else this.toast(p.label + ' test failed: ' + r.reason, 'var(--red)', 10000);
+      return this.provChanged();
+    }).catch(e => this.toast('could not test: ' + e.message, 'var(--red)', 9000)).finally(() => this.busy('test:' + p.id, false));
+  }
+  signStart() {
+    this.busy('sign', true);
+    seedApi.post('/providers/claude/signin', {}).then(r => this.setState({ signin: { url: r.url, code: '', err: '' } }))
+      .catch(e => this.setState({ signin: { url: null, code: '', err: 'could not start the sign-in: ' + e.message } })).finally(() => this.busy('sign', false));
+  }
+  signFinish() {
+    const si = this.state.signin || {}, code = (si.code || '').trim();
+    if (!code) return this.setState({ signin: { ...si, err: 'paste the code from the sign-in page first' } });
+    this.busy('sign', true);
+    seedApi.post('/providers/claude/signin/finish', { code }).then(r => {
+      if (r.signed_in) { this.setState({ signin: null }); this.toast('Claude is connected; your swarms can work now', 'var(--blue)', 7000); }
+      else this.setState({ signin: { url: null, code: '', err: r.reason || 'the sign-in did not finish: start again' } });
+      return this.provChanged();
+    }).catch(e => this.setState({ signin: { ...si, code: '', err: e.message } })).finally(() => this.busy('sign', false));
+  }
+  signCancel() { this.setState({ signin: null }); seedApi.post('/providers/claude/signin/cancel', {}).catch(() => null); }
+  claudeSignOut() {
+    seedApi.post('/providers/claude/signout', {}).then(() => { this.toast('the server is signed out of its Claude account', 'var(--ink2)', 6000); return this.provChanged(); })
+      .catch(e => this.toast('could not sign out: ' + e.message, 'var(--red)', 9000));
+  }
+  setDefaultPipe(pipe) {
+    seedApi.post('/providers/default', { pipe }).then(() => { this.toast('new work now uses ' + (PROV_LABEL[pipe] || pipe) + ' by default', 'var(--gold)', 6000); return this.provChanged(); })
+      .catch(e => this.toast('not changed: ' + e.message, 'var(--red)', 9000));
+  }
+  setMemberPipe(name, pipe) {
+    seedApi.post('/members/' + encodeURIComponent(name) + '/pipe', { pipe }).then(r => {
+      const eff = r && r.effective ? String(Object.values(r.effective)[0] || '').split(':')[0] : '';
+      this.toast(name === 'all' ? 'every swarm now uses the default' : name + ' now uses ' + (PROV_LABEL[eff] || eff) + (pipe === 'default' ? ' (the default)' : ''), 'var(--gold)', 6000);
+      this.setState({ provFor: null }); return this.provChanged();
+    }).catch(e => this.toast('not changed: ' + e.message, 'var(--red)', 9000));
+  }
+  loadKeys() {
+    if (!this.state.keys) this.setState({ keysLoading: true });
+    return seedApi.get('/tokens').then(k => this.setState({ keys: k, keysLoading: false }))
+      .catch(e => { this.setState({ keysLoading: false }); this.toast('could not read the keys: ' + e.message, 'var(--red)', 8000); });
+  }
+  keyCreate() {
+    const name = (this.state.keyName || '').trim();
+    if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,47}$/.test(name)) return this.toast('a key name is letters, digits, dots, dashes or underscores (no spaces)', 'var(--red)', 7000);
+    this.setState({ keyBusy: true });
+    seedApi.post('/tokens', { name, scope: this.state.keyScope }).then(r => {
+      this.setState({ keyMade: { name: r.name, token: r.token }, keyName: '', keyCopied: '' }); return this.loadKeys();
+    }).catch(e => this.toast('no key made: ' + e.message, 'var(--red)', 8000)).finally(() => this.setState({ keyBusy: false }));
+  }
+  keyCopy() {
+    const t = this.state.keyMade && this.state.keyMade.token;
+    if (!t) return;
+    const ok = () => this.setState({ keyCopied: 'copied' }), no = () => this.setState({ keyCopied: 'select the key above and copy it' });
+    if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(t).then(ok, no); else no();
+  }
+  keyRevoke(name) {
+    seedApi.post('/tokens/revoke', { name }).then(r => {
+      this.setState({ keyConfirm: null });
+      if (r.signed_out_this_browser) { this.toast('revoked; this browser was signed in with it, so it is signed out now', 'var(--ink2)', 4000); setTimeout(() => location.reload(), 2500); return; }
+      this.toast('revoked ' + name + '; anything using it is signed out', 'var(--ink2)', 6000); return this.loadKeys();
+    }).catch(e => this.toast('not revoked: ' + e.message, 'var(--red)', 8000));
+  }
   /** follow sessions: clear 'starting' when the session appears or ends, and say how each session ended */
   watchSessions(D) {
     const seen = this._ends || (this._ends = {}), first = !this._endsInit; this._endsInit = true;
@@ -352,8 +451,8 @@ class Component extends DCLogic {
       }
       if (!first && key && key !== was) this.announce(m);
     }
-    const c = D.conn && D.conn.agents && D.conn.agents.claude, cw = this._connWas;
-    if (c) { if (cw === false && c.connected === true) this.toast('Claude is connected; your swarms can work now', 'var(--blue)', 6000); this._connWas = c.connected; }
+    const ags = (D.conn && D.conn.agents) || {}, was = this._connWas || (this._connWas = {});
+    for (const k of Object.keys(ags)) { if (was[k] === false && ags[k].connected === true && ags[k].members && ags[k].members.length) this.toast((PROV_LABEL[k] || k) + ' is ready; swarms using it can work now', 'var(--blue)', 6000); was[k] = ags[k].connected; }
     if (changed) this.setState({ starting: st });
   }
   announce(m) {
@@ -363,7 +462,7 @@ class Component extends DCLogic {
   }
   waterMember(name, task) {
     const m = this.member(name);
-    if (this.connBlocked(m)) { this.setState({ connOpen: true }); return this.toast(this.agentWord(m) + ' isn’t connected yet, so ' + name + ' can’t start. connect it first', 'var(--red)', 8000); }
+    if (this.connBlocked(m)) { this.openSheet('providers'); return this.toast(this.agentWord(m) + ' isn\'t ready, so ' + name + ' can\'t start: ' + this.pipeReason(m.pipe) + '. set it up here, or pick another AI provider for ' + name, 'var(--red)', 10000); }
     this.setState(s => ({ starting: { ...s.starting, [name]: Date.now() } }));
     this.act('water', { member: name, task }, 'watering ' + name + '…', 'var(--blue)').then(r => {
       if (!r) this.setState(s => { const x = { ...s.starting }; delete x[name]; return { starting: x }; });
@@ -377,16 +476,105 @@ class Component extends DCLogic {
       this.setState({ renaming: false, orgName: name }); this.toast('renamed to ' + name, 'var(--gold)'); this.store.refresh(0);
     }).catch(e => this.toast('not renamed: ' + e.message, 'var(--red)'));
   }
-  checkConn() {
-    this.toast('checking the connection…', 'var(--ink2)', 20000);
-    seedApi.get('/connection', { refresh: true }).then(c => {
-      const a = c && c.agents && c.agents.claude;
-      if (a && a.connected === true) { this.setState({ connOpen: false }); this.toast('Claude is connected; your swarms can work now', 'var(--blue)', 6000); }
-      else if (a && a.connected === false) this.toast('still not connected: ' + (a.reason || 'Claude is not signed in') + '. try one of the two ways, then check again', 'var(--red)', 10000);
-      else this.toast('could not tell whether Claude is signed in; water a swarm to find out', 'var(--ink2)', 8000);
-      this._connWas = a ? a.connected : this._connWas;
-      this.store.refresh(0);
-    }).catch(e => this.toast('could not check: ' + e.message, 'var(--red)'));
+  /** the AI-provider row of a swarm's panel: its provider, readiness, and the choices (default + each provider) */
+  memProv(m) {
+    const D = this.state.D, ags = (D.conn && D.conn.agents) || {}, def = D.defaultPipe || 'claude', a = ags[m.pipe] || {};
+    const follows = m.pipeChoice === 'default', open = this.state.provFor === m.name;
+    const ep = m.pipeFull.indexOf(':') > 0 ? ' (' + m.pipeFull.split(':')[1] + ')' : '';
+    const choices = [{ id: 'default', label: 'default · ' + (PROV_LABEL[def.split(':')[0]] || def), r: (ags[def.split(':')[0]] || {}).connected, reason: (ags[def.split(':')[0]] || {}).reason }]
+      .concat(PROV_IDS.map(id => ({ id, label: PROV_LABEL[id], r: (ags[id] || {}).connected, reason: (ags[id] || {}).reason })));
+    return {
+      provWord: (PROV_LABEL[m.pipe] || m.pipe) + ep + (follows ? ' · the default' : ''), provState: readyWord(a.connected), provInk: readyInk(a.connected),
+      provCanChange: !m.pipeLocked, provLocked: m.pipeLocked, provOpen: open && !m.pipeLocked, provToggleWord: open ? 'close' : 'change',
+      provToggle: () => this.setState(s => ({ provFor: s.provFor === m.name ? null : m.name })),
+      provHint: a.connected === false ? (PROV_LABEL[m.pipe] || m.pipe) + ' isn\'t ready: ' + (a.reason || 'not set up') : 'the default is set in settings > AI providers',
+      provChoices: choices.map((c, i) => { const on = follows ? c.id === 'default' : c.id === m.pipe; return { key: 'pc' + i, label: c.label, dot: readyInk(c.r),
+        cls: 'sd-choice' + (on ? ' on' : ''), tip: readyWord(c.r) + (c.reason ? ': ' + c.reason : ''), go: () => { if (!on) this.setMemberPipe(m.name, c.id); } }; }),
+    };
+  }
+  pipeReason(id) { const a = this.state.D.conn && this.state.D.conn.agents && this.state.D.conn.agents[id]; return (a && a.reason) || 'it is not set up'; }
+  /** the pill: which providers in use are not ready, in plain words */
+  bannerVals(D, members, narrow) {
+    const ags = (D.conn && D.conn.agents) || {}, active = members.filter(m => m.status !== 'dormant');
+    const blocked = PROV_IDS.filter(k => ags[k] && ags[k].connected === false && active.some(m => m.pipe === k));
+    const conciergeOnly = !blocked.length && ags.claude && ags.claude.connected === false;
+    let word = '', short = '';
+    if (blocked.length === 1) {
+      const k = blocked[0], n = active.filter(m => m.pipe === k).length, L = PROV_LABEL[k];
+      word = n >= active.length ? L + ' isn\'t connected, so your swarms can\'t work yet' : L + ' isn\'t connected, so ' + n + (n === 1 ? ' swarm can\'t' : ' swarms can\'t') + ' work';
+      short = L + ' not connected';
+    } else if (blocked.length > 1) { word = blocked.length + ' AI providers aren\'t ready, so some swarms can\'t work'; short = 'providers not ready'; }
+    else if (conciergeOnly) { word = 'Claude isn\'t connected, so the assistant can\'t answer'; short = 'Claude not connected'; }
+    return { connShow: !!(D.loaded && (blocked.length || conciergeOnly)), connPillWord: narrow ? short : word, connPillGo: 'set up', connPillTip: 'open settings > AI providers',
+      connPillTop: narrow ? 62 : 66, connPillLeft: narrow ? '18px' : '50%', connPillX: narrow ? '0' : '-50%' };
+  }
+  provSummaryVals(D) {
+    const ags = (D.conn && D.conn.agents) || {}, def = (D.defaultPipe || 'claude').split(':')[0], a = ags[def] || {};
+    const ready = PROV_IDS.filter(k => ags[k] && ags[k].connected === true).map(k => PROV_LABEL[k]);
+    return { provSummary: 'default ' + PROV_LABEL[def] + ' · ' + readyWord(a.connected) + (ready.length ? ' · ready: ' + ready.join(', ') : ''), provSumInk: a.connected === false ? 'var(--red)' : 'var(--mute)' };
+  }
+  sheetVals(narrow) {
+    const S = this.state, P = S.prov, tab = S.sheet;
+    const ago = (iso) => agoWords(minsSince(iso));
+    const out = { sheetOpen: !!tab, sheetCls: 'sd-sheet' + (narrow ? ' narrow' : ''), sheetClose: () => this.closeSheet(),
+      tabProv: () => this.openSheet('providers'), tabKeys: () => this.openSheet('keys'), provTab: tab === 'providers', keysTab: tab === 'keys',
+      tabProvCls: 'sd-tab' + (tab === 'providers' ? ' on' : ''), tabKeysCls: 'sd-tab' + (tab === 'keys' ? ' on' : ''),
+      provLoading: !P && S.provLoading, provLoaded: !!P, provDefaults: [], provCards: [], provFollowLine: '', provOwnShow: false, provOwnLine: '',
+      provFollowAll: () => this.setMemberPipe('all', 'default') };
+    if (P) {
+      const byId = Object.fromEntries(P.providers.map(p => [p.id, p]));
+      out.provDefaults = PROV_IDS.map(id => { const p = byId[id] || {}, on = P.default.split(':')[0] === id;
+        return { key: 'd' + id, label: PROV_LABEL[id], dot: readyInk(p.ready), cls: 'sd-choice' + (on ? ' on' : ''), tip: readyWord(p.ready) + (p.reason ? ': ' + p.reason : ''), go: () => { if (!on) this.setDefaultPipe(id); } }; });
+      const nf = P.follow_default.length, no = P.own_choice.length;
+      out.provFollowLine = nf ? nf + (nf === 1 ? ' swarm uses' : ' swarms use') + ' the default (' + PROV_LABEL[P.default.split(':')[0]] + ').' : 'no swarm uses the default yet.';
+      out.provOwnShow = no > 0;
+      out.provOwnLine = no + (no === 1 ? ' swarm has' : ' swarms have') + ' its own choice: ' + P.own_choice.join(', ') + '. change one in its panel.';
+      out.provCards = P.providers.map(p => {
+        const busyT = !!S.provBusy['test:' + p.id], si = p.id === 'claude' ? S.signin : null, acct = p.account || {};
+        const ck = p.last_check;
+        const state = !p.installed ? 'not installed' : p.ready === true ? 'ready' : p.ready === false ? 'not ready' : 'not checked';
+        const line = p.ready === true ? 'connected' + (p.uses ? ' · uses ' + p.uses : '') : (p.reason || 'not set up yet');
+        const fields = p.fields.map(f => {
+          const ed = S.provEdit && S.provEdit.pid === p.id && S.provEdit.name === f.name ? S.provEdit.mode : null, busy = !!S.provBusy['save:' + f.name];
+          return { key: f.name, label: f.label, hint: f.hint || '', state: f.where === 'environment' ? 'set on the server' : f.set ? 'set' : 'not set', ink: f.set ? 'var(--blue)' : 'var(--mute)',
+            isSet: f.set, envNote: f.where === 'environment', canEdit: f.where !== 'environment', editing: ed === 'edit', confirming: ed === 'remove', idle: !ed,
+            editWord: f.set ? 'replace' : 'add', val: ed === 'edit' ? S.provVal : '', busy, saveWord: busy ? 'saving…' : 'save',
+            edit: () => this.setState({ provEdit: { pid: p.id, name: f.name, mode: 'edit' }, provVal: '' }),
+            remove: () => this.setState({ provEdit: { pid: p.id, name: f.name, mode: 'remove' }, provVal: '' }),
+            cancel: () => this.setState({ provEdit: null, provVal: '' }), removeYes: () => this.removeCred(p, f),
+            input: (e) => this.setState({ provVal: e.target.value }), save: () => this.saveCred(p, f),
+            key: (e) => { if (e.key === 'Enter') this.saveCred(p, f); if (e.key === 'Escape') { e.stopPropagation(); this.setState({ provEdit: null, provVal: '' }); } } };
+        });
+        return { key: p.id, label: p.label, maker: p.maker, state, ink: readyInk(p.installed ? p.ready : false), line, lineInk: p.ready === false ? 'var(--red)' : 'var(--ink2)',
+          usedBy: p.swarms.length ? 'used by: ' + p.swarms.join(', ') : 'no swarm uses it now', notInstalled: !p.installed, install: p.install,
+          isClaude: p.id === 'claude', acctSignedIn: acct.signed_in === true, acctWord: acct.signed_in === true ? 'signed in' : acct.signed_in === false ? 'not signed in' : 'unknown',
+          acctCanStart: p.installed && acct.signed_in !== true && !(si && si.url), signing: !!(si && si.url), signUrl: si && si.url ? si.url : '',
+          signCode: si ? si.code : '', signBusy: !!S.provBusy.sign, signStartWord: S.provBusy.sign ? 'starting…' : 'sign in with Claude', signFinishWord: S.provBusy.sign ? 'checking…' : 'finish',
+          signInput: (e) => this.setState({ signin: { ...(this.state.signin || {}), code: e.target.value, err: '' } }),
+          signKey: (e) => { if (e.key === 'Enter') this.signFinish(); }, signStart: () => this.signStart(), signFinish: () => this.signFinish(), signCancel: () => this.signCancel(),
+          signOut: () => this.claudeSignOut(), signErrShow: !!(si && si.err), signErr: si && si.err ? si.err : '',
+          fields, test: () => this.testProv(p), testBusy: busyT || !p.installed, testWord: busyT ? 'testing…' : 'test',
+          testLine: ck ? (ck.ok ? 'last test passed ' + ago(ck.at) : 'last test failed ' + ago(ck.at) + ': ' + ck.reason) : 'not tested yet',
+          testInk: ck ? (ck.ok ? 'var(--blue)' : 'var(--red)') : 'var(--mute)' };
+      });
+    }
+    const K = S.keys;
+    const SCOPE_WORD = { owner: 'full access', read: 'view only', agent: 'for an AI tool' };
+    out.keysLoading = !K && S.keysLoading;
+    out.keyRows = K ? K.tokens.map(k => {
+      const conf = S.keyConfirm === k.name;
+      return { key: k.name + (k.created_at || ''), name: k.name, mine: k.this_browser && k.active, canRevoke: k.active && !conf, confirming: conf, op: k.active ? 1 : 0.5,
+        line: SCOPE_WORD[k.scope] + ' · made ' + ago(k.created_at) + (k.active ? (k.browsers ? ' · signed in on ' + k.browsers + (k.browsers === 1 ? ' browser' : ' browsers') : '') : ' · revoked ' + ago(k.revoked_at)),
+        confirmLine: k.this_browser ? 'revoke it? this browser is signed in with it and will be signed out.' : 'revoke it? anything signed in with it is signed out at once.',
+        revoke: () => this.setState({ keyConfirm: k.name }), cancel: () => this.setState({ keyConfirm: null }), revokeYes: () => this.keyRevoke(k.name) };
+    }) : [];
+    out.keyScopes = ['owner', 'read', 'agent'].map(sc => ({ key: sc, label: SCOPE_WORD[sc], cls: 'sd-choice' + (S.keyScope === sc ? ' on' : ''),
+      tip: K && K.scopes ? K.scopes[sc] : '', go: () => this.setState({ keyScope: sc }) }));
+    out.keyScopeLine = (K && K.scopes && K.scopes[S.keyScope]) || '';
+    Object.assign(out, { keyName: S.keyName, keyNameInput: (e) => this.setState({ keyName: e.target.value }), keyNameKey: (e) => { if (e.key === 'Enter') this.keyCreate(); },
+      keyCreate: () => this.keyCreate(), keyBusy: S.keyBusy, keyMadeShow: !!S.keyMade, keyMadeName: S.keyMade ? S.keyMade.name : '', keyMadeToken: S.keyMade ? S.keyMade.token : '',
+      keyCopy: () => this.keyCopy(), keyCopied: S.keyCopied, keyMadeDone: () => this.setState({ keyMade: null, keyCopied: '' }) });
+    return out;
   }
   boardState() { return this.props.boardState || (this.state.D.loaded ? 'normal' : 'loading'); }
   pendingFor(n) { return this.boardState() !== 'normal' ? 0 : this.DECISIONS.filter(d => d.from === n && !this.state.decided[d.id] && !this.isDeferred(d)).length; }
@@ -738,9 +926,10 @@ class Component extends DCLogic {
         againShow: !!(L && !L.ok && L.kind !== 'no_credential' && m.status !== 'working'), againGo: () => this.setState({ compose: 'water', composeText: L && L.task ? L.task : '' }),
         hasLast: !!L, lastHead: L ? L.head : 'not watered yet', lastText: L ? (L.ok ? (L.detail || 'the session finished') : L.text) : '', lastNext: L && !L.ok ? L.next : '',
         hasLastNext: !!(L && !L.ok && L.next), lastInk: L ? (L.ok ? 'var(--ink2)' : 'var(--red)') : 'var(--mute)', lastFailed: !!(L && !L.ok),
-        lastCred: !!(L && L.kind === 'no_credential'), connectGo: () => this.setState({ connOpen: true, settingsOpen: false, liveOpen: false }),
+        lastCred: !!(L && L.kind === 'no_credential'), connectGo: () => this.openSheet('providers'), connectWord: 'set up ' + this.agentWord(m),
+        ...this.memProv(m),
         showLog: !!m.log && m.log !== '…' && !(L && !L.ok && L.detail && m.log.indexOf(L.detail.replace(/\.\.\.$/, '').slice(0, 30)) >= 0) && !(L && L.ok && L.detail && m.log.indexOf(L.detail.replace(/\.\.\.$/, '').slice(0, 30)) >= 0),
-        waterBlocked: c === 'water' && blocked, blockedLine: this.agentWord(m) + ' isn’t connected yet, so ' + m.name + ' can’t start a session. connect it first; it takes a minute.',
+        waterBlocked: c === 'water' && blocked, blockedLine: this.agentWord(m) + ' isn\'t ready (' + this.pipeReason(m.pipe) + '), so ' + m.name + ' can\'t start a session. set it up in AI providers, or pick another provider for this swarm above.',
         composing: !!c && c !== 'stop' && !(c === 'water' && blocked), stopping: c === 'stop', notStopping: c !== 'stop' && m.status === 'working', hasNext: m.next.length > 0, hasOutputs: m.outputs.length > 0,
         tiles: [['water', 'water', 'M8 2.5c2.2 3 3.6 5 3.6 6.9a3.6 3.6 0 0 1-7.2 0C4.4 7.5 5.8 5.5 8 2.5z'], ['message', 'message', 'M2.5 3.5h11v7h-6l-3 2.5v-2.5h-2z'], ['urgent', 'urgent', 'M9 1.8 3.8 9h4.1l-.9 5.2L12.2 7H8.1z'], ['wind', 'wind down', 'M12.8 10.2A5.2 5.2 0 0 1 5.8 3.2a5.2 5.2 0 1 0 7 7z']].map(([k, label, d]) => { const on = c === k || (k === 'wind' && false); return { key: k, label, d, tip: { water: 'start a work session: give it a task and it works on it now', message: 'leave a message it reads when it next works', urgent: 'interrupt what it is doing right now', wind: 'ask it to finish its current step and stop' }[k], bg: on ? 'var(--sel)' : 'var(--card)', border: on ? 'var(--hair)' : 'transparent', ink: on ? 'var(--ink)' : 'var(--ink2)', go: k === 'wind' ? () => this.windDown(m) : () => this.setState({ compose: c === k ? null : k, composeText: '' }) }; }), composeLabel: cfg[0], composePh: cfg[1], composeWord: cfg[2], composeText: S.composeText,
         composeInput: (e) => this.setState({ composeText: e.target.value }),
@@ -791,7 +980,7 @@ class Component extends DCLogic {
     const threadShow = S.conOpen && S.chat.length > 0;
     return {
       theme, setRoot: this.setRoot, stop: (e) => e.stopPropagation(), orgName: S.orgName && S.orgName !== D.me.orgName ? S.orgName : D.me.orgName, wide: !narrow, narrow,
-      voidClick: () => { if (S.connOpen) this.setState({ connOpen: false }); else if (S.liveOpen) this.setState({ liveOpen: false }); else if (S.settingsOpen) this.setState({ settingsOpen: false }); else if (S.conOpen) this.setState({ conOpen: false }); else if (S.panel && !narrow) this.setState({ panel: null }); },
+      voidClick: () => { if (S.sheet) this.closeSheet(); else if (S.liveOpen) this.setState({ liveOpen: false }); else if (S.settingsOpen) this.setState({ settingsOpen: false }); else if (S.conOpen) this.setState({ conOpen: false }); else if (S.panel && !narrow) this.setState({ panel: null }); },
       goBoard: () => this.setState({ view: 'board', settingsOpen: false, liveOpen: false, connOpen: false, panel: null, compose: null }),
       goArt: () => this.setState({ view: 'artifacts', settingsOpen: false, liveOpen: false, connOpen: false, panel: null, compose: null }),
       artTabBg: isArt ? 'var(--sel)' : 'transparent', artTabInk: isArt ? 'var(--ink)' : 'var(--mute)',
@@ -805,27 +994,21 @@ class Component extends DCLogic {
       renameGo: () => this.setState({ renaming: true, renameText: D.me.orgName }), renaming: S.renaming, notRenaming: !S.renaming, renameText: S.renameText,
       renameInput: (e) => this.setState({ renameText: e.target.value }), renameCancel: () => this.setState({ renaming: false }),
       renameKey: (e) => { if (e.key === 'Enter') this.renameSave(); if (e.key === 'Escape') this.setState({ renaming: false }); }, renameSave: () => this.renameSave(),
-      replaceKeyGo: () => this.setState(s => ({ keyHelp: !s.keyHelp })), keyHelp: S.keyHelp, keyHelpWord: S.keyHelp ? 'hide' : 'how to replace',
       signOut: () => seedApi.logout().then(() => location.reload()), connWord: D.me.connWord + (S.live ? '' : ' \u00b7 offline'), connDot: S.live ? 'var(--ink2)' : 'var(--red)', goLattice: () => this.setState({ view: 'lattice', hover: null, settingsOpen: false }),
       mapWord: 'swarms',
-      // Claude not connected: a persistent pill in the top bar with the two ways to connect
-      connShow: !!(D.loaded && D.conn && D.conn.agents && D.conn.agents.claude && D.conn.agents.claude.connected === false),
-      connPillWord: narrow ? 'Claude not connected' : 'Claude isn’t connected, so your swarms can’t work yet', connPillTop: narrow ? 62 : 66,
-      connPillLeft: narrow ? '18px' : '50%', connPillX: narrow ? '0' : '-50%', connDropTop: narrow ? 108 : 112,
-      connToggle: (e) => { if (e) e.stopPropagation(); this.setState(s => ({ connOpen: !s.connOpen, settingsOpen: false, liveOpen: false })); }, connOpen: S.connOpen && !!(D.conn && D.conn.agents),
-      connInstalled: !!(D.conn && D.conn.agents && D.conn.agents.claude && D.conn.agents.claude.installed !== false),
-      connNotInstalled: !!(D.conn && D.conn.agents && D.conn.agents.claude && D.conn.agents.claude.installed === false),
-      connUser: (D.conn && D.conn.user) || 'the user that runs the console', connEnv: (D.conn && D.conn.env_file) || '.env in your swarms’ folder',
-      connLoginCmd: 'sudo -u ' + ((D.conn && D.conn.user) || 'USER') + ' -H claude auth login',
-      connKeyLine: 'ANTHROPIC_API_KEY=sk-ant-…',
-      connCheck: () => this.checkConn(), connClose: () => this.setState({ connOpen: false }),
+      // an AI provider that swarms use is not ready: one persistent pill; it opens settings > AI providers
+      ...this.bannerVals(D, members, narrow), connDropTop: narrow ? 108 : 112,
+      connToggle: (e) => { if (e) e.stopPropagation(); this.openSheet('providers'); },
+      openProviders: (e) => { if (e) e.stopPropagation(); this.openSheet('providers'); }, openKeys: (e) => { if (e) e.stopPropagation(); this.openSheet('keys'); },
+      ...this.provSummaryVals(D),
+      ...this.sheetVals(narrow),
       listTop: 100,   // mobile: below both top rows (tabs; then the connect pill and the working count)
       // narrow screens: the reference's top bar is wider than 390 px and the status pill covered 'decisions' (LB-M-12)
       tabPadX: narrow ? 7 : 12, tabLs: narrow ? 0.03 : 0.06, livePillTop: narrow ? 62 : 16, liveDropTop: narrow ? 108 : 62,
       mapTabBg: !isBoard && !isArt && view !== 'sheet' ? 'var(--sel)' : 'transparent', mapTabInk: !isBoard && !isArt && view !== 'sheet' ? 'var(--ink)' : 'var(--mute)',
       boardTabBg: isBoard ? 'var(--sel)' : 'transparent', boardTabInk: isBoard ? 'var(--ink)' : 'var(--mute)',
       hasPending: pending > 0, pendingCount: pending, liveCount: D.loaded ? members.filter(m => m.status === 'working').length : '\u2026', connTitle: S.live ? 'live: changes in your swarms show here as they happen' : 'the live connection dropped; reconnecting',
-      toggleSettings: () => this.setState(s => ({ settingsOpen: !s.settingsOpen, liveOpen: false, connOpen: false, renaming: false })),
+      toggleSettings: () => this.setState(s => ({ settingsOpen: !s.settingsOpen, liveOpen: false, connOpen: false, renaming: false, sheet: null })),
       toggleLive: () => this.setState(s => ({ liveOpen: !s.liveOpen, settingsOpen: false, connOpen: false })), liveOpen: S.liveOpen, liveBg: S.liveOpen ? 'var(--sel)' : 'transparent', liveRot: S.liveOpen ? 90 : 0,
       memberCount: members.filter(m => m.status !== 'dormant').length,
       liveRows: members.filter(m => m.status === 'working').map(m => { const usual = m.usualSessionMin || 40; const mins = Math.max(1, Math.round((Date.now() - Date.parse(m.sessionStartedAt || new Date().toISOString())) / 60000)); const over = mins > usual * 1.5; return { key: m.name, name: m.name, parent: m.parent ? 'in ' + m.parent : 'top swarm', focus: m.starting ? 'starting a session…' : m.liveTask ? 'working on: ' + m.liveTask.slice(0, 120) : m.focus !== '—' ? m.focus : 'working (no task recorded)', dur: mins < 60 ? mins + ' min' : Math.round(mins / 60) + ' h', durInk: over ? 'var(--red)' : 'var(--mute)', pct: Math.min(100, Math.round(mins / usual * 100)), barCol: over ? 'var(--red)' : 'var(--blue)', go: () => { this.setState({ liveOpen: false }); this.openPanel({ kind: 'member', id: m.name }); } }; }),
@@ -833,7 +1016,7 @@ class Component extends DCLogic {
       hasIdleLine: true, idleLine: members.filter(m => m.status === 'idle').length + ' resting \u00b7 ' + members.filter(m => m.status === 'dormant').length + ' dormant \u00b7 bar shows time against its usual session', settingsOpen: S.settingsOpen, setBg: S.settingsOpen ? 'var(--sel)' : 'transparent',
 
       showMap: !narrow, showList: narrow && view === 'lattice',
-      veilO: isBoard || isArt || view === 'sheet' ? 1 : 0, showBoard: isBoard, showSheet: view === 'sheet', boardPadTop: (D.conn && D.conn.agents && D.conn.agents.claude && D.conn.agents.claude.connected === false) ? (narrow ? 112 : 124) : (narrow ? 78 : 92),
+      veilO: isBoard || isArt || view === 'sheet' ? 1 : 0, showBoard: isBoard, showSheet: view === 'sheet', boardPadTop: this.bannerVals(D, members, narrow).connShow ? (narrow ? 112 : 124) : (narrow ? 78 : 92),
       boardTitle: view === 'cards' ? 'every way a decision can ask' : 'waiting on you',
       boardSub: bs === 'loading' ? (S.loadErr ? 'can\u2019t reach your swarms \u00b7 retrying' : 'gathering\u2026') : view === 'cards' ? 'one choice \u00b7 yes or no \u00b7 approve \u00b7 several \u00b7 rank \u00b7 words' : pending ? pending + ' waiting, most pressing first' : '',
       boardLoading: bs === 'loading', skeletons: [{ key: 's1' }, { key: 's2' }, { key: 's3' }],
@@ -862,7 +1045,7 @@ class Component extends DCLogic {
       apTrack: S.autopilot ? 'var(--ink)' : 'transparent', apKnob: S.autopilot ? 18 : 2, apKnobFill: S.autopilot ? 'var(--onInk)' : 'var(--ink2)',
       setDark: () => this.setState({ theme: 'dark' }), setLight: () => this.setState({ theme: 'light' }),
       darkBg: theme === 'dark' ? 'var(--sel)' : 'transparent', lightBg: theme === 'light' ? 'var(--sel)' : 'transparent',
-      toastTop: (narrow || (D.loaded && D.conn && D.conn.agents && D.conn.agents.claude && D.conn.agents.claude.connected === false)) ? 112 : 70,
+      toastTop: (narrow || this.bannerVals(D, members, narrow).connShow) ? 112 : 70,
       toastShow: !!S.toast, toastText: S.toast ? S.toast.text : '', toastDot: S.toast ? S.toast.dot : 'var(--ink2)',
     };
   }

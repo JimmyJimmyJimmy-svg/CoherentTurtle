@@ -16,6 +16,7 @@ usage: organism <command> [args]   (every command takes --help)
   snapshot                          the whole-organism snapshot (JSON) the console shows
   speciate steward|subroot|certify  grow a new member (bounds: depth <= 3, children <= 5, disjoint owns)
   water <member-id> --task "..."    start a session for a member [--pipe P --model M --dry-run --wait --force]
+  pipe [show|default P|set ID P]    which agent CLI each member runs on (P = default follows the organism default)
   wall write|list|ack|check         walls: routine handoffs between members
   surprise file|list|triage         surprises: disturbances nobody planned for
   patch apply|list                  patches: structural changes across boundaries
@@ -63,6 +64,7 @@ case "$cmd" in
   registry)  exec $PY "$KIT/core/registry/registry.py" "$@" ;;
   speciate)  exec $PY "$KIT/core/speciate/speciate.py" "$@" ;;
   water)     exec bash "$KIT/core/water/water.sh" "$@" ;;
+  pipe)      exec $PY "$KIT/core/registry/pipe.py" "$@" ;;
   wall)      exec $PY "$KIT/core/pillars/wall.py" "$@" ;;
   surprise)  exec $PY "$KIT/core/pillars/surprise.py" "$@" ;;
   patch)     exec $PY "$KIT/core/pillars/patch.py" "$@" ;;

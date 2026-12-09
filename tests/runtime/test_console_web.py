@@ -117,18 +117,24 @@ def run() -> int:
         check("cookie is HttpOnly, SameSite=Strict, Path=/", "HttpOnly" in ck and "SameSite=Strict" in ck and "Path=/" in ck)
         check("cookie is not Secure on plain loopback http", "Secure" not in ck)
         check("the token is not in the response or the cookie", owner not in json.dumps(j) and owner not in ck)
-        check("sessions are not written inside the organism (members could forge them)",
-              not list((ROOT / ".organism").glob("*session*")))
+        # round 2: sessions persist (a restart must not sign the owner out); the file holds hashes only, mode 600,
+        # and is on the member-session write-deny list (same bound as serve_tokens.json; test_console_round2.py)
+        sf = ROOT / ".organism/serve_sessions.json"
+        sraw = sf.read_text() if sf.exists() else ""
+        check("sessions file: hashes only (no session id, no csrf, no token), mode 600",
+              sf.exists() and oct(sf.stat().st_mode & 0o777) == "0o600" and owner not in sraw
+              and b.cookie.split("=", 1)[1] not in sraw and b.csrf not in sraw and '"csrf"' not in sraw)
         import hashlib
         forged_sid = "forged-session-id-0123456789"
-        toks = json.loads((ROOT / ".organism/serve_tokens.json").read_text())["tokens"]
-        (ROOT / ".organism/serve_sessions.json").write_text(json.dumps({"sessions": {
-            hashlib.sha256(forged_sid.encode()).hexdigest(): {"token_sha256": toks[0]["sha256"], "csrf": "x",
-                                                              "expires_ts": time.time() + 999}}}))
+        saved = sraw
+        sess = json.loads(sraw)
+        sess["sessions"][hashlib.sha256(forged_sid.encode()).hexdigest()] = {
+            "token_sha256": "0" * 64, "expires_ts": time.time() + 999}
+        sf.write_text(json.dumps(sess))
         fb = Browser(srv)
         fb.cookie = "seedling_session=" + forged_sid
-        check("a session forged in a file grants nothing", fb.go("GET", "/api/v1/session")[0] == 401)
-        (ROOT / ".organism/serve_sessions.json").unlink()
+        check("a session record naming no live token grants nothing", fb.go("GET", "/api/v1/session")[0] == 401)
+        sf.write_text(saved)
         code, j, _, _ = b.go("GET", "/api/v1/snapshot")
         check("cookie reads the snapshot", code == 200 and j["organism"]["name"] == "web")
         code, j, _, _ = b.go("GET", "/api/v1/session")

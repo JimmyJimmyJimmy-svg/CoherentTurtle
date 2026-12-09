@@ -50,7 +50,7 @@ ROOT="$(org_root)"; export ORGANISM_ROOT="$ROOT"
 REGPY="$KIT/core/registry/registry.py"
 mjson="$($PY "$REGPY" get "$MEMBER")" || exit 1
 mget() { jq -r "$1 // empty" <<<"$mjson"; }
-MDIR="$ROOT/$(mget .dir)"; MSTATUS="$(mget .status)"; MPIPE="$(mget .pipe)"; MMODEL="$(mget .model)"
+MDIR="$ROOT/$(mget .dir)"; MSTATUS="$(mget .status)"; MPIPE="$(mget .pipe_effective)"; MMODEL="$(mget .model)"
 LOCKED="$(mget .pipe_locked)"
 [[ "$MSTATUS" == RETIRED ]] && die "member $MEMBER is RETIRED"
 [[ -d "$MDIR" ]] || die "member directory missing: $MDIR"
@@ -163,6 +163,8 @@ if (( free_mb < ${ORGANISM_MIN_FREE_MB:-500} )); then
 fi
 
 export_from_env "${DISPATCH_KEYS[@]}"
+# codex exec reads CODEX_API_KEY; the console stores the OpenAI key as OPENAI_API_KEY (one name per provider)
+[[ "$BASE" == codex && -z "${CODEX_API_KEY:-}" && -n "${OPENAI_API_KEY:-}" ]] && export CODEX_API_KEY="$OPENAI_API_KEY"
 export ORGANISM_MEMBER="$MEMBER" WATERING_DOMAIN="$MEMBER" ORGANISM_PIPE_USED="$PIPE"
 export PATH="$KIT/bin:$PATH"
 cd "$MDIR"

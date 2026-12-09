@@ -307,35 +307,10 @@
     
   </div>
 
-  <!-- Claude not connected: persistent pill + the two ways to connect -->
+  <!-- an AI provider in use is not ready: persistent pill; opens settings > AI providers -->
   <sc-if value="{{ connShow }}" hint-placeholder-val="{{ false }}">
-    <button onClick="{{ connToggle }}" title="how to connect Claude" style="position: absolute; left: {{ connPillLeft }}; transform: translateX({{ connPillX }}); top: {{ connPillTop }}px; z-index: 11; display: inline-flex; align-items: center; gap: 9px; padding: 9px 16px; border: 1px solid var(--redFill); border-radius: 30px; background: var(--glass); backdrop-filter: blur(14px); color: var(--red); font-family: 'IBM Plex Mono', monospace; font-size: 10.5px; letter-spacing: 0.04em; cursor: pointer; white-space: nowrap;" style-hover="background: var(--redFill);"><span style="width: 6px; height: 6px; border-radius: 50%; background: var(--red); animation: breathe 1.8s ease-in-out infinite;"></span>{{ connPillWord }}<span style="color: var(--ink2);">&middot; connect</span></button>
+    <button onClick="{{ connToggle }}" title="{{ connPillTip }}" style="position: absolute; left: {{ connPillLeft }}; transform: translateX({{ connPillX }}); top: {{ connPillTop }}px; z-index: 11; display: inline-flex; align-items: center; gap: 9px; padding: 9px 16px; border: 1px solid var(--redFill); border-radius: 30px; background: var(--glass); backdrop-filter: blur(14px); color: var(--red); font-family: 'IBM Plex Mono', monospace; font-size: 10.5px; letter-spacing: 0.04em; cursor: pointer; white-space: nowrap;" style-hover="background: var(--redFill);"><span style="width: 6px; height: 6px; border-radius: 50%; background: var(--red); animation: breathe 1.8s ease-in-out infinite;"></span>{{ connPillWord }}<span style="color: var(--ink2);">&middot; {{ connPillGo }}</span></button>
   </sc-if>
-  <sc-if value="{{ connOpen }}" hint-placeholder-val="{{ false }}">
-    <div onClick="{{ stop }}" role="dialog" aria-label="connect Claude" style="position: absolute; left: {{ connPillLeft }}; transform: translateX({{ connPillX }}); top: {{ connDropTop }}px; z-index: 12; width: min(440px, calc(100% - 36px)); max-height: min(76vh, 640px); overflow-y: auto; padding: 18px 20px 20px; border-radius: 16px; background: var(--glassHi); backdrop-filter: blur(16px); box-shadow: 0 20px 60px var(--shade); display: flex; flex-direction: column; gap: 16px; animation: fadein 0.2s ease;" class="sd-scroll">
-      <div style="display: flex; align-items: center; gap: 10px;"><span style="font-family: 'IBM Plex Mono', monospace; font-size: 9px; letter-spacing: 0.18em; color: var(--mute);">connect claude</span><span style="flex: 1;"></span><button onClick="{{ connClose }}" title="close" style="border: none; background: none; color: var(--mute); font-size: 16px; cursor: pointer; padding: 0 2px; line-height: 1;">&times;</button></div>
-      <span style="font-size: 14px; line-height: 1.55; text-wrap: pretty;">your swarms work through Claude. until it is connected on the server, watering fails at once and the concierge can&rsquo;t answer. pick one of these; no restart is needed.</span>
-      <sc-if value="{{ connNotInstalled }}" hint-placeholder-val="{{ false }}">
-        <span style="font-size: 13px; line-height: 1.55; color: var(--red);">Claude Code is not installed for the user {{ connUser }} on the server. install it for that user first (the installer is linked from claude.ai/code), then come back here.</span>
-      </sc-if>
-      <div style="display: flex; flex-direction: column; gap: 8px; padding: 14px 16px; border-radius: 12px; background: var(--card);">
-        <span style="font-size: 13.5px;">1 &middot; sign in with your Claude account</span>
-        <span style="font-size: 12.5px; line-height: 1.55; color: var(--ink2); text-wrap: pretty;">uses your Claude plan. on the server, run this, open the link it prints, and paste the code back:</span>
-        <code style="padding: 8px 10px; border-radius: 8px; background: var(--sel); font-family: 'IBM Plex Mono', monospace; font-size: 11px; word-break: break-all; user-select: all;">{{ connLoginCmd }}</code>
-      </div>
-      <div style="display: flex; flex-direction: column; gap: 8px; padding: 14px 16px; border-radius: 12px; background: var(--card);">
-        <span style="font-size: 13.5px;">2 &middot; use an API key</span>
-        <span style="font-size: 12.5px; line-height: 1.55; color: var(--ink2); text-wrap: pretty;">billed to your Anthropic API account. add this line, with your key, to the file below (readable only by {{ connUser }}):</span>
-        <code style="padding: 8px 10px; border-radius: 8px; background: var(--sel); font-family: 'IBM Plex Mono', monospace; font-size: 11px; word-break: break-all; user-select: all;">{{ connKeyLine }}</code>
-        <span style="font-family: 'IBM Plex Mono', monospace; font-size: 10px; color: var(--mute); word-break: break-all;">{{ connEnv }}</span>
-      </div>
-      <div style="display: flex; align-items: center; gap: 12px;">
-        <span style="flex: 1; font-size: 12px; color: var(--mute);">done? check, and the banner goes away.</span>
-        <button onClick="{{ connCheck }}" style="padding: 7px 16px; border: none; border-radius: 16px; background: var(--ink); color: var(--onInk); font-family: 'IBM Plex Mono', monospace; font-size: 10px; letter-spacing: 0.06em; cursor: pointer;">check again</button>
-      </div>
-    </div>
-  </sc-if>
-
   <!-- settings dropdown -->
   <sc-if value="{{ settingsOpen }}" hint-placeholder-val="{{ false }}">
     <div onClick="{{ stop }}" style="position: absolute; left: 18px; top: 62px; z-index: 12; width: min(330px, calc(100% - 36px)); padding: 18px 18px 20px; border-radius: 16px; background: var(--glassHi); backdrop-filter: blur(16px); box-shadow: 0 20px 60px var(--shade); display: flex; flex-direction: column; gap: 20px; animation: fadein 0.2s ease;">
@@ -363,12 +338,9 @@
           <div style="display: flex; flex-direction: column; gap: 4px; padding: 10px 11px; border-radius: 10px; background: var(--card);"><span style="font-size: 15px; font-weight: 300;">{{ st.v }}</span><span style="font-family: 'IBM Plex Mono', monospace; font-size: 8.5px; letter-spacing: 0.1em; color: var(--mute);">{{ st.k }}</span></div>
         </sc-for>
       </div>
-      <div style="display: flex; flex-direction: column; gap: 8px;">
-        <span style="font-family: 'IBM Plex Mono', monospace; font-size: 9.5px; letter-spacing: 0.16em; color: var(--mute);">access key</span>
-        <div style="display: flex; align-items: center; gap: 10px;"><span style="flex: 1; font-family: 'IBM Plex Mono', monospace; font-size: 11px; color: var(--ink2);">{{ accessKey }}</span><button onClick="{{ replaceKeyGo }}" style="border: none; background: none; padding: 0; color: var(--ink2); font-family: 'IBM Plex Mono', monospace; font-size: 10px; cursor: pointer;">{{ keyHelpWord }}</button></div>
-        <sc-if value="{{ keyHelp }}" hint-placeholder-val="{{ false }}">
-          <span style="font-size: 12px; line-height: 1.6; color: var(--ink2); text-wrap: pretty;">keys are made on the server, so a leaked page can&rsquo;t make new ones. on the server, in your swarms&rsquo; folder: <code style="font-family: 'IBM Plex Mono', monospace; font-size: 11px;">organism serve token create --name owner2 --scope owner</code>, sign in here with the new key, then <code style="font-family: 'IBM Plex Mono', monospace; font-size: 11px;">organism serve token revoke --name owner</code>.</span>
-        </sc-if>
+      <div style="display: flex; flex-direction: column; gap: 4px;">
+        <button onClick="{{ openProviders }}" style="display: flex; align-items: center; gap: 10px; padding: 9px 10px; margin: 0 -10px; border: none; border-radius: 10px; background: transparent; color: var(--ink); cursor: pointer; text-align: left;" style-hover="background: var(--sel);"><span style="flex: 1; display: flex; flex-direction: column; gap: 3px;"><span style="font-size: 13.5px;">AI providers</span><span style="font-family: 'IBM Plex Mono', monospace; font-size: 9.5px; color: {{ provSumInk }};">{{ provSummary }}</span></span><span style="color: var(--mute);">&rsaquo;</span></button>
+        <button onClick="{{ openKeys }}" style="display: flex; align-items: center; gap: 10px; padding: 9px 10px; margin: 0 -10px; border: none; border-radius: 10px; background: transparent; color: var(--ink); cursor: pointer; text-align: left;" style-hover="background: var(--sel);"><span style="flex: 1; display: flex; flex-direction: column; gap: 3px;"><span style="font-size: 13.5px;">access keys</span><span style="font-family: 'IBM Plex Mono', monospace; font-size: 9.5px; color: var(--mute);">{{ accessKey }}</span></span><span style="color: var(--mute);">&rsaquo;</span></button>
       </div>
       <div style="display: flex; flex-direction: column; gap: 8px;">
         <div style="display: flex; align-items: center; gap: 12px;">
@@ -388,6 +360,141 @@
         <span style="flex: 1;"></span>
         <button onClick="{{ signOut }}" style="border: none; background: none; padding: 0; color: var(--mute); font-family: 'IBM Plex Mono', monospace; font-size: 10px; letter-spacing: 0.04em; cursor: pointer;">sign out</button>
       </div>
+    </div>
+  </sc-if>
+
+  <!-- ===== settings sheet: AI providers + access keys (round 2) ===== -->
+  <sc-if value="{{ sheetOpen }}" hint-placeholder-val="{{ false }}">
+    <div class="sd-sheet-shade" onClick="{{ sheetClose }}"></div>
+    <div class="{{ sheetCls }}" role="dialog" aria-label="settings" onClick="{{ stop }}">
+      <div class="sd-sheet-head">
+        <button class="{{ tabProvCls }}" onClick="{{ tabProv }}">AI providers</button>
+        <button class="{{ tabKeysCls }}" onClick="{{ tabKeys }}">access keys</button>
+        <span class="sd-grow"></span>
+        <button class="sd-x" title="close" onClick="{{ sheetClose }}">&times;</button>
+      </div>
+
+      <sc-if value="{{ provTab }}" hint-placeholder-val="{{ true }}">
+        <div class="sd-sheet-body sd-scroll">
+          <span class="sd-lead">your swarms do their work through an AI provider. connect at least one here; nothing needs a restart. a key you enter is stored on the server and is never shown again, here or anywhere else.</span>
+          <sc-if value="{{ provLoading }}" hint-placeholder-val="{{ false }}"><span class="sd-sub">loading&hellip;</span></sc-if>
+          <sc-if value="{{ provLoaded }}" hint-placeholder-val="{{ true }}">
+            <div class="sd-card">
+              <span class="sd-label">default for your swarms</span>
+              <div class="sd-row">
+                <sc-for list="{{ provDefaults }}" as="d" hint-placeholder-count="5">
+                  <button class="{{ d.cls }}" onClick="{{ d.go }}" title="{{ d.tip }}"><span class="sd-dot" style="background: {{ d.dot }};"></span>{{ d.label }}</button>
+                </sc-for>
+              </div>
+              <span class="sd-small">{{ provFollowLine }}</span>
+              <sc-if value="{{ provOwnShow }}" hint-placeholder-val="{{ false }}">
+                <div class="sd-row"><span class="sd-small sd-grow">{{ provOwnLine }}</span><button class="sd-link" onClick="{{ provFollowAll }}">make them all use the default</button></div>
+              </sc-if>
+            </div>
+            <sc-for list="{{ provCards }}" as="p" hint-placeholder-count="5">
+              <div class="sd-card">
+                <div class="sd-row">
+                  <div class="sd-grow" style="display: flex; flex-direction: column; gap: 3px;">
+                    <span class="sd-name">{{ p.label }}</span>
+                    <span class="sd-sub">{{ p.maker }}</span>
+                  </div>
+                  <span class="sd-pill" style="color: {{ p.ink }};"><span class="sd-dot" style="background: {{ p.ink }};"></span>{{ p.state }}</span>
+                </div>
+                <span class="sd-small" style="color: {{ p.lineInk }};">{{ p.line }}</span>
+                <span class="sd-sub">{{ p.usedBy }}</span>
+                <sc-if value="{{ p.notInstalled }}" hint-placeholder-val="{{ false }}"><span class="sd-small">to install: {{ p.install }}</span></sc-if>
+
+                <sc-if value="{{ p.isClaude }}" hint-placeholder-val="{{ false }}">
+                  <div class="sd-field">
+                    <div class="sd-row"><span class="sd-small sd-grow" style="color: var(--ink);">Claude account (your Claude plan)</span><span class="sd-sub">{{ p.acctWord }}</span></div>
+                    <sc-if value="{{ p.acctSignedIn }}" hint-placeholder-val="{{ false }}"><div class="sd-row"><span class="sd-small sd-grow">the server is signed in with a Claude account.</span><button class="sd-link" onClick="{{ p.signOut }}">sign out</button></div></sc-if>
+                    <sc-if value="{{ p.acctCanStart }}" hint-placeholder-val="{{ false }}"><div class="sd-row"><span class="sd-small sd-grow">sign in here with your Claude account; about a minute.</span><button class="sd-btn" onClick="{{ p.signStart }}" disabled="{{ p.signBusy }}">{{ p.signStartWord }}</button></div></sc-if>
+                    <sc-if value="{{ p.signing }}" hint-placeholder-val="{{ false }}">
+                      <div class="sd-steps">
+                        <div class="sd-row"><span class="sd-small sd-grow">1 &middot; open the Claude sign-in page and approve</span><a class="sd-btn" href="{{ p.signUrl }}" target="_blank" rel="noopener noreferrer" style="text-decoration: none;">open sign-in page &#8599;</a></div>
+                        <span class="sd-small">2 &middot; the page then shows a code. copy it and paste it here:</span>
+                        <input class="sd-input" aria-label="sign-in code" value="{{ p.signCode }}" onInput="{{ p.signInput }}" onKeyDown="{{ p.signKey }}" autocomplete="off" spellcheck="false" placeholder="paste the code">
+                        <div class="sd-row"><span class="sd-grow"></span><button class="sd-link" onClick="{{ p.signCancel }}">cancel</button><button class="sd-btn" onClick="{{ p.signFinish }}" disabled="{{ p.signBusy }}">{{ p.signFinishWord }}</button></div>
+                      </div>
+                    </sc-if>
+                    <sc-if value="{{ p.signErrShow }}" hint-placeholder-val="{{ false }}"><span class="sd-small sd-bad">{{ p.signErr }}</span></sc-if>
+                  </div>
+                </sc-if>
+
+                <sc-for list="{{ p.fields }}" as="f" hint-placeholder-count="1">
+                  <div class="sd-field">
+                    <div class="sd-row">
+                      <span class="sd-small sd-grow" style="color: var(--ink);">{{ f.label }}</span>
+                      <span class="sd-sub" style="color: {{ f.ink }};">{{ f.state }}</span>
+                    </div>
+                    <sc-if value="{{ f.editing }}" hint-placeholder-val="{{ false }}">
+                      <input class="sd-input" type="password" aria-label="{{ f.label }}" value="{{ f.val }}" onInput="{{ f.input }}" onKeyDown="{{ f.key }}" autocomplete="new-password" spellcheck="false" placeholder="{{ f.hint }}">
+                      <div class="sd-row"><span class="sd-sub sd-grow">stored on the server only; never shown again</span><button class="sd-link" onClick="{{ f.cancel }}">cancel</button><button class="sd-btn" onClick="{{ f.save }}" disabled="{{ f.busy }}">{{ f.saveWord }}</button></div>
+                    </sc-if>
+                    <sc-if value="{{ f.idle }}" hint-placeholder-val="{{ true }}">
+                      <div class="sd-row">
+                        <sc-if value="{{ f.envNote }}" hint-placeholder-val="{{ false }}"><span class="sd-sub sd-grow">set in the server&rsquo;s own settings; change it there</span></sc-if>
+                        <sc-if value="{{ f.canEdit }}" hint-placeholder-val="{{ true }}"><span class="sd-grow"></span><sc-if value="{{ f.isSet }}" hint-placeholder-val="{{ false }}"><button class="sd-link bad" onClick="{{ f.remove }}">remove</button></sc-if><button class="sd-btn2" onClick="{{ f.edit }}">{{ f.editWord }}</button></sc-if>
+                      </div>
+                    </sc-if>
+                    <sc-if value="{{ f.confirming }}" hint-placeholder-val="{{ false }}">
+                      <div class="sd-row"><span class="sd-small sd-grow">remove it? swarms using {{ p.label }} stop working until a new one is added.</span><button class="sd-link" onClick="{{ f.cancel }}">keep</button><button class="sd-btn" onClick="{{ f.removeYes }}">remove</button></div>
+                    </sc-if>
+                  </div>
+                </sc-for>
+
+                <div class="sd-row">
+                  <span class="sd-sub sd-grow" style="color: {{ p.testInk }};">{{ p.testLine }}</span>
+                  <button class="sd-btn2" onClick="{{ p.test }}" disabled="{{ p.testBusy }}" title="makes one small real call with what is stored">{{ p.testWord }}</button>
+                </div>
+              </div>
+            </sc-for>
+            <span class="sd-small">the assistant at the bottom of the screen always uses Claude, whatever the default is.</span>
+          </sc-if>
+        </div>
+      </sc-if>
+
+      <sc-if value="{{ keysTab }}" hint-placeholder-val="{{ false }}">
+        <div class="sd-sheet-body sd-scroll">
+          <span class="sd-lead">an access key lets a browser (or an AI tool) reach your swarms. make one per person or device, so you can take one away without affecting the others. a new key is shown once.</span>
+          <sc-if value="{{ keyMadeShow }}" hint-placeholder-val="{{ false }}">
+            <div class="sd-card" style="border: 1px solid var(--gold);">
+              <span class="sd-label">new key &middot; {{ keyMadeName }}</span>
+              <span class="sd-small">copy it now and keep it somewhere safe: it will not be shown again. sign in with it on the other device.</span>
+              <code class="sd-code">{{ keyMadeToken }}</code>
+              <div class="sd-row"><span class="sd-sub sd-grow" style="color: var(--blue);">{{ keyCopied }}</span><button class="sd-btn2" onClick="{{ keyCopy }}">copy</button><button class="sd-btn" onClick="{{ keyMadeDone }}">done</button></div>
+            </div>
+          </sc-if>
+          <div class="sd-card">
+            <span class="sd-label">make a key</span>
+            <input class="sd-input" aria-label="key name" value="{{ keyName }}" onInput="{{ keyNameInput }}" onKeyDown="{{ keyNameKey }}" maxlength="48" spellcheck="false" placeholder="a name, e.g. laptop or alex-phone">
+            <div class="sd-row">
+              <sc-for list="{{ keyScopes }}" as="k" hint-placeholder-count="3">
+                <button class="{{ k.cls }}" onClick="{{ k.go }}" title="{{ k.tip }}">{{ k.label }}</button>
+              </sc-for>
+            </div>
+            <span class="sd-small">{{ keyScopeLine }}</span>
+            <div class="sd-row"><span class="sd-grow"></span><button class="sd-btn" onClick="{{ keyCreate }}" disabled="{{ keyBusy }}">make key</button></div>
+          </div>
+          <span class="sd-label">your keys</span>
+          <sc-if value="{{ keysLoading }}" hint-placeholder-val="{{ false }}"><span class="sd-sub">loading&hellip;</span></sc-if>
+          <sc-for list="{{ keyRows }}" as="k" hint-placeholder-count="2">
+            <div class="sd-card" style="opacity: {{ k.op }};">
+              <div class="sd-row">
+                <div class="sd-grow" style="display: flex; flex-direction: column; gap: 3px;">
+                  <span class="sd-name">{{ k.name }}</span>
+                  <span class="sd-sub">{{ k.line }}</span>
+                </div>
+                <sc-if value="{{ k.mine }}" hint-placeholder-val="{{ false }}"><span class="sd-pill">this browser</span></sc-if>
+                <sc-if value="{{ k.canRevoke }}" hint-placeholder-val="{{ false }}"><button class="sd-link bad" onClick="{{ k.revoke }}">revoke</button></sc-if>
+              </div>
+              <sc-if value="{{ k.confirming }}" hint-placeholder-val="{{ false }}">
+                <div class="sd-row"><span class="sd-small sd-grow">{{ k.confirmLine }}</span><button class="sd-link" onClick="{{ k.cancel }}">keep</button><button class="sd-btn" onClick="{{ k.revokeYes }}">revoke</button></div>
+              </sc-if>
+            </div>
+          </sc-for>
+        </div>
+      </sc-if>
     </div>
   </sc-if>
 
@@ -452,6 +559,24 @@
             </sc-if>
           </div>
 
+          <div class="sd-card" style="padding: 10px 14px; gap: 8px;">
+            <div class="sd-row">
+              <span class="sd-label">AI provider</span>
+              <span class="sd-small sd-grow" style="color: var(--ink);">{{ mem.provWord }}</span>
+              <span class="sd-sub" style="color: {{ mem.provInk }};">{{ mem.provState }}</span>
+              <sc-if value="{{ mem.provCanChange }}" hint-placeholder-val="{{ true }}"><button class="sd-link" onClick="{{ mem.provToggle }}">{{ mem.provToggleWord }}</button></sc-if>
+            </div>
+            <sc-if value="{{ mem.provOpen }}" hint-placeholder-val="{{ false }}">
+              <div class="sd-row">
+                <sc-for list="{{ mem.provChoices }}" as="c" hint-placeholder-count="6">
+                  <button class="{{ c.cls }}" onClick="{{ c.go }}" title="{{ c.tip }}"><span class="sd-dot" style="background: {{ c.dot }};"></span>{{ c.label }}</button>
+                </sc-for>
+              </div>
+              <div class="sd-row"><span class="sd-small sd-grow">{{ mem.provHint }}</span><button class="sd-link" onClick="{{ openProviders }}">set up providers</button></div>
+            </sc-if>
+            <sc-if value="{{ mem.provLocked }}" hint-placeholder-val="{{ false }}"><span class="sd-small">this swarm is locked to {{ mem.provWord }} by its setup; change it from the server if you need to.</span></sc-if>
+          </div>
+
           <div style="display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap: 6px;">
             <sc-for list="{{ mem.tiles }}" as="t" hint-placeholder-count="4">
               <button onClick="{{ t.go }}" title="{{ t.tip }}" style="display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 7px; height: 62px; border: 1px solid {{ t.border }}; border-radius: 12px; background: {{ t.bg }}; color: {{ t.ink }}; cursor: pointer; transition: all 0.2s ease;" style-hover="color: var(--ink);">
@@ -466,7 +591,7 @@
               <span style="font-size: 13.5px; line-height: 1.55; text-wrap: pretty;">{{ mem.blockedLine }}</span>
               <div style="display: flex; align-items: center; justify-content: flex-end; gap: 16px;">
                 <button onClick="{{ mem.composeCancel }}" style="border: none; background: none; padding: 0; color: var(--ink2); font-family: 'IBM Plex Mono', monospace; font-size: 10px; cursor: pointer;">cancel</button>
-                <button onClick="{{ mem.connectGo }}" style="padding: 7px 16px; border: none; border-radius: 16px; background: var(--ink); color: var(--onInk); font-family: 'IBM Plex Mono', monospace; font-size: 10px; letter-spacing: 0.06em; cursor: pointer;">how to connect</button>
+                <button onClick="{{ mem.connectGo }}" style="padding: 7px 16px; border: none; border-radius: 16px; background: var(--ink); color: var(--onInk); font-family: 'IBM Plex Mono', monospace; font-size: 10px; letter-spacing: 0.06em; cursor: pointer;">set it up</button>
               </div>
             </div>
           </sc-if>
@@ -502,7 +627,7 @@
             <sc-if value="{{ mem.lastHeadShow }}" hint-placeholder-val="{{ true }}"><span style="display: inline-flex; align-items: center; gap: 8px; font-family: 'IBM Plex Mono', monospace; font-size: 10px; letter-spacing: 0.04em; color: {{ mem.lastInk }};"><sc-if value="{{ mem.lastFailed }}" hint-placeholder-val="{{ false }}"><span style="width: 5px; height: 5px; border-radius: 50%; background: var(--red);"></span></sc-if>{{ mem.lastHead }}</span></sc-if>
             <sc-if value="{{ mem.hasLast }}" hint-placeholder-val="{{ true }}"><span style="font-size: 14px; line-height: 1.5; text-wrap: pretty;">{{ mem.lastText }}</span></sc-if>
             <sc-if value="{{ mem.hasLastNext }}" hint-placeholder-val="{{ false }}"><span style="font-size: 12.5px; line-height: 1.55; color: var(--ink2); text-wrap: pretty;">next: {{ mem.lastNext }}</span></sc-if>
-            <sc-if value="{{ mem.lastCred }}" hint-placeholder-val="{{ false }}"><button onClick="{{ mem.connectGo }}" style="align-self: flex-start; padding: 6px 14px; border: 1px solid var(--hair); border-radius: 14px; background: var(--sel); color: var(--ink); font-family: 'IBM Plex Mono', monospace; font-size: 10px; letter-spacing: 0.06em; cursor: pointer;">how to connect Claude</button></sc-if>
+            <sc-if value="{{ mem.lastCred }}" hint-placeholder-val="{{ false }}"><button onClick="{{ mem.connectGo }}" style="align-self: flex-start; padding: 6px 14px; border: 1px solid var(--hair); border-radius: 14px; background: var(--sel); color: var(--ink); font-family: 'IBM Plex Mono', monospace; font-size: 10px; letter-spacing: 0.06em; cursor: pointer;">{{ mem.connectWord }}</button></sc-if>
             <sc-if value="{{ mem.againShow }}" hint-placeholder-val="{{ false }}"><button onClick="{{ mem.againGo }}" style="align-self: flex-start; padding: 6px 14px; border: 1px solid var(--hair); border-radius: 14px; background: var(--sel); color: var(--ink); font-family: 'IBM Plex Mono', monospace; font-size: 10px; letter-spacing: 0.06em; cursor: pointer;">water again</button></sc-if>
             <sc-if value="{{ mem.showLog }}" hint-placeholder-val="{{ true }}"><span style="font-size: 13px; line-height: 1.6; color: var(--ink2); text-wrap: pretty;">{{ mem.log }}</span></sc-if>
             <sc-if value="{{ mem.hasOutputs }}" hint-placeholder-val="{{ true }}">

@@ -21,9 +21,26 @@ DEFAULT_MAX_DEPTH = 3
 DEFAULT_MAX_CHILDREN = 5
 
 
-def pipe_ok(p: str) -> bool:
+FOLLOW = "default"     # a member whose pipe is "default" uses the organism's default pipe
+
+
+def pipe_ok(p: str, allow_follow: bool = True) -> bool:
+    if p == FOLLOW:
+        return allow_follow
     base = (p or "").split(":", 1)[0]
     return base in PIPES and (":" not in p or base == "open")
+
+
+def default_pipe(reg: dict) -> str:
+    """The organism's default pipe (registry `default_pipe`; claude when unset)."""
+    d = reg.get("default_pipe")
+    return d if isinstance(d, str) and pipe_ok(d, allow_follow=False) else "claude"
+
+
+def effective_pipe(reg: dict, m: dict) -> str:
+    """The pipe a member's sessions run on: its own choice, or the organism default when it follows it."""
+    p = m.get("pipe") or FOLLOW
+    return default_pipe(reg) if p == FOLLOW else p
 
 
 def load(root: Path | None = None) -> dict:
@@ -182,6 +199,8 @@ def validate(reg: dict, root: Path | None = None) -> list[str]:
     probs = []
     if reg.get("schema") != 1:
         probs.append("schema must be 1")
+    if "default_pipe" in reg and not pipe_ok(str(reg.get("default_pipe") or ""), allow_follow=False):
+        probs.append(f"default_pipe: unknown pipe '{reg.get('default_pipe')}'")
     ms = reg.get("members")
     if not isinstance(ms, list) or not ms:
         return probs + ["members must be a non-empty list"]

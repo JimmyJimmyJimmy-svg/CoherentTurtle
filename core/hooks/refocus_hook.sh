@@ -30,7 +30,7 @@ case "$TOOL" in
       exit 0
     fi
     if [[ -n "${ORGANISM_MEMBER:-}${WATERING_DOMAIN:-}${ORGANISM_PIPE_USED:-}" && ( "$FP" == *OWNER_ADJUDICATION_RESPONSE* \
-          || "$FP" == */.organism/serve_tokens.json || "$FP" == */.organism/run/actions/* || "$FP" == */.organism/console.json ) ]]; then
+          || "$FP" == */.organism/serve_tokens.json || "$FP" == */.organism/serve_sessions.json || "$FP" == */.organism/run/actions/* || "$FP" == */.organism/console.json ) ]]; then
       printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"F-CT-6: only the owner answers an OWNER_ADJUDICATION wall (organism decide, from the owner'"'"'s own shell or the console). Explain or recommend instead."}}'
       exit 0
     fi
@@ -40,7 +40,7 @@ case "$TOOL" in
     owner_cmd=0
     if [[ ( "$INPUT" == *'organism decide'* || "$INPUT" == *'adjudication.py'* ) && "$INPUT" != *'decide list'* \
           && "$INPUT" != *'decide show'* && "$INPUT" != *'decide --help'* ]]; then owner_cmd=1; fi
-    [[ "$INPUT" =~ (decide|confirm_action|reject_action|set_autopilot|serve\ token|serve/server\.py\ token|OWNER_ADJUDICATION_RESPONSE|serve_tokens\.json|run/actions/|console\.json) ]] \
+    [[ "$INPUT" =~ (decide|confirm_action|reject_action|set_autopilot|serve\ token|serve/server\.py\ token|OWNER_ADJUDICATION_RESPONSE|serve_tokens\.json|serve_sessions\.json|run/actions/|console\.json) ]] \
       && [[ "$INPUT" == *'organism call'* || "$INPUT" == *'commands.py'* || "$INPUT" == *'serve'* \
             || "$INPUT" == *OWNER_ADJUDICATION_RESPONSE* || "$INPUT" == *'.organism/'* ]] && owner_cmd=1
     if [[ -n "${ORGANISM_MEMBER:-}${WATERING_DOMAIN:-}${ORGANISM_PIPE_USED:-}" && $owner_cmd == 1 ]]; then

@@ -370,6 +370,89 @@ def _rename_organism(root, a, ctx):
     return {"ok": True, "name": name, "previous": old}
 
 
+# ------------------------------------------------------------------ AI providers, access keys (console settings)
+PIPE_RX = r"^(default|claude|codex|gemini|antigravity|open(:[A-Za-z0-9_.-]{1,40})?)$"
+PROVIDER_IDS = ["claude", "codex", "gemini", "antigravity", "open"]
+CLI_REFUSED = {"set_credential": "put the value in the organism's .env yourself (it is never passed on a command line)",
+               "claude_signin_start": "run `claude auth login` in your own shell",
+               "claude_signin_finish": "run `claude auth login` in your own shell",
+               "claude_signin_cancel": "run `claude auth login` in your own shell"}
+
+
+def _prov(fn):
+    """Run a providers.py change; its errors become CommandErrors. ctx gives actor and via."""
+    def run_(root, a, ctx):
+        import providers
+        try:
+            return fn(providers, root, a, ctx.get("actor_label") or "owner", ctx.get("via") or "console")
+        except providers.ProviderError as e:
+            raise CommandError(str(e), e.status)
+    return run_
+
+
+def _ai_providers(root, a, ctx):
+    import providers
+    return providers.status(root, bool(a.get("refresh")))
+
+
+def _set_default_pipe(root, a, ctx):
+    import pipe as pipe_mod
+    import providers
+    try:
+        r = pipe_mod.set_default(root, a["pipe"], ctx.get("actor_label") or "owner", ctx.get("via") or "console")
+    except pipe_mod.PipeError as e:
+        raise CommandError(str(e))
+    providers.invalidate(root)
+    return r
+
+
+def _set_member_pipe(root, a, ctx):
+    import pipe as pipe_mod
+    import providers
+    if a["member"] == "all" and a["pipe"] == "default":
+        target = "--all"
+    else:
+        target = a["member"]
+    try:
+        r = pipe_mod.set_member(root, target, a["pipe"], ctx.get("actor_label") or "owner", ctx.get("via") or "console")
+    except pipe_mod.PipeError as e:
+        raise CommandError(str(e), 404 if "no member" in str(e) else 400)
+    providers.invalidate(root)
+    return r
+
+
+def _access_tokens(root, a, ctx):
+    import tokens
+    return {"tokens": tokens.listing(root, ctx.get("token_sha256")),
+            "scopes": {"owner": "full access: signs in to this console and can do everything",
+                       "read": "view only: signs in to this console, cannot change anything",
+                       "agent": "for an AI tool you connect over MCP: reads, and proposes changes you confirm"}}
+
+
+def _create_access_token(root, a, ctx):
+    import tokens
+    try:
+        tok = tokens.create(root, a["name"], a["scope"], by=ctx.get("actor_label") or "owner")
+    except tokens.TokenError as e:
+        raise CommandError(str(e), e.status)
+    events.emit(root, "member_changed", setting="access_key", name=a["name"], scope=a["scope"], action="created",
+                by=ctx.get("actor_label"), via=ctx.get("via"))
+    return {"ok": True, "name": a["name"], "scope": a["scope"], "token": tok,
+            "note": "shown once: copy it now; only its fingerprint is kept"}
+
+
+def _revoke_access_token(root, a, ctx):
+    import tokens
+    try:
+        tokens.revoke(root, a["name"])
+    except tokens.TokenError as e:
+        raise CommandError(str(e), e.status)
+    events.emit(root, "member_changed", setting="access_key", name=a["name"], action="revoked",
+                by=ctx.get("actor_label"), via=ctx.get("via"))
+    mine = any(t["name"] == a["name"] and t.get("sha256") == ctx.get("token_sha256") for t in tokens.load_tokens(root))
+    return {"ok": True, "name": a["name"], "signed_out_this_browser": mine}
+
+
 def _concierge(root, a, ctx):
     import concierge
     return concierge.ask(root, a["message"], a.get("context") or {}, ctx)
@@ -531,6 +614,10 @@ VERBS = {v["name"]: v for v in [
     V("agent_connection", READ, "Whether the agent CLI the members run on (and the concierge's) is signed in: "
       "per pipe installed / connected / method, names only, never values. refresh=true skips the 20 s cache.",
       [P("refresh", "boolean")], read=_agent_connection, http=("GET", "/api/v1/connection")),
+    V("ai_providers", READ, "The AI providers (pipes) members can run on: installed, which credentials are set "
+      "(names only, never values), Claude account signed in, last test, which members use each, the default. "
+      "refresh=true skips the 20 s cache.", [P("refresh", "boolean")], read=_ai_providers,
+      http=("GET", "/api/v1/providers")),
     V("console_settings", READ, "Console settings (autopilot for ACT-tier agent actions).", read=_console_settings,
       http=("GET", "/api/v1/settings")),
     # ACT
@@ -578,6 +665,49 @@ VERBS = {v["name"]: v for v in [
       http=("POST", "/api/v1/concierge"), timeout=240),
     V("rename_organism", OWNER_ONLY, "Change the organism's display name (member ids, folders and walls stay).",
       [P("name", required=True, maxlen=60)], read=_rename_organism, http=("POST", "/api/v1/organism/rename")),
+    V("set_credential", OWNER_ONLY, "Store a provider credential in the organism's .env (write-only: never returned). "
+      "Console only; never an agent tool.", [P("provider", required=True, enum=PROVIDER_IDS),
+                                            P("name", required=True, pattern=r"^[A-Z][A-Z0-9_]{1,47}$"),
+                                            P("value", required=True, maxlen=400)],
+      read=_prov(lambda pv, r, a, who, via: pv.set_credential(r, a["provider"], a["name"], a["value"], who, via)),
+      http=("POST", "/api/v1/providers/credential")),
+    V("remove_credential", OWNER_ONLY, "Remove a provider credential from the organism's .env.",
+      [P("provider", required=True, enum=PROVIDER_IDS), P("name", required=True, pattern=r"^[A-Z][A-Z0-9_]{1,47}$")],
+      read=_prov(lambda pv, r, a, who, via: pv.remove_credential(r, a["provider"], a["name"], who, via)),
+      http=("POST", "/api/v1/providers/credential/remove")),
+    V("test_provider", OWNER_ONLY, "Run one real, minimal call with a provider's stored credential; the result (passed, "
+      "plain reason) is kept for the readiness display.", [P("provider", required=True, enum=PROVIDER_IDS)],
+      read=_prov(lambda pv, r, a, who, via: pv.test(r, a["provider"], who, via)),
+      http=("POST", "/api/v1/providers/test"), timeout=120),
+    V("claude_signin_start", OWNER_ONLY, "Start signing the server's Claude Code in with a Claude account: returns the "
+      "sign-in link (valid 10 minutes).", read=_prov(lambda pv, r, a, who, via: pv.SIGNIN.start(r)),
+      http=("POST", "/api/v1/providers/claude/signin")),
+    V("claude_signin_finish", OWNER_ONLY, "Finish the Claude account sign-in with the code from the sign-in page.",
+      [P("code", required=True, maxlen=600)],
+      read=_prov(lambda pv, r, a, who, via: pv.SIGNIN.finish(r, a["code"], who, via)),
+      http=("POST", "/api/v1/providers/claude/signin/finish"), timeout=90),
+    V("claude_signin_cancel", OWNER_ONLY, "Abandon a Claude account sign-in that was started.",
+      read=_prov(lambda pv, r, a, who, via: pv.SIGNIN.cancel()), http=("POST", "/api/v1/providers/claude/signin/cancel")),
+    V("claude_signout", OWNER_ONLY, "Sign the server's Claude Code out of its Claude account.",
+      read=_prov(lambda pv, r, a, who, via: pv.claude_signout(r, who, via)),
+      http=("POST", "/api/v1/providers/claude/signout")),
+    V("set_default_pipe", OWNER_ONLY, "Set the AI provider (pipe) new work uses by default (same as `organism pipe "
+      "default`).", [P("pipe", required=True, pattern=PIPE_RX)], read=_set_default_pipe,
+      http=("POST", "/api/v1/providers/default")),
+    V("set_member_pipe", OWNER_ONLY, "Give one member its own AI provider (pipe), or 'default' to follow the default "
+      "(same as `organism pipe set`); member 'all' with pipe 'default' makes every unlocked member follow it.",
+      [P("member", required=True, pattern=r"^([a-z][a-z0-9-]{0,23})$"), P("pipe", required=True, pattern=PIPE_RX)],
+      read=_set_member_pipe, http=("POST", "/api/v1/members/{member}/pipe")),
+    V("access_tokens", OWNER_ONLY, "Access keys for this console and its API: name, kind, when made, revoked, browsers "
+      "signed in. Never a key or its hash.", read=_access_tokens, http=("GET", "/api/v1/tokens")),
+    V("create_access_token", OWNER_ONLY, "Make a new access key (owner = full access, read = view only, agent = for an "
+      "AI tool over MCP). The key is in the answer once and never again.",
+      [P("name", required=True, pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,47}$"),
+       P("scope", required=True, enum=["owner", "read", "agent"])], read=_create_access_token,
+      http=("POST", "/api/v1/tokens")),
+    V("revoke_access_token", OWNER_ONLY, "Revoke an access key; browsers signed in with it are signed out.",
+      [P("name", required=True, pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,47}$")], read=_revoke_access_token,
+      http=("POST", "/api/v1/tokens/revoke")),
     V("set_autopilot", OWNER_ONLY, "Let agents run ACT-tier actions without confirmation (HEAVY always asks).",
       [P("act", "boolean", required=True)], read=_set_autopilot, http=("POST", "/api/v1/settings/autopilot")),
 ]}
@@ -816,6 +946,8 @@ def run(root: Path, name: str, args: dict, ctx: dict) -> dict:
         raise CommandError(f"this token is read-only; '{name}' is {tier}", 403)
     if tier == OWNER_ONLY and scope != "owner":
         raise CommandError(f"'{name}' is owner-only", 403)
+    if surface == "cli" and name in CLI_REFUSED:
+        raise CommandError(f"'{name}' is for the console only: {CLI_REFUSED[name]}", 403)
     a = validate(v, args or {})
     if (name == "write_wall" and scope == "agent" and not ctx.get("is_concierge")
             and not ctx.get("owner_token")):   # the owner's own token over /mcp (flag set by mcp.handle)

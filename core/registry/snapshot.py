@@ -256,7 +256,8 @@ def member_view(root: Path, m: dict, r: dict, live: list, walls: list, surprises
     u = usage.get(mid) or {}
     v = {
         "id": mid, "kind": m.get("kind"), "level": m.get("level"), "parent": m.get("parent"),
-        "dir": m.get("dir"), "pipe": m.get("pipe"), "model": m.get("model"), "status": m.get("status", "ACTIVE"),
+        "dir": m.get("dir"), "pipe": reg.effective_pipe(r, m), "pipe_choice": m.get("pipe") or reg.FOLLOW,
+        "pipe_locked": bool(m.get("pipe_locked")), "model": m.get("model"), "status": m.get("status", "ACTIVE"),
         "binder": m.get("binder"), "owns": m.get("owns", []), "certified": bool(m.get("certification")) or m.get("kind") == "root",
         "children": [c["id"] for c in reg.children(r, mid, active_only=False)],
         "phase": st.get("phase"),
@@ -327,7 +328,8 @@ def organism_snapshot(root: Path, walls: list | None = None, surprises: list | N
     return {
         "schema": 1,
         "generated_at": oc.utc_now(),
-        "organism": {"name": org.get("name"), "created_at": org.get("created_at"), "binder": rootm.get("binder")},
+        "organism": {"name": org.get("name"), "created_at": org.get("created_at"), "binder": rootm.get("binder"),
+                     "default_pipe": reg.default_pipe(r)},
         "members": members,
         "tree": [{"parent": m["parent"], "child": m["id"]} for m in members if m.get("parent")],
         "traffic": sorted(traffic.values(), key=lambda t: (-t["walls_24h"], -t["walls_total"])),

@@ -20,19 +20,23 @@ AGENT_WORD = {"claude": "Claude", "codex": "Codex", "gemini": "Gemini", "antigra
 PATTERNS = [
     ("no_credential", r"no_credential|not logged in|please run /login|authentication_failed|invalid x-api-key|"
                       r"invalid api key|api key not (found|set)|missing api key|unauthori[sz]ed|\b401\b|"
-                      r"oauth token (has )?expired|not authenticated|login required"),
+                      r"oauth token (has )?expired|not authenticated|login required|api key not valid|"
+                      r"api_key_invalid|incorrect api key|missing (environment variable|env var).{0,40}(api_key|key)|"
+                      r"(openai|gemini|codex|google)_api_key.{0,40}(not (found|set)|missing|required)|"
+                      r"please (log ?in|sign ?in|authenticate)|no auth credentials"),
     ("credit", r"credit balance|insufficient[_ ]quota|billing|payment required|\b402\b|out of credits?|"
-               r"exceeded your current quota"),
+               r"exceeded your current quota|prepaid credits?|resource_exhausted[^\n]*(billing|credit|prepay)"),
     ("rate_limit", r"rate[_ ]limit|\b429\b|usage limit|limit reached|too many requests|overloaded|\b529\b"),
     ("not_installed", r"command not found|no such file or directory: '?[^ ]*(claude|codex|gemini|agy|opencode)|"
                       r"not installed"),
 ]
 
 TEXT = {
-    "no_credential": ("{agent} is not connected", "connect {agent} (see the banner at the top), then water again"),
+    "no_credential": ("{agent} is not connected", "connect {agent} in settings > AI providers, then water again"),
     "credit": ("the {agent} account is out of credit", "add credit to the account or connect another one, then water again"),
     "rate_limit": ("{agent} hit its usage limit", "wait for the limit to reset, then water again"),
-    "not_installed": ("{agent} is not installed on this machine", "install it for the user that runs the console"),
+    "not_installed": ("{agent} is not installed on this machine", "install it for the user that runs the console, "
+                      "or pick another AI provider for this swarm"),
     "stopped": ("the session was stopped", "water it again when you want it to continue"),
     "crash": ("the session ended with an error", "read the last session below; water again to retry"),
     "unknown": ("the session ended without saying why", "water again; if it repeats, look at the session log"),

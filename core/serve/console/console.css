@@ -21,3 +21,42 @@ a:hover { color: var(--ink); }
 .sd-scroll { scrollbar-width: thin; scrollbar-color: var(--hair) transparent; }
 textarea::placeholder, input::placeholder { color: var(--mute); }
 html,body{height:100%;margin:0}#dc-root,#dc-root>.sc-host{height:100%}
+/* round 2: settings sheet (AI providers, access keys) and the per-swarm provider row */
+.sd-sheet-shade { position: absolute; inset: 0; z-index: 15; background: var(--shade); animation: fadein 0.2s ease; }
+.sd-sheet { position: absolute; z-index: 16; left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(640px, calc(100% - 28px)); max-height: min(86vh, 900px); display: flex; flex-direction: column; border-radius: 18px; background: var(--glassHi); backdrop-filter: blur(18px); box-shadow: 0 24px 70px var(--shade); color: var(--ink); font-family: 'Space Grotesk', sans-serif; animation: fadein 0.2s ease; }
+.sd-sheet.narrow { left: 0; top: auto; bottom: 0; transform: none; width: 100%; max-height: 92vh; border-radius: 18px 18px 0 0; }
+.sd-sheet-head { display: flex; align-items: center; gap: 6px; padding: 14px 16px 10px; border-bottom: 1px solid var(--hair2); }
+.sd-sheet-body { flex: 1; min-height: 0; overflow-y: auto; padding: 14px 16px 22px; display: flex; flex-direction: column; gap: 14px; }
+.sd-tab { padding: 6px 13px; border: none; border-radius: 14px; background: transparent; color: var(--ink2); font-family: 'IBM Plex Mono', monospace; font-size: 10.5px; letter-spacing: 0.06em; cursor: pointer; }
+.sd-tab.on { background: var(--sel); color: var(--ink); }
+.sd-x { border: none; background: none; color: var(--mute); font-size: 18px; cursor: pointer; padding: 0 4px; line-height: 1; }
+.sd-lead { font-size: 13.5px; line-height: 1.55; color: var(--ink2); text-wrap: pretty; }
+.sd-label { font-family: 'IBM Plex Mono', monospace; font-size: 9.5px; letter-spacing: 0.16em; color: var(--mute); text-transform: lowercase; }
+.sd-card { display: flex; flex-direction: column; gap: 10px; padding: 14px 16px; border-radius: 14px; background: var(--card); }
+.sd-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.sd-grow { flex: 1; min-width: 0; }
+.sd-name { font-size: 15px; }
+.sd-sub { font-family: 'IBM Plex Mono', monospace; font-size: 10px; color: var(--mute); letter-spacing: 0.03em; }
+.sd-small { font-size: 12.5px; line-height: 1.55; color: var(--ink2); text-wrap: pretty; }
+.sd-bad { color: var(--red); }
+.sd-good { color: var(--blue); }
+.sd-pill { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 12px; background: var(--sel); font-family: 'IBM Plex Mono', monospace; font-size: 9.5px; letter-spacing: 0.06em; white-space: nowrap; }
+.sd-dot { width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0; }
+.sd-btn { padding: 7px 15px; border: none; border-radius: 16px; background: var(--ink); color: var(--onInk); font-family: 'IBM Plex Mono', monospace; font-size: 10px; letter-spacing: 0.06em; cursor: pointer; white-space: nowrap; }
+.sd-btn:disabled { opacity: 0.45; cursor: default; }
+.sd-btn2 { padding: 6px 13px; border: 1px solid var(--hair); border-radius: 16px; background: transparent; color: var(--ink); font-family: 'IBM Plex Mono', monospace; font-size: 10px; letter-spacing: 0.05em; cursor: pointer; white-space: nowrap; }
+.sd-btn2:hover { background: var(--sel); }
+.sd-btn2:disabled { opacity: 0.45; cursor: default; }
+.sd-link { border: none; background: none; padding: 0; color: var(--ink2); font-family: 'IBM Plex Mono', monospace; font-size: 10px; cursor: pointer; text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--hair); }
+.sd-link:hover { color: var(--ink); }
+.sd-link.bad { color: var(--red); }
+.sd-input { width: 100%; padding: 8px 11px; border: 1px solid var(--hair); border-radius: 10px; background: transparent; color: var(--ink); font-family: 'IBM Plex Mono', monospace; font-size: 12px; outline: none; }
+.sd-input:focus { border-color: var(--ink2); }
+.sd-choice { display: inline-flex; align-items: center; gap: 7px; padding: 7px 12px; border: 1px solid var(--hair); border-radius: 18px; background: transparent; color: var(--ink2); font-family: 'IBM Plex Mono', monospace; font-size: 10.5px; cursor: pointer; }
+.sd-choice.on { background: var(--ink); color: var(--onInk); border-color: var(--ink); }
+.sd-choice:hover { color: var(--ink); }
+.sd-choice.on:hover { color: var(--onInk); }
+.sd-field { display: flex; flex-direction: column; gap: 7px; padding: 10px 12px; border-radius: 10px; background: var(--sel); }
+.sd-code { display: block; padding: 9px 11px; border-radius: 9px; background: var(--sel); font-family: 'IBM Plex Mono', monospace; font-size: 11.5px; word-break: break-all; user-select: all; }
+.sd-steps { display: flex; flex-direction: column; gap: 10px; padding: 12px 14px; border-radius: 12px; background: var(--sel); }
+.sd-hr { border: none; border-top: 1px solid var(--hair2); margin: 0; }

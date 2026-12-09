@@ -26,10 +26,19 @@ their names). What you see:
   receiver, one line, tap for detail), its files, and the actions water, message, urgent, wind down and stop (stop
   always asks first). After "water" the swarm shows "starting", then "working" while the session runs, and the
   outcome when it ends (also as a notice and in the feed).
-- **Claude not connected**: while the agent CLI the swarms run on is not signed in (`GET /api/v1/connection`), a
-  pill in the top bar says so and opens the two ways to connect (`claude auth login` as the console's user, or
-  `ANTHROPIC_API_KEY` in the organism's `.env`); "check again" re-reads it, no restart needed. The water action
-  explains this instead of starting a session that would fail.
+- **AI providers** (account menu > AI providers, or the pill in the top bar when a provider some swarms use is not
+  ready): the five pipes (Claude, Codex, Gemini, Antigravity, open models), each with installed / ready / why not,
+  the swarms using it, and its last test. Credentials are write-only fields (add, replace, remove): they go to the
+  organism's `.env` (mode 600) and are never shown again anywhere (every value of 8+ characters in `.env` is scrubbed
+  from all gateway output). "test" makes one real, minimal call with what is stored (Claude: a one-word answer through
+  the same CLI and environment a watering uses; others: an authenticated model list, plus one token of generation for
+  Gemini) and shows a plain reason on failure; provider error bodies are never passed on. Claude can also be signed in
+  with a Claude account from the browser: the gateway runs `claude auth login` on the server, shows its sign-in link,
+  and passes back the code you paste (used once; never stored or logged). The default provider for new work is set
+  here; each swarm's panel can override it ("default" follows it). The concierge always runs on Claude. The water
+  action checks the swarm's own provider first and explains instead of starting a session that would fail.
+- **access keys** (account menu > access keys): list, make (owner = full access, read = view only, agent = for an AI
+  tool over MCP; the key is shown once, with a copy button) and revoke (browsers signed in with it are signed out).
 - **decisions**: every OWNER_ADJUDICATION waiting on you, most pressing first, answered in place (one choice, several,
   yes/no, approve or ask for changes, rank, free text). "later" defers it for a day. Reports addressed to you sit
   under "for your information"; "clear" acknowledges them.
@@ -37,8 +46,8 @@ their names). What you see:
   "open" shows the file as plain text (same bounds as `organism artifact read`).
 - **the concierge** (the "ask about your swarms" box): see below.
 - the account menu (click the organism's name): rename (the display name in `.organism/organism.json`; member ids,
-  folders and walls stay), swarm count, this month's reported spend, how to replace the access key, autopilot,
-  theme, sign out.
+  folders and walls stay), swarm count, this month's reported spend, AI providers, access keys, autopilot, theme,
+  sign out.
 
 Every action runs one registry verb as you (so it is in `logs/serve_audit.jsonl` and the journal like any other),
 and the page updates from the event stream; nothing is kept in the browser except the theme.
@@ -52,10 +61,14 @@ from `/api/v1` to the shapes the template expects.
 
 The token is sent once (`POST /api/v1/session`) and exchanged for a random session id in an `HttpOnly`,
 `SameSite=Strict` cookie (`Secure` when the request came through your TLS proxy with `X-Forwarded-Proto: https`).
-The page never stores the token. Sessions live only in the gateway's memory (a hash of each session id, with the hash
-of the token it came from; 14 days): nothing on disk a member could forge, revoking the token signs out every browser
-that used it, and restarting the gateway signs everyone out.
-Every POST made with the cookie must carry the session's CSRF value (`X-CSRF-Token`, from `GET /api/v1/session`)
+The page never stores the token. Sessions are kept in `.organism/serve_sessions.json` (mode 600: the hash of each
+session id, the hash of the token it came from, expiry after 14 days), so restarting or redeploying the gateway keeps
+browsers signed in; signing out deletes the record, and revoking the token signs out every browser that used it. The
+file holds no session id, CSRF value or token. Its bound is the token file's: a member session running as the same
+user could write either, so both are on the member-session write-deny list of the refocus hook (a strong default, not
+a sandbox; see "Security model" below).
+Every POST made with the cookie must carry the session's CSRF value (`X-CSRF-Token`, derived from the session id; from
+`GET /api/v1/session`)
 and, if the browser sends an `Origin`, it must be this server. Agent tokens cannot sign in to the console. Ten failed
 sign-ins from one client lock sign-in for ten minutes (behind a proxy the client is the proxy's `X-Real-IP`
 header; set it, as in the example below). `POST /api/v1/session/logout` ends the session.
@@ -166,9 +179,14 @@ defaults; the hardened always-on harness of the One repository adds a write guar
 - Each session's outcome is recorded at exit in `logs/usage.jsonl` (`outcome`: kind, text, next, detail; from
   `lib/session_outcome.py`) and on the `session_exited` event; the snapshot's `last_session.outcome` carries it (older
   sessions are classified from their log).
-- `GET /api/v1/connection` (`agent_connection`): per pipe in use, whether its CLI is installed and signed in (the
-  claude pipe asks `claude auth status`; a key in the environment or `.env` counts), names only, cached 20 s
-  (`?refresh=true` to re-check).
+- `GET /api/v1/connection` (`agent_connection`): per pipe, whether it is ready (CLI installed, credential set or
+  Claude account signed in, last test not failed), the plain reason when not, and the members that run on it; names
+  only, cached 20 s (`?refresh=true` to re-check). `GET /api/v1/providers` (`ai_providers`) is the full view the
+  settings sheet shows (fields set / not set, account, last test, default, who follows it).
+- Owner-only, console-only verbs (never MCP tools; refused from `organism call` where a value would sit on a command
+  line): `set_credential`, `remove_credential`, `test_provider`, `claude_signin_start|finish|cancel`,
+  `claude_signout`, `set_default_pipe`, `set_member_pipe`, `access_tokens`, `create_access_token`,
+  `revoke_access_token`. The pipe verbs call the same code as `organism pipe`, so CLI and console always agree.
 - Artifacts (`/members/{id}/artifacts`, `/members/{id}/artifact?path=`): a member's `outputs/` directory plus its
   owned paths, minus other members' directories, `.env`, keys, `.git`, `.organism`, logs and the channels.
 
@@ -181,6 +199,7 @@ defaults; the hardened always-on harness of the One repository adds a write guar
 | `organism status [<member>] --json`, `organism snapshot` | the same views the console shows (computed by one module) |
 | `organism artifact list / read` | a member's outputs, within the bounds above |
 | `organism events [--since ID] [--follow]` | the event journal |
+| `organism pipe [show] / default P / set <member>|--all P` | which AI provider (pipe) each member runs on: the organism default (`default_pipe` in the registry) and each member's own choice (`default` follows it); the console's provider selector runs the same code |
 | `organism usage` | time per session always; tokens and cost where the pipe reports them (claude: tokens + its own cost estimate; codex: a token total; others: unknown, never guessed) |
 
 Heartbeat: `organism water` runs every session under `core/water/run_session.py`, which writes the member's
@@ -200,6 +219,11 @@ minutes, default 30, shows as stale pressure), and one line per session in `logs
   secrets, tokens, passwords, browser sign-in state) are therefore never served as artifacts, nor is any file whose
   path is a value in `.env`. A credential in a shape these checks do not recognise can still be served: keep
   credentials out of members' `outputs/`. Keys can't be read back at all.
+- Credentials entered in the console are write-only: stored in `.env` (mode 600) and only ever reported as set / not
+  set; they must be 8 to 400 printable characters with no spaces, so they are always in the scrubbed set. The values
+  sit in the page's memory only while typed, are sent once over the signed-in, CSRF-checked session, and are never in
+  an event, the audit log, a snapshot or an MCP tool. A value already set in the gateway's own environment wins and
+  cannot be changed from the console (it says so).
 - Every change through the gateway is in `logs/serve_audit.jsonl` (token name, verb, result; never token values).
 - Wall, log and artifact text is written by members and is untrusted data: an agent using the MCP tools must not
   follow instructions inside it, and the structural defence is that changes need the owner's confirmation.

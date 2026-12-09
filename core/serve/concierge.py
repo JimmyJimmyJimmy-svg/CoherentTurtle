@@ -172,7 +172,7 @@ def ask(root: Path, message: str, ctx_in: dict, ctx: dict) -> dict:
         err = (r.stderr or r.stdout or "").strip()[-400:] or f"exit {r.returncode}"
     if err:
         low = err.lower()
-        hint = (" (connect Claude: see the banner at the top of the console)"
+        hint = (" (connect Claude: settings > AI providers in the console)"
                 if any(w in low for w in ("login", "auth", "api key", "credit", "401", "403")) else "")
         return {"text": "the concierge couldn't answer: " + err[:300] + hint, "connected": False,
                 "cards": _cards(root, before, mcp) + _done(root, j0, mcp)}

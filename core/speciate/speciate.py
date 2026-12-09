@@ -222,7 +222,8 @@ def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(prog=f"organism speciate {kind}")
     ap.add_argument("name")
     ap.add_argument("--binder", required=True)
-    ap.add_argument("--pipe", default="claude")
+    ap.add_argument("--pipe", default="default", help="claude|codex|gemini|antigravity|open[:endpoint], or default "
+                    "(follow the organism default; organism pipe)")
     ap.add_argument("--owns", action="append")
     ap.add_argument("--anti-binder", default="")
     ap.add_argument("--task", default="")

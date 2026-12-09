@@ -47,7 +47,7 @@ def main(argv: list[str]) -> int:
         return 1 if probs else 0
     if cmd == "list":
         for m in r["members"]:
-            print(f"{m['id']:<24} {m['kind']:<8} L{m['level']} pipe={m['pipe']:<12} {m['status']:<8} {m['dir']}")
+            print(f"{m['id']:<24} {m['kind']:<8} L{m['level']} pipe={reg.effective_pipe(r, m):<12} {m['status']:<8} {m['dir']}")
         return 0
     if cmd == "get" and len(argv) >= 2:
         m = reg.must_get(r, argv[1])
@@ -55,7 +55,7 @@ def main(argv: list[str]) -> int:
             v = m.get(argv[2])
             print(v if isinstance(v, str) else json.dumps(v))
         else:
-            print(json.dumps(m, indent=2))
+            print(json.dumps(dict(m, pipe_effective=reg.effective_pipe(r, m)), indent=2))
         return 0
     if cmd == "snapshot":
         import snapshot
@@ -79,7 +79,7 @@ def main(argv: list[str]) -> int:
             if want and m["id"] != want:
                 continue
             pids = [str(e["pid"]) for e in live if e["member"] == m["id"]]
-            print(f"{m['id']:<24} {m['status']:<8} pipe={m['pipe']:<12} live={','.join(pids) or '-':<10} "
+            print(f"{m['id']:<24} {m['status']:<8} pipe={reg.effective_pipe(r, m):<12} live={','.join(pids) or '-':<10} "
                   f"pending_walls={pending_inbound(root, m['id'])}"
                   f"{'' if m.get('certification') or m['kind'] == 'root' else '  uncertified'}")
         return 0

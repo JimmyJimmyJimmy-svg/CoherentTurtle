@@ -10,6 +10,23 @@ if [[ "${1:-}" == auth && "${2:-}" == status ]]; then
   printf '{"loggedIn": %s, "authMethod": "%s"}\n' "$signed_in" "$([[ $signed_in == true ]] && echo stub || echo none)"
   [[ $signed_in == true ]]; exit $?
 fi
+# claude auth login: prints a sign-in link, reads the pasted code; a code starting with "good" signs in (STUB_AUTH_FILE)
+if [[ "${1:-}" == auth && "${2:-}" == login ]]; then
+  printf 'Opening browser to sign in\xe2\x80\xa6\r\nIf the browser didn'"'"'t open, visit: https://claude.com/cai/oauth/authorize?code=true&client_id=stub&state=stub123\r\nPaste code here if prompted > '
+  IFS= read -r code; code="${code%$'\r'}"
+  if [[ "$code" == good* ]]; then [[ -n "${STUB_AUTH_FILE:-}" ]] && echo ok > "$STUB_AUTH_FILE"; printf '\r\nLogin successful.\r\n'; exit 0; fi
+  printf '\r\nLogin failed: That code wasn'"'"'t accepted. It may be incomplete, expired, already used, or from an earlier sign-in attempt.\r\n'; exit 1
+fi
+if [[ "${1:-}" == auth && "${2:-}" == logout ]]; then [[ -n "${STUB_AUTH_FILE:-}" ]] && echo none > "$STUB_AUTH_FILE"; echo "Successfully logged out"; exit 0; fi
+# an API key that starts with sk-ant-dummy / sk-dummy is refused the way the real CLI refuses a wrong key
+if [[ "${ANTHROPIC_API_KEY:-}${CODEX_API_KEY:-}${GEMINI_API_KEY:-}" == *dummy* ]]; then
+  printf '{"type":"result","is_error":true,"result":"Invalid API key \u00b7 Fix external API key"}\n'; exit 1
+fi
+# the console's provider test: one short answer, no files, no walls
+if [[ " $* " == *" --no-session-persistence "* && " $* " == *"Reply with the single word OK."* ]]; then
+  if [[ $signed_in == false ]]; then printf '{"type":"result","is_error":true,"result":"Not logged in \u00b7 Please run /login"}\n'; exit 1; fi
+  printf '{"type":"result","is_error":false,"result":"OK"}\n'; exit 0
+fi
 if [[ $signed_in == false ]]; then
   printf '{"type":"assistant","message":{"content":[{"type":"text","text":"Not logged in \u00b7 Please run /login"}]},"error":"authentication_failed","is_api_error_message":true,"api_error":"no_credential"}\n'
   printf '{"type":"result","is_error":true,"api_error":"no_credential","result":"Not logged in \u00b7 Please run /login"}\n'

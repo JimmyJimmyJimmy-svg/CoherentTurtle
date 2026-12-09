@@ -39,15 +39,16 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import commands  # noqa: E402
 from commands import oc, events  # noqa: E402
+import tokens  # noqa: E402
 import mcp  # noqa: E402
 
 DEFAULT_PORT = 7420
 MAX_BODY = 1_000_000
 MAX_STREAMS = 16
-SCOPES = ("owner", "agent", "read")
+SCOPES = tokens.SCOPES
 TICKET_TTL = 60
 SESSION_COOKIE = "seedling_session"
-SESSION_TTL = 14 * 86400
+SESSION_TTL = tokens.SESSION_TTL
 LOGIN_MAX_FAILS = 10          # per client per LOGIN_WINDOW seconds
 LOGIN_WINDOW = 600
 CONSOLE_DIR = HERE / "console"
@@ -58,68 +59,41 @@ CSP = ("default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline';
        "connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
 
 
-# ------------------------------------------------------------------ tokens
-def _tok_file(root: Path) -> Path:
-    return root / ".organism" / "serve_tokens.json"
-
-
+# ------------------------------------------------------------------ tokens (core/serve/tokens.py)
 def load_tokens(root: Path) -> list[dict]:
-    try:
-        d = json.loads(_tok_file(root).read_text())
-        return d.get("tokens", []) if isinstance(d, dict) else []
-    except (OSError, ValueError):
-        return []
+    return tokens.load_tokens(root)
 
 
 def save_tokens(root: Path, toks: list[dict]) -> None:
-    f = _tok_file(root)
-    f.parent.mkdir(parents=True, exist_ok=True)
-    tmp = f.with_name(f".{f.name}.tmp.{os.getpid()}")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w") as fh:
-        fh.write(json.dumps({"tokens": toks}, indent=2) + "\n")
-    os.replace(tmp, f)
+    tokens.save_tokens(root, toks)
 
 
-def _h(tok: str) -> str:
-    return hashlib.sha256(tok.encode()).hexdigest()
+_h = tokens.h
 
 
 def create_token(root: Path, name: str, scope: str) -> str:
-    if scope not in SCOPES:
-        oc.die(f"--scope must be one of {', '.join(SCOPES)}")
-    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,47}", name or ""):
-        oc.die("--name: letters, digits, . _ - (max 48)")
-    toks = load_tokens(root)
-    if any(t["name"] == name and not t.get("revoked_at") for t in toks):
-        oc.die(f"a token named '{name}' exists; revoke it first")
-    tok = f"sdl_{scope[0]}_" + secrets.token_urlsafe(32)
-    toks.append({"name": name, "scope": scope, "sha256": _h(tok), "created_at": oc.utc_now(), "revoked_at": None})
-    save_tokens(root, toks)
-    return tok
+    try:
+        return tokens.create(root, name, scope, by="cli")
+    except tokens.TokenError as e:
+        oc.die(str(e))
+        raise SystemExit(1)
 
 
 def check_token(root: Path, tok: str) -> dict | None:
-    if not tok:
-        return None
-    h = _h(tok)
-    for t in load_tokens(root):
-        if not t.get("revoked_at") and hmac.compare_digest(t.get("sha256", ""), h):
-            return t
-    return None
+    return tokens.check(root, tok)
 
 
 def token_active(root: Path, tok: dict) -> bool:
     """A token (record) is still valid: not revoked since the request or stream began."""
-    return any(t.get("sha256") == tok.get("sha256") and not t.get("revoked_at") for t in load_tokens(root))
+    return tokens.active(root, tok)
 
 
 # ------------------------------------------------------------------ browser sessions (console)
 # The console never keeps the token: it is exchanged once (POST /api/v1/session) for an HttpOnly, SameSite=Strict
-# cookie naming a random session id. Sessions live only in this process's memory (keyed by a hash of the id, holding
-# the hash of the token they came from): nothing on disk that a member session could forge, and revoking the token
-# ends its sessions. A gateway restart signs every browser out. POSTs made with the cookie must carry the session's
-# CSRF value in X-CSRF-Token, and an Origin header, when sent, must be this server.
+# cookie naming a random session id. Sessions are kept in .organism/serve_sessions.json (hash of the id -> hash of the
+# token it came from, expiry), so a restart or redeploy keeps browsers signed in; revoking the token ends its
+# sessions, signing out ends one. POSTs made with the cookie must carry the session's CSRF value (derived from the
+# id) in X-CSRF-Token, and an Origin header, when sent, must be this server.
 
 
 # ------------------------------------------------------------------ OpenAPI (generated from the registry)
@@ -284,8 +258,6 @@ class Gateway:
         self.cors = set(cors)
         self.tickets: dict = {}
         self.tlock = threading.Lock()
-        self.slock = threading.Lock()
-        self.sessions: dict = {}
         self.login_fails: dict = {}
         self.host = "127.0.0.1"
         # the concierge's own token: scope agent, held only in this process's memory (never written anywhere)
@@ -316,30 +288,14 @@ class Gateway:
         return t
 
     def new_session(self, tok: dict) -> tuple[str, str]:
-        sid, csrf = secrets.token_urlsafe(32), secrets.token_urlsafe(24)
-        with self.slock:
-            now = time.time()
-            self.sessions = {k: v for k, v in self.sessions.items() if v["expires_ts"] > now}
-            self.sessions[_h(sid)] = {"token_sha256": tok["sha256"], "token_name": tok["name"], "csrf": csrf,
-                                      "created_at": oc.utc_now(), "expires_ts": now + SESSION_TTL}
-        return sid, csrf
+        return tokens.new_session(self.root, tok)
 
     def session(self, sid: str):
         """(token record, session record) for a live session id, else (None, None)."""
-        if not sid:
-            return None, None
-        with self.slock:
-            rec = self.sessions.get(_h(sid))
-        if not rec or rec["expires_ts"] <= time.time():
-            return None, None
-        for t in load_tokens(self.root):
-            if not t.get("revoked_at") and hmac.compare_digest(t.get("sha256", ""), rec.get("token_sha256", "")):
-                return t, rec
-        return None, None
+        return tokens.session(self.root, sid)
 
     def end_session(self, sid: str) -> None:
-        with self.slock:
-            self.sessions.pop(_h(sid), None)
+        tokens.end_session(self.root, sid)
 
     def login_blocked(self, who: str) -> bool:
         now = time.time()
@@ -503,7 +459,8 @@ def make_handler(gw: Gateway):
             return {"surface": "http", "scope": tok["scope"], "actor": f"{tok['scope']}:{tok['name']}",
                     "actor_label": "owner" if tok["scope"] == "owner" else f"agent:{tok['name']}",
                     "via": "console" if tok["scope"] == "owner" else "concierge", "index": gw.index,
-                    "is_concierge": tok is gw.concierge_tok,
+                    "is_concierge": tok is gw.concierge_tok, "token_sha256": tok.get("sha256"),
+                    "token_name": tok.get("name"), "via_session": self.sess is not None,
                     "concierge_mcp": {"url": f"http://{host}:{gw.port}/mcp", "token": gw.concierge_secret,
                                       "actor": f"agent:{gw.concierge_tok['name']}"}}
 
@@ -777,14 +734,11 @@ def main(argv: list[str]) -> int:
                       f"{'  REVOKED ' + t['revoked_at'] if t.get('revoked_at') else ''}")
             return 0
         if sub == "revoke":
-            toks = load_tokens(root)
-            hit = [t for t in toks if t["name"] == a.name and not t.get("revoked_at")]
-            if not hit:
-                oc.die(f"no active token '{a.name}'")
-            for t in hit:
-                t["revoked_at"] = oc.utc_now()
-            save_tokens(root, toks)
-            print(f"revoked '{a.name}'")
+            try:
+                tokens.revoke(root, a.name or "")
+            except tokens.TokenError as e:
+                oc.die(str(e))
+            print(f"revoked '{a.name}' (its browser sessions are signed out)")
             return 0
         oc.die("usage: organism serve token create|list|revoke")
     ap = argparse.ArgumentParser(prog="organism serve")

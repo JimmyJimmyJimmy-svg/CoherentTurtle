@@ -50,7 +50,7 @@ def write_member(root: Path, m: dict, *, name: str, anti_binder: str, parent_cla
         (d / "outputs" / ".keep").touch()
     owns = m.get("owns", [])
     v = {"ID": m["id"], "NAME": name, "KIT": str(KIT), "BINDER": m["binder"], "PARENT": m.get("parent") or "owner",
-         "PARENT_CLAUDE": parent_claude, "PIPE": m["pipe"], "LEVEL": m["level"], "CREATED_AT": m["created_at"],
+         "PARENT_CLAUDE": parent_claude, "PIPE": m["pipe"] if m["pipe"] != "default" else "the organism default (see: organism pipe)", "LEVEL": m["level"], "CREATED_AT": m["created_at"],
          "OWNS": "\n".join(owns), "ANTI_BINDER": anti_binder, "KIND": m["kind"],
          "PARENT_JSON": json.dumps(m.get("parent")), "BINDER_JSON": json.dumps(m["binder"]),
          "ANTI_BINDER_JSON": json.dumps(anti_binder), "OWNS_JSON": json.dumps(owns)}

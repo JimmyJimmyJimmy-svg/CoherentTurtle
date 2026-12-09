@@ -34,10 +34,13 @@ def main(argv: list[str]) -> int:
     ap.add_argument("dir")
     ap.add_argument("--name")
     ap.add_argument("--binder", default=DEFAULT_BINDER)
-    ap.add_argument("--pipe", default="claude")
+    ap.add_argument("--pipe", default="claude", help="the organism's default pipe (change later: organism pipe default P)")
     ap.add_argument("--no-git", action="store_true")
     ap.add_argument("--no-hooks", action="store_true")
     a = ap.parse_args(argv)
+    base = a.pipe.split(":", 1)[0]
+    if base not in ("claude", "codex", "gemini", "antigravity", "open") or (":" in a.pipe and base != "open"):
+        oc.die(f"unknown pipe '{a.pipe}' (claude, codex, gemini, antigravity, open or open:<endpoint>)")
 
     root = Path(a.dir).expanduser().resolve()
     if (root / ".organism" / "organism.json").exists():
@@ -57,9 +60,9 @@ def main(argv: list[str]) -> int:
 
     oc.atomic_write(root / ".organism" / "organism.json",
                     json.dumps({"name": name, "kit": str(KIT), "created_at": now, "schema": 1}, indent=2) + "\n")
-    rootm = {"id": "root", "kind": "root", "dir": ".", "parent": None, "level": 0, "pipe": a.pipe,
+    rootm = {"id": "root", "kind": "root", "dir": ".", "parent": None, "level": 0, "pipe": "default",
              "binder": a.binder, "owns": ["**"], "created_at": now, "status": "ACTIVE", "certification": None}
-    oc.atomic_write(root / ".organism" / "registry.json", json.dumps({"schema": 1, "members": [rootm]}, indent=2) + "\n")
+    oc.atomic_write(root / ".organism" / "registry.json", json.dumps({"schema": 1, "default_pipe": a.pipe, "members": [rootm]}, indent=2) + "\n")
 
     key = root / ".organism" / "urgent_hmac.key"
     if not key.exists():
