@@ -169,7 +169,9 @@ class Store {
         const okRun = o ? o.kind === 'ok' : ls.rc === 0, dur = ls.seconds != null ? durWords(ls.seconds) : '';
         last = { ok: okRun, failed: !okRun && (o ? o.kind !== 'unknown' : ls.rc != null), kind: o ? o.kind : ls.rc === 0 ? 'ok' : 'unknown',
           head: (okRun ? 'finished ' : ls.rc == null && !o ? 'ended ' : 'failed ') + agoWords(n) + (dur ? ' · lasted ' + dur : ''),
-          text: o ? o.text : okRun ? 'the session finished' : 'the session ended with an error', next: o ? o.next : '', detail: o ? o.detail : '',
+          text: o ? o.text : okRun ? 'the session finished' : 'the session ended with an error', detail: o ? o.detail : '', agent: o && o.agent ? o.agent : '',
+          // outcomes recorded before round 2 point at the old banner; say where connecting happens now
+          next: o ? String(o.next || '').replace(' (see the banner at the top)', ' in settings > AI providers') : '',
           startedAt: ls.started_at, endedAt: ls.ended_at, mins: n, task: ls.task ? String(ls.task) : '' };
         if (!live) { session = last.head; activity = (okRun ? 'last worked ' : 'failed ') + agoWords(n); }
       }
@@ -926,7 +928,7 @@ class Component extends DCLogic {
         againShow: !!(L && !L.ok && L.kind !== 'no_credential' && m.status !== 'working'), againGo: () => this.setState({ compose: 'water', composeText: L && L.task ? L.task : '' }),
         hasLast: !!L, lastHead: L ? L.head : 'not watered yet', lastText: L ? (L.ok ? (L.detail || 'the session finished') : L.text) : '', lastNext: L && !L.ok ? L.next : '',
         hasLastNext: !!(L && !L.ok && L.next), lastInk: L ? (L.ok ? 'var(--ink2)' : 'var(--red)') : 'var(--mute)', lastFailed: !!(L && !L.ok),
-        lastCred: !!(L && L.kind === 'no_credential'), connectGo: () => this.openSheet('providers'), connectWord: 'set up ' + this.agentWord(m),
+        lastCred: !!(L && L.kind === 'no_credential'), connectGo: () => this.openSheet('providers'), connectWord: 'set up ' + ((L && L.agent) || this.agentWord(m)),
         ...this.memProv(m),
         showLog: !!m.log && m.log !== '…' && !(L && !L.ok && L.detail && m.log.indexOf(L.detail.replace(/\.\.\.$/, '').slice(0, 30)) >= 0) && !(L && L.ok && L.detail && m.log.indexOf(L.detail.replace(/\.\.\.$/, '').slice(0, 30)) >= 0),
         waterBlocked: c === 'water' && blocked, blockedLine: this.agentWord(m) + ' isn\'t ready (' + this.pipeReason(m.pipe) + '), so ' + m.name + ' can\'t start a session. set it up in AI providers, or pick another provider for this swarm above.',
