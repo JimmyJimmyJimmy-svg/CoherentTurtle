@@ -212,10 +212,11 @@ edited outside the kit's commands gets a journal event with `via: watcher` one p
   the bundle's log and in the outcome wall that goes back to the member.
 - `organism stop` signals the session's process group. An agent CLI that starts its tool commands in their own
   sessions can leave those running after a stop; check with `ps` after stopping a member that ran long jobs.
-- A member's `write_wall` through the gateway goes out under the member's own name (asking for another sender is
-  refused). The concierge's messages and every `urgent_send` still go out from `owner`, since they act for you; the
-  wall history and the event journal record `via: concierge`, and the URGENT signal itself does not say which agent
-  sent it.
+- An agent's `write_wall` (a member on the CLI or MCP, or an agent-scope token over HTTP or `/mcp`) goes out under
+  its own name; an agent token must be named after the member it serves (other names, `owner`, or asking for another
+  sender are refused). Only
+  the gateway's built-in concierge writes from `owner`, since it acts for you. Every `urgent_send` still goes out
+  from `owner`; the event journal records who asked, but the URGENT signal itself does not say which agent sent it.
 - Yes-no decisions whose options do not clearly say yes and no (or whose id and label disagree, such as id `yes`
   with the label "No problem, ship it") are not answered in the console: it tells you to use
   `organism decide <wall> --yes | --no` rather than guess.

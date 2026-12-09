@@ -503,6 +503,7 @@ def make_handler(gw: Gateway):
             return {"surface": "http", "scope": tok["scope"], "actor": f"{tok['scope']}:{tok['name']}",
                     "actor_label": "owner" if tok["scope"] == "owner" else f"agent:{tok['name']}",
                     "via": "console" if tok["scope"] == "owner" else "concierge", "index": gw.index,
+                    "is_concierge": tok is gw.concierge_tok,
                     "concierge_mcp": {"url": f"http://{host}:{gw.port}/mcp", "token": gw.concierge_secret,
                                       "actor": f"agent:{gw.concierge_tok['name']}"}}
 

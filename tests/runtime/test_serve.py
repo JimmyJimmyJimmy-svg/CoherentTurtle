@@ -130,6 +130,7 @@ def run() -> int:
     check("serve refuses without tokens", org("serve", "--port", "0").returncode == 2)
     owner = org("serve", "token", "create", "--name", "me", "--scope", "owner").stdout.strip()
     agent = org("serve", "token", "create", "--name", "bot", "--scope", "agent").stdout.strip()
+    magent = org("serve", "token", "create", "--name", "sub-billing", "--scope", "agent").stdout.strip()
     ro = org("serve", "token", "create", "--name", "viewer", "--scope", "read").stdout.strip()
     old = org("serve", "token", "create", "--name", "old", "--scope", "owner").stdout.strip()
     check("tokens created", all(t.startswith("sdl_") for t in (owner, agent, ro, old)))
@@ -193,14 +194,18 @@ def run() -> int:
                                           body={"path": adj_rel, "option": ["now"]})[0] == 403)
         check("read cannot decide", jreq(s, "POST", "/api/v1/decisions/decide", tok=ro,
                                          body={"path": adj_rel, "option": ["now"]})[0] == 403)
-        c, res = jreq(s, "POST", "/api/v1/commands/write_wall", tok=agent, body={
-            "to": "sub-support", "type": "REQUEST", "message": "please check ticket 7", "anti_binder": "a",
-            "why_rejected": "b", "resurrection": "c"})
+        wbody = {"to": "sub-support", "type": "REQUEST", "message": "please check ticket 7", "anti_binder": "a",
+                 "why_rejected": "b", "resurrection": "c"}
+        check("agent token not named after a member cannot write walls",
+              jreq(s, "POST", "/api/v1/commands/write_wall", tok=agent, body=wbody)[0] == 403)
+        check("member-named agent token cannot write as the owner", jreq(
+            s, "POST", "/api/v1/commands/write_wall", tok=magent, body=dict(wbody, **{"from": "owner"}))[0] == 403)
+        c, res = jreq(s, "POST", "/api/v1/commands/write_wall", tok=magent, body=wbody)
         check("agent ACT becomes a proposal", c == 200 and res.get("status") == "confirmation_required")
         aid, sha = res.get("action_id"), res.get("command_sha")
         check("proposal listed", any(a["id"] == aid for a in jreq(s, "GET", "/api/v1/actions", tok=ro)[1]["actions"]))
-        check("nothing written before confirmation", not (ROOT / "walls/owner-to-sub-support").exists()
-              or not list((ROOT / "walls/owner-to-sub-support").glob("*_REQUEST.json")))
+        check("nothing written before confirmation", not (ROOT / "walls/sub-billing-to-sub-support").exists()
+              or not list((ROOT / "walls/sub-billing-to-sub-support").glob("*_REQUEST.json")))
         check("agent cannot confirm", jreq(s, "POST", f"/api/v1/actions/{aid}/confirm", tok=agent)[0] == 403)
         check("confirm without command_sha refused", jreq(s, "POST", f"/api/v1/actions/{aid}/confirm", tok=owner)[0] == 400)
         af = ROOT / ".organism/run/actions" / f"{aid}.json"
@@ -213,8 +218,8 @@ def run() -> int:
         af.write_text(orig)
         c, res = jreq(s, "POST", f"/api/v1/actions/{aid}/confirm", tok=owner, body={"command_sha": sha})
         check("owner confirms -> runs", c == 200 and res.get("status") == "CONFIRMED")
-        w = list((ROOT / "walls/owner-to-sub-support").glob("*_REQUEST.json"))
-        check("confirmed wall written", len(w) == 1)
+        w = list((ROOT / "walls/sub-billing-to-sub-support").glob("*_REQUEST.json"))
+        check("confirmed wall written under the member's own name", len(w) == 1)
         if w:
             wj = json.loads(w[0].read_text())
             check("wall history records the console path", wj["history"][0].get("via", "").startswith("concierge+confirmed"))

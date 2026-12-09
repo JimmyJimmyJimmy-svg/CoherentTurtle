@@ -784,13 +784,17 @@ def run(root: Path, name: str, args: dict, ctx: dict) -> dict:
     if tier == OWNER_ONLY and scope != "owner":
         raise CommandError(f"'{name}' is owner-only", 403)
     a = validate(v, args or {})
-    if name == "write_wall" and scope == "agent":
-        # a member's message goes out under its own name; only the owner's own agents (concierge) write as owner
-        actor = str(ctx.get("actor") or "")
-        if re.fullmatch(MEMBER_RX, actor) and actor not in ("owner", "mcp-stdio"):
-            if a.get("from") not in (None, "", actor):
-                raise CommandError(f"a member writes walls as itself ('{actor}'), not as '{a['from']}'", 403)
-            a["from"] = actor
+    if name == "write_wall" and scope == "agent" and not ctx.get("is_concierge"):
+        # an agent's message goes out under its own name (member, or agent token name); only the gateway's own
+        # in-memory concierge writes for the owner (identity set by the server, not by a token's name)
+        actor = re.sub(r"^agent:", "", str(ctx.get("actor") or ""))
+        import pil  # noqa: E402  (core/pillars on sys.path)
+        if actor == "owner" or not re.fullmatch(MEMBER_RX, actor) or actor not in pil.endpoints(root):
+            raise CommandError(f"agent '{actor}' cannot write walls: walls go out under the sender's own name and "
+                               f"'{actor}' is not a member (name an agent token after the member it serves)", 403)
+        if a.get("from") not in (None, "", actor):
+            raise CommandError(f"an agent writes walls as itself ('{actor}'), not as '{a['from']}'", 403)
+        a["from"] = actor
     if tier == READ or (v["read"] and tier == OWNER_ONLY):
         try:
             return v["read"](root, a, ctx)

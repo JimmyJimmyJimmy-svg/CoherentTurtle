@@ -293,7 +293,7 @@ class Component extends DCLogic {
   boardState() { return this.props.boardState || (this.state.D.loaded ? 'normal' : 'loading'); }
   pendingFor(n) { return this.boardState() !== 'normal' ? 0 : this.DECISIONS.filter(d => d.from === n && !this.state.decided[d.id] && !this.isDeferred(d)).length; }
   ago(m) { return m < 60 ? m + 'm' : m < 1440 ? Math.round(m / 60) + 'h' : Math.round(m / 1440) + 'd'; }
-  toast(text, dot) { clearTimeout(this._tt); this.setState({ toast: { text, dot: dot || 'var(--ink2)' } }); this._tt = setTimeout(() => this.setState({ toast: null }), 2600); }
+  toast(text, dot, ms) { clearTimeout(this._tt); this.setState({ toast: { text, dot: dot || 'var(--ink2)' } }); this._tt = setTimeout(() => this.setState({ toast: null }), ms || 2600); }
   setStatus(n, status, extra) { this.setState(s => ({ members: s.members.map(m => m.name === n ? { ...m, status, ...(extra || {}) } : m) })); }
   openPanel(d) { this.setState(s => ({ panel: { ...d, back: s.panel || null }, compose: null, payloadOpen: true, settingsOpen: false, liveOpen: false })); }
 
@@ -320,7 +320,7 @@ class Component extends DCLogic {
     else if (d.input === 'rank') body.rank = a.order;
     else if (d.input === 'yesno') {
       body.answer = yesNoMappable(d) ? yesNo(d.options.find(x => x.id === a.sel[0])) : null;
-      if (!body.answer) { this.toast('these options don’t clearly say yes or no; answer from the shell: organism decide ' + d.id + ' --yes | --no', 'var(--red)'); return; }
+      if (!body.answer) { this.toast('these options don’t clearly say yes or no; answer from the shell: organism decide ' + d.id + ' --yes | --no', 'var(--red)', 20000); return; }
       if (note) body.notes = note;
     }
     else if (d.input === 'approve') { body.answer = a.sel[0] === 'approve' ? 'approve' : 'reject'; if (note) body.notes = note; }

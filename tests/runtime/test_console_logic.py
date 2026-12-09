@@ -64,6 +64,8 @@ def main() -> int:
     import commands as cm  # noqa: E402
     seen = {}
     cm.settings = lambda root: {}
+    import pil  # noqa: E402
+    pil.endpoints = lambda root: {"crawler", "steward-ops", "concierge", "owner"}
     cm.propose = lambda root, v, a, ctx: seen.update(a=dict(a)) or {"status": "confirmation_required"}
     base = {"to": "steward-ops", "type": "NOTE", "message": "m", "anti_binder": "x", "why_rejected": "y",
             "resurrection": "z"}
@@ -77,8 +79,24 @@ def main() -> int:
         check("a member cannot write as the owner", e.args and "as itself" in str(e))
     seen.clear()
     cm.run(Path("/nonexistent"), "write_wall", dict(base), {"surface": "http", "scope": "agent",
-                                                             "actor": "agent:concierge"})
+                                                             "actor": "agent:concierge", "is_concierge": True})
     check("the owner's concierge still writes for the owner", seen.get("a", {}).get("from") in (None, "", "owner"))
+    seen.clear()
+    cm.run(Path("/nonexistent"), "write_wall", dict(base), {"surface": "http", "scope": "agent",
+                                                             "actor": "agent:crawler"})
+    check("an HTTP agent token writes as its own name", seen.get("a", {}).get("from") == "crawler")
+    seen.clear()
+    cm.run(Path("/nonexistent"), "write_wall", dict(base), {"surface": "http", "scope": "agent",
+                                                             "actor": "agent:concierge"})
+    check("a stored token named 'concierge' is not the concierge", seen.get("a", {}).get("from") == "concierge")
+    for who, frm in (("agent:crawler", "steward-ops"), ("agent:crawler", "owner"), ("agent:owner", None),
+                     ("agent:bot", None)):
+        try:
+            cm.run(Path("/nonexistent"), "write_wall", dict(base, **({"from": frm} if frm else {})),
+                   {"surface": "http", "scope": "agent", "actor": who})
+            check(f"{who} cannot write as {frm or 'owner'}", False)
+        except cm.CommandError:
+            check(f"{who} cannot write as {frm or 'owner'}", True)
     print(f"test_console_logic.py: {PASS} passed, {FAIL} failed")
     return 1 if FAIL else 0
 
