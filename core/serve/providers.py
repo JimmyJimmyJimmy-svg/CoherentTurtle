@@ -574,10 +574,11 @@ class ClaudeSignin:
         if ok:
             reason = None
         elif "wasn't accepted" in low or "not accepted" in low or "invalid" in low:
-            reason = "that code wasn't accepted (it may be incomplete, expired or already used): start again"
+            reason = "that code wasn't accepted (it may be incomplete, expired or already used): press 'sign in with Claude' to get a new one"
         else:
             reason = "the sign-in did not finish" + (f" (exit {rc})" if rc not in (None, 0) else "") + ": start again"
-        _save_check(root, "claude", {"ok": ok, "reason": reason, "at": oc.utc_now()} if not ok else None)
+        if ok:
+            _save_check(root, "claude", None)       # a wrong code says nothing about a stored key: keep its test
         events.emit(root, "member_changed", setting="claude_account", action="sign_in", ok=ok, by=actor, via=via)
         return {"ok": True, "signed_in": ok, "reason": reason}
 

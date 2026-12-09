@@ -349,7 +349,10 @@ class Component extends DCLogic {
   agentWord(m) { return PROV_LABEL[(m && m.pipe) || 'claude'] || 'the AI provider'; }
   /** settings sheet: AI providers and access keys (round 2). Values typed here go to the server once and are wiped
    * from the page's state right after; nothing the server stores is ever read back. */
-  openSheet(tab) { this.setState({ sheet: tab, settingsOpen: false, liveOpen: false, connOpen: false }); if (tab === 'keys') this.loadKeys(); else this.loadProv(true); }
+  openSheet(tab, focus) {
+    this.setState({ sheet: tab, settingsOpen: false, liveOpen: false, connOpen: false }); if (tab === 'keys') this.loadKeys();
+    else this.loadProv(true).then(() => { if (!focus) return; const el = document.getElementById('prov-' + focus); if (el) el.scrollIntoView({ block: 'start', behavior: 'smooth' }); });
+  }
   closeSheet() { this.setState({ sheet: null, provEdit: null, provVal: '', keyMade: null, keyCopied: '', keyConfirm: null, signin: this.state.signin && this.state.signin.url ? this.state.signin : null }); }
   loadProv(refresh) {
     if (!this.state.prov) this.setState({ provLoading: true });
@@ -403,7 +406,12 @@ class Component extends DCLogic {
       .catch(e => this.toast('could not sign out: ' + e.message, 'var(--red)', 9000));
   }
   setDefaultPipe(pipe) {
-    seedApi.post('/providers/default', { pipe }).then(() => { this.toast('new work now uses ' + (PROV_LABEL[pipe] || pipe) + ' by default', 'var(--gold)', 6000); return this.provChanged(); })
+    const P = this.state.prov, pr = P && P.providers.find(x => x.id === pipe), nf = P ? P.follow_default.length : 0;
+    seedApi.post('/providers/default', { pipe }).then(() => {
+      const L = PROV_LABEL[pipe] || pipe;
+      let msg = 'the default is now ' + L + (nf ? ': ' + nf + (nf === 1 ? ' swarm uses' : ' swarms use') + ' it' : ': no swarm uses it yet, because each swarm has its own choice (use "make them all use the default")');
+      if (pr && pr.ready === false) msg += '. careful: ' + L + ' isn\'t ready (' + (pr.reason || 'not set up') + ')';
+      this.toast(msg, pr && pr.ready === false ? 'var(--red)' : 'var(--gold)', 12000); return this.provChanged(); })
       .catch(e => this.toast('not changed: ' + e.message, 'var(--red)', 9000));
   }
   setMemberPipe(name, pipe) {
@@ -464,7 +472,7 @@ class Component extends DCLogic {
   }
   waterMember(name, task) {
     const m = this.member(name);
-    if (this.connBlocked(m)) { this.openSheet('providers'); return this.toast(this.agentWord(m) + ' isn\'t ready, so ' + name + ' can\'t start: ' + this.pipeReason(m.pipe) + '. set it up here, or pick another AI provider for ' + name, 'var(--red)', 10000); }
+    if (this.connBlocked(m)) { this.openSheet('providers', m.pipe); return this.toast(this.agentWord(m) + ' isn\'t ready, so ' + name + ' can\'t start: ' + this.pipeReason(m.pipe) + '. set it up here, or pick another AI provider for ' + name, 'var(--red)', 10000); }
     this.setState(s => ({ starting: { ...s.starting, [name]: Date.now() } }));
     this.act('water', { member: name, task }, 'watering ' + name + '…', 'var(--blue)').then(r => {
       if (!r) this.setState(s => { const x = { ...s.starting }; delete x[name]; return { starting: x }; });
@@ -526,11 +534,11 @@ class Component extends DCLogic {
     if (P) {
       const byId = Object.fromEntries(P.providers.map(p => [p.id, p]));
       out.provDefaults = PROV_IDS.map(id => { const p = byId[id] || {}, on = P.default.split(':')[0] === id;
-        return { key: 'd' + id, label: PROV_LABEL[id], dot: readyInk(p.ready), cls: 'sd-choice' + (on ? ' on' : ''), tip: readyWord(p.ready) + (p.reason ? ': ' + p.reason : ''), go: () => { if (!on) this.setDefaultPipe(id); } }; });
+        return { key: 'd' + id, label: PROV_LABEL[id] + (p.installed === false ? ' (not installed)' : ''), dot: readyInk(p.ready), cls: 'sd-choice' + (on ? ' on' : ''), tip: readyWord(p.ready) + (p.reason ? ': ' + p.reason : ''), go: () => { if (!on) this.setDefaultPipe(id); } }; });
       const nf = P.follow_default.length, no = P.own_choice.length;
       out.provFollowLine = nf ? nf + (nf === 1 ? ' swarm uses' : ' swarms use') + ' the default (' + PROV_LABEL[P.default.split(':')[0]] + ').' : 'no swarm uses the default yet.';
       out.provOwnShow = no > 0;
-      out.provOwnLine = no + (no === 1 ? ' swarm has' : ' swarms have') + ' its own choice: ' + P.own_choice.join(', ') + '. change one in its panel.';
+      out.provOwnLine = no + (no === 1 ? ' swarm has its own choice' : ' swarms have their own choice') + ' and ignore the default: ' + P.own_choice.join(', ') + '. change one in its panel, or:';
       out.provCards = P.providers.map(p => {
         const busyT = !!S.provBusy['test:' + p.id], si = p.id === 'claude' ? S.signin : null, acct = p.account || {};
         const ck = p.last_check;
@@ -538,7 +546,7 @@ class Component extends DCLogic {
         const line = p.ready === true ? 'connected' + (p.uses ? ' · uses ' + p.uses : '') : (p.reason || 'not set up yet');
         const fields = p.fields.map(f => {
           const ed = S.provEdit && S.provEdit.pid === p.id && S.provEdit.name === f.name ? S.provEdit.mode : null, busy = !!S.provBusy['save:' + f.name];
-          return { key: f.name, label: f.label, hint: f.hint || '', state: f.where === 'environment' ? 'set on the server' : f.set ? 'set' : 'not set', ink: f.set ? 'var(--blue)' : 'var(--mute)',
+          return { key: f.name, label: f.label + (f.name === 'GEMINI_API_KEY' ? (p.id === 'gemini' ? ' (also used by Antigravity)' : ' (shared with Gemini)') : ''), hint: f.hint || '', state: f.where === 'environment' ? 'set on the server' : f.set ? 'set' : 'not set', ink: f.set ? 'var(--blue)' : 'var(--mute)',
             isSet: f.set, envNote: f.where === 'environment', canEdit: f.where !== 'environment', editing: ed === 'edit', confirming: ed === 'remove', idle: !ed,
             editWord: f.set ? 'replace' : 'add', val: ed === 'edit' ? S.provVal : '', busy, saveWord: busy ? 'saving…' : 'save',
             edit: () => this.setState({ provEdit: { pid: p.id, name: f.name, mode: 'edit' }, provVal: '' }),
@@ -928,7 +936,7 @@ class Component extends DCLogic {
         againShow: !!(L && !L.ok && L.kind !== 'no_credential' && m.status !== 'working'), againGo: () => this.setState({ compose: 'water', composeText: L && L.task ? L.task : '' }),
         hasLast: !!L, lastHead: L ? L.head : 'not watered yet', lastText: L ? (L.ok ? (L.detail || 'the session finished') : L.text) : '', lastNext: L && !L.ok ? L.next : '',
         hasLastNext: !!(L && !L.ok && L.next), lastInk: L ? (L.ok ? 'var(--ink2)' : 'var(--red)') : 'var(--mute)', lastFailed: !!(L && !L.ok),
-        lastCred: !!(L && L.kind === 'no_credential'), connectGo: () => this.openSheet('providers'), connectWord: 'set up ' + ((L && L.agent) || this.agentWord(m)),
+        lastCred: !!(L && L.kind === 'no_credential'), connectGo: () => this.openSheet('providers', (L && L.agent && Object.keys(PROV_LABEL).find(k => PROV_LABEL[k] === L.agent)) || m.pipe), connectWord: 'set up ' + ((L && L.agent) || this.agentWord(m)),
         ...this.memProv(m),
         showLog: !!m.log && m.log !== '…' && !(L && !L.ok && L.detail && m.log.indexOf(L.detail.replace(/\.\.\.$/, '').slice(0, 30)) >= 0) && !(L && L.ok && L.detail && m.log.indexOf(L.detail.replace(/\.\.\.$/, '').slice(0, 30)) >= 0),
         waterBlocked: c === 'water' && blocked, blockedLine: this.agentWord(m) + ' isn\'t ready (' + this.pipeReason(m.pipe) + '), so ' + m.name + ' can\'t start a session. set it up in AI providers, or pick another provider for this swarm above.',
@@ -1073,13 +1081,13 @@ class SignIn extends PC {
         h('div', { style: { display: 'flex', alignItems: 'center', gap: '10px', fontFamily: mono, fontSize: '11px', letterSpacing: '0.06em', color: 'var(--ink2)' } },
           h('span', { style: { width: '10px', height: '10px', transform: 'rotate(45deg)', border: '1px solid var(--ink)', borderRadius: '2px' } }), 'seedling console'),
         h('div', { style: { fontSize: '22px', fontWeight: 300, letterSpacing: '-0.005em' } }, 'sign in'),
-        h('div', { style: { fontSize: '14px', lineHeight: 1.6, color: 'var(--ink2)' } }, 'paste the owner token you were given. it is sent once and kept only as a session cookie on this browser.'),
-        h('input', { type: 'password', autocomplete: 'current-password', 'aria-label': 'owner token', placeholder: 'sdl_o_…', value: S.token, onInput: (e) => this.setState({ token: e.target.value }),
+        h('div', { style: { fontSize: '14px', lineHeight: 1.6, color: 'var(--ink2)' } }, 'paste your access key. it is sent once and kept only as a sign-in cookie on this browser.'),
+        h('input', { type: 'password', autocomplete: 'current-password', 'aria-label': 'access key', placeholder: 'sdl_o_…', value: S.token, onInput: (e) => this.setState({ token: e.target.value }),
           style: { padding: '12px 14px', border: '1px solid var(--hair)', borderRadius: '12px', background: 'transparent', color: 'var(--ink)', fontFamily: mono, fontSize: '12px', outline: 'none' } }),
         S.err ? h('div', { role: 'alert', style: { fontSize: '12.5px', color: 'var(--red)' } }, S.err) : null,
         h('div', { style: { display: 'flex', alignItems: 'center', gap: '12px' } },
           h('button', { type: 'submit', disabled: S.busy, style: { padding: '9px 20px', border: '1px solid var(--goldLine)', borderRadius: '20px', background: 'var(--goldFill)', color: 'var(--gold)', fontFamily: mono, fontSize: '10.5px', letterSpacing: '0.06em', whiteSpace: 'nowrap', flexShrink: 0, cursor: 'pointer', opacity: S.busy || !S.token.trim() ? 0.35 : 1 } }, S.busy ? 'signing in…' : 'sign in'),
-          h('span', { style: { fontFamily: mono, fontSize: '9.5px', lineHeight: 1.5, color: 'var(--mute)' } }, 'lost it? organism serve token create'))));
+          h('span', { style: { fontFamily: mono, fontSize: '9.5px', lineHeight: 1.5, color: 'var(--mute)' } }, 'lost it? on a browser that is still signed in: settings > access keys > make a key'))));
   }
 }
 
