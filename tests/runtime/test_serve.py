@@ -276,6 +276,15 @@ def run() -> int:
         check("mcp decide refused even with the owner token", r["result"]["isError"] is True)
         r = mcp("tools/call", {"name": "water", "arguments": {"member": "sub-billing", "task": "x"}}, tok=owner)
         check("mcp ACT with the owner token is still a proposal", "confirmation_required" in r["result"]["content"][0]["text"])
+        wb = {"to": "sub-support", "type": "NOTE", "message": "owner via mcp", "anti_binder": "a", "why_rejected": "b",
+              "resurrection": "c"}
+        r = mcp("tools/call", {"name": "write_wall", "arguments": wb}, tok=owner)
+        check("mcp write_wall with the owner token is a proposal (not refused)",
+              "confirmation_required" in r["result"]["content"][0]["text"])
+        r = mcp("tools/call", {"name": "write_wall", "arguments": wb}, tok=agent)
+        check("mcp write_wall with a non-member agent token is refused", r["result"]["isError"] is True)
+        r = mcp("tools/call", {"name": "write_wall", "arguments": dict(wb, **{"from": "owner"})}, tok=magent)
+        check("mcp write_wall: member-named token cannot write as owner", r["result"]["isError"] is True)
         r = mcp("tools/call", {"name": "organism_status", "arguments": {}})
         check("mcp READ tool works", '"members"' in r["result"]["content"][0]["text"])
         code, _, _ = req(s, "POST", "/mcp", tok=agent, body={"jsonrpc": "2.0", "method": "notifications/initialized"})

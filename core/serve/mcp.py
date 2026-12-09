@@ -69,7 +69,7 @@ def handle(root: Path, msg, ctx: dict):
         args = params.get("arguments") or {} if isinstance(params, dict) else {}
         c = dict(ctx, surface="mcp")
         if c.get("scope") == "owner":       # the MCP surface is the agent surface, whatever the token
-            c["scope"] = "agent"
+            c["scope"], c["owner_token"] = "agent", True   # set here, never from the request or the environment
         try:
             res = commands.run(root, name or "", args, c)
             is_err = isinstance(res, dict) and res.get("ok") is False

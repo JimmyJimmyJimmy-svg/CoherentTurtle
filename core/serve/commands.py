@@ -784,12 +784,13 @@ def run(root: Path, name: str, args: dict, ctx: dict) -> dict:
     if tier == OWNER_ONLY and scope != "owner":
         raise CommandError(f"'{name}' is owner-only", 403)
     a = validate(v, args or {})
-    if name == "write_wall" and scope == "agent" and not ctx.get("is_concierge"):
+    if (name == "write_wall" and scope == "agent" and not ctx.get("is_concierge")
+            and not ctx.get("owner_token")):   # the owner's own token over /mcp (flag set by mcp.handle)
         # an agent's message goes out under its own name (member, or agent token name); only the gateway's own
         # in-memory concierge writes for the owner (identity set by the server, not by a token's name)
         actor = re.sub(r"^agent:", "", str(ctx.get("actor") or ""))
         import pil  # noqa: E402  (core/pillars on sys.path)
-        if actor == "owner" or not re.fullmatch(MEMBER_RX, actor) or actor not in pil.endpoints(root):
+        if actor == "owner" or not re.fullmatch(MEMBER_RX, actor) or actor not in pil.endpoints(root) - pil.ENDPOINTS_EXTRA:
             raise CommandError(f"agent '{actor}' cannot write walls: walls go out under the sender's own name and "
                                f"'{actor}' is not a member (name an agent token after the member it serves)", 403)
         if a.get("from") not in (None, "", actor):

@@ -65,7 +65,7 @@ def main() -> int:
     seen = {}
     cm.settings = lambda root: {}
     import pil  # noqa: E402
-    pil.endpoints = lambda root: {"crawler", "steward-ops", "concierge", "owner"}
+    pil.endpoints = lambda root: {"crawler", "steward-ops", "concierge"} | pil.ENDPOINTS_EXTRA
     cm.propose = lambda root, v, a, ctx: seen.update(a=dict(a)) or {"status": "confirmation_required"}
     base = {"to": "steward-ops", "type": "NOTE", "message": "m", "anti_binder": "x", "why_rejected": "y",
             "resurrection": "z"}
@@ -89,8 +89,13 @@ def main() -> int:
     cm.run(Path("/nonexistent"), "write_wall", dict(base), {"surface": "http", "scope": "agent",
                                                              "actor": "agent:concierge"})
     check("a stored token named 'concierge' is not the concierge", seen.get("a", {}).get("from") == "concierge")
+    seen.clear()
+    cm.run(Path("/nonexistent"), "write_wall", dict(base), {"surface": "mcp", "scope": "agent", "actor": "owner:me",
+                                                            "owner_token": True})
+    check("the owner's own token over /mcp writes as owner", seen.get("a", {}).get("from") in (None, "", "owner"))
     for who, frm in (("agent:crawler", "steward-ops"), ("agent:crawler", "owner"), ("agent:owner", None),
-                     ("agent:bot", None)):
+                     ("agent:bot", None), ("agent:all", None),
+                     ("owner:me", None)):
         try:
             cm.run(Path("/nonexistent"), "write_wall", dict(base, **({"from": frm} if frm else {})),
                    {"surface": "http", "scope": "agent", "actor": who})
