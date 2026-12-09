@@ -81,12 +81,29 @@ def _adj():
     return adjudication
 
 
+SUMMARY_KEYS = ("question", "message", "summary", "task", "first_task", "result", "text", "note", "answer", "decision",
+                "description", "title", "direction", "reason")
+
+
 def _wall_summary(w: dict) -> str | None:
+    """One readable line for a wall: a text field of its payload (one level deep for nested answers), else its
+    top-level message. Never keys, ids or JSON."""
     pl = w.get("payload") if isinstance(w.get("payload"), dict) else {}
-    for k in ("question", "message", "summary", "task", "first_task"):
+
+    def cut(v: str) -> str:
+        s = " ".join(v.split())
+        return s[:240] + ("..." if len(s) > 240 else "")
+    for k in SUMMARY_KEYS:
         if isinstance(pl.get(k), str) and pl[k].strip():
-            s = pl[k].strip().replace("\n", " ")
-            return s[:240] + ("..." if len(s) > 240 else "")
+            return cut(pl[k])
+    for v in pl.values():
+        if isinstance(v, dict):
+            for k in SUMMARY_KEYS:
+                if isinstance(v.get(k), str) and v[k].strip():
+                    return cut(("decided: " if k == "decision" else "") + v[k])
+    for k in ("message", "summary", "result"):
+        if isinstance(w.get(k), str) and w[k].strip():
+            return cut(w[k])
     return None
 
 
@@ -178,6 +195,33 @@ def last_usage(root: Path) -> dict:
     return out
 
 
+_OUTCOME_CACHE: dict = {}
+
+
+def _outcome(root: Path, u: dict) -> dict | None:
+    """The session's outcome in plain words: recorded at exit by run_session.py, else read from its log (older
+    sessions), cached by log path + size. Agent text is redacted before it leaves."""
+    o = u.get("outcome")
+    if not isinstance(o, dict):
+        log = root / str(u.get("log") or "")
+        if not u.get("log") or ".." in str(u.get("log")):
+            return None
+        try:
+            key = (str(log), log.stat().st_size, u.get("rc"))
+        except OSError:
+            key = (str(log), -1, u.get("rc"))
+        if key not in _OUTCOME_CACHE:
+            import session_outcome
+            c = session_outcome.classify(log, u.get("rc"), u.get("pipe"))
+            _OUTCOME_CACHE[key] = {k: c[k] for k in ("kind", "text", "next", "detail")}
+            if len(_OUTCOME_CACHE) > 500:
+                _OUTCOME_CACHE.pop(next(iter(_OUTCOME_CACHE)))
+        o = _OUTCOME_CACHE[key]
+    out = {k: str(o.get(k) or "")[:400] for k in ("kind", "text", "next", "detail")}
+    out["detail"] = secrets_.redact(root, out["detail"])
+    return out
+
+
 def member_view(root: Path, m: dict, r: dict, live: list, walls: list, surprises: list, usage: dict,
                 detail: bool = False) -> dict:
     mid = m["id"]
@@ -220,11 +264,15 @@ def member_view(root: Path, m: dict, r: dict, live: list, walls: list, surprises
                     "pipe": mine[0].get("pipe") if mine else None,
                     "started_at": mine[0].get("started_at") if mine else None,
                     "last_pulse": pulse.get("last_pulse") if mine else None,
-                    "last_output_at": pulse.get("last_output_at") if mine else None, "stale": stale},
+                    "last_output_at": pulse.get("last_output_at") if mine else None, "stale": stale,
+                    "task": (secrets_.redact(root, str(pulse.get("task") or ""))[:300] or None) if mine else None},
         "last_session": ({"started_at": u.get("started_at"), "ended_at": u.get("ended_at"), "rc": u.get("rc"),
-                          "seconds": u.get("seconds"), "pipe": u.get("pipe")} if u else
+                          "seconds": u.get("seconds"), "pipe": u.get("pipe"), "outcome": _outcome(root, u),
+                          "task": secrets_.redact(root, str(u.get("task") or ""))[:300] or None} if u else
+                         # the heartbeat only counts once that session has ended (a running one is not "last")
                          ({"started_at": hb.get("started_at"), "ended_at": hb.get("ended_at"), "rc": hb.get("rc"),
-                           "seconds": None, "pipe": hb.get("pipe")} if hb.get("started_at") else None)),
+                           "seconds": None, "pipe": hb.get("pipe"), "outcome": None, "task": None}
+                          if hb.get("started_at") and hb.get("ended_at") else None)),
         "walls": {"pending_in": sum(w["status"] in ("PENDING", "RETRY") for w in w_in),
                   "open_out": sum(w["status"] in OPEN_WALL for w in w_out),
                   "owner_waiting": len(owner_items), "failed_or_escalated": len(bad)},

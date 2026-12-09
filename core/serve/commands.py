@@ -342,6 +342,34 @@ def _console_settings(root, a, ctx):
     return {"autopilot_act": bool(s.get("autopilot_act", False)), "updated_at": s.get("updated_at")}
 
 
+def _agent_connection(root, a, ctx):
+    import connection
+    return connection.status(root, bool(a.get("refresh")))
+
+
+NAME_RX = r"^[^\x00-\x1f\x7f]{1,60}$"
+
+
+def _rename_organism(root, a, ctx):
+    """The organism's display name (.organism/organism.json `name`). Member ids, folders and walls do not change."""
+    name = " ".join(str(a["name"]).split())
+    if not name or not re.fullmatch(NAME_RX, name):
+        raise CommandError("a name is 1 to 60 printable characters")
+    f = root / ".organism" / "organism.json"
+    try:
+        obj = json.loads(f.read_text())
+    except (OSError, ValueError):
+        raise CommandError("cannot read .organism/organism.json", 500)
+    if not isinstance(obj, dict):
+        raise CommandError(".organism/organism.json is not an object", 500)
+    old = obj.get("name")
+    obj["name"] = name
+    oc.atomic_write(f, json.dumps(obj, indent=2) + "\n")
+    events.emit(root, "member_changed", setting="organism_name", value=name, previous=old, by=ctx.get("actor"),
+                via=ctx.get("via"))
+    return {"ok": True, "name": name, "previous": old}
+
+
 def _concierge(root, a, ctx):
     import concierge
     return concierge.ask(root, a["message"], a.get("context") or {}, ctx)
@@ -500,6 +528,9 @@ VERBS = {v["name"]: v for v in [
     V("recent_artifacts", READ, "Files the members made, newest first, across the organism (outputs/ and owned paths, "
       "minus the kit's own files), with a one-line summary and whether the owner has seen them.",
       [P("limit", "integer", default=200)], read=_recent_artifacts, http=("GET", "/api/v1/artifacts")),
+    V("agent_connection", READ, "Whether the agent CLI the members run on (and the concierge's) is signed in: "
+      "per pipe installed / connected / method, names only, never values. refresh=true skips the 20 s cache.",
+      [P("refresh", "boolean")], read=_agent_connection, http=("GET", "/api/v1/connection")),
     V("console_settings", READ, "Console settings (autopilot for ACT-tier agent actions).", read=_console_settings,
       http=("GET", "/api/v1/settings")),
     # ACT
@@ -545,6 +576,8 @@ VERBS = {v["name"]: v for v in [
     V("concierge", OWNER_ONLY, "Ask the concierge (an agent with READ tools whose changes are proposals you confirm).",
       [P("message", required=True, maxlen=4000), P("context", "object")], read=_concierge,
       http=("POST", "/api/v1/concierge"), timeout=240),
+    V("rename_organism", OWNER_ONLY, "Change the organism's display name (member ids, folders and walls stay).",
+      [P("name", required=True, maxlen=60)], read=_rename_organism, http=("POST", "/api/v1/organism/rename")),
     V("set_autopilot", OWNER_ONLY, "Let agents run ACT-tier actions without confirmation (HEAVY always asks).",
       [P("act", "boolean", required=True)], read=_set_autopilot, http=("POST", "/api/v1/settings/autopilot")),
 ]}

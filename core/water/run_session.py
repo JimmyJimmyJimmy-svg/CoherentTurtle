@@ -5,7 +5,8 @@ Runs one member session and keeps the files that answer "is it alive, is it stuc
   - the member's .swarms/state.json `heartbeat` at start and at exit (pid, pipe, started_at, ended_at, rc);
   - .organism/run/heartbeats/<member>.json every ORGANISM_PULSE_SEC seconds (default 30) while it runs:
     last_pulse plus last_output_at (when the session last wrote to its log; an old value on a live session = stuck);
-  - at exit: logs/usage.jsonl (seconds, and tokens/cost where the pipe reports them), logs/water_audit.jsonl
+  - at exit: logs/usage.jsonl (seconds, tokens/cost where the pipe reports them, and `outcome`: what happened in
+    plain words, from lib/session_outcome.py), logs/water_audit.jsonl
     `exited`, and a `session_exited` event in .organism/events.jsonl.
 Signals sent to this process (TERM, INT, HUP) are passed to the agent. Exit code = the agent's exit code.
 The pulse goes to its own file because the member edits state.json itself; state.json is touched only twice.
@@ -27,6 +28,7 @@ KIT = HERE.parents[1]
 sys.path[:0] = [str(KIT / "lib"), str(KIT / "core" / "registry")]
 import organism_common as oc  # noqa: E402
 import organism_events as events  # noqa: E402
+import session_outcome  # noqa: E402
 
 
 def _update_state_heartbeat(state: Path, hb: dict) -> None:
@@ -126,6 +128,7 @@ def main(argv: list[str]) -> int:
                                         "session_type": "water", "started_at": started, "last_pulse": started,
                                         "ended_at": None, "rc": None, "log": os.path.relpath(log, root)})
 
+    task = " ".join(os.environ.pop("ORGANISM_SESSION_TASK", "").split())[:300]   # what the session was asked
     child = subprocess.Popen(cmd)
 
     def fwd(sig, _frame):
@@ -147,7 +150,7 @@ def main(argv: list[str]) -> int:
                 out_at = None
             oc.atomic_write(pulse_f, json.dumps({"member": member, "pid": me, "pipe": pipe, "started_at": started,
                                                  "last_pulse": oc.utc_now(), "last_output_at": out_at,
-                                                 "running": True}) + "\n")
+                                                 "running": True, "task": task}) + "\n")
             if stop.wait(period):
                 return
     th = threading.Thread(target=pulse, daemon=True)
@@ -169,8 +172,14 @@ def main(argv: list[str]) -> int:
     if state:
         _update_state_heartbeat(state, {"last_pulse": ended, "ended_at": ended, "rc": rc})
     usage = {"ts": ended, "member": member, "pipe": pipe, "model": model, "started_at": started, "ended_at": ended,
-             "seconds": secs, "rc": rc, "log": os.path.relpath(log, root)}
+             "seconds": secs, "rc": rc, "log": os.path.relpath(log, root), "task": task}
     usage.update(parse_usage(log_p, pipe))
+    try:
+        oc_ = session_outcome.classify(log_p, rc, pipe)
+        outcome = {k: oc_[k] for k in ("kind", "text", "next", "detail")}
+    except Exception:  # never lose the exit record over a summary
+        outcome = {"kind": "unknown", "text": "the session ended", "next": "", "detail": ""}
+    usage["outcome"] = outcome
     (root / "logs").mkdir(exist_ok=True)
     with open(root / "logs" / "usage.jsonl", "a") as fh:
         fh.write(json.dumps(usage) + "\n")
@@ -178,7 +187,7 @@ def main(argv: list[str]) -> int:
         fh.write(json.dumps({"ts": ended, "event": "exited", "member": member, "pipe": pipe, "model": model,
                              "log": log, "pid": me, "rc": rc}) + "\n")
     events.emit(root, "session_exited", member=member, pid=me, rc=rc, seconds=secs, pipe=pipe,
-                by=member, via="water")
+                outcome=outcome["kind"], by=member, via="water")
     return rc
 
 

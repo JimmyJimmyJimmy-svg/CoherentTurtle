@@ -35,7 +35,7 @@ CREATE INDEX IF NOT EXISTS walls_source ON walls(source, status);
 CREATE TABLE IF NOT EXISTS surprises (path TEXT PRIMARY KEY, row TEXT, mtime REAL, size INTEGER);
 CREATE TABLE IF NOT EXISTS files (path TEXT PRIMARY KEY, mtime REAL, size INTEGER);
 """
-INDEX_VERSION = 1
+INDEX_VERSION = 2   # 2: wall summaries read nested answers and more text fields
 WALL_COLS = ("path", "channel", "source", "target", "type", "status", "created_at", "updated_at", "urgency", "summary",
              "valid_adjudication", "input_type", "mtime", "size")
 

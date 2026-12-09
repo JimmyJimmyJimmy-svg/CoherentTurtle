@@ -15,19 +15,30 @@ are here for anything else you build against it: [console/openapi.json](console/
 ## The web console
 
 Open `http://127.0.0.1:7420/` and sign in with an owner token (or a read token, which can look but not change
-anything). What you see:
+anything). The console calls each member **a swarm** and the whole organism **your swarms** (the CLI and API keep
+their names). What you see:
 
-- **organism**: the members as a live map (blue = working now, red dot = pressure, gold diamond = waiting on you,
+- **swarms**: the members as a live map (blue = working now, red dot = pressure, gold diamond = waiting on you,
   green moving lines = messages between members in the last 24 h). Click a member for its panel: what it is for,
-  what it is doing and plans next (from its HANDOFF.md), its messages, its last session and files, and the actions
-  water, message, urgent, wind down and stop (stop always asks first).
+  what it is doing and plans next (from its HANDOFF.md; the "now" card shows only when there is something to show),
+  its last session in plain words (finished with its summary, or failed with the reason and what to do: "Claude is
+  not connected", "hit its usage limit", "out of credit", ...), its messages as a feed (newest first, sender ->
+  receiver, one line, tap for detail), its files, and the actions water, message, urgent, wind down and stop (stop
+  always asks first). After "water" the swarm shows "starting", then "working" while the session runs, and the
+  outcome when it ends (also as a notice and in the feed).
+- **Claude not connected**: while the agent CLI the swarms run on is not signed in (`GET /api/v1/connection`), a
+  pill in the top bar says so and opens the two ways to connect (`claude auth login` as the console's user, or
+  `ANTHROPIC_API_KEY` in the organism's `.env`); "check again" re-reads it, no restart needed. The water action
+  explains this instead of starting a session that would fail.
 - **decisions**: every OWNER_ADJUDICATION waiting on you, most pressing first, answered in place (one choice, several,
   yes/no, approve or ask for changes, rank, free text). "later" defers it for a day. Reports addressed to you sit
   under "for your information"; "clear" acknowledges them.
 - **artifacts**: what members made, grouped by branch, newest first, with a dot on what you have not opened yet.
   "open" shows the file as plain text (same bounds as `organism artifact read`).
-- **the concierge** (the "ask your organism" box): see below.
-- the account menu (click the organism's name): members, this month's reported spend, autopilot, theme, sign out.
+- **the concierge** (the "ask about your swarms" box): see below.
+- the account menu (click the organism's name): rename (the display name in `.organism/organism.json`; member ids,
+  folders and walls stay), swarm count, this month's reported spend, how to replace the access key, autopilot,
+  theme, sign out.
 
 Every action runs one registry verb as you (so it is in `logs/serve_audit.jsonl` and the journal like any other),
 and the page updates from the event stream; nothing is kept in the browser except the theme.
@@ -152,6 +163,12 @@ defaults; the hardened always-on harness of the One repository adds a write guar
   files changed (only then); refetch the snapshot then. Browsers' EventSource cannot send headers: get a single-use ticket from
   `POST /api/v1/stream-ticket` and open `/api/v1/events/stream?ticket=...`.
 - Logs are summarised (`/members/{id}/log`: text snippets, tool-call counts, result), never streamed raw.
+- Each session's outcome is recorded at exit in `logs/usage.jsonl` (`outcome`: kind, text, next, detail; from
+  `lib/session_outcome.py`) and on the `session_exited` event; the snapshot's `last_session.outcome` carries it (older
+  sessions are classified from their log).
+- `GET /api/v1/connection` (`agent_connection`): per pipe in use, whether its CLI is installed and signed in (the
+  claude pipe asks `claude auth status`; a key in the environment or `.env` counts), names only, cached 20 s
+  (`?refresh=true` to re-check).
 - Artifacts (`/members/{id}/artifacts`, `/members/{id}/artifact?path=`): a member's `outputs/` directory plus its
   owned paths, minus other members' directories, `.env`, keys, `.git`, `.organism`, logs and the channels.
 
@@ -200,8 +217,8 @@ edited outside the kit's commands gets a journal event with `via: watcher` one p
   browser session in the console).
 - Console: the map draws three levels below the root (the first six children, five grandchildren each, five members
   below each of those); members it cannot place count on their nearest drawn ancestor's gold badge; rich option content in decisions (markdown, code, images) is not rendered yet;
-  the concierge answers one question at a time (no streaming) and does not draft decision answers; rename, key
-  replacement and switching organisms are done from the shell (the menu says how).
+  the concierge answers one question at a time (no streaming) and does not draft decision answers; key
+  replacement is done from the shell (the menu shows the two commands); one organism per console.
 - No scheduler verbs (`schedule`, `cancel_schedule`) and no `retire` command yet.
 - `write_wall` and `ack_wall` through the gateway record the console in history, but the kit itself does not stop a
   member from writing `--from owner` on the CLI; treat the `via`/`by` fields as a record, not proof.

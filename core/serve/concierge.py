@@ -34,7 +34,10 @@ SYSTEM = """You are the concierge of an agent organism (a team of AI members tha
 "walls", which are message files). You talk to the organism's owner in a web console.
 
 Answer briefly (at most 4 short sentences), in plain lowercase words, like a calm colleague. No markdown headings,
-no bullet lists, no code blocks. Name members by their id.
+no bullet lists, no code blocks. The owner's console calls each member "a swarm" and the whole organism "your
+swarms": use those words with the owner (never "member" or "organism"), and plain words instead of the kit's internal
+terms (say "purpose" not "binder", "message" not "wall", "notes" not "canon"). Name swarms by their id. Count
+decisions from pending_decisions (the "decision" lane only).
 
 Use the organism tools to look things up before answering (organism_status first; then member_status, list_walls,
 read_wall, pending_decisions, log_summary, recent_artifacts as needed).
@@ -119,7 +122,7 @@ def ask(root: Path, message: str, ctx_in: dict, ctx: dict) -> dict:
     claude = _claude_bin()
     if not claude:
         return {"text": "the concierge isn't connected: no `claude` command on this machine. install claude code "
-                        "and log in (or put ANTHROPIC_API_KEY in the organism's .env), then ask again.",
+                        "and sign in (or put ANTHROPIC_API_KEY in the .env file of your swarms' folder), then ask again.",
                 "connected": False, "cards": []}
     before = {a["id"] for a in commands.list_actions(root)}
     import organism_events as events
@@ -169,7 +172,7 @@ def ask(root: Path, message: str, ctx_in: dict, ctx: dict) -> dict:
         err = (r.stderr or r.stdout or "").strip()[-400:] or f"exit {r.returncode}"
     if err:
         low = err.lower()
-        hint = (" (log in with `claude` on this machine, or put ANTHROPIC_API_KEY in the organism's .env)"
+        hint = (" (connect Claude: see the banner at the top of the console)"
                 if any(w in low for w in ("login", "auth", "api key", "credit", "401", "403")) else "")
         return {"text": "the concierge couldn't answer: " + err[:300] + hint, "connected": False,
                 "cards": _cards(root, before, mcp) + _done(root, j0, mcp)}

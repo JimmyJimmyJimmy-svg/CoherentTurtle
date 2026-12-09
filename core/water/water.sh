@@ -167,7 +167,7 @@ export ORGANISM_MEMBER="$MEMBER" WATERING_DOMAIN="$MEMBER" ORGANISM_PIPE_USED="$
 export PATH="$KIT/bin:$PATH"
 cd "$MDIR"
 # run_session.py keeps the heartbeat, the usage ledger and the exit record (it passes signals to the agent)
-setsid nohup $PY "$HERE/run_session.py" "$MEMBER" "$PIPE" "${MODEL:--}" "$LOG" -- "${DISPATCH_CMD[@]}" >"$LOG" 2>&1 </dev/null &
+ORGANISM_SESSION_TASK="$(head -c 600 "$TMPD/task")" setsid nohup $PY "$HERE/run_session.py" "$MEMBER" "$PIPE" "${MODEL:--}" "$LOG" -- "${DISPATCH_CMD[@]}" >"$LOG" 2>&1 </dev/null &
 PID=$!
 $PY "$SESS" register "$MEMBER" "$PID" "$PIPE" "$LOG"
 audit launched "$PID"
