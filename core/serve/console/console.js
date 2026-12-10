@@ -5,6 +5,8 @@
  * files stay the only state. */
 'use strict';
 const { DCLogic } = window.dcLite;
+/** member-written text: one plain line for lists and toasts (markers removed); full text renders as rich text */
+const plainMd = (t, max) => window.seedMd.plain(String(t || ''), max);
 
 // ------------------------------------------------------------------ store: gateway -> reference shapes
 const minsSince = (iso) => { const t = Date.parse(iso || ''); return isNaN(t) ? 0 : Math.max(0, Math.round((Date.now() - t) / 60000)); };
@@ -176,16 +178,16 @@ class Store {
         if (!live) { session = last.head; activity = (okRun ? 'last worked ' : 'failed ') + agoWords(n); }
       }
       if (status === 'dormant') { session = lc(m.status); activity = lc(m.status); }
-      const focus = section(det.handoff, 'focus')[0];
-      const next = section(det.handoff, 'next').map(l => l.replace(/^(\d+[.)]|[-*])\s*/, '')).filter(Boolean).slice(0, 4);
+      const focus = plainMd(section(det.handoff, 'focus').join('\n'), 220);
+      const next = section(det.handoff, 'next').map(l => plainMd(l.replace(/^(\d+[.)]|[-*])\s*/, ''), 160)).filter(Boolean).slice(0, 3);
       const lr = det.log && det.log.result;
       const logText = lr && lr.result ? lr.result : det.log && det.log.items && det.log.items.length ? String(det.log.items[det.log.items.length - 1].text || '') : '';
       return { name: m.id, parent: m.parent || null, binder: String(m.binder || '').replace(/\.$/, '') || '—', status, session, last, liveTask, pipe: String(m.pipe || 'claude').split(':')[0], pipeFull: String(m.pipe || 'claude'), pipeChoice: String(m.pipe_choice || 'default'), pipeLocked: !!m.pipe_locked,
         sessionStartedAt: live ? m.session.started_at : null,
         usualSessionMin: u && u.sessions ? Math.max(5, Math.round(u.seconds / u.sessions / 60)) : 40,
         pressure: (m.pressure || []).map(p => (PRESSURE[p.kind] || (() => lc(p.kind)))(p)),
-        focus: focus ? focus.slice(0, 160) : '—', next, activity,
-        outputs: (byMember[m.id] || []).slice(0, 4), log: logText ? logText.slice(0, 320) : (det.log ? 'no session log yet.' : '…') };
+        focus: focus || '—', next, activity,
+        outputs: (byMember[m.id] || []).slice(0, 4), log: logText ? logText.slice(0, 320) : (det.log ? 'no session log yet.' : '…'), logFull: logText || '' };
     });
     const W = {};
     for (const w of walls.walls) {
@@ -209,7 +211,7 @@ class Store {
     return {
       loaded: true, members, walls: W, decisions, conn, defaultPipe: (snap.organism && snap.organism.default_pipe) || 'claude',
       traffic: this.traffic(walls.walls),
-      fyi: pend.fyi.map(f => ({ id: f.path, from: f.source, text: String(f.summary || lc(f.type)).slice(0, 140), age: agoShort(minsSince(f.created_at)) })),
+      fyi: pend.fyi.map(f => ({ id: f.path, from: f.source, text: plainMd(f.summary, 140) || lc(f.type), age: agoShort(minsSince(f.created_at)) })),
       artifacts: arts.artifacts.map(a => ({ id: a.id, by: a.by, title: a.title, path: a.path, kind: a.kind, mins: minsSince(a.created_at), isNew: a.is_new, summary: a.summary || a.path })),
       settings: { autopilot_act: !!settings.autopilot_act },
       actions: (acts.actions || []).filter(a => a.status === 'PROPOSED' && a.command && a.command_sha), actionsFresh: actsOk,
@@ -244,7 +246,7 @@ class Store {
       if (/file|path|evidence/i.test(k)) { [].concat(v).forEach(x => { if (typeof x === 'string') files.push(x); }); continue; }
       if (/^(id|uuid|.*_sha|.*_id|schema)$/i.test(k)) continue;
       const val = human(v);
-      if (val && payload.length < 8) payload.push([lc(k), val.slice(0, 300)]);
+      if (val && payload.length < 8) payload.push([lc(k), val.slice(0, 4000)]);
     }
     const ctx = p.context && typeof p.context === 'object' ? p.context : {};
     (ctx.wall_references || []).forEach(r => { if (r && typeof r.path === 'string') files.push(r.path); });
@@ -255,9 +257,15 @@ class Store {
       const what = h.status === 'PENDING' && h.by === w.source ? 'written' : (STATUS_WORD[h.status] || lc(h.status)) + who;
       return [toOwner && h.status === 'PENDING' ? 'in your decisions' : what, agoWords(minsSince(h.at))];
     }) : [['written', agoWords(minsSince(w.created_at))]];
-    const line = firstText(w.summary, p);
-    return { from: w.source, to: w.target, type: TYPE_WORD[w.type] || lc(w.type), kindWord: KIND_WORD[w.type] || lc(w.type), rawType: w.type, rawStatus: w.status, status, mins: minsSince(w.created_at), at: Date.parse(w.created_at || '') || 0,
-      text: String(line || KIND_WORD[w.type] || lc(w.type)).replace(/\s+/g, ' ').slice(0, 600), payload, files: files.slice(0, 8), history };
+    // the owner's own answer reads as an answer, not as the instructions the member gets with it
+    const resp = w.type === 'OWNER_ADJUDICATION_RESPONSE' && p.response && typeof p.response === 'object' ? p.response : null;
+    const answer = resp ? human(resp.decision) + (resp.notes ? ' · notes: ' + human(resp.notes) : '') : '';
+    const line = resp ? 'you answered: **' + answer + '**\n\n> ' + String(p.question || '') : firstText(f ? '' : w.summary, p) || firstText(w.summary, {});
+    const inReply = (f && (f.in_reply_to || p.in_reply_to)) || '';
+    return { id: (f && f.id) || '', inReply: typeof inReply === 'string' ? inReply : '', full: String(line || ''), loaded: !!f, answer,
+      question: String(p.question || (['OWNER_ADJUDICATION', 'OWNER_ADJUDICATION_RESPONSE'].includes(w.type) ? w.summary || '' : '')),
+      from: w.source, to: w.target, type: TYPE_WORD[w.type] || lc(w.type), kindWord: KIND_WORD[w.type] || lc(w.type), rawType: w.type, rawStatus: w.status, status, mins: minsSince(w.created_at), at: Date.parse(w.created_at || '') || 0,
+      text: plainMd(line, 600) || KIND_WORD[w.type] || lc(w.type), payload, files: files.slice(0, 8), history };
   }
   decisionShape(row, wall) {
     const p = wall.payload || {}, input = INPUT[p.input_type] || 'text';
@@ -292,17 +300,17 @@ class Component extends DCLogic {
 
   state = { theme: null, view: null, panel: null, members: null, decided: {}, deferred: {}, expanded: {}, ans: {}, fyiAcked: false,
     chat: [], chatInput: '', chatBusy: false, conOpen: false, hover: null, toast: null, autopilot: false, settingsOpen: false, liveOpen: false, artSeen: {}, artOpen: null, artNewOnly: false,
-    payloadOpen: true, compose: null, composeText: '', W: 1200, H: 800,
-    starting: {}, connOpen: false, renaming: false, renameText: '', feedOpen: {}, feedAll: false,
+    payloadOpen: false, compose: null, composeText: '', W: 1200, H: 800,
+    starting: {}, connOpen: false, renaming: false, renameText: '', feedAll: false, thread: null, setupOpen: false,
     sheet: null, prov: null, provLoading: false, provEdit: null, provVal: '', provBusy: {}, signin: null, provFor: null,
     keys: null, keysLoading: false, keyName: '', keyScope: 'owner', keyMade: null, keyCopied: '', keyConfirm: null, keyBusy: false,
     D: Store.empty(), live: false };
 
   componentDidMount() {
-    this._esc = (e) => { if (e.key !== 'Escape') return; const S = this.state; if (S.sheet) this.closeSheet(); else if (S.liveOpen) this.setState({ liveOpen: false }); else if (S.settingsOpen) this.setState({ settingsOpen: false, renaming: false }); else if (S.panel) this.setState({ panel: null, compose: null }); };
+    this._esc = (e) => { if (e.key !== 'Escape') return; const S = this.state; if (S.sheet) this.closeSheet(); else if (S.liveOpen) this.setState({ liveOpen: false }); else if (S.settingsOpen) this.setState({ settingsOpen: false, renaming: false }); else if (S.thread) this.threadBack(); else if (S.panel) this.setState({ panel: null, compose: null }); };
     document.addEventListener('keydown', this._esc);
     const p = this.props;
-    const panel = p.dock === 'member' && p.dockId ? { kind: 'member', id: p.dockId } : p.dock === 'wall' && p.dockId ? { kind: 'wall', id: p.dockId } : null;
+    const panel = p.dock === 'member' && p.dockId ? { kind: 'member', id: p.dockId } : null;
     let theme = null;
     try { theme = localStorage.getItem('seedling.theme'); } catch (e) { theme = null; }
     this.setState({ panel, settingsOpen: p.dock === 'settings', theme: theme === 'light' || theme === 'dark' ? theme : null });
@@ -316,6 +324,7 @@ class Component extends DCLogic {
     };
     this._tt = setTimeout(() => { if (!this.state.D.loaded && !this.state.toast) this.setState({ toast: { text: 'loading your swarms…', dot: 'var(--ink2)' } }); }, 1200);
     this.store.start();
+    if (p.dock === 'wall' && p.dockId) this.openThread({ kind: 'wall', id: p.dockId });   // a deep link to one message
   }
   componentWillUnmount() { document.removeEventListener('keydown', this._esc); if (this._ro) this._ro.disconnect(); clearTimeout(this._tt); clearTimeout(this._ct); if (this.store) this.store.stop(); }
   componentDidUpdate(pp, ps) {
@@ -467,7 +476,7 @@ class Component extends DCLogic {
   }
   announce(m) {
     const l = m.last;
-    if (l.ok) this.toast(m.name + ' finished' + (l.detail ? ': ' + l.detail.slice(0, 120) : ''), 'var(--blue)', 7000);
+    if (l.ok) this.toast(m.name + ' finished' + (l.detail ? ': ' + plainMd(l.detail, 120) : ''), 'var(--blue)', 7000);
     else this.toast(m.name + ': session failed. ' + l.text + (l.next ? ' — ' + l.next : ''), 'var(--red)', 12000);
   }
   waterMember(name, task) {
@@ -591,7 +600,23 @@ class Component extends DCLogic {
   ago(m) { return m < 60 ? m + 'm' : m < 1440 ? Math.round(m / 60) + 'h' : Math.round(m / 1440) + 'd'; }
   toast(text, dot, ms) { clearTimeout(this._tt); this.setState({ toast: { text, dot: dot || 'var(--ink2)' } }); this._tt = setTimeout(() => this.setState({ toast: null }), ms || 2600); }
   setStatus(n, status, extra) { this.setState(s => ({ members: s.members.map(m => m.name === n ? { ...m, status, ...(extra || {}) } : m) })); }
-  openPanel(d) { this.setState(s => ({ panel: { ...d, back: s.panel || null }, compose: null, payloadOpen: true, settingsOpen: false, liveOpen: false })); }
+  openPanel(d) {
+    if (d && d.kind === 'wall') return this.openThread({ kind: 'wall', id: d.id });
+    this.setState(s => ({ panel: { ...d, back: s.panel || null }, thread: null, compose: null, settingsOpen: false, liveOpen: false }));
+  }
+  /** open a message, a session or a decision in the center pane (a message board's post view); back returns to where
+   *  it was opened from (an earlier thread, the decisions board or the map with the swarm's panel still open) */
+  openThread(t) {
+    if (t.kind === 'wall' && !(this.store && this.store.full[t.id])) this.store && this.store.loadWall(t.id);
+    this.setState(s => ({ thread: { ...t, prev: s.thread || null, fromView: s.thread ? s.thread.fromView : this.view() }, payloadOpen: false, settingsOpen: false, liveOpen: false, conOpen: false }));
+  }
+  /** full text of a message shown inside a thread (the list carries only its summary); each path loads once */
+  needWall(k) {
+    const seen = this._needWalls || (this._needWalls = new Set());
+    if (seen.has(k) || !this.store || this.store.full[k]) return;
+    seen.add(k); setTimeout(() => this.store.loadWall(k), 0);
+  }
+  threadBack() { this.setState(s => ({ thread: s.thread ? s.thread.prev : null, payloadOpen: false })); }
 
   ans(id) { const d = this.DECISIONS.find(x => x.id === id); return this.state.ans[id] || { sel: [], text: '', order: d.options.map(o => o.id) }; }
   setAns(id, patch) { this.setState(s => ({ ans: { ...s.ans, [id]: { ...this.ans(id), ...patch } } })); }
@@ -796,7 +821,7 @@ class Component extends DCLogic {
       return { key: 'ag-' + b, label: b, rows };
     }).filter(g => g.rows.length);
 
-    const mkCard = (d, collapsible) => {
+    const mkCard = (d, collapsible, inThread) => {
       const a = this.ans(d.id), done = S.decided[d.id], fm = this.member(d.from) || {}, lk = this.look(fm);
       const pick = (oid) => () => { if (d.input === 'multi') this.setAns(d.id, { sel: a.sel.includes(oid) ? a.sel.filter(x => x !== oid) : [...a.sel, oid] }); else this.setAns(d.id, { sel: [oid] }); };
       const recs = Array.isArray(d.rec.option) ? d.rec.option : [d.rec.option];
@@ -815,9 +840,9 @@ class Component extends DCLogic {
       const ok = this.valid(d);
       return {
         key: d.id, from: d.from, urgency: d.urgency, critical: d.urgency === 'critical', notCritical: d.urgency !== 'critical', age: this.ago(d.mins) + ' ago',
-        question: d.question, context: d.context, glyphRing: lk.ring, glyphFill: lk.fill, glyphGlow: lk.glow, gStyle: lk.bstyle,
+        question: plainMd(d.question) || d.question, context: d.context, canThread: !inThread, thread: () => this.openThread({ kind: 'decision', id: d.id }), pad: inThread ? '4px 0 0' : '22px 24px', bg: inThread ? 'transparent' : 'var(--glass)', shadow: inThread ? 'none' : '0 18px 50px var(--shade)', glyphRing: lk.ring, glyphFill: lk.fill, glyphGlow: lk.glow, gStyle: lk.bstyle,
         openFrom: () => this.openPanel({ kind: 'member', id: d.from }),
-        hasRefs: d.refs.filter(r => this.WALLS[r]).length > 0, refs: d.refs.filter(r => this.WALLS[r]).map(r => ({ key: r, label: this.WALLS[r].from + ' \u2192 ' + (this.WALLS[r].to === 'owner' ? 'you' : this.WALLS[r].to), go: () => this.openPanel({ kind: 'wall', id: r }) })),
+        hasRefs: d.refs.filter(r => this.WALLS[r]).length > 0, refs: d.refs.filter(r => this.WALLS[r]).map(r => ({ key: r, label: this.WALLS[r].from + ' \u2192 ' + (this.WALLS[r].to === 'owner' ? 'you' : this.WALLS[r].to), go: () => this.openThread({ kind: 'wall', id: r }) })),
         recLine: (recText || d.rec.why ? 'suggested: ' + (recText ? recText + (d.rec.why ? ' \u2014 ' : '') : '') + (d.rec.why || '').replace(/\.$/, '') + '.' : '') + (d.blocked.length ? (recText || d.rec.why ? ' ' : '') + 'holding up ' + d.blocked.join(', ') + '.' : ''),
         open: !done, done: !!done, doneLine: 'recorded \u2014 ' + (done || ''), canWake: !!done && fm.status === 'idle',
         wake: () => this.waterMember(d.from, 'Read the owner’s answer in your inbox and continue.'),
@@ -838,7 +863,7 @@ class Component extends DCLogic {
         const top = live.slice(0, 3), rest = live.slice(3);
         cards = top.map(d => mkCard(d, false)).concat(rest.filter(d => S.expanded[d.id]).map(d => mkCard(d, true)));
         const rows = rest.filter(d => !S.expanded[d.id]);
-        groups = rows.length ? [{ key: 'g', rows: rows.sort((a, b) => a.from.localeCompare(b.from)).map(d => ({ key: d.id, from: d.from, question: d.question, age: this.ago(d.mins), go: () => this.setState(s => ({ expanded: { ...s.expanded, [d.id]: true } })) })) }] : [];
+        groups = rows.length ? [{ key: 'g', rows: rows.sort((a, b) => a.from.localeCompare(b.from)).map(d => ({ key: d.id, from: d.from, question: d.question, age: this.ago(d.mins), go: () => this.openThread({ kind: 'decision', id: d.id }) })) }] : [];
       }
     }
     const pending = bs === 'normal' ? live.filter(d => !S.decided[d.id]).length : 0;
@@ -883,82 +908,140 @@ class Component extends DCLogic {
     const hm = hl && this.member(hl);
     const hov = hm ? { left: pos[hl].x / 10, top: pos[hl].y / 7, binder: hm.binder, activity: hm.activity } : { left: 0, top: 0, binder: '', activity: '' };
 
-    const listRow = (m, indent) => { const lk = this.look(m), pc = this.pendingFor(m.name); return { key: m.name, name: m.name, binder: m.binder, indent, ring: lk.ring, fill: lk.fill, glow: lk.glow, bstyle: lk.bstyle, pressure: m.pressure.length > 0, badge: pc > 0, badgeN: pc, go: () => this.openPanel({ kind: 'member', id: m.name }) }; };
+    const listRow = (m, indent) => { const lk = this.look(m), pc = this.pendingFor(m.name); return { key: m.name, name: m.name, liveCls: m.status === 'working' ? 'sd-live-ring' : '', binder: m.binder, indent, ring: lk.ring, fill: lk.fill, glow: lk.glow, bstyle: lk.bstyle, pressure: m.pressure.length > 0, badge: pc > 0, badgeN: pc, go: () => this.openPanel({ kind: 'member', id: m.name }) }; };
     const memberGroups = !members.length ? [] : [{ key: 'g-root', label: R, rows: [listRow(this.member(R), 2)] }].concat(
       members.filter(m => m.parent === R).map(p => ({ key: 'g-' + p.name, label: p.name, rows: [listRow(p, 2)].concat(...members.filter(k => k.parent === p.name).map(k => [listRow(k, 22)].concat(members.filter(g => g.parent === k.name).map(g => listRow(g, 42))))) })));
 
-    // panel
+    // panel: a swarm's list (decisions pinned, working state, now, messages); anything opened shows in the center
     const panel = S.panel;
-    let mem = {}, wall = {};
+    const who = (x) => x === 'owner' ? 'you' : x;
+    /** the messages a swarm wrote during a session fold into that session's item: each fact shows once */
+    const sessionParts = (m, L) => {
+      if (!L || !L.startedAt) return [];
+      const a = Date.parse(L.startedAt) - 2000, b = Date.parse(L.endedAt || L.startedAt) + 5000;
+      return Object.keys(this.WALLS).filter(k => { const w = this.WALLS[k]; return w.from === m.name && w.at >= a && w.at <= b && w.rawType !== 'OWNER_ADJUDICATION'; });
+    };
+    const sessionText = (m) => { const L = m.last; return (m.status !== 'working' && m.logFull) || (L && L.detail) || ''; };
+    let mem = {};
     if (panel && panel.kind === 'member' && (this.member(panel.id) || this.MEMBERS[0])) {
-      const m = this.member(panel.id) || this.MEMBERS[0], lk = this.look(m), c = S.compose;
-      // messages as a feed: newest first, sender -> receiver, one plain line, time ago; tap to expand
-      const who = (x) => x === 'owner' ? 'you' : x;
-      let feed = Object.keys(this.WALLS).filter(k => this.WALLS[k].from === m.name || this.WALLS[k].to === m.name).map(k => {
-        const w = this.WALLS[k], bad = w.rawStatus === 'FAILED' || w.rawStatus === 'ESCALATED';
-        const toYou = w.to === 'owner' && w.rawStatus === 'PENDING', waiting = toYou && w.rawType === 'OWNER_ADJUDICATION', fyi = toYou && !waiting;
-        const line = w.rawType === 'SEED' ? who(w.from) + ' set up ' + who(w.to) + ' and gave it its first job' : w.text;
-        return { key: k, mins: w.mins, at: w.at, who: who(w.from) + ' → ' + who(w.to), kind: w.kindWord, line, ago: agoWords(w.mins),
-          flag: bad ? w.status : waiting ? 'waiting on you' : fyi ? 'for your information' : '', flagInk: bad ? 'var(--red)' : waiting ? 'var(--gold)' : 'var(--mute)', hasFlag: bad || waiting || fyi,
-          details: [['status', w.status]].concat(w.payload).filter(([a, b]) => b).map(([a, b], i) => ({ key: 'd' + i, k: a, v: b })), canOpenFull: true,
-          openFull: () => this.openPanel({ kind: 'wall', id: k }) };
-      });
-      if (m.last) {
-        const L = m.last;
-        feed.push({ key: 'session-' + (L.endedAt || L.startedAt), mins: L.mins, at: Date.parse(L.endedAt || L.startedAt || '') || 0, who: m.name, kind: 'session', ago: agoWords(L.mins),
-          line: (L.task ? 'asked: “' + L.task.slice(0, 140) + '” · ' : '') + (L.ok ? 'finished' + (L.detail ? ': ' + L.detail : '') : 'session failed: ' + L.text + (L.next ? ' — ' + L.next : '')),
-          flag: L.ok ? '' : 'failed', flagInk: 'var(--red)', hasFlag: !L.ok,
-          details: [['asked', L.task], ['when', L.head], ['what to do', L.next], [m.pipe === 'claude' ? 'Claude said' : 'the agent said', L.detail]].filter(([a, b]) => b).map(([a, b], i) => ({ key: 's' + i, k: a, v: b })),
-          canOpenFull: false, openFull: () => {} });
+      const m = this.member(panel.id) || this.MEMBERS[0], lk = this.look(m), c = S.compose, L = m.last, working = m.status === 'working';
+      const folded = new Set(sessionParts(m, L));
+      const pend = bs === 'normal' ? this.sorted().filter(d => d.from === m.name && !S.decided[d.id]) : [];
+      const pinned = new Set(pend.map(d => d.id));
+      const mine = Object.keys(this.WALLS).filter(k => (this.WALLS[k].from === m.name || this.WALLS[k].to === m.name) && !folded.has(k) && !pinned.has(k));
+      const isSetup = (k) => this.WALLS[k].rawType === 'SEED';
+      // the owner's answer folds into the question it answers (one item: the question, marked 'you answered: ...')
+      const answerOf = {};
+      for (const k of mine) {
+        const r = this.WALLS[k];
+        if (r.rawType !== 'OWNER_ADJUDICATION_RESPONSE') continue;
+        if (!r.loaded) this.needWall(k);
+        const q = r.inReply && this.WALLS[r.inReply] ? r.inReply : mine.find(x => this.WALLS[x].rawType === 'OWNER_ADJUDICATION' && this.WALLS[x].from === r.to && r.question && this.WALLS[x].question === r.question);
+        if (q) answerOf[q] = r;
       }
-      if (m.status === 'working' && !m.starting && m.liveTask) {
-        const n = minsSince(m.sessionStartedAt);
-        feed.push({ key: 'live-' + m.sessionStartedAt, mins: n, at: Date.parse(m.sessionStartedAt || '') || Date.now(), who: m.name, kind: 'session', ago: agoWords(n),
-          line: 'working on: “' + m.liveTask.slice(0, 160) + '”', flag: 'working now', flagInk: 'var(--blue)', hasFlag: true,
-          details: [['asked', m.liveTask], ['started', agoWords(n)]].map(([a, b], i) => ({ key: 'l' + i, k: a, v: b })), canOpenFull: false, openFull: () => {} });
+      const answers = new Set(Object.values(answerOf));
+      const shown = mine.filter(k => !answers.has(this.WALLS[k]));
+      const setupN = shown.filter(isSetup).length;
+      let feed = shown.filter(k => S.setupOpen || !isSetup(k)).map(k => {
+        const w = this.WALLS[k], bad = w.rawStatus === 'FAILED' || w.rawStatus === 'ESCALATED';
+        const toYou = w.to === 'owner' && w.rawStatus === 'PENDING', fyi = toYou && w.rawType !== 'OWNER_ADJUDICATION';
+        return { key: k, at: w.at, mins: w.mins, who: who(w.from) + ' → ' + who(w.to), kind: w.kindWord, ago: agoWords(w.mins),
+          line: isSetup(k) ? who(w.from) + ' set up ' + who(w.to) : w.text,
+          flag: bad ? w.status : fyi ? 'for your information' : answerOf[k] ? 'you answered' + (answerOf[k].answer ? ': ' + plainMd(answerOf[k].answer, 80) : '') : w.rawType === 'OWNER_ADJUDICATION' && w.rawStatus === 'DEFERRED' ? 'later' : '',
+          flagInk: bad ? 'var(--red)' : answerOf[k] ? 'var(--gold)' : 'var(--mute)', go: () => this.openThread({ kind: 'wall', id: k }) };
+      });
+      if (L) {
+        const n = folded.size, txt = sessionText(m);
+        feed.push({ key: 'session', at: Date.parse(L.endedAt || L.startedAt || '') || 0, mins: L.mins, who: m.name, kind: 'session' + (L.task ? ' · “' + plainMd(L.task, 40) + '”' : ''), ago: agoWords(L.mins),
+          line: L.ok ? plainMd(txt, 240) || 'finished' : 'failed: ' + L.text,
+          flag: !L.ok ? 'failed' : n ? 'with ' + n + (n === 1 ? ' message it sent' : ' messages it sent') : '', flagInk: L.ok ? 'var(--mute)' : 'var(--red)',
+          go: () => this.openThread({ kind: 'session', id: m.name }) });
       }
       feed.sort((a, b) => (b.at || 0) - (a.at || 0) || a.mins - b.mins);
       const feedTotal = feed.length;
       if (!S.feedAll) feed = feed.slice(0, 8);
-      feed = feed.map(f => { const open = !!S.feedOpen[f.key]; return { ...f, open, clamp: open ? 'unset' : 2, rot: open ? 90 : 0, bg: open ? 'var(--sel)' : 'transparent',
-        toggle: () => this.setState(s => ({ feedOpen: { ...s.feedOpen, [f.key]: !s.feedOpen[f.key] } })) }; });
-      const blocked = this.connBlocked(m), L = m.last;
-      const cfg = { water: ['start a work session \u2014 what should it work on?', 'a task in plain words', 'water'], message: ['a message to ' + m.name, 'write it here', 'send'], urgent: ['urgent \u2014 interrupts what it\u2019s doing', 'what needs attention now?', 'send urgent'] }[c] || ['', '', ''];
-      mem = { name: m.name, status: m.starting ? 'starting' : m.status, statusInk: m.status === 'working' ? 'var(--blue)' : 'var(--mute)', ring: lk.ring, fill: lk.fill, glow: lk.glow, bstyle: lk.bstyle,
-        pressure: m.pressure.length > 0, pressureText: m.pressure.join(' \u00b7 '),
-        parentLine: m.parent ? 'part of ' + m.parent : 'the top swarm of ' + D.me.orgName, sessionLine: m.session, binder: m.binder, focus: m.focus,
-        // 'now' only when there is something: a live (or starting) session, or a focus / next steps from its handoff
-        nowShow: m.status === 'working' || m.focus !== '—' || m.next.length > 0, nowWorking: m.status === 'working', hasFocus: m.focus !== '—',
-        next: m.next.map((t, i) => ({ key: 'n' + i, t })), feed, noWalls: feedTotal === 0, feedMore: !S.feedAll && feedTotal > 8, feedMoreWord: 'show ' + (feedTotal - 8) + ' more',
-        feedMoreGo: () => this.setState({ feedAll: true }),
-        outputs: m.outputs.map((f, i) => ({ key: 'o' + i, f, go: () => window.open(seedApi.rawArtifactUrl(m.name, f), '_blank', 'noopener') })), log: m.log,
-        lastShow: !!L || m.outputs.length > 0, lastTitle: L ? 'last session' : 'files', lastHeadShow: !!L,
-        againShow: !!(L && !L.ok && L.kind !== 'no_credential' && m.status !== 'working'), againGo: () => this.setState({ compose: 'water', composeText: L && L.task ? L.task : '' }),
-        hasLast: !!L, lastHead: L ? L.head : 'not watered yet', lastText: L ? (L.ok ? (L.detail || 'the session finished') : L.text) : '', lastNext: L && !L.ok ? L.next : '',
-        hasLastNext: !!(L && !L.ok && L.next), lastInk: L ? (L.ok ? 'var(--ink2)' : 'var(--red)') : 'var(--mute)', lastFailed: !!(L && !L.ok),
-        lastCred: !!(L && L.kind === 'no_credential'), connectGo: () => this.openSheet('providers', (L && L.agent && Object.keys(PROV_LABEL).find(k => PROV_LABEL[k] === L.agent)) || m.pipe), connectWord: 'set up ' + ((L && L.agent) || this.agentWord(m)),
+      const thOpen = S.thread && (S.thread.kind === 'wall' ? S.thread.id : S.thread.kind === 'session' ? 'session' : '');
+      feed = feed.map(f => ({ ...f, kindKey: f.key === 'session' ? 'session' : 'message', hasFlag: !!f.flag, bg: thOpen === f.key ? 'var(--sel)' : 'transparent' }));
+      const blocked = this.connBlocked(m);
+      const startedWords = m.starting ? '' : agoWords(minsSince(m.sessionStartedAt));
+      const cfg = { water: ['start a work session — what should it work on?', 'a task in plain words', 'water'], message: ['a message to ' + m.name, 'write it here', 'send'], urgent: ['urgent — interrupts what it’s doing', 'what needs attention now?', 'send urgent'] }[c] || ['', '', ''];
+      const tipFor = { water: 'start a work session: give it a task and it works on it now', message: 'leave a message it reads when it next works', urgent: working ? 'interrupt what it is doing right now' : 'leave an urgent note it reads first thing next time it works (does not start a session)', wind: working ? 'ask it to finish its current step and stop' : 'only while it is working' };
+      mem = { name: m.name, status: m.starting ? 'starting' : m.status, statusInk: working ? 'var(--blue)' : 'var(--mute)', ring: lk.ring, fill: lk.fill, glow: lk.glow, bstyle: lk.bstyle,
+        glyphCls: working ? 'sd-live-ring' : '', dotCls: working ? 'sd-live-dot' : '',
+        pressure: m.pressure.length > 0, pressureText: m.pressure.join(' · '),
+        parentLine: m.parent ? 'part of ' + m.parent : 'the top swarm of ' + D.me.orgName, binder: m.binder,
+        hasDecisions: pend.length > 0, decisionsLabel: pend.length === 1 ? 'waiting on you' : pend.length + ' waiting on you',
+        decisions: pend.map(d => ({ key: d.id, question: plainMd(d.question, 220) || 'a question', age: agoWords(d.mins), go: () => this.openThread({ kind: 'decision', id: d.id }) })),
+        isWorking: working, workingLine: m.starting ? 'starting a session…' : 'working now · started ' + startedWords, hasLiveTask: working && !!m.liveTask, liveTask: plainMd(m.liveTask, 160),
+        waterOffShow: working && c !== 'stop', notStopping: working && !m.starting && c !== 'stop', stopping: c === 'stop' && working,
+        waterOffLine: m.starting ? 'water is off while the session starts.' : 'water is off while it works (started ' + startedWords + '). stop it to start over, or send an urgent note.',
+        hasFocus: m.focus !== '—', focus: m.focus, hasNext: m.next.length > 0, next: m.next.map((t, i) => ({ key: 'n' + i, t })),
+        hasLast: !!L, lastHead: L ? L.head : '', lastInk: L ? (L.ok ? 'var(--ink2)' : 'var(--red)') : 'var(--mute)', lastFailed: !!(L && !L.ok),
+        lastGo: () => this.openThread({ kind: 'session', id: m.name }),
+        againShow: !!(L && !L.ok && L.kind !== 'no_credential' && !working), againGo: () => this.setState({ compose: 'water', composeText: L && L.task ? L.task : '' }),
+        lastCred: !!(L && L.kind === 'no_credential' && !working), connectGo: () => this.openSheet('providers', (L && L.agent && Object.keys(PROV_LABEL).find(k => PROV_LABEL[k] === L.agent)) || m.pipe), connectWord: 'set up ' + ((L && L.agent) || this.agentWord(m)),
+        hasOutputs: m.outputs.length > 0, outputs: m.outputs.map((f, i) => ({ key: 'o' + i, f, go: () => window.open(seedApi.rawArtifactUrl(m.name, f), '_blank', 'noopener') })),
+        feed, noWalls: feedTotal === 0 && setupN === 0, feedMore: !S.feedAll && feedTotal > 8, feedMoreWord: 'show ' + (feedTotal - 8) + ' more', feedMoreGo: () => this.setState({ feedAll: true }),
+        setupShow: setupN > 0, setupWord: S.setupOpen ? 'hide setup history' : 'show setup history (' + setupN + ')', setupGo: () => this.setState(s => ({ setupOpen: !s.setupOpen })),
         ...this.memProv(m),
-        showLog: !!m.log && m.log !== '…' && !(L && !L.ok && L.detail && m.log.indexOf(L.detail.replace(/\.\.\.$/, '').slice(0, 30)) >= 0) && !(L && L.ok && L.detail && m.log.indexOf(L.detail.replace(/\.\.\.$/, '').slice(0, 30)) >= 0),
-        waterBlocked: c === 'water' && blocked, blockedLine: this.agentWord(m) + ' isn\'t ready (' + this.pipeReason(m.pipe) + '), so ' + m.name + ' can\'t start a session. set it up in AI providers, or pick another provider for this swarm above.',
-        composing: !!c && c !== 'stop' && !(c === 'water' && blocked), stopping: c === 'stop', notStopping: c !== 'stop' && m.status === 'working', hasNext: m.next.length > 0, hasOutputs: m.outputs.length > 0,
-        tiles: [['water', 'water', 'M8 2.5c2.2 3 3.6 5 3.6 6.9a3.6 3.6 0 0 1-7.2 0C4.4 7.5 5.8 5.5 8 2.5z'], ['message', 'message', 'M2.5 3.5h11v7h-6l-3 2.5v-2.5h-2z'], ['urgent', 'urgent', 'M9 1.8 3.8 9h4.1l-.9 5.2L12.2 7H8.1z'], ['wind', 'wind down', 'M12.8 10.2A5.2 5.2 0 0 1 5.8 3.2a5.2 5.2 0 1 0 7 7z']].map(([k, label, d]) => { const on = c === k || (k === 'wind' && false); return { key: k, label, d, tip: { water: 'start a work session: give it a task and it works on it now', message: 'leave a message it reads when it next works', urgent: 'interrupt what it is doing right now', wind: 'ask it to finish its current step and stop' }[k], bg: on ? 'var(--sel)' : 'var(--card)', border: on ? 'var(--hair)' : 'transparent', ink: on ? 'var(--ink)' : 'var(--ink2)', go: k === 'wind' ? () => this.windDown(m) : () => this.setState({ compose: c === k ? null : k, composeText: '' }) }; }), composeLabel: cfg[0], composePh: cfg[1], composeWord: cfg[2], composeText: S.composeText,
+        waterBlocked: c === 'water' && blocked && !working, blockedLine: this.agentWord(m) + ' isn\'t ready (' + this.pipeReason(m.pipe) + '), so ' + m.name + ' can\'t start a session. set it up in AI providers, or pick another provider for this swarm above.',
+        composing: !!c && c !== 'stop' && !(c === 'water' && (blocked || working)),
+        tiles: [['water', 'water', 'M8 2.5c2.2 3 3.6 5 3.6 6.9a3.6 3.6 0 0 1-7.2 0C4.4 7.5 5.8 5.5 8 2.5z'], ['message', 'message', 'M2.5 3.5h11v7h-6l-3 2.5v-2.5h-2z'], ['urgent', 'urgent', 'M9 1.8 3.8 9h4.1l-.9 5.2L12.2 7H8.1z'], ['wind', 'wind down', 'M12.8 10.2A5.2 5.2 0 0 1 5.8 3.2a5.2 5.2 0 1 0 7 7z']].map(([k, label, d]) => {
+          const off = (k === 'water' && working) || (k === 'wind' && !working), on = !off && c === k;
+          return { key: k, label, d, testId: 'tile-' + k, off: off ? 'true' : 'false', tip: k === 'water' && working ? (m.starting ? 'starting a session' : 'working now, started ' + startedWords) + ' — water is available again when this session ends' : tipFor[k],
+            bg: on ? 'var(--sel)' : 'var(--card)', border: on ? 'var(--hair)' : 'transparent', ink: on ? 'var(--ink)' : 'var(--ink2)', o: off ? 0.38 : 1, cursor: off ? 'not-allowed' : 'pointer',
+            go: off ? () => {} : k === 'wind' ? () => this.windDown(m) : () => this.setState({ compose: c === k ? null : k, composeText: '' }) }; }),
+        composeLabel: cfg[0], composePh: cfg[1], composeWord: cfg[2], composeText: S.composeText,
         composeInput: (e) => this.setState({ composeText: e.target.value }),
         composeCancel: () => this.setState({ compose: null, composeText: '' }),
         composeSend: () => this.composeSend(m, c, S.composeText),
-        stopConfirm: () => this.stopMember(m),
-        waterGo: () => this.setState({ compose: 'water', composeText: '' }), messageGo: () => this.setState({ compose: 'message', composeText: '' }),
-        urgentGo: () => this.setState({ compose: 'urgent', composeText: '' }),
-        windGo: () => this.windDown(m),
-        stopGo: () => this.setState({ compose: 'stop' }) };
+        stopConfirm: () => this.stopMember(m), stopGo: () => this.setState({ compose: 'stop' }) };
+      mem.nowShow = mem.hasFocus || mem.hasNext || mem.hasLast || mem.hasOutputs;
     }
-    if (panel && panel.kind === 'wall') {
-      const w = this.WALLS[panel.id] || { from: '\u2014', to: '\u2014', type: '', status: 'not found', mins: 0, text: 'this message is no longer there.', payload: [], files: [], history: [] };
-      wall = { from: w.from, to: w.to === 'owner' ? 'you' : w.to, type: w.type, status: w.status, statusInk: w.status === 'failed' ? 'var(--red)' : w.status === 'waiting on you' ? 'var(--gold)' : 'var(--mute)', time: this.ago(w.mins) + ' ago', text: w.text,
-        payload: w.payload.map(([k, v], i) => ({ key: 'k' + i, k, v })), hasFiles: w.files.length > 0, files: w.files.map((f, i) => {
-          const a = this.ARTIFACTS.find(x => x.path === f || f.endsWith('/' + x.path) || x.path.endsWith('/' + f));
-          return { key: 'f' + i, f, can: !!a, cannot: !a, go: a ? () => window.open(seedApi.rawArtifactUrl(a.by, a.path), '_blank', 'noopener') : () => {} }; }),
-        history: w.history.map(([what, when], i, arr) => ({ key: 'h' + i, what, when, dot: what.includes('fail') ? 'var(--red)' : what.includes('you') ? 'var(--gold)' : 'var(--ink2)', lineO: i === arr.length - 1 ? 0 : 1 })),
-        fromGo: () => this.member(w.from) && this.openPanel({ kind: 'member', id: w.from }), toGo: () => this.member(w.to) && this.openPanel({ kind: 'member', id: w.to }) };
+
+    // thread: the center pane (message board post view)
+    let th = {};
+    const T = S.thread;
+    const fileRows = (list) => list.map((f, i) => {
+      const a = this.ARTIFACTS.find(x => x.path === f || f.endsWith('/' + x.path) || x.path.endsWith('/' + f));
+      return { key: 'f' + i, f, can: !!a, cannot: !a, go: a ? () => window.open(seedApi.rawArtifactUrl(a.by, a.path), '_blank', 'noopener') : () => {} };
+    });
+    const histRows = (h) => h.map(([what, when], i, arr) => ({ key: 'h' + i, what, when, dot: what.includes('fail') ? 'var(--red)' : what.includes('you') ? 'var(--gold)' : 'var(--ink2)', lineO: i === arr.length - 1 ? 0 : 1 }));
+    const partOf = (k) => { const w = this.WALLS[k]; this.needWall(k); return { key: k, who: who(w.from) + ' → ' + who(w.to), kind: w.kindWord, ago: agoWords(w.mins), body: w.full || w.text, goWord: 'open', go: () => this.openThread({ kind: 'wall', id: k }) }; };
+    const memberGo = (n) => () => { if (this.member(n)) this.setState(s => ({ thread: null, panel: { kind: 'member', id: n, back: null }, view: s.view === 'board' ? 'lattice' : s.view })); };
+    if (T) {
+      const base = { backWord: T.prev ? 'back' : panel && panel.kind === 'member' ? 'back to ' + panel.id : T.fromView === 'board' ? 'back to decisions' : 'back', back: () => this.threadBack(),
+        hasTo: true, hasStatus: true, isDecision: false, cards: [], hasTitle: false, hasAsked: false, hasProblem: false, hasBody: false, parts: [], hasFiles: false, files: [], hasDetails: false, details: [], hasHistory: false, history: [] };
+      const d = T.kind === 'decision' || T.kind === 'wall' ? this.DECISIONS.find(x => x.id === T.id && (!this.isDeferred(x) || T.kind === 'decision')) : null;
+      const w = this.WALLS[T.id];
+      if (d && (T.kind === 'decision' || (w && w.rawType === 'OWNER_ADJUDICATION'))) {
+        const done = S.decided[d.id];
+        th = { ...base, from: d.from, to: 'you', kind: 'needs your decision', ago: agoWords(d.mins), status: done ? 'recorded' : d.urgency === 'critical' ? 'urgent \u00b7 waiting on you' : 'waiting on you', statusInk: done ? 'var(--ink2)' : 'var(--gold)',
+          isDecision: true, cards: [mkCard(d, false, true)], parts: d.refs.filter(r => this.WALLS[r]).map(partOf),
+          hasHistory: !!(w && w.history.length > 1), history: w ? histRows(w.history) : [], fromGo: memberGo(d.from), toGo: () => {} };
+      } else if (T.kind === 'session') {
+        const m = this.member(T.id), L = m && m.last;
+        if (m && L) {
+          const working = m.status === 'working', body = sessionText(m);
+          th = { ...base, from: m.name, hasTo: false, kind: 'session', hasStatus: !L.ok, status: L.ok ? 'finished' : 'failed', statusInk: L.ok ? 'var(--ink2)' : 'var(--red)',
+            ago: L.head, hasAsked: !!L.task, asked: L.task,
+            hasProblem: !L.ok, problem: L.text, hasProblemNext: !!L.next, problemNext: L.next,
+            cred: L.kind === 'no_credential' && !working, credWord: 'set up ' + (L.agent || this.agentWord(m)), credGo: () => this.openSheet('providers', (L.agent && Object.keys(PROV_LABEL).find(k => PROV_LABEL[k] === L.agent)) || m.pipe),
+            again: !L.ok && L.kind !== 'no_credential' && !working, againGo: () => this.setState({ thread: null, panel: { kind: 'member', id: m.name, back: null }, compose: 'water', composeText: L.task || '' }),
+            hasBody: !!body, body: (L.ok ? '' : (m.pipe === 'claude' ? '**Claude said:** ' : '**the agent said:** ')) + body,
+            parts: sessionParts(m, L).sort((a, b) => this.WALLS[a].at - this.WALLS[b].at).map(partOf),
+            hasFiles: m.outputs.length > 0, files: fileRows(m.outputs), fromGo: memberGo(m.name), toGo: () => {} };
+        } else th = { ...base, from: T.id, hasTo: false, kind: 'session', ago: '', hasStatus: false, hasBody: true, body: 'no session to show yet.', fromGo: memberGo(T.id), toGo: () => {} };
+      } else {
+        const x = w || { from: '—', to: '—', kindWord: 'message', rawStatus: '', status: 'not found', mins: 0, text: 'this message is no longer there.', full: '', payload: [], files: [], history: [], inReply: '' };
+        const replies = Object.keys(this.WALLS).filter(k => { const r = this.WALLS[k]; return k !== T.id && ((r.inReply && (r.inReply === T.id || (x.id && r.inReply === x.id)))
+          || (x.rawType === 'OWNER_ADJUDICATION' && r.rawType === 'OWNER_ADJUDICATION_RESPONSE' && !r.inReply && r.to === x.from && r.question && r.question === x.question)); });
+        th = { ...base, from: x.from, to: who(x.to), kind: x.kindWord, ago: agoWords(x.mins), status: x.status, statusInk: x.rawStatus === 'FAILED' || x.rawStatus === 'ESCALATED' ? 'var(--red)' : x.status === 'waiting on you' ? 'var(--gold)' : 'var(--mute)',
+          hasTitle: x.rawType === 'SEED', title: x.rawType === 'SEED' ? who(x.from) + ' set up ' + who(x.to) + ' and gave it its first job' : '',
+          hasBody: true, body: x.full || x.text, parts: replies.map(partOf),
+          hasFiles: x.files.length > 0, files: fileRows(x.files), hasDetails: x.payload.length > 0, details: x.payload.map(([k, v], i) => ({ key: 'k' + i, k, v })),
+          hasHistory: x.history.length > 1, history: histRows(x.history), fromGo: memberGo(x.from), toGo: memberGo(x.to) };
+      }
     }
     const panelStyle = narrow
       ? { position: 'absolute', left: 0, right: 0, bottom: 0, height: '82%', zIndex: 14, display: 'flex', flexDirection: 'column', background: 'var(--glassHi)', backdropFilter: 'blur(18px)', borderRadius: '20px 20px 0 0', boxShadow: '0 -14px 40px var(--shade)', animation: 'fadein 0.3s ease' }
@@ -969,7 +1052,7 @@ class Component extends DCLogic {
       const card = m.card, heavy = card && card.tier === 'heavy', st = m.state;
       return { key: 'c' + i, you: false, bot: true, text: m.text,
         hasChips: (m.chips || []).length > 0,
-        chips: (m.chips || []).map(([k, id, label], j) => ({ key: 'ch' + j, label, shape: k === 'wall' ? '1px' : '50%', go: () => { if (k === 'member') this.setState({ view: 'lattice' }); this.openPanel({ kind: k === 'member' ? 'member' : 'wall', id }); } })),
+        chips: (m.chips || []).map(([k, id, label], j) => ({ key: 'ch' + j, label, shape: k === 'wall' ? '1px' : '50%', go: () => { if (k === 'member') this.setState({ view: 'lattice' }); if (k === 'member') this.openPanel({ kind: 'member', id }); else this.openThread({ kind: 'wall', id }); } })),
         hasCard: !!card, tierNote: heavy ? 'heavy \u00b7 can\u2019t be undone' : card && !card.id && st === 'done' ? 'small \u00b7 ran on autopilot' : 'small \u00b7 runs once you confirm',
         cardBorder: heavy ? 'var(--red)' : 'var(--hair)', cardBg: heavy ? 'var(--redFill)' : 'transparent', tierInk: heavy ? 'var(--red)' : 'var(--mute)',
         action: card ? card.action : '', hasPreview: !!(card && card.preview), preview: (card && card.preview || []).map((t, j) => ({ key: 'p' + j, t })),
@@ -991,10 +1074,10 @@ class Component extends DCLogic {
     return {
       theme, setRoot: this.setRoot, stop: (e) => e.stopPropagation(), orgName: S.orgName && S.orgName !== D.me.orgName ? S.orgName : D.me.orgName, wide: !narrow, narrow,
       voidClick: () => { if (S.sheet) this.closeSheet(); else if (S.liveOpen) this.setState({ liveOpen: false }); else if (S.settingsOpen) this.setState({ settingsOpen: false }); else if (S.conOpen) this.setState({ conOpen: false }); else if (S.panel && !narrow) this.setState({ panel: null }); },
-      goBoard: () => this.setState({ view: 'board', settingsOpen: false, liveOpen: false, connOpen: false, panel: null, compose: null }),
-      goArt: () => this.setState({ view: 'artifacts', settingsOpen: false, liveOpen: false, connOpen: false, panel: null, compose: null }),
+      goBoard: () => this.setState({ view: 'board', thread: null, settingsOpen: false, liveOpen: false, connOpen: false, panel: null, compose: null }),
+      goArt: () => this.setState({ view: 'artifacts', thread: null, settingsOpen: false, liveOpen: false, connOpen: false, panel: null, compose: null }),
       artTabBg: isArt ? 'var(--sel)' : 'transparent', artTabInk: isArt ? 'var(--ink)' : 'var(--mute)',
-      hasNewArt: newArtCount > 0, newArtCount, showArt: isArt, artGroups, artEmpty: artGroups.length === 0,
+      hasNewArt: newArtCount > 0, newArtCount, showArt: isArt && !T, artGroups, artEmpty: artGroups.length === 0,
       artSub: newArtCount ? newArtCount + ' new since you last looked' : 'everything the swarm has made',
       artAllGo: () => this.setState({ artNewOnly: false }), artNewGo: () => this.setState({ artNewOnly: true }),
       artAllBg: !S.artNewOnly ? 'var(--sel)' : 'transparent', artNewBg: S.artNewOnly ? 'var(--sel)' : 'transparent',
@@ -1004,7 +1087,7 @@ class Component extends DCLogic {
       renameGo: () => this.setState({ renaming: true, renameText: D.me.orgName }), renaming: S.renaming, notRenaming: !S.renaming, renameText: S.renameText,
       renameInput: (e) => this.setState({ renameText: e.target.value }), renameCancel: () => this.setState({ renaming: false }),
       renameKey: (e) => { if (e.key === 'Enter') this.renameSave(); if (e.key === 'Escape') this.setState({ renaming: false }); }, renameSave: () => this.renameSave(),
-      signOut: () => seedApi.logout().then(() => location.reload()), connWord: D.me.connWord + (S.live ? '' : ' \u00b7 offline'), connDot: S.live ? 'var(--ink2)' : 'var(--red)', goLattice: () => this.setState({ view: 'lattice', hover: null, settingsOpen: false }),
+      signOut: () => seedApi.logout().then(() => location.reload()), connWord: D.me.connWord + (S.live ? '' : ' \u00b7 offline'), connDot: S.live ? 'var(--ink2)' : 'var(--red)', goLattice: () => this.setState({ view: 'lattice', hover: null, settingsOpen: false, thread: null }),
       mapWord: 'swarms',
       // an AI provider that swarms use is not ready: one persistent pill; it opens settings > AI providers
       ...this.bannerVals(D, members, narrow), connDropTop: narrow ? 108 : 112,
@@ -1026,7 +1109,7 @@ class Component extends DCLogic {
       hasIdleLine: true, idleLine: members.filter(m => m.status === 'idle').length + ' resting \u00b7 ' + members.filter(m => m.status === 'dormant').length + ' dormant \u00b7 bar shows time against its usual session', settingsOpen: S.settingsOpen, setBg: S.settingsOpen ? 'var(--sel)' : 'transparent',
 
       showMap: !narrow, showList: narrow && view === 'lattice',
-      veilO: isBoard || isArt || view === 'sheet' ? 1 : 0, showBoard: isBoard, showSheet: view === 'sheet', boardPadTop: this.bannerVals(D, members, narrow).connShow ? (narrow ? 112 : 124) : (narrow ? 78 : 92),
+      veilO: isBoard || isArt || view === 'sheet' || !!T ? 1 : 0, showBoard: isBoard && !T, showSheet: view === 'sheet', boardPadTop: this.bannerVals(D, members, narrow).connShow ? (narrow ? 112 : 124) : (narrow ? 78 : 92),
       boardTitle: view === 'cards' ? 'every way a decision can ask' : 'waiting on you',
       boardSub: bs === 'loading' ? (S.loadErr ? 'can\u2019t reach your swarms \u00b7 retrying' : 'gathering\u2026') : view === 'cards' ? 'one choice \u00b7 yes or no \u00b7 approve \u00b7 several \u00b7 rank \u00b7 words' : pending ? pending + ' waiting, most pressing first' : '',
       boardLoading: bs === 'loading', skeletons: [{ key: 's1' }, { key: 's2' }, { key: 's3' }],
@@ -1040,8 +1123,10 @@ class Component extends DCLogic {
       hoverShow: !!hm, hov, leaveNode: () => this.setState({ hover: null }), memberGroups, glyphSamples,
 
       panelOpen, panelShade: narrow && panelOpen, panelStyle, closePanel: () => this.setState({ panel: null, compose: null }),
-      panelKind: panel ? (panel.kind === 'member' ? 'swarm' : 'message') : '', panelBack: !!(panel && panel.back), panelBackGo: () => this.setState(s => ({ panel: s.panel.back, compose: null })),
-      isMember: !!panel && panel.kind === 'member', isWall: !!panel && panel.kind === 'wall', mem, wall,
+      panelKind: panel ? 'swarm' : '', panelBack: !!(panel && panel.back), panelBackGo: () => this.setState(s => ({ panel: s.panel.back, compose: null })),
+      isMember: !!panel && panel.kind === 'member', mem,
+      showThread: !!T, th, threadWrapStyle: narrow ? { position: 'absolute', inset: 0, zIndex: 17, overflowY: 'auto', background: 'var(--glassHi)', backdropFilter: 'blur(18px)' } : { position: 'absolute', left: 0, top: 0, bottom: 0, right: mapRight + 'px', zIndex: 5, overflowY: 'auto', padding: this.bannerVals(D, members, narrow).connShow ? '124px 20px 140px' : '92px 20px 140px' },
+      threadCls: narrow ? 'sd-thread narrow' : 'sd-thread',
       payloadOpen: S.payloadOpen, payloadRot: S.payloadOpen ? 90 : 0, togglePayload: () => this.setState(s => ({ payloadOpen: !s.payloadOpen })), stopLink: (e) => e.preventDefault(),
 
       conZ: threadShow ? 15 : 11, threadShow, threadMax: narrow ? '62vh' : 'min(56vh, 520px)', conCollapse: () => this.setState({ conOpen: false }),

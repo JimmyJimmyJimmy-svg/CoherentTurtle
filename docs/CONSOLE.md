@@ -18,14 +18,21 @@ Open `http://127.0.0.1:7420/` and sign in with an owner token (or a read token, 
 anything). The console calls each member **a swarm** and the whole organism **your swarms** (the CLI and API keep
 their names). What you see:
 
-- **swarms**: the members as a live map (blue = working now, red dot = pressure, gold diamond = waiting on you,
-  green moving lines = messages between members in the last 24 h). Click a member for its panel: what it is for,
-  what it is doing and plans next (from its HANDOFF.md; the "now" card shows only when there is something to show),
-  its last session in plain words (finished with its summary, or failed with the reason and what to do: "Claude is
-  not connected", "hit its usage limit", "out of credit", ...), its messages as a feed (newest first, sender ->
-  receiver, one line, tap for detail), its files, and the actions water, message, urgent, wind down and stop (stop
-  always asks first). After "water" the swarm shows "starting", then "working" while the session runs, and the
-  outcome when it ends (also as a notice and in the feed).
+- **swarms**: the members as a live map (blue = working now, with a slow pulse; red dot = pressure; gold diamond =
+  waiting on you; green moving lines = messages between members in the last 24 h). Click a member for its panel, a
+  list like a message board: its open decisions pinned first (gold); while a session runs, a calm "working now"
+  line with what it was asked; the actions water, message, urgent and wind down (water is greyed while it works,
+  with the reason and a "stop" button; stop always asks first; urgent never starts a session); "now" with one
+  labelled line each for focus and next (from its HANDOFF.md) and its last session ("finished 20 h ago · lasted
+  33 s", or failed with what to do: "Claude is not connected", "out of credit", ...); then its messages, newest
+  first, one line each. A session is one item, and the messages the swarm wrote during it fold into it; setup
+  messages hide behind "show setup history". Clicking a decision, a message or a session opens it in the center
+  pane with back navigation (full screen on a phone): the whole text, its replies or the messages it wrote, files,
+  details and history, and for a decision the answer controls. Text that swarms write (summaries, messages,
+  decisions, concierge answers) renders as rich text: headings, bold, italics with *stars*, lists, quotes, code and
+  links. The renderer (`console/md.js`) builds elements, never HTML: raw HTML shows as characters, only
+  http(s)/mailto links are made (new tab, rel=noopener), no images. People who ask their system for less motion
+  get the same states without animation.
 - **AI providers** (account menu > AI providers, or the pill in the top bar when a provider some swarms use is not
   ready): the five pipes (Claude, Codex, Gemini, Antigravity, open models), each with installed / ready / why not,
   the swarms using it, and its last test. Credentials are write-only fields (add, replace, remove): they go to the
@@ -240,7 +247,7 @@ edited outside the kit's commands gets a journal event with `via: watcher` one p
 - No hosted or relay ("connected") mode; one owner per organism; no OAuth (static bearer tokens, exchanged for a
   browser session in the console).
 - Console: the map draws three levels below the root (the first six children, five grandchildren each, five members
-  below each of those); members it cannot place count on their nearest drawn ancestor's gold badge; rich option content in decisions (markdown, code, images) is not rendered yet;
+  below each of those); members it cannot place count on their nearest drawn ancestor's gold badge; decision options are plain text (the question's background renders as rich text; images and SVG in options are not rendered); a session's own summary is shown up to 8,000 characters and only for the latest session;
   the concierge answers one question at a time (no streaming) and does not draft decision answers; key
   replacement is done from the shell (the menu shows the two commands); one organism per console.
 - No scheduler verbs (`schedule`, `cancel_schedule`) and no `retire` command yet.

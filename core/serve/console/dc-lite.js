@@ -101,6 +101,9 @@
     var tag = node.localName;
     if (tag === 'sc-for') return walkFor(node);
     if (tag === 'sc-if') return walkIf(node);
+    if (tag === 'sc-md') return walkMd(node);
+    if (tag === 'sc-def') { defs[node.getAttribute('name')] = walkChildren(node); return null; }
+    if (tag === 'sc-use') return walkUse(node);
     return walkElement(node);
   }
   function walkText(node) {
@@ -134,6 +137,27 @@
     var get = compileAttr(el.getAttribute('value') || ''), kids = walkChildren(el);
     return function (vals, key) {
       return get(vals) ? h(Fragment, { key: key }, kids.map(function (b, j) { return b(vals, j); })) : null;
+    };
+  }
+  /** <sc-md value="{{ text }}" class="..." style="..."> renders member-written markdown through md.js (a parsed tree
+   *  rendered with h(): text nodes only, safe links only; never innerHTML). Parsing is cached per string. */
+  var mdCache = new Map();
+  /** <sc-def name="x">...</sc-def> declares a piece of template once (renders nothing where it stands);
+   *  <sc-use name="x"></sc-use> renders it with the current values (e.g. inside an sc-for). */
+  var defs = {};
+  function walkUse(el) {
+    var name = el.getAttribute('name');
+    return function (vals, key) {
+      var kids = defs[name] || [];
+      return h(Fragment, { key: key }, kids.map(function (b, j) { return b(vals, j); }));
+    };
+  }
+  function walkMd(el) {
+    var get = compileAttr(el.getAttribute('value') || ''), cls = el.getAttribute('class') || '', st = el.getAttribute('style') || '';
+    return function (vals, key) {
+      var v = get(vals), txt = v == null ? '' : String(v), tree = mdCache.get(txt);
+      if (!tree) { tree = window.seedMd.toTree(txt); if (mdCache.size > 400) mdCache.clear(); mdCache.set(txt, tree); }
+      return h('div', { key: key, className: ('sd-md ' + cls).trim(), style: st ? cssToObj(st) : undefined }, window.seedMd.render(h, tree, 'k'));
     };
   }
   var INLINE = 'a abbr b bdi bdo br cite code del dfn em i ins kbd mark q s samp small span strike strong sub sup u var wbr'.split(' ');

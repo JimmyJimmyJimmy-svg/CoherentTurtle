@@ -391,7 +391,10 @@ def log_summary(root: Path, member: str, max_items: int = 12) -> dict:
                     elif isinstance(c, dict) and c.get("type") == "tool_use":
                         tools[c.get("name", "?")] = tools.get(c.get("name", "?"), 0) + 1
             elif o.get("type") == "result":
-                result = {"result": str(o.get("result", ""))[:500], "is_error": o.get("is_error"),
+                # the session's own summary, whole (the console renders it as rich text); a cap keeps a runaway
+                # result from bloating the response
+                full = str(o.get("result", ""))
+                result = {"result": full[:8000], "truncated": len(full) > 8000, "is_error": o.get("is_error"),
                           "num_turns": o.get("num_turns")}
         elif s:
             items.append(s[:300])
