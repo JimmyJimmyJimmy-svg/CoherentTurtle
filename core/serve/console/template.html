@@ -107,6 +107,7 @@
                   <textarea value="{{ c.text }}" onChange="{{ c.onText }}" placeholder="{{ c.textPh }}" rows="3" style="width: 100%; resize: vertical; padding: 12px 14px; border: 1px solid var(--hair); border-radius: 12px; background: transparent; color: var(--ink); font-family: 'Space Grotesk', sans-serif; font-size: 14px; line-height: 1.5; outline: none;"></textarea>
                 </sc-if>
                 <div style="font-size: 12.5px; line-height: 1.5; color: var(--mute); padding-top: 6px;">{{ c.recLine }}</div>
+                <sc-if value="{{ c.decideHint }}" hint-placeholder-val="{{ false }}"><div data-test="decide-hint" style="font-size: 12.5px; color: var(--ink2);">{{ c.decideHint }}</div></sc-if>
                 <div style="display: flex; align-items: center; gap: 18px; padding-top: 8px;">
                   <button onClick="{{ c.decide }}" style="padding: 9px 22px; border: 1px solid var(--goldLine); border-radius: 20px; background: var(--goldFill); color: var(--gold); font-family: 'Space Grotesk', sans-serif; font-size: 13.5px; cursor: {{ c.decideCursor }}; opacity: {{ c.decideO }}; transition: opacity 0.25s ease;">decide</button>
                   <button onClick="{{ c.defer }}" style="border: none; background: none; padding: 0; color: var(--mute); font-family: 'Space Grotesk', sans-serif; font-size: 13px; cursor: pointer;" style-hover="color: var(--ink2);">later</button>
@@ -231,8 +232,9 @@
 
         <sc-for list="{{ th.parts }}" as="p" hint-placeholder-count="0">
           <div class="sd-reply">
-            <div class="sd-row" style="gap: 8px;"><span class="sd-sub" style="color: var(--ink2);">{{ p.who }}</span><span class="sd-sub">&middot; {{ p.kind }} &middot; {{ p.ago }}</span><span style="flex: 1;"></span><button onClick="{{ p.go }}" class="sd-link">{{ p.goWord }}</button></div>
-            <sc-md value="{{ p.body }}" class="sd-md-sm"></sc-md>
+            <div class="sd-row" style="gap: 8px;"><span class="sd-sub" style="color: var(--ink2);">{{ p.who }}</span><span class="sd-sub">&middot; {{ p.kind }} &middot; {{ p.ago }}</span><span style="flex: 1;"></span><button onClick="{{ p.toggle }}" data-test="part-toggle" class="sd-link">{{ p.toggleWord }}</button></div>
+            <sc-if value="{{ p.closed }}" hint-placeholder-val="{{ true }}"><span class="sd-small sd-clamp2">{{ p.preview }}</span></sc-if>
+            <sc-if value="{{ p.open }}" hint-placeholder-val="{{ false }}"><sc-md value="{{ p.body }}" class="sd-md-sm"></sc-md></sc-if>
           </div>
         </sc-for>
 
@@ -743,12 +745,12 @@
             <div data-test="now" class="sd-card sd-now">
               <span class="sd-label">now</span>
               <sc-if value="{{ mem.hasFocus }}" hint-placeholder-val="{{ true }}">
-                <div class="sd-now-row"><span class="sd-now-k">focus</span><span class="sd-now-v sd-clamp2">{{ mem.focus }}</span></div>
+                <div class="sd-now-row"><span class="sd-now-k">focus</span><span class="sd-now-v">{{ mem.focus }}</span></div>
               </sc-if>
               <sc-if value="{{ mem.hasNext }}" hint-placeholder-val="{{ true }}">
                 <div class="sd-now-row"><span class="sd-now-k">next</span>
                   <span class="sd-now-v" style="display: flex; flex-direction: column; gap: 4px;">
-                    <sc-for list="{{ mem.next }}" as="nx" hint-placeholder-count="2"><span class="sd-clamp2">{{ nx.t }}</span></sc-for>
+                    <sc-for list="{{ mem.next }}" as="nx" hint-placeholder-count="2"><span>{{ nx.t }}</span></sc-for>
                   </span>
                 </div>
               </sc-if>

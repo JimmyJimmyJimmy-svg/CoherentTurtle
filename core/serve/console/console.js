@@ -144,9 +144,9 @@ class Store {
   }
   async loadMember(id, quiet) {
     if (!/^[a-z][a-z0-9-]{0,23}$/.test(id)) return;
-    const [d, h, l] = await Promise.all([seedApi.get('/members/' + id).catch(() => null), seedApi.get('/members/' + id + '/handoff').catch(() => null),
-      seedApi.get('/members/' + id + '/log').catch(() => null)]);
-    this.detail[id] = { d, handoff: h && h.text, log: l };
+    const [d, h, l, ss] = await Promise.all([seedApi.get('/members/' + id).catch(() => null), seedApi.get('/members/' + id + '/handoff').catch(() => null),
+      seedApi.get('/members/' + id + '/log').catch(() => null), seedApi.get('/members/' + id + '/sessions').catch(() => null)]);
+    this.detail[id] = { d, handoff: h && h.text, log: l, sessions: ss && Array.isArray(ss.sessions) ? ss.sessions : null };
     if (!quiet || this.raw) this.emit();
   }
   async loadWall(path) {
@@ -166,23 +166,28 @@ class Store {
       let session = 'not watered yet', activity = 'not watered yet', last = null;
       if (live) { const n = minsSince(m.session.started_at); session = 'working · started ' + agoWords(n); activity = 'watered ' + agoWords(n); }
       const liveTask = live && m.session.task ? String(m.session.task) : '';
-      if (ls && (ls.ended_at || ls.started_at)) {
-        const n = minsSince(ls.ended_at || ls.started_at), o = ls.outcome || null;
-        const okRun = o ? o.kind === 'ok' : ls.rc === 0, dur = ls.seconds != null ? durWords(ls.seconds) : '';
-        last = { ok: okRun, failed: !okRun && (o ? o.kind !== 'unknown' : ls.rc != null), kind: o ? o.kind : ls.rc === 0 ? 'ok' : 'unknown',
-          head: (okRun ? 'finished ' : ls.rc == null && !o ? 'ended ' : 'failed ') + agoWords(n) + (dur ? ' · lasted ' + dur : ''),
+      const shapeS = (x) => {
+        const n = minsSince(x.ended_at || x.started_at), o = x.outcome && x.outcome.kind ? x.outcome : null;
+        const okRun = o ? o.kind === 'ok' : x.rc === 0, dur = x.seconds != null ? durWords(x.seconds).replace(/ /g, '\u00a0') : '';
+        return { ok: okRun, failed: !okRun && (o ? o.kind !== 'unknown' : x.rc != null), kind: o ? o.kind : x.rc === 0 ? 'ok' : 'unknown',
+          head: (okRun ? 'finished ' : x.rc == null && !o ? 'ended ' : 'failed ') + agoWords(n) + (dur ? ' · lasted\u00a0' + dur : ''),
           text: o ? o.text : okRun ? 'the session finished' : 'the session ended with an error', detail: o ? o.detail : '', agent: o && o.agent ? o.agent : '',
           // outcomes recorded before round 2 point at the old banner; say where connecting happens now
           next: o ? String(o.next || '').replace(' (see the banner at the top)', ' in settings > AI providers') : '',
-          startedAt: ls.started_at, endedAt: ls.ended_at, mins: n, task: ls.task ? String(ls.task) : '' };
+          startedAt: x.started_at, endedAt: x.ended_at, mins: n, task: x.task ? String(x.task) : '', result: x.result ? String(x.result) : '' };
+      };
+      if (ls && (ls.ended_at || ls.started_at)) {
+        last = shapeS(ls); const n = last.mins, okRun = last.ok;
         if (!live) { session = last.head; activity = (okRun ? 'last worked ' : 'failed ') + agoWords(n); }
       }
       if (status === 'dormant') { session = lc(m.status); activity = lc(m.status); }
-      const focus = plainMd(section(det.handoff, 'focus').join('\n'), 220);
-      const next = section(det.handoff, 'next').map(l => plainMd(l.replace(/^(\d+[.)]|[-*])\s*/, ''), 160)).filter(Boolean).slice(0, 3);
+      const focus = plainMd(section(det.handoff, 'focus').join('\n'), 600);
+      const next = section(det.handoff, 'next').map(l => plainMd(l.replace(/^(\d+[.)]|[-*])\s*/, ''), 400)).filter(Boolean).slice(0, 3);
       const lr = det.log && det.log.result;
       const logText = lr && lr.result ? lr.result : det.log && det.log.items && det.log.items.length ? String(det.log.items[det.log.items.length - 1].text || '') : '';
-      return { name: m.id, parent: m.parent || null, binder: String(m.binder || '').replace(/\.$/, '') || '—', status, session, last, liveTask, pipe: String(m.pipe || 'claude').split(':')[0], pipeFull: String(m.pipe || 'claude'), pipeChoice: String(m.pipe_choice || 'default'), pipeLocked: !!m.pipe_locked,
+      // every recent session (newest first); until that list loads, the last one from the snapshot
+      const sessions = det.sessions ? det.sessions.map(shapeS) : last ? [last] : [];
+      return { name: m.id, parent: m.parent || null, sessions, binder: String(m.binder || '').replace(/\.$/, '') || '—', status, session, last, liveTask, pipe: String(m.pipe || 'claude').split(':')[0], pipeFull: String(m.pipe || 'claude'), pipeChoice: String(m.pipe_choice || 'default'), pipeLocked: !!m.pipe_locked,
         sessionStartedAt: live ? m.session.started_at : null,
         usualSessionMin: u && u.sessions ? Math.max(5, Math.round(u.seconds / u.sessions / 60)) : 40,
         pressure: (m.pressure || []).map(p => (PRESSURE[p.kind] || (() => lc(p.kind)))(p)),
@@ -301,7 +306,7 @@ class Component extends DCLogic {
   state = { theme: null, view: null, panel: null, members: null, decided: {}, deferred: {}, expanded: {}, ans: {}, fyiAcked: false,
     chat: [], chatInput: '', chatBusy: false, conOpen: false, hover: null, toast: null, autopilot: false, settingsOpen: false, liveOpen: false, artSeen: {}, artOpen: null, artNewOnly: false,
     payloadOpen: false, compose: null, composeText: '', W: 1200, H: 800,
-    starting: {}, connOpen: false, renaming: false, renameText: '', feedAll: false, thread: null, setupOpen: false,
+    starting: {}, connOpen: false, renaming: false, renameText: '', feedAll: false, thread: null, setupOpen: false, partOpen: {},
     sheet: null, prov: null, provLoading: false, provEdit: null, provVal: '', provBusy: {}, signin: null, provFor: null,
     keys: null, keysLoading: false, keyName: '', keyScope: 'owner', keyMade: null, keyCopied: '', keyConfirm: null, keyBusy: false,
     D: Store.empty(), live: false };
@@ -309,6 +314,8 @@ class Component extends DCLogic {
   componentDidMount() {
     this._esc = (e) => { if (e.key !== 'Escape') return; const S = this.state; if (S.sheet) this.closeSheet(); else if (S.liveOpen) this.setState({ liveOpen: false }); else if (S.settingsOpen) this.setState({ settingsOpen: false, renaming: false }); else if (S.thread) this.threadBack(); else if (S.panel) this.setState({ panel: null, compose: null }); };
     document.addEventListener('keydown', this._esc);
+    this._pop = () => { if (this.state.thread) this.onPop(); };
+    window.addEventListener('popstate', this._pop);
     const p = this.props;
     const panel = p.dock === 'member' && p.dockId ? { kind: 'member', id: p.dockId } : null;
     let theme = null;
@@ -326,7 +333,7 @@ class Component extends DCLogic {
     this.store.start();
     if (p.dock === 'wall' && p.dockId) this.openThread({ kind: 'wall', id: p.dockId });   // a deep link to one message
   }
-  componentWillUnmount() { document.removeEventListener('keydown', this._esc); if (this._ro) this._ro.disconnect(); clearTimeout(this._tt); clearTimeout(this._ct); if (this.store) this.store.stop(); }
+  componentWillUnmount() { document.removeEventListener('keydown', this._esc); window.removeEventListener('popstate', this._pop); if (this._ro) this._ro.disconnect(); clearTimeout(this._tt); clearTimeout(this._ct); if (this.store) this.store.stop(); }
   componentDidUpdate(pp, ps) {
     if (this._chatEl && this._chatLen !== this.state.chat.length) { this._chatLen = this.state.chat.length; this._chatEl.scrollTop = this._chatEl.scrollHeight; }
     const p = this.state.panel;
@@ -608,6 +615,7 @@ class Component extends DCLogic {
    *  it was opened from (an earlier thread, the decisions board or the map with the swarm's panel still open) */
   openThread(t) {
     if (t.kind === 'wall' && !(this.store && this.store.full[t.id])) this.store && this.store.loadWall(t.id);
+    try { history.pushState({ sdThread: true }, ''); } catch (e) { /* no history api */ }
     this.setState(s => ({ thread: { ...t, prev: s.thread || null, fromView: s.thread ? s.thread.fromView : this.view() }, payloadOpen: false, settingsOpen: false, liveOpen: false, conOpen: false }));
   }
   /** full text of a message shown inside a thread (the list carries only its summary); each path loads once */
@@ -616,7 +624,9 @@ class Component extends DCLogic {
     if (seen.has(k) || !this.store || this.store.full[k]) return;
     seen.add(k); setTimeout(() => this.store.loadWall(k), 0);
   }
-  threadBack() { this.setState(s => ({ thread: s.thread ? s.thread.prev : null, payloadOpen: false })); }
+  /** in-app back = browser back: each opened item pushed one history entry, so popstate pops it (onPop) */
+  threadBack() { if (history.state && history.state.sdThread) history.back(); else this.onPop(); }
+  onPop() { this.setState(s => ({ thread: s.thread ? s.thread.prev : null, payloadOpen: false })); }
 
   ans(id) { const d = this.DECISIONS.find(x => x.id === id); return this.state.ans[id] || { sel: [], text: '', order: d.options.map(o => o.id) }; }
   setAns(id, patch) { this.setState(s => ({ ans: { ...s.ans, [id]: { ...this.ans(id), ...patch } } })); }
@@ -850,7 +860,7 @@ class Component extends DCLogic {
         hasText: d.input === 'text' || (d.input === 'approve' && a.sel[0] === 'changes'),
         text: a.text, onText: (e) => this.setAns(d.id, { text: e.target.value }),
         textPh: d.input === 'text' ? 'your answer' : 'what should change?',
-        options, ranked, decide: () => this.decide(d), decideO: ok ? 1 : 0.35, decideCursor: ok ? 'pointer' : 'default',
+        options, ranked, decideHint: !ok && !done ? (d.input === 'text' ? 'write your answer, then press decide' : 'pick an answer, then press decide') : '', decide: () => this.decide(d), decideO: ok ? 1 : 0.35, decideCursor: ok ? 'pointer' : 'default',
         defer: () => this.later(d),
         collapsible, collapse: () => this.setState(s => ({ expanded: { ...s.expanded, [d.id]: false } })),
       };
@@ -921,11 +931,13 @@ class Component extends DCLogic {
       const a = Date.parse(L.startedAt) - 2000, b = Date.parse(L.endedAt || L.startedAt) + 5000;
       return Object.keys(this.WALLS).filter(k => { const w = this.WALLS[k]; return w.from === m.name && w.at >= a && w.at <= b && w.rawType !== 'OWNER_ADJUDICATION'; });
     };
-    const sessionText = (m) => { const L = m.last; return (m.status !== 'working' && m.logFull) || (L && L.detail) || ''; };
+    /** a session's own summary: from its log; for the latest, the member log read if the list has none yet */
+    const sessionText = (m, X) => X.result || (m.last && X.startedAt === m.last.startedAt && m.status !== 'working' && m.logFull) || X.detail || '';
     let mem = {};
     if (panel && panel.kind === 'member' && (this.member(panel.id) || this.MEMBERS[0])) {
       const m = this.member(panel.id) || this.MEMBERS[0], lk = this.look(m), c = S.compose, L = m.last, working = m.status === 'working';
-      const folded = new Set(sessionParts(m, L));
+      const folded = new Set();
+      for (const X of m.sessions) sessionParts(m, X).forEach(k => folded.add(k));
       const pend = bs === 'normal' ? this.sorted().filter(d => d.from === m.name && !S.decided[d.id]) : [];
       const pinned = new Set(pend.map(d => d.id));
       const mine = Object.keys(this.WALLS).filter(k => (this.WALLS[k].from === m.name || this.WALLS[k].to === m.name) && !folded.has(k) && !pinned.has(k));
@@ -950,18 +962,18 @@ class Component extends DCLogic {
           flag: bad ? w.status : fyi ? 'for your information' : answerOf[k] ? 'you answered' + (answerOf[k].answer ? ': ' + plainMd(answerOf[k].answer, 80) : '') : w.rawType === 'OWNER_ADJUDICATION' && w.rawStatus === 'DEFERRED' ? 'later' : '',
           flagInk: bad ? 'var(--red)' : answerOf[k] ? 'var(--gold)' : 'var(--mute)', go: () => this.openThread({ kind: 'wall', id: k }) };
       });
-      if (L) {
-        const n = folded.size, txt = sessionText(m);
-        feed.push({ key: 'session', at: Date.parse(L.endedAt || L.startedAt || '') || 0, mins: L.mins, who: m.name, kind: 'session' + (L.task ? ' · “' + plainMd(L.task, 40) + '”' : ''), ago: agoWords(L.mins),
-          line: L.ok ? plainMd(txt, 240) || 'finished' : 'failed: ' + L.text,
-          flag: !L.ok ? 'failed' : n ? 'with ' + n + (n === 1 ? ' message it sent' : ' messages it sent') : '', flagInk: L.ok ? 'var(--mute)' : 'var(--red)',
-          go: () => this.openThread({ kind: 'session', id: m.name }) });
+      for (const X of m.sessions) {
+        const n = sessionParts(m, X).length, txt = sessionText(m, X);
+        feed.push({ key: 'session:' + X.startedAt, at: Date.parse(X.endedAt || X.startedAt || '') || 0, mins: X.mins, who: m.name, kind: 'session' + (X.task ? ' \u00b7 \u201c' + plainMd(X.task, 40) + '\u201d' : ''), ago: agoWords(X.mins),
+          line: X.ok ? plainMd(txt, 240) || 'finished' : 'failed: ' + X.text,
+          flag: !X.ok ? 'failed' : n ? 'with ' + n + (n === 1 ? ' message it sent' : ' messages it sent') : '', flagInk: X.ok ? 'var(--mute)' : 'var(--red)',
+          go: () => this.openThread({ kind: 'session', id: m.name, at: X.startedAt }) });
       }
       feed.sort((a, b) => (b.at || 0) - (a.at || 0) || a.mins - b.mins);
       const feedTotal = feed.length;
       if (!S.feedAll) feed = feed.slice(0, 8);
-      const thOpen = S.thread && (S.thread.kind === 'wall' ? S.thread.id : S.thread.kind === 'session' ? 'session' : '');
-      feed = feed.map(f => ({ ...f, kindKey: f.key === 'session' ? 'session' : 'message', hasFlag: !!f.flag, bg: thOpen === f.key ? 'var(--sel)' : 'transparent' }));
+      const thOpen = S.thread && (S.thread.kind === 'wall' ? S.thread.id : S.thread.kind === 'session' ? 'session:' + S.thread.at : '');
+      feed = feed.map(f => ({ ...f, kindKey: f.key.indexOf('session:') === 0 ? 'session' : 'message', hasFlag: !!f.flag, bg: thOpen === f.key ? 'var(--sel)' : 'transparent' }));
       const blocked = this.connBlocked(m);
       const startedWords = m.starting ? '' : agoWords(minsSince(m.sessionStartedAt));
       const cfg = { water: ['start a work session — what should it work on?', 'a task in plain words', 'water'], message: ['a message to ' + m.name, 'write it here', 'send'], urgent: ['urgent — interrupts what it’s doing', 'what needs attention now?', 'send urgent'] }[c] || ['', '', ''];
@@ -976,8 +988,8 @@ class Component extends DCLogic {
         waterOffShow: working && c !== 'stop', notStopping: working && !m.starting && c !== 'stop', stopping: c === 'stop' && working,
         waterOffLine: m.starting ? 'water is off while the session starts.' : 'water is off while it works (started ' + startedWords + '). stop it to start over, or send an urgent note.',
         hasFocus: m.focus !== '—', focus: m.focus, hasNext: m.next.length > 0, next: m.next.map((t, i) => ({ key: 'n' + i, t })),
-        hasLast: !!L, lastHead: L ? L.head : '', lastInk: L ? (L.ok ? 'var(--ink2)' : 'var(--red)') : 'var(--mute)', lastFailed: !!(L && !L.ok),
-        lastGo: () => this.openThread({ kind: 'session', id: m.name }),
+        hasLast: !!L && !working, lastHead: L ? L.head : '', lastInk: L ? (L.ok ? 'var(--ink2)' : 'var(--red)') : 'var(--mute)', lastFailed: !!(L && !L.ok),
+        lastGo: () => this.openThread({ kind: 'session', id: m.name, at: L && L.startedAt }),
         againShow: !!(L && !L.ok && L.kind !== 'no_credential' && !working), againGo: () => this.setState({ compose: 'water', composeText: L && L.task ? L.task : '' }),
         lastCred: !!(L && L.kind === 'no_credential' && !working), connectGo: () => this.openSheet('providers', (L && L.agent && Object.keys(PROV_LABEL).find(k => PROV_LABEL[k] === L.agent)) || m.pipe), connectWord: 'set up ' + ((L && L.agent) || this.agentWord(m)),
         hasOutputs: m.outputs.length > 0, outputs: m.outputs.map((f, i) => ({ key: 'o' + i, f, go: () => window.open(seedApi.rawArtifactUrl(m.name, f), '_blank', 'noopener') })),
@@ -1007,7 +1019,8 @@ class Component extends DCLogic {
       return { key: 'f' + i, f, can: !!a, cannot: !a, go: a ? () => window.open(seedApi.rawArtifactUrl(a.by, a.path), '_blank', 'noopener') : () => {} };
     });
     const histRows = (h) => h.map(([what, when], i, arr) => ({ key: 'h' + i, what, when, dot: what.includes('fail') ? 'var(--red)' : what.includes('you') ? 'var(--gold)' : 'var(--ink2)', lineO: i === arr.length - 1 ? 0 : 1 }));
-    const partOf = (k) => { const w = this.WALLS[k]; this.needWall(k); return { key: k, who: who(w.from) + ' → ' + who(w.to), kind: w.kindWord, ago: agoWords(w.mins), body: w.full || w.text, goWord: 'open', go: () => this.openThread({ kind: 'wall', id: k }) }; };
+    const partOf = (k) => { const w = this.WALLS[k], open = !!S.partOpen[k]; this.needWall(k); return { key: k, who: who(w.from) + ' \u2192 ' + who(w.to), kind: w.kindWord, ago: agoWords(w.mins), body: w.full || w.text,
+      open, closed: !open, preview: plainMd(w.full || w.text, 200), toggleWord: open ? 'hide' : 'show', toggle: () => this.setState(s2 => ({ partOpen: { ...s2.partOpen, [k]: !s2.partOpen[k] } })) }; };
     const memberGo = (n) => () => { if (this.member(n)) this.setState(s => ({ thread: null, panel: { kind: 'member', id: n, back: null }, view: s.view === 'board' ? 'lattice' : s.view })); };
     if (T) {
       const base = { backWord: T.prev ? 'back' : panel && panel.kind === 'member' ? 'back to ' + panel.id : T.fromView === 'board' ? 'back to decisions' : 'back', back: () => this.threadBack(),
@@ -1020,9 +1033,9 @@ class Component extends DCLogic {
           isDecision: true, cards: [mkCard(d, false, true)], parts: d.refs.filter(r => this.WALLS[r]).map(partOf),
           hasHistory: !!(w && w.history.length > 1), history: w ? histRows(w.history) : [], fromGo: memberGo(d.from), toGo: () => {} };
       } else if (T.kind === 'session') {
-        const m = this.member(T.id), L = m && m.last;
+        const m = this.member(T.id), L = m && ((m.sessions || []).find(x => x.startedAt === T.at) || m.last);
         if (m && L) {
-          const working = m.status === 'working', body = sessionText(m);
+          const working = m.status === 'working', body = sessionText(m, L);
           th = { ...base, from: m.name, hasTo: false, kind: 'session', hasStatus: !L.ok, status: L.ok ? 'finished' : 'failed', statusInk: L.ok ? 'var(--ink2)' : 'var(--red)',
             ago: L.head, hasAsked: !!L.task, asked: L.task,
             hasProblem: !L.ok, problem: L.text, hasProblemNext: !!L.next, problemNext: L.next,
@@ -1125,7 +1138,7 @@ class Component extends DCLogic {
       panelOpen, panelShade: narrow && panelOpen, panelStyle, closePanel: () => this.setState({ panel: null, compose: null }),
       panelKind: panel ? 'swarm' : '', panelBack: !!(panel && panel.back), panelBackGo: () => this.setState(s => ({ panel: s.panel.back, compose: null })),
       isMember: !!panel && panel.kind === 'member', mem,
-      showThread: !!T, th, threadWrapStyle: narrow ? { position: 'absolute', inset: 0, zIndex: 17, overflowY: 'auto', background: 'var(--glassHi)', backdropFilter: 'blur(18px)' } : { position: 'absolute', left: 0, top: 0, bottom: 0, right: mapRight + 'px', zIndex: 5, overflowY: 'auto', padding: this.bannerVals(D, members, narrow).connShow ? '124px 20px 140px' : '92px 20px 140px' },
+      showThread: !!T, th, threadWrapStyle: narrow ? { position: 'absolute', inset: 0, zIndex: 17, overflowY: 'auto', background: 'var(--glassHi)', backdropFilter: 'blur(18px)' } : { position: 'absolute', left: 0, top: this.bannerVals(D, members, narrow).connShow ? '110px' : '66px', bottom: '92px', right: mapRight + 'px', zIndex: 5, overflowY: 'auto', padding: '12px 20px 24px' },
       threadCls: narrow ? 'sd-thread narrow' : 'sd-thread',
       payloadOpen: S.payloadOpen, payloadRot: S.payloadOpen ? 90 : 0, togglePayload: () => this.setState(s => ({ payloadOpen: !s.payloadOpen })), stopLink: (e) => e.preventDefault(),
 

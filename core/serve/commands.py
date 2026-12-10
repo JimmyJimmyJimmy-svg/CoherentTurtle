@@ -187,6 +187,14 @@ def _log_summary(root, a, ctx):
     return snapshot.log_summary(root, a["member"])
 
 
+def _member_sessions(root, a, ctx):
+    import snapshot
+    import reg
+    if reg.get(reg.load(root), a["member"]) is None:
+        raise CommandError(f"no member '{a['member']}'", 404)
+    return snapshot.member_sessions(root, a["member"])
+
+
 def _list_artifacts(root, a, ctx):
     import artifacts
     try:
@@ -589,6 +597,9 @@ VERBS = {v["name"]: v for v in [
       http=("GET", "/api/v1/members/{member}/canon")),
     V("log_summary", READ, "Summary of a member's latest session log (text snippets, tool-call counts, result); "
       "never the raw stream.", [MEMBER], read=_log_summary, http=("GET", "/api/v1/members/{member}/log")),
+    V("member_sessions", READ, "A member's recent sessions, newest first (when, how long, the task, how it ended, its "
+      "own summary); never the raw stream.", [MEMBER], read=_member_sessions,
+      http=("GET", "/api/v1/members/{member}/sessions")),
     V("list_artifacts", READ, "A member's output files (outputs/ plus its owned paths; never .env, keys or other "
       "members' files).", [MEMBER], read=_list_artifacts, http=("GET", "/api/v1/members/{member}/artifacts")),
     V("read_artifact", READ, "One artifact file (text, or base64 for binary; 200 KB cap; refused if it holds a "

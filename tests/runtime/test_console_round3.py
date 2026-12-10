@@ -188,9 +188,30 @@ def log_tests():
         check("a runaway summary is capped at 8000 and marked", len(r["result"]["result"]) == 8000 and r["result"]["truncated"])
 
 
+def sessions_tests():
+    from core.registry import snapshot  # noqa: E402
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d); (root / "logs").mkdir(); (root / ".organism").mkdir()
+        secret = "sk-ant-api03-" + "Q" * 40
+        (root / ".env").write_text(f"ANTHROPIC_API_KEY={secret}\n")
+        rows = []
+        for i, (m, res) in enumerate([("m1", "first **ok**"), ("m2", "other"), ("m1", "second with " + secret)]):
+            log = f"logs/{m}-2026-12-10T0{i}-00-00Z.jsonl"
+            (root / log).write_text(json.dumps({"type": "result", "result": res}) + "\n")
+            rows.append({"member": m, "started_at": f"2026-12-10T0{i}:00:00Z", "ended_at": f"2026-12-10T0{i}:01:00Z", "seconds": 60,
+                         "rc": 0, "log": log, "task": "t" + str(i), "outcome": {"kind": "ok", "text": "the session finished", "next": "", "detail": res}})
+        rows.append({"member": "m1", "started_at": "x", "log": "../../etc/passwd", "outcome": {}})
+        (root / "logs" / "usage.jsonl").write_text("\n".join(json.dumps(r) for r in rows) + "\nnot json\n")
+        r = snapshot.member_sessions(root, "m1")["sessions"]
+        check("member_sessions: only that member, newest first", [x["started_at"] for x in r] == ["x", "2026-12-10T02:00:00Z", "2026-12-10T00:00:00Z"])
+        check("member_sessions: each carries its own summary", r[2]["result"] == "first **ok**")
+        check("member_sessions: secrets redacted in summary and outcome", secret not in json.dumps(r))
+        check("member_sessions: a log path outside logs/ is never read", r[0]["result"] is None)
+
+
 def main() -> int:
     print("console round 3")
-    md_tests(); static_tests(); log_tests()
+    md_tests(); static_tests(); log_tests(); sessions_tests()
     print(f"\n{PASS} passed, {FAIL} failed")
     return 1 if FAIL else 0
 

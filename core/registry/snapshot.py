@@ -364,6 +364,55 @@ def _pending_from_rows(walls: list) -> list[dict]:
 
 
 # ------------------------------------------------------------------ logs (summarised, never the raw stream)
+def _log_result(root: Path, rel: str) -> str | None:
+    """the result line of one session log (read from its tail), capped and redacted; None when it has none"""
+    p = (root / rel).resolve()
+    logs = (root / "logs").resolve()
+    if logs not in p.parents or not p.is_file():
+        return None
+    size = p.stat().st_size
+    with open(p, "rb") as fh:
+        fh.seek(max(0, size - 200_000))
+        text = fh.read().decode("utf-8", "replace")
+    for line in reversed(text.splitlines()):
+        s = line.strip()
+        if s.startswith("{") and '"result"' in s:
+            try:
+                o = json.loads(s)
+            except ValueError:
+                continue
+            if isinstance(o, dict) and o.get("type") == "result":
+                return secrets_.redact(root, str(o.get("result", ""))[:8000])
+    return None
+
+
+def member_sessions(root: Path, member: str, limit: int = 10) -> dict:
+    """a member's recent sessions, newest first, from logs/usage.jsonl (one line per ended session): when, how long,
+    what it was asked, how it ended, and its own summary from its log. Never the raw stream."""
+    rows = []
+    try:
+        lines = (root / "logs" / "usage.jsonl").read_text(errors="replace").splitlines()
+    except OSError:
+        lines = []
+    for line in lines:
+        try:
+            o = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(o, dict) and o.get("member") == member:
+            rows.append(o)
+    out = []
+    for o in rows[-limit:][::-1]:
+        oc_ = o.get("outcome") if isinstance(o.get("outcome"), dict) else {}
+        log = o.get("log") if isinstance(o.get("log"), str) else ""
+        out.append({"started_at": o.get("started_at"), "ended_at": o.get("ended_at"), "seconds": o.get("seconds"),
+                    "rc": o.get("rc"), "pipe": o.get("pipe"),
+                    "task": secrets_.redact(root, str(o.get("task") or ""))[:2000] or None,
+                    "outcome": {k: secrets_.redact(root, str(oc_.get(k) or "")) for k in ("kind", "text", "next", "detail")},
+                    "result": _log_result(root, log) if log else None})
+    return {"member": member, "sessions": out}
+
+
 def log_summary(root: Path, member: str, max_items: int = 12) -> dict:
     logs = sorted((root / "logs").glob(f"{member}-*.jsonl"), key=lambda p: p.stat().st_mtime)
     logs = [p for p in logs if re.fullmatch(re.escape(member) + r"-\d{4}-\d\d-\d\dT[\d-]+Z\.jsonl", p.name)]
