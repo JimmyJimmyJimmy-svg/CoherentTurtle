@@ -68,6 +68,9 @@ def main(argv: list[str]) -> int:
         return 0
     apply = "--apply" in argv
     root = oc.org_root()
+    if (pil.read_json(root / ".organism" / "organism.json") or {}).get("run_mode") == "turtle":
+        print("wake: not used in turtle mode (the turtle loop runs members with pending walls)")
+        return 0
     todo, state = plan(root)
     (root / "logs").mkdir(exist_ok=True)
     for t in todo:

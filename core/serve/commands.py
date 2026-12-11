@@ -29,7 +29,8 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 KIT = HERE.parents[1]
-sys.path[:0] = [str(KIT / "lib"), str(KIT / "core" / "registry"), str(KIT / "core" / "pillars"), str(HERE)]
+sys.path[:0] = [str(KIT / "lib"), str(KIT / "core" / "registry"), str(KIT / "core" / "pillars"), str(HERE),
+                str(KIT / "core" / "turtle")]
 import organism_common as oc  # noqa: E402
 import organism_events as events  # noqa: E402
 import organism_secrets as secrets_  # noqa: E402
@@ -570,6 +571,78 @@ def _set_autopilot(root, a, ctx):
     return s
 
 
+# ------------------------------------------------------------------ Coherent Turtle (docs/TURTLE.md)
+_TURTLE = {}
+
+
+def _turtle():
+    """core/turtle/turtle.py, loaded by path (the standard library has an unrelated module named turtle)."""
+    if "m" not in _TURTLE:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("organism_turtle", KIT / "core" / "turtle" / "turtle.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _TURTLE["m"] = mod
+    return _TURTLE["m"]
+
+
+def _turtle_status(root, a, ctx):
+    T = _turtle()
+    return T.status(root) if T.is_turtle(root) else {"mode": "parallel"}
+
+
+def _turtle_queue(root, a, ctx):
+    q = _turtle().queue(root)
+    keep = ("member", "why", "score", "kinds", "pipe", "billing", "blocked")
+    return {"phase": q["phase"], "phase_why": q["phase_why"], "stuck": q["stuck"],
+            "ready": [{k: c.get(k) for k in keep} for c in q["ready"]],
+            "blocked": [{k: c.get(k) for k in keep} for c in q["blocked"]]}
+
+
+def _turtle_turns(root, a, ctx):
+    return {"turns": _turtle().turns(root, _limit(a))}
+
+
+TURTLE_ACTIONS = ("pause", "resume", "stop_turn", "pin", "hold", "release", "retry_pipe", "urgent")
+
+
+def _turtle_control(root, a, ctx):
+    """The owner's turtle controls, run as the same CLI command (one code path; the CLI refuses member sessions)."""
+    act = a["action"]
+    argv = [str(KIT / "bin" / "organism"), "turtle", act.replace("_", "-")]
+    if act in ("pin", "hold", "release"):
+        if not a.get("member"):
+            raise CommandError(f"{act} needs a member", 400)
+        argv.append(a["member"])
+    elif act == "retry_pipe" and a.get("credential"):
+        argv.append(a["credential"])
+    elif act == "urgent":
+        if not (a.get("message") or "").strip():
+            raise CommandError("urgent needs a message", 400)
+        argv.append(a["message"])
+        if a.get("now"):
+            argv.append("--now")
+    env = {k: v for k, v in os.environ.items() if k not in ("ORGANISM_MEMBER", "ORGANISM_TURN")}
+    env["ORGANISM_ROOT"] = str(root)
+    r = subprocess.run(argv, capture_output=True, text=True, timeout=60, env=env, cwd=str(root))
+    if r.returncode != 0:
+        raise CommandError((r.stderr or r.stdout).strip()[-300:] or f"exit {r.returncode}", 400)
+    return {"ok": True, "message": r.stdout.strip()}
+
+
+def _turtle_settings(root, a, ctx):
+    T = _turtle()
+    if a["key"] not in T.SETTABLE:
+        raise CommandError("unknown setting; keys: " + ", ".join(sorted(T.SETTABLE)), 400)
+    env = {k: v for k, v in os.environ.items() if k not in ("ORGANISM_MEMBER", "ORGANISM_TURN")}
+    env["ORGANISM_ROOT"] = str(root)
+    r = subprocess.run([str(KIT / "bin" / "organism"), "turtle", "set", a["key"], str(a["value"])],
+                       capture_output=True, text=True, timeout=60, env=env, cwd=str(root))
+    if r.returncode != 0:
+        raise CommandError((r.stderr or r.stdout).strip()[-300:] or f"exit {r.returncode}", 400)
+    return {"ok": True, "settings": T.cfg_of(root)}
+
+
 def V(name, tier, summary, params=(), read=None, argv=None, http=None, timeout=60):
     return {"name": name, "tier": tier, "summary": summary, "params": list(params), "read": read, "argv": argv,
             "http": http, "timeout": timeout}
@@ -719,6 +792,19 @@ VERBS = {v["name"]: v for v in [
     V("revoke_access_token", OWNER_ONLY, "Revoke an access key; browsers signed in with it are signed out.",
       [P("name", required=True, pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,47}$")], read=_revoke_access_token,
       http=("POST", "/api/v1/tokens/revoke")),
+    V("turtle_status", READ, "Coherent Turtle: who is working now and why, what comes next, phase, holds, spend.",
+      read=_turtle_status, http=("GET", "/api/v1/turtle")),
+    V("turtle_queue", READ, "Coherent Turtle: every candidate turn, best first, with its one-line reason; and what waits.",
+      read=_turtle_queue, http=("GET", "/api/v1/turtle/queue")),
+    V("turtle_turns", READ, "Coherent Turtle: finished turns, newest last (who, why, outcome, what changed, cost, memory).",
+      [P("limit", "integer", default=50)], read=_turtle_turns, http=("GET", "/api/v1/turtle/turns")),
+    V("turtle_control", OWNER_ONLY, "Coherent Turtle controls: pause, resume, stop the running turn, run a member next, "
+      "hold or release a member, retry a held provider, urgent input to root (now = wind the running turn down).",
+      [P("action", required=True, enum=list(TURTLE_ACTIONS)), P("member", pattern=MEMBER_RX), P("credential"),
+       P("message", maxlen=TEXT_MAX), P("now", "boolean")], read=_turtle_control, http=("POST", "/api/v1/turtle/control")),
+    V("turtle_settings", OWNER_ONLY, "Coherent Turtle settings (spending limit and period, turn length, root cadence, ...).",
+      [P("key", required=True), P("value", required=True)], read=_turtle_settings,
+      http=("POST", "/api/v1/turtle/settings")),
     V("set_autopilot", OWNER_ONLY, "Let agents run ACT-tier actions without confirmation (HEAVY always asks).",
       [P("act", "boolean", required=True)], read=_set_autopilot, http=("POST", "/api/v1/settings/autopilot")),
 ]}

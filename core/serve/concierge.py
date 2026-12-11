@@ -157,8 +157,14 @@ def ask(root: Path, message: str, ctx_in: dict, ctx: dict) -> dict:
             cmd += ["--model", os.environ["ORGANISM_CONCIERGE_MODEL"]]
         timeout = int(os.environ.get("ORGANISM_CONCIERGE_TIMEOUT", "180"))
         try:
-            r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, cwd=cwd, env=_env(root),
-                               stdin=subprocess.DEVNULL)
+            import slot as turtle_slot    # Coherent Turtle: one AI session at a time, the concierge included
+            r = turtle_slot.run_model_session(root, "concierge", cmd, capture_output=True, text=True, timeout=timeout,
+                                              cwd=cwd, env=_env(root), stdin=subprocess.DEVNULL)
+            if r is None:
+                cur = commands_turtle_now(root)
+                return {"text": f"your swarms are working right now{cur}. only one ai session runs at a time here, so "
+                                "i asked them to give you the next turn: ask again in a moment.", "connected": True,
+                        "cards": []}
         except subprocess.TimeoutExpired:
             return {"text": f"no answer within {timeout} s; try a narrower question.", "connected": True,
                     "cards": _cards(root, before, mcp) + _done(root, j0, mcp)}
@@ -177,6 +183,14 @@ def ask(root: Path, message: str, ctx_in: dict, ctx: dict) -> dict:
         return {"text": "the concierge couldn't answer: " + err[:300] + hint, "connected": False,
                 "cards": _cards(root, before, mcp) + _done(root, j0, mcp)}
     return {"text": text[:4000], "connected": True, "cards": _cards(root, before, mcp) + _done(root, j0, mcp)}
+
+
+def commands_turtle_now(root: Path) -> str:
+    try:
+        st = json.loads((root / ".organism" / "turtle" / "status.json").read_text())
+        return f" ({st.get('member')} is on its turn)" if st.get("member") and st.get("status") == "working" else ""
+    except (OSError, ValueError):
+        return ""
 
 
 DONE_KINDS = {"watered": "water", "wall_written": "write_wall", "urgent_sent": "urgent_send", "surprise_filed": "file_surprise",

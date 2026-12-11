@@ -2,7 +2,7 @@
 """session_outcome.py: what happened in one member session, in plain words, read from its log and exit code.
 
 classify(log_path, rc, pipe) -> {"kind", "ok", "text", "next", "detail"}
-  kind: ok | no_credential | rate_limit | credit | not_installed | stopped | crash | unknown
+  kind: ok | no_credential | rate_limit | overloaded | credit | not_installed | stopped | crash | unknown
   text: one plain sentence for the owner ("Claude is not connected"); next: what to do about it; detail: the agent's
   own last words (shortened, secrets redacted by the caller where it shows them).
 Used by core/water/run_session.py at exit (stored in logs/usage.jsonl and the session_exited event) and by the snapshot
@@ -18,6 +18,10 @@ AGENT_WORD = {"claude": "Claude", "codex": "Codex", "gemini": "Gemini", "antigra
 
 # (kind, pattern) checked in order against the agent's error text; the first match wins
 PATTERNS = [
+    # a quota with a stated retry or reset is a usage limit, even when the text also mentions billing (Gemini's 429)
+    ("rate_limit", r"retrydelay|retry in \d|try again in \d|try again at|resets? (at|in) |limit reached\|\d|"
+                   r"quota (exceeded|metric)[^\n]{0,120}(per (day|minute|hour)|perday|perminute)|resets \d"),
+    ("overloaded", r"overloaded|\b529\b|service unavailable|\b503\b|server is busy|temporarily unavailable"),
     ("no_credential", r"no_credential|not logged in|please run /login|authentication_failed|invalid x-api-key|"
                       r"invalid api key|api key not (found|set)|missing api key|unauthori[sz]ed|\b401\b|"
                       r"oauth token (has )?expired|not authenticated|login required|api key not valid|"
@@ -26,7 +30,7 @@ PATTERNS = [
                       r"please (log ?in|sign ?in|authenticate)|no auth credentials"),
     ("credit", r"credit balance|insufficient[_ ]quota|billing|payment required|\b402\b|out of credits?|"
                r"exceeded your current quota|prepaid credits?|resource_exhausted[^\n]*(billing|credit|prepay)"),
-    ("rate_limit", r"rate[_ ]limit|\b429\b|usage limit|limit reached|too many requests|overloaded|\b529\b"),
+    ("rate_limit", r"rate[_ ]limit|\b429\b|usage limit|limit reached|too many requests"),
     ("not_installed", r"command not found|no such file or directory: '?[^ ]*(claude|codex|gemini|agy|opencode)|"
                       r"not installed"),
 ]
@@ -35,6 +39,7 @@ TEXT = {
     "no_credential": ("{agent} is not connected", "connect {agent} in settings > AI providers, then water again"),
     "credit": ("the {agent} account is out of credit", "add credit to the account or connect another one, then water again"),
     "rate_limit": ("{agent} hit its usage limit", "wait for the limit to reset, then water again"),
+    "overloaded": ("{agent} is overloaded right now", "water again in a few minutes"),
     "not_installed": ("{agent} is not installed on this machine", "install it for the user that runs the console, "
                       "or pick another AI provider for this swarm"),
     "stopped": ("the session was stopped", "water it again when you want it to continue"),
@@ -123,6 +128,64 @@ def classify(log: Path | str | None, rc, pipe: str | None = None) -> dict:
         detail = _short(last, 240)
     return {"kind": kind, "ok": kind == "ok", "text": t.format(agent=agent), "next": nxt.format(agent=agent),
             "detail": detail, "agent": agent}
+
+
+_UNITS = {"d": 86400, "day": 86400, "days": 86400, "h": 3600, "hr": 3600, "hrs": 3600, "hour": 3600, "hours": 3600,
+          "m": 60, "min": 60, "mins": 60, "minute": 60, "minutes": 60, "s": 1, "sec": 1, "secs": 1, "second": 1,
+          "seconds": 1}
+
+
+def reset_at(text: str, now: float | None = None) -> float | None:
+    """When a provider usage limit resets (epoch seconds), read from the agent's own words; None = not stated.
+    Forms: Claude 'limit reached|<epoch>' and 'resets 3pm (Europe/Berlin)' / 'resets 2:30am'; Codex 'try again in
+    2 hours 13 minutes' / 'in 4 days 1 hour'; Gemini 'retry in 41.2s' / '"retryDelay": "41s"'."""
+    import time as _t
+    now = _t.time() if now is None else now
+    s = str(text or "")
+    m = re.search(r"limit reached\|(\d{9,11})", s, re.I)
+    if m:
+        return float(m.group(1))
+    m = re.search(r"retryDelay\W+(\d+(?:\.\d+)?)s", s)
+    if m:
+        return now + float(m.group(1))
+    m = re.search(r"(?:try again|retry|resets?|reset)\s+in\s+((?:\d+(?:\.\d+)?\s*[a-z]+[\s,]*(?:and\s+)?){1,4})", s, re.I)
+    if m:
+        total = 0.0
+        for n, u in re.findall(r"(\d+(?:\.\d+)?)\s*([a-z]+)", m.group(1), re.I):
+            f = _UNITS.get(u.lower())
+            if f:
+                total += float(n) * f
+        if total > 0:
+            return now + total
+    m = re.search(r"resets?(?:\s+at)?\s+(\d{1,2})(?::(\d{2}))?\s*([ap]m)?(?:\s*\(([A-Za-z_]+/[A-Za-z_/+-]+|UTC)\))?", s, re.I)
+    if m:
+        from datetime import datetime, timedelta, timezone
+        hh, mm, ap, tzn = int(m.group(1)), int(m.group(2) or 0), (m.group(3) or "").lower(), m.group(4)
+        if ap == "pm" and hh < 12:
+            hh += 12
+        if ap == "am" and hh == 12:
+            hh = 0
+        if hh > 23 or mm > 59:
+            return None
+        tz = timezone.utc
+        if tzn and tzn != "UTC":
+            try:
+                from zoneinfo import ZoneInfo
+                tz = ZoneInfo(tzn)
+            except Exception:
+                tz = None
+        if tz is None:
+            from datetime import datetime as _d
+            tz = _d.now().astimezone().tzinfo     # no zone named: the machine's local time
+        elif not tzn:
+            from datetime import datetime as _d
+            tz = _d.now().astimezone().tzinfo
+        cur = datetime.fromtimestamp(now, tz)
+        cand = cur.replace(hour=hh, minute=mm, second=0, microsecond=0)
+        if cand <= cur:
+            cand += timedelta(days=1)
+        return cand.timestamp()
+    return None
 
 
 if __name__ == "__main__":

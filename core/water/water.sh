@@ -15,6 +15,8 @@
 #   --resume    continue an existing Claude Code session (claude pipe only).
 # Gates before a real start: one live session per member (exit 2), at most $ORGANISM_MAX_SESSIONS live sessions in
 # the organism (default 4; exit 4), at least $ORGANISM_MIN_FREE_MB MB of free memory (default 500; exit 3).
+# Turtle mode (`organism turtle on`): a real start needs the turtle loop's one-time ticket; without it the request is
+# queued for the loop (exit 0, "queued for the turtle"); with it but anything else of the organism alive: exit 5.
 # Real runs log to logs/<member>-<stamp>.jsonl, register in .organism/run/active.json, append to
 # logs/water_audit.jsonl (no prompt text, no key values) and .organism/events.jsonl, and run under run_session.py
 # (heartbeat, usage ledger logs/usage.jsonl, exit record). Only the keys the pipe needs are exported from .env.
@@ -95,7 +97,7 @@ MODEL="${MODEL_ARG:-$MMODEL}"
 TMPD="$(mktemp -d)"; trap 'rm -rf "$TMPD"' EXIT
 if [[ -n "$TASK_FILE" ]]; then cp "$TASK_FILE" "$TMPD/task"; else printf '%s' "$TASK" > "$TMPD/task"; fi
 if [[ -n "$RESUME" ]]; then PROMPT="$(cat "$TMPD/task")"
-else PROMPT="$($PY "$HERE/prompt.py" "$MEMBER" "$TMPD/task" $NORULES)"; fi
+else PROMPT="$($PY "$HERE/prompt.py" "$MEMBER" "$TMPD/task" $NORULES --pipe "$PIPE")"; fi
 
 # shellcheck source=/dev/null
 source "$KIT/lib/pipes/$BASE.sh"
@@ -113,6 +115,21 @@ if [[ "$DRY" -eq 1 ]]; then
   echo "log on a real run: $LOG"
   printf '%q ' "${DISPATCH_CMD[@]}"; echo
   exit 0
+fi
+
+# Coherent Turtle mode (organism.json run_mode=turtle): only the turtle loop starts sessions, one at a time. Any other
+# real start (root, the console, wake, a member) becomes a queue entry for the loop (core/turtle/turtle.py gate).
+if [[ "$(jq -r '.run_mode // empty' "$ROOT/.organism/organism.json" 2>/dev/null)" == turtle ]] \
+   || { [[ -d "$ROOT/.organism/turtle" ]] && $PY "$KIT/core/turtle/turtle.py" active; }; then
+  [[ "$FORCE" -eq 1 ]] && die "--force is not available in turtle mode (use: organism turtle stop-turn)" 2
+  export ORGANISM_MAX_SESSIONS=1
+  grc=0; $PY "$KIT/core/turtle/turtle.py" gate "$MEMBER" || grc=$?
+  if [[ "$grc" -eq 10 ]]; then
+    $PY "$KIT/core/turtle/turtle.py" enqueue "$MEMBER" --task-file "$TMPD/task" --by "${ORGANISM_MEMBER:-${ORGANISM_ACTOR:-cli}}"
+    exit 0
+  elif [[ "$grc" -ne 0 ]]; then
+    die "turtle: another session of this organism is still running; not started" 5
+  fi
 fi
 
 require_cmd "${DISPATCH_CMD[0]}"
@@ -144,7 +161,7 @@ if kind:
 PY
 }
 
-exec 9>"$ROOT/.organism/run/water.lock"; flock -x 9
+exec 9>"$ROOT/.organism/run/water.lock"; flock -w 30 -x 9 || die "another start of this organism is stuck holding water.lock (30 s)" 6
 alive="$($PY "$SESS" alive "$MEMBER")"
 if [[ -n "$alive" ]]; then
   if [[ "$FORCE" -ne 1 ]]; then
@@ -169,7 +186,7 @@ export ORGANISM_MEMBER="$MEMBER" WATERING_DOMAIN="$MEMBER" ORGANISM_PIPE_USED="$
 export PATH="$KIT/bin:$PATH"
 cd "$MDIR"
 # run_session.py keeps the heartbeat, the usage ledger and the exit record (it passes signals to the agent)
-ORGANISM_SESSION_TASK="$(head -c 600 "$TMPD/task")" setsid nohup $PY "$HERE/run_session.py" "$MEMBER" "$PIPE" "${MODEL:--}" "$LOG" -- "${DISPATCH_CMD[@]}" >"$LOG" 2>&1 </dev/null &
+ORGANISM_SESSION_TASK="$(head -c 600 "$TMPD/task")" setsid nohup $PY "$HERE/run_session.py" "$MEMBER" "$PIPE" "${MODEL:--}" "$LOG" -- "${DISPATCH_CMD[@]}" >"$LOG" 2>&1 </dev/null 9>&- &
 PID=$!
 $PY "$SESS" register "$MEMBER" "$PID" "$PIPE" "$LOG"
 audit launched "$PID"

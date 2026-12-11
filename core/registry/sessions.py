@@ -28,14 +28,33 @@ def proc_start(pid: int) -> str | None:
         return None
 
 
+def group_alive(pgid: int) -> bool:
+    """Any live (non-zombie) process in process group pgid? A session runner is its group's leader (setsid), so a
+    killed runner whose agent survived is still a live session."""
+    try:
+        names = os.listdir("/proc")
+    except OSError:
+        return False
+    for n in names:
+        if not n.isdigit():
+            continue
+        try:
+            f = Path(f"/proc/{n}/stat").read_text().rsplit(")", 1)[1].split()
+            if int(f[2]) == pgid and f[0] != "Z":
+                return True
+        except (OSError, IndexError, ValueError):
+            continue
+    return False
+
+
 def is_alive(e: dict) -> bool:
     pid = int(e.get("pid", 0) or 0)
     if pid <= 0:
         return False
     st = proc_start(pid)
     if st is None:
-        return False
-    return e.get("proc_start") in (None, st)
+        return bool(e.get("proc_start")) and group_alive(pid)
+    return e.get("proc_start") in (None, st) or group_alive(pid)
 
 
 def _rw(root: Path, fn):

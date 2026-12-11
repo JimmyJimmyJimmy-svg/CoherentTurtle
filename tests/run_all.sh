@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # tests/run_all.sh — run every hermetic test in the toolkit and print a summary. No network, no real keys.
 #   tests/**/test_*.sh  tests/**/test_*.py  integrations/*/tests/test_*
-# Each test runs in its own process with a 120 s limit. Exit 0 only if every test passed.
+# Each test runs in its own process with a 120 s limit (a test may raise it: a '# test-timeout: N' line). Exit 0 only if every test passed.
 set -uo pipefail
 KIT="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
 cd "$KIT"
@@ -14,7 +14,8 @@ for t in "${tests[@]}"; do
     *.sh) cmd=(bash "$t") ;;
     *) [[ -x "$t" ]] && cmd=("./$t") || cmd=(bash "$t") ;;
   esac
-  out="$(timeout 120 "${cmd[@]}" 2>&1)"; rc=$?
+  lim=120; l="$(grep -m1 -oE '^# test-timeout: [0-9]+' "$t" 2>/dev/null | grep -oE '[0-9]+$')"; [[ -n "$l" ]] && lim="$l"
+  out="$(timeout "$lim" "${cmd[@]}" 2>&1)"; rc=$?
   if [[ $rc -eq 0 ]]; then pass=$((pass+1)); printf 'PASS %s\n' "$t"
   else fail=$((fail+1)); failed+=("$t"); printf 'FAIL %s (rc=%s)\n' "$t" "$rc"; printf '%s\n' "$out" | tail -25 | sed 's/^/    /'; fi
 done

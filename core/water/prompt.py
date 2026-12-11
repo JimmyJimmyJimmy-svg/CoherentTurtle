@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""prompt.py <member-id> <task-file> [--no-rules] — print the full dispatch prompt for a member.
+"""prompt.py <member-id> <task-file> [--no-rules] [--pipe P] [--full] — print the dispatch prompt for a member.
+On an open-pipe endpoint with a context of 32k or less the lean prompt is used (task first, ~2 KB; --full overrides).
 
 Order: identity -> reading order (root charter -> ancestor charters -> member charter -> CANON.md -> HANDOFF.md ->
 state.json) -> channels -> canon pre-flight -> standing rules (rules/generated/standing.txt, SW-7) -> task.
@@ -8,6 +9,7 @@ A task longer than 48 KB is written to .organism/run/tasks/ and referenced by pa
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -18,6 +20,68 @@ import organism_common as oc  # noqa: E402
 import reg  # noqa: E402
 
 TASK_INLINE_MAX = 48_000
+
+
+TURTLE_BLOCK = """HOW THIS ORGANISM RUNS (Coherent Turtle): you are the only AI session running. No other member works
+while you do, so never wait, sleep or poll for a reply inside this session. Where a charter says "wait for the
+answer", write the wall and END the session: you are started again when the answer arrives. Do one coherent piece
+of work, keep .swarms/HANDOFF.md and .swarms/state.json current, then end.
+- Another turn later: organism turtle again --why "what is left"   (one per turn)
+- To ask the owner: an OWNER_ADJUDICATION wall; only that piece waits, your other work continues.
+- `organism water <member>` queues a turn for that member; it does not start it now. Never start another AI tool
+  (claude, codex, gemini, opencode, agy) from your shell: it is stopped and recorded.
+- Limits for this turn: {limits} (minutes / model steps)."""
+
+
+def name_turtle(root: Path) -> bool:
+    try:
+        return json.loads((root / ".organism" / "organism.json").read_text()).get("run_mode") == "turtle"
+    except (OSError, ValueError):
+        return False
+
+
+def small_context(root: Path, pipe: str | None) -> bool:
+    """An open-pipe endpoint with a context window of 32k or less (small local models): use the lean prompt."""
+    if not pipe or not pipe.startswith("open") or not name_turtle(root):
+        return False      # parallel mode keeps the full prompt unchanged
+    try:
+        sys.path.insert(0, str(KIT / "core" / "turtle"))
+        import cost
+        _n, ep = cost.endpoint(root, pipe, dict(os.environ))
+        return int(ep.get("context") or 0) <= 32768
+    except Exception:
+        return False
+
+
+def build_lean(root: Path, mid: str, task: str) -> str:
+    """Task first, then the few commands a member needs; charters and rules are referenced, not repeated (the agent
+    CLI already loads the member's charter, which carries the rules block). For small context windows (~2 KB)."""
+    r = reg.load(root)
+    m = reg.must_get(r, mid)
+    d = reg.member_dir(root, m)
+    parent = m.get("parent") or "owner"
+    ho = d / ".swarms" / "HANDOFF.md"
+    lines = [
+        f"You are '{mid}' in this organism. Purpose: {m['binder']}",
+        "",
+        "YOUR TASK (do it directly; read only the files it names):",
+        task.rstrip(),
+        "",
+        "HOW TO ACT (run these commands; ORGANISM_ROOT is set):",
+        f"- When you finished a wall SENT TO YOU (walls/*-to-{mid}/): organism wall ack <file> --status COMPLETED "
+        f"--by {mid} --result \"...\". Never ack walls you sent; the receiver does.",
+        f"- Send a wall: organism wall write --from {mid} --to <member> --type DIRECTIVE|REPORT --message \"...\" "
+        "--cite \"F-CT-7: why\" --anti-binder \"option you rejected\" --why-rejected \"why\" --resurrection \"when to revisit\"",
+        f"- Change files only under {', '.join(m.get('owns', []))}; your folder: {d}",
+        f"- Before you end: one short line in {d}/.swarms/HANDOFF.md saying what is done and what is next"
+        + (f" (it exists: {ho})" if ho.exists() else "") + ".",
+        f"- Your charter (rules included) is your AGENTS.md / CLAUDE.md; CANON.md holds what is known: {d}/CANON.md",
+    ]
+    if name_turtle(root):
+        lines += ["", "You are the only session running: never wait or poll for replies. Write the wall and END the "
+                      "session. Another turn later: organism turtle again --why \"...\". `organism water` only queues. "
+                      "Never start another AI tool. Limits: " + os.environ.get("ORGANISM_TURTLE_LIMITS", "see task") + "."]
+    return "\n".join(lines) + "\n"
 
 
 def build(root: Path, mid: str, task: str, rules: bool = True) -> str:
@@ -65,6 +129,8 @@ def build(root: Path, mid: str, task: str, rules: bool = True) -> str:
         std = KIT / "rules" / "generated" / "standing.txt"
         lines += ["", std.read_text(encoding="utf-8").rstrip() if std.exists() else "(standing rules missing: run "
                                                                                       "`organism rules render --kit`)"]
+    if name_turtle(root):
+        lines += ["", TURTLE_BLOCK.format(limits=os.environ.get("ORGANISM_TURTLE_LIMITS", "the turtle's limits"))]
     if len(task.encode()) > TASK_INLINE_MAX:
         tp = root / ".organism" / "run" / "tasks" / f"{oc.utc_stamp()}_{mid}.md"
         oc.atomic_write(tp, task)
@@ -79,6 +145,10 @@ def main(argv: list[str]) -> int:
         return 0 if argv and argv[0] in ("-h", "--help") else 2
     root = oc.org_root()
     task = Path(argv[1]).read_text(encoding="utf-8")
+    pipe = argv[argv.index("--pipe") + 1] if "--pipe" in argv else None
+    if small_context(root, pipe) and "--full" not in argv:
+        sys.stdout.write(build_lean(root, argv[0], task))
+        return 0
     sys.stdout.write(build(root, argv[0], task, "--no-rules" not in argv))
     return 0
 

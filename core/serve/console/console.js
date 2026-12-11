@@ -108,7 +108,14 @@ class Store {
     this.clock = setInterval(() => this.emit(), 30000);           // ages move on
     this.poll = setInterval(() => this.refresh(), 120000);        // a safety net under the event stream
   }
-  stop() { if (this.es) this.es.close(); clearInterval(this.clock); clearInterval(this.poll); clearTimeout(this.t); }
+  stop() { if (this.es) this.es.close(); clearInterval(this.clock); clearInterval(this.poll); clearInterval(this.tpoll); this.tpoll = null; clearTimeout(this.t); }
+  async pollTurtle() {
+    if (document.hidden || !this.raw) return;
+    const [t, tt] = await Promise.all([seedApi.get('/turtle').catch(() => null), seedApi.get('/turtle/turns', { limit: 6 }).catch(() => null)]);
+    if (t && t.mode === 'turtle') this.raw.turtle = t;
+    if (tt && Array.isArray(tt.turns)) this.raw.tturns = tt.turns;
+    this.emit();
+  }
   refresh(delay) {
     clearTimeout(this.t);
     this.t = setTimeout(() => this.load().then(() => { this.fails = 0; }).catch((e) => {
@@ -121,11 +128,17 @@ class Store {
   async load() {
     const month = new Date(); month.setUTCDate(1); month.setUTCHours(0, 0, 0, 0);
     const since = month.toISOString().replace(/\.\d+Z$/, 'Z');
-    const [snap, pend, walls, arts, settings, usageMonth, usageAll, me, acts, conn] = await Promise.all([
+    const [snap, pend, walls, arts, settings, usageMonth, usageAll, me, acts, conn, turtle, tturns] = await Promise.all([
       seedApi.get('/snapshot'), seedApi.get('/decisions'), seedApi.get('/walls', { limit: 400 }),
       seedApi.get('/artifacts', { limit: 150 }), seedApi.get('/settings'), seedApi.get('/usage', { since }),
       seedApi.get('/usage'), this.me ? Promise.resolve(this.me) : seedApi.session(), seedApi.get('/actions').catch(() => null),
-      seedApi.get('/connection', this.connFresh ? { refresh: true } : undefined).catch(() => null)]);
+      seedApi.get('/connection', this.connFresh ? { refresh: true } : undefined).catch(() => null),
+      seedApi.get('/turtle').catch(() => null), seedApi.get('/turtle/turns', { limit: 6 }).catch(() => null)]);
+    // Coherent Turtle: the loop's resting/waiting states change without an event; poll only the turtle's own two reads
+    // while it is on and the tab is visible (review S17)
+    const tOn = !!(turtle && turtle.mode === 'turtle');
+    if (tOn && !this.tpoll) this.tpoll = setInterval(() => this.pollTurtle(), 15000);
+    if (!tOn && this.tpoll) { clearInterval(this.tpoll); this.tpoll = null; }
     this.connFresh = false;
     this.me = me;
     // full text for every open decision (question, options, recommendation); cached by path + status
@@ -137,7 +150,10 @@ class Store {
     }));
     // a failed /actions read keeps the last good list (never 'no proposals'), so open cards are not closed by mistake
     this.raw = { snap, pend, walls, arts, settings, usageMonth, usageAll, acts: acts || (this.raw && this.raw.acts) || { actions: [] }, actsOk: !!acts,
-      conn: conn || (this.raw && this.raw.conn) || null };
+      conn: conn || (this.raw && this.raw.conn) || null,
+      // a failed /turtle read keeps the last good copy, so pause/stop never vanish on one bad answer (review S17)
+      turtle: turtle ? (turtle.mode === 'turtle' ? turtle : null) : (this.raw && this.raw.turtle) || null,
+      tturns: tturns && Array.isArray(tturns.turns) ? tturns.turns : (this.raw && this.raw.tturns) || [] };
     this.emit();
     const open = Object.keys(this.detail);
     for (const id of open) this.loadMember(id, true);
@@ -156,7 +172,7 @@ class Store {
   emit() { if (this.raw) this.onData(this.adapt()); }
 
   adapt() {
-    const { snap, pend, walls, arts, settings, usageMonth, usageAll, acts, actsOk, conn } = this.raw;
+    const { snap, pend, walls, arts, settings, usageMonth, usageAll, acts, actsOk, conn, turtle, tturns } = this.raw;
     const byMember = {};
     for (const a of arts.artifacts) (byMember[a.by] = byMember[a.by] || []).push(a.path);
     const members = snap.members.map((m) => {
@@ -214,7 +230,7 @@ class Store {
     const created = new Date(Date.parse(snap.organism && snap.organism.created_at || ''));
     const host = location.hostname;
     return {
-      loaded: true, members, walls: W, decisions, conn, defaultPipe: (snap.organism && snap.organism.default_pipe) || 'claude',
+      loaded: true, members, walls: W, decisions, conn, turtle, tturns, defaultPipe: (snap.organism && snap.organism.default_pipe) || 'claude',
       traffic: this.traffic(walls.walls),
       fyi: pend.fyi.map(f => ({ id: f.path, from: f.source, text: plainMd(f.summary, 140) || lc(f.type), age: agoShort(minsSince(f.created_at)) })),
       artifacts: arts.artifacts.map(a => ({ id: a.id, by: a.by, title: a.title, path: a.path, kind: a.kind, mins: minsSince(a.created_at), isNew: a.is_new, summary: a.summary || a.path })),
@@ -533,6 +549,62 @@ class Component extends DCLogic {
     else if (conciergeOnly) { word = 'Claude isn\'t connected, so the assistant can\'t answer'; short = 'Claude not connected'; }
     return { connShow: !!(D.loaded && (blocked.length || conciergeOnly)), connPillWord: narrow ? short : word, connPillGo: 'set up', connPillTip: 'open settings > AI providers',
       connPillTop: narrow ? 62 : 66, connPillLeft: narrow ? '18px' : '50%', connPillX: narrow ? '0' : '-50%' };
+  }
+  /** Coherent Turtle strip (turtle mode only): who works now and why, what comes next, holds, controls, history.
+   *  Every line the loop writes is already plain words; nothing here invents a reason. */
+  turtleVals(D) {
+    const T = D.turtle, S = this.state;
+    if (!T) return { tOn: false };
+    const money = (x) => '$' + (Number(x) || 0).toFixed(2);
+    const now = T.loop_running ? T.now : null, cap = T.spend_cap_usd;     // review S16: no loop, nothing is "working"
+    const lim = now && now.limits ? now.limits : {};
+    const el = now ? minsSince(now.started_at) : 0;
+    const per = T.spend_period === 'total' ? 'in total' : 'this ' + (T.spend_period || 'month');
+    let rest = 'nothing to do right now';
+    const ls = (T.loop && T.loop.status) || '';
+    if (!T.loop_running) rest = 'the turtle is not running (start it with: organism turtle run, or install it as a service)'
+      + (T.now ? '; ' + T.now.member + '’s turn was interrupted and is closed when it starts again' : '');
+    else if (T.paused) rest = 'paused by you';
+    else if (T.parked_reason) rest = 'stopped: ' + T.parked_reason;
+    else if (ls && ls !== 'working' && T.loop.why) rest = T.loop.why;
+    const conf = S.tConfirm === 'stop';
+    const verb = (action, extra, ok) => this.act('turtle_control', { action, ...(extra || {}) }, ok);
+    const next = (T.next || []).filter(c => !now || c.member !== now.member).map((c, i) => ({ key: 'tn' + i, name: c.member, why: plainMd(String(c.why || '').replace(/^[^—]*—\s*/, ''), 200),
+      doNext: () => verb('pin', { member: c.member }, c.member + ' runs next'), hold: () => verb('hold', { member: c.member }, c.member + ' is held') }));
+    const heldMine = new Set(T.held || []);
+    const waits = (T.blocked || []).filter(b => b.why !== 'reports are read in batches').slice(0, 8).map((b, i) => ({ key: 'tb' + i, name: b.member, why: plainMd(String(b.why || ''), 200),
+      canRelease: heldMine.has(b.member) || !!(T.auto_held || {})[b.member], release: () => verb('release', { member: b.member }, b.member + ' released') }));
+    for (const m of heldMine) if (!waits.some(w => w.name === m)) waits.push({ key: 'th' + m, name: m, why: 'held by you', canRelease: true, release: () => verb('release', { member: m }, m + ' released') });
+    const holds = Object.entries(T.holds || {}).filter(([, h]) => !h.until || h.until * 1000 > Date.now()).map(([k, h], i) => ({ key: 'tp' + i,
+      why: plainMd(String(h.why || 'provider not available'), 200), retry: () => verb('retry_pipe', { credential: k }, 'trying ' + k + ' again') }));
+    const OUT = { ok: 'done', stopped: 'stopped', crash: 'crashed', rate_limit: 'hit a usage limit', overloaded: 'provider busy', refused: 'could not start',
+      credit: 'out of credit', no_credential: 'not connected', not_installed: 'not installed', not_started: 'did not start', unknown: 'ended' };
+    const hist = (D.tturns || []).slice(-6).reverse().map((t, i) => ({ key: 'tt' + i, name: t.member,
+      line: (OUT[t.outcome] || lc(t.outcome)) + ' · ' + durWords(t.seconds) + (t.progress && t.progress.progress ? ' · made progress' : ' · nothing changed')
+        + (t.billing === 'api' && t.cost_usd ? ' · ' + money(t.cost_usd) : '') + ' · ' + agoWords(minsSince(t.ended_at)),
+      why: plainMd(String(t.stop_reason || t.why || '').replace(/^[^—]*—\s*/, ''), 200) }));
+    return {
+      tOn: true, tRunning: !!now, tResting: !now, tName: now ? now.member : '',
+      tNowWhy: now ? plainMd(String(now.why || '').replace(/^[^—]*—\s*/, ''), 220) : '',
+      tNowLine: now ? el + ' of ' + Math.round(lim.minutes || 0) + ' min' + (now.stop_reason ? ' · ending: ' + now.stop_reason : '') + (now.billing === 'local' ? ' · on this machine' : '') : '',
+      tRest: rest, tLoopDot: T.loop_running ? 'var(--blue)' : 'var(--red)',
+      tSpend: (cap ? money(T.spent_usd) + ' of ' + money(cap) + ' ' + per : money(T.spent_usd) + ' ' + per + ' · no spending limit') + (['CONSERVE', 'WIND_DOWN'].includes(T.phase) && T.phase_why ? ' · ' + T.phase_why : ''),
+      tPaused: !!T.paused, tPause: () => verb('pause', null, 'paused: no new turns start'), tResume: () => verb('resume', null, 'resumed'),
+      tStopAsk: () => this.setState({ tConfirm: 'stop' }), tStopConfirm: conf, tStopNo: () => this.setState({ tConfirm: null }),
+      tStopYes: () => { this.setState({ tConfirm: null }); verb('stop_turn', null, 'asked ' + (now ? now.member : 'the session') + ' to wrap up and stop'); },
+      tNext: next, tHasNext: next.length > 0, tWaits: waits, tHasWaits: waits.length > 0, tHolds: holds, tHasHolds: holds.length > 0,
+      tHist: hist, tHasHist: hist.length > 0,
+      tSetCap: () => this.turtleSet('spend_cap_usd', 'spending limit in dollars ' + per + ' (0 = none)', cap || 0),
+      tSetMin: () => this.turtleSet('turn_minutes', 'longest turn in minutes', (T.settings || {}).turn_minutes || ''),
+    };
+  }
+  turtleSet(key, label, cur) {
+    const v = window.prompt(label, String(cur));
+    if (v == null || String(v).trim() === '') return;
+    const n = Number(v);
+    if (!isFinite(n) || n < 0) { this.toast('not a number: ' + v, 'var(--red)'); return; }
+    seedApi.call('turtle_settings', { key, value: String(n) }).then(() => { this.toast('saved'); this.store.refresh(0); })
+      .catch(e => this.toast('not saved: ' + e.message, 'var(--red)'));
   }
   provSummaryVals(D) {
     const ags = (D.conn && D.conn.agents) || {}, def = (D.defaultPipe || 'claude').split(':')[0], a = ags[def] || {};
@@ -1107,6 +1179,7 @@ class Component extends DCLogic {
       connToggle: (e) => { if (e) e.stopPropagation(); this.openSheet('providers'); },
       openProviders: (e) => { if (e) e.stopPropagation(); this.openSheet('providers'); }, openKeys: (e) => { if (e) e.stopPropagation(); this.openSheet('keys'); },
       ...this.provSummaryVals(D),
+      ...this.turtleVals(D),
       ...this.sheetVals(narrow),
       listTop: 100,   // mobile: below both top rows (tabs; then the connect pill and the working count)
       // narrow screens: the reference's top bar is wider than 390 px and the status pill covered 'decisions' (LB-M-12)

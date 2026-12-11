@@ -22,6 +22,8 @@ KINDS = {
     "wall_written", "wall_status", "decision", "urgent_sent", "watered", "water_refused", "session_exited",
     "stop_requested", "stopped", "speciated", "surprise_filed", "surprise_triaged", "patch_applied",
     "patch_rejected", "member_changed", "file_changed", "action_proposed", "action_confirmed", "action_rejected",
+    "turn_started", "turn_ended", "turn_queued", "turtle_notice", "turtle_control", "turtle_mode", "turtle_started",
+    "turtle_stopped",
 }
 
 

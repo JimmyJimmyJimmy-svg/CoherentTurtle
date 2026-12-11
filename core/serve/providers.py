@@ -374,9 +374,14 @@ def _test_claude(root: Path) -> dict:
         env.pop("ANTHROPIC_API_KEY", None)
     what = "the API key" if env.get("ANTHROPIC_API_KEY") else "the Claude account sign-in"
     try:
-        r = subprocess.run([path, "-p", "Reply with the single word OK.", "--model", "haiku", "--output-format", "json",
-                            "--tools", "", "--no-session-persistence"], capture_output=True, text=True, timeout=90, env=env,
-                           stdin=subprocess.DEVNULL, cwd=str(root))
+        import slot as turtle_slot    # Coherent Turtle: this test is a model session too (one at a time)
+        r = turtle_slot.run_model_session(
+            root, "provider test", [path, "-p", "Reply with the single word OK.", "--model", "haiku", "--output-format",
+                                    "json", "--tools", "", "--no-session-persistence"],
+            capture_output=True, text=True, timeout=90, env=env, stdin=subprocess.DEVNULL, cwd=str(root))
+        if r is None:
+            return {"ok": False, "reason": "your swarms are working right now (one AI session at a time); the test runs "
+                                           "when you try again after this turn"}
     except subprocess.TimeoutExpired:
         return {"ok": False, "reason": "Claude did not answer within 90 seconds"}
     except OSError:

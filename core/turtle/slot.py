@@ -1,0 +1,416 @@
+"""slot.py — the one-instance slot of a Coherent Turtle organism. Stdlib only, Linux-first.
+
+Three independent checks keep "at most one agent CLI session alive" true (owner invariant I1; SW-11 gates, not text):
+  1. the slot lock .organism/run/slot.lock (flock). Whoever starts a model session takes it and the open descriptor is
+     inherited by the session, so the lock outlives a crashed loop for exactly as long as the orphan session lives;
+  2. the turn marker: every session runs with ORGANISM_TURN=<org-id>/<turn-id> in its environment, which every
+     process it creates inherits (fork, exec, setsid). marked() finds them all through /proc/<pid>/environ;
+  3. the session registry (.organism/run/active.json, process-group aware: sessions.alive()).
+A launch needs the lock AND no marked process AND no registered session. After a session ends, sweep() ends whatever
+still carries its marker.
+"""
+from __future__ import annotations
+
+import fcntl
+import json
+import os
+import signal
+import sys
+import time
+from pathlib import Path
+
+KIT = Path(__file__).resolve().parents[2]
+sys.path[:0] = [str(KIT / "lib"), str(KIT / "core" / "registry")]
+import organism_common as oc  # noqa: E402
+
+MARK = "ORGANISM_TURN"
+
+
+def org_id(root: Path) -> str:
+    """Stable id of this organism for markers (two organisms on one machine have independent slots)."""
+    try:
+        o = json.loads((root / ".organism" / "organism.json").read_text())
+        if isinstance(o, dict) and isinstance(o.get("id"), str) and o["id"]:
+            return o["id"]
+    except (OSError, ValueError):
+        pass
+    import hashlib
+    return hashlib.sha256(str(root.resolve()).encode()).hexdigest()[:12]
+
+
+def state_base() -> Path:
+    return Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state") / "organism"
+
+
+def state_dir(root: Path) -> Path:
+    """The turtle's private state for this organism, outside the organism tree (members' sandboxes and git never see
+    it): control, stats, spend ledger, loop lock, heartbeat (review F3, F17)."""
+    d = state_base() / org_id(root) / "turtle"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def machine_dir() -> Path:
+    """Machine-wide turtle files (the per-machine slot lock and machine.json). Fixed per user from HOME, never from
+    XDG_STATE_HOME: a shell, cron and the systemd user manager can see different XDG values, and two different 'machine'
+    locks would let two sessions start (review S7). ORGANISM_MACHINE_DIR overrides it for hermetic tests only."""
+    d = Path(os.environ.get("ORGANISM_MACHINE_DIR") or Path.home() / ".local" / "state" / "organism")
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def box_scope(root: Path) -> bool:
+    """One machine-wide answer (review C6): <machine_dir>/machine.json {"slot_scope": "box"|"organism"}.
+    Default box: one AI session per machine across all organisms (owner decision 2026-12-11)."""
+    try:
+        return json.loads((machine_dir() / "machine.json").read_text()).get("slot_scope", "box") == "box"
+    except (OSError, ValueError):
+        return True
+
+
+def lock_path(root: Path) -> Path:
+    if box_scope(root):
+        return machine_dir() / "slot.lock"      # one session for every organism of this user (owner setting)
+    return state_dir(root) / "slot.lock"
+
+
+def flock_held(p: Path) -> bool:
+    """Is a flock held on p by anyone? Read from /proc/locks so probing never collides with a real try_take (review
+    C20); falls back to a non-blocking probe where /proc/locks is missing."""
+    try:
+        st = os.stat(p)
+    except OSError:
+        return False
+    try:
+        lines = Path("/proc/locks").read_text().splitlines()
+    except OSError:
+        lines = None
+    if lines is not None:
+        want = f"{os.major(st.st_dev):02x}:{os.minor(st.st_dev):02x}:{st.st_ino}"
+        for ln in lines:
+            f = ln.split()
+            if len(f) >= 6 and f[1] == "FLOCK" and f[5].lower() == want.lower():
+                return True
+        return False
+    try:
+        fd = os.open(p, os.O_RDWR)
+    except OSError:
+        return False
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return True
+    else:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        return False
+    finally:
+        os.close(fd)
+
+
+def loop_running(root: Path) -> bool:
+    return flock_held(state_dir(root) / "loop.lock")
+
+
+def holder_path(root: Path) -> Path:
+    return lock_path(root).with_suffix(".json")
+
+
+class Slot:
+    """The held slot. fd is inheritable: pass it to the session (subprocess pass_fds=[slot.fd])."""
+
+    def __init__(self, root: Path, fd: int, who: str, turn: str):
+        self.root, self.fd, self.who, self.turn = root, fd, who, turn
+
+    def release(self) -> None:
+        if self.fd >= 0:
+            try:
+                h = holder_path(self.root)
+                cur = json.loads(h.read_text())
+                if cur.get("turn") == self.turn:
+                    h.unlink()
+            except (OSError, ValueError):
+                pass
+            os.close(self.fd)   # the lock is dropped only when every inheritor has closed it too
+            self.fd = -1
+
+    def env(self) -> dict:
+        return {MARK: f"{org_id(self.root)}/{self.turn}", "ORGANISM_SLOT_FD": str(self.fd)}
+
+
+def try_take(root: Path, who: str, turn: str) -> Slot | None:
+    """Take the slot without waiting. None = someone (a session, the concierge, an orphan) holds it."""
+    p = lock_path(root)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(p, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        os.close(fd)
+        return None
+    hi = fcntl.fcntl(fd, fcntl.F_DUPFD, 20)     # >= 20: clear of the shell's own descriptors (water.sh uses 9)
+    os.close(fd)
+    fd = hi
+    os.set_inheritable(fd, True)
+    oc.atomic_write(holder_path(root), json.dumps({"who": who, "turn": turn, "pid": os.getpid(),
+                                                   "since": oc.utc_now()}) + "\n")
+    return Slot(root, fd, who, turn)
+
+
+def is_held(root: Path) -> bool:
+    return flock_held(lock_path(root))
+
+
+def holder(root: Path) -> dict | None:
+    try:
+        return json.loads(holder_path(root).read_text()) if is_held(root) else None
+    except (OSError, ValueError):
+        return {"who": "unknown"} if is_held(root) else None
+
+
+def _environ(pid: int) -> bytes | None:
+    try:
+        with open(f"/proc/{pid}/environ", "rb") as fh:
+            return fh.read()
+    except OSError:
+        return None
+
+
+def marked(root: Path, turn: str | None = None, own: bool = False) -> list[int]:
+    """Pids of live processes carrying a turn marker. In box scope (turn None, own False) any organism's marker counts,
+    because it keeps the machine's one slot busy; own=True limits it to this organism (used before killing anything:
+    box scope blocks other organisms, it never ends their sessions, review S7). Excludes this process."""
+    pref = f"{MARK}={org_id(root)}/".encode()
+    want = pref + turn.encode() if turn else None
+    if turn is None and not own and box_scope(root):
+        pref = f"{MARK}=".encode()      # per machine: a turn of any organism keeps the slot busy
+    me = os.getpid()
+    out = []
+    try:
+        names = os.listdir("/proc")
+    except OSError:
+        return out
+    for n in names:
+        if not n.isdigit() or int(n) == me:
+            continue
+        env = _environ(int(n))
+        if not env:
+            continue
+        for kv in env.split(b"\0"):
+            if kv.startswith(pref) and (want is None or kv == want):
+                try:   # zombies have exited: they hold nothing
+                    st = Path(f"/proc/{n}/stat").read_text().rsplit(")", 1)[1].split()[0]
+                except (OSError, IndexError):
+                    st = "?"
+                if st != "Z":
+                    out.append(int(n))
+                break
+    return sorted(out)
+
+
+def sweep(root: Path, turn: str, grace: float = 10.0) -> list[int]:
+    """End every process still carrying this turn's marker: TERM, then KILL after grace. Returns the pids found."""
+    found = marked(root, turn)
+    if not found:
+        return []
+    for p in found:
+        try:
+            os.kill(p, signal.SIGTERM)
+        except OSError:
+            pass
+    end = time.time() + grace
+    while time.time() < end and marked(root, turn):
+        time.sleep(0.2)
+    for p in marked(root, turn):
+        try:
+            os.kill(p, signal.SIGKILL)
+        except OSError:
+            pass
+    end = time.time() + 5
+    while time.time() < end and marked(root, turn):
+        time.sleep(0.1)
+    return found
+
+
+def sweep_all(root: Path) -> list[int]:
+    """End every process carrying any turn marker of this organism (used only when no one holds the slot)."""
+    found = marked(root, own=True)
+    for p in found:
+        try:
+            os.kill(p, signal.SIGTERM)
+        except OSError:
+            pass
+    time.sleep(3)
+    for p in marked(root, own=True):
+        try:
+            os.kill(p, signal.SIGKILL)
+        except OSError:
+            pass
+    return found
+
+
+def busy_reason(root: Path) -> str | None:
+    """Why a new session may not start now (None = free). Does not take the slot."""
+    h = holder(root)
+    if h:
+        return f"the slot is held by {h.get('who', 'unknown')}"
+    m = marked(root)
+    if m:
+        return f"{len(m)} process(es) from an earlier session still running (pid {m[0]})"
+    import sessions
+    live = sessions.alive_readonly(root)
+    if live:
+        return f"a session of {live[0].get('member')} is registered as live (pid {live[0].get('pid')})"
+    return None
+
+
+def instance(root: Path, who: str) -> tuple["Slot | None", dict, list[str], object]:
+    """For a model session started outside the loop (the console's concierge, the Claude provider test) in a turtle
+    organism: (slot or None if busy, env additions, command prefix, preexec_fn). The child runs with the turn marker,
+    in the turn scope unit when systemd is reachable (so systemd itself refuses a concurrent turn), and dies with its
+    parent (PR_SET_PDEATHSIG), so a console crash cannot leave it running unseen (review F2)."""
+    import secrets
+    tid = f"{who}-{secrets.token_hex(4)}"
+    s = try_take(root, who, tid)
+    if s is None:
+        return None, {}, [], None
+    env = {MARK: f"{org_id(root)}/{tid}"}
+    prefix = []
+    try:
+        import subprocess
+        if os.environ.get("ORGANISM_TURTLE_SCOPE", "auto") != "0" and subprocess.run(
+                ["systemd-run", "--user", "--scope", "--quiet", "--collect", "true"], capture_output=True,
+                timeout=10).returncode == 0:
+            prefix = ["systemd-run", "--user", "--scope", "--quiet", "--collect",
+                      f"--unit=organism-{org_id(root)}-turn", "--"]
+    except Exception:
+        prefix = []
+    return s, env, prefix, _pdeathsig
+
+
+def _pdeathsig():
+    try:
+        import ctypes
+        ctypes.CDLL("libc.so.6", use_errno=True).prctl(1, signal.SIGKILL)   # PR_SET_PDEATHSIG = 1
+    except Exception:
+        pass
+
+
+def is_turtle(root: Path) -> bool:
+    try:
+        return json.loads((root / ".organism" / "organism.json").read_text()).get("run_mode") == "turtle"
+    except (OSError, ValueError):
+        return False
+
+
+def run_model_session(root: Path, who: str, cmd: list[str], **kw):
+    """subprocess.run for a model session started by the console (concierge, Claude provider test). Outside turtle
+    mode: a plain run. In turtle mode: only if the one slot is free (else returns None and asks the loop to give the
+    owner the next slot), with the turn marker, in the turn scope unit, dying with the console (review F2, F19)."""
+    import subprocess
+    # review S1: the mode flag lives in the organism tree (members can edit it); a running loop or a held machine
+    # slot means one-at-a-time applies whatever the flag says (same rule as the water gate's "turtle active")
+    if not (is_turtle(root) or loop_running(root) or (box_scope(root) and is_held(root))):
+        return subprocess.run(cmd, **kw)
+    s, env_add, prefix, pre = instance(root, who)
+    if s is not None and _other_session(root):
+        # review C9 (a)(b): the lock alone is not enough. An orphan agent whose starter died holds no lock, and the
+        # owner's own open session holds none either; the loop refuses to launch in both cases, so must we.
+        s.release()
+        s = None
+    if s is None:
+        y = root / ".organism" / "turtle" / "yield.json"
+        y.parent.mkdir(parents=True, exist_ok=True)
+        until = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + YIELD_SEC))
+        oc.atomic_write(y, json.dumps({"until": until, "why": f"you asked for the {who}; it runs next"}) + "\n")
+        return None
+    env = dict(kw.pop("env", None) or os.environ)
+    env.update(env_add)
+    r, t0 = None, time.time()
+    try:
+        r = subprocess.run(prefix + cmd, env=env, preexec_fn=pre, **kw)
+    finally:
+        # review S8: record spend even on a timeout (cost unknown then: minutes only); end anything it left behind
+        # BEFORE the slot is free, so the next session never shares a scope or a marker with it (S6)
+        _ledger_add(root, who, s.turn, env, getattr(r, "stdout", None), minutes=(time.time() - t0) / 60,
+                    timed_out=r is None)
+        try:
+            sweep(root, s.turn, grace=3)
+            if prefix:
+                subprocess.run(["systemctl", "--user", "stop", f"organism-{org_id(root)}-turn.scope"],
+                               capture_output=True, timeout=30)
+        except Exception:
+            pass
+        s.release()
+        try:
+            (root / ".organism" / "turtle" / "yield.json").unlink()
+        except OSError:
+            pass
+    return r
+
+
+YIELD_SEC = 120     # review C9 (d): a console request reserves the next slot briefly, not for 10 minutes
+
+
+def yield_active(y: Path) -> dict | None:
+    """The console's 'give me the next slot' request, if still valid. The file sits in the organism tree, so a member
+    could write a far-future 'until': it is honoured for at most YIELD_SEC after it was written (review C9 (d))."""
+    try:
+        d = json.loads(y.read_text())
+        age = time.time() - y.stat().st_mtime
+    except (OSError, ValueError):
+        return None
+    try:      # review S2: UTC string -> epoch with timegm (mktime + timezone is an hour off under daylight saving)
+        import calendar
+        until = calendar.timegm(time.strptime(str(d.get("until")), "%Y-%m-%dT%H:%M:%SZ"))
+    except (ValueError, OverflowError):
+        return None
+    now = time.time()
+    if until <= now or age > YIELD_SEC + 5 or age < -5:
+        return None
+    return d
+
+
+def _other_session(root: Path) -> bool:
+    """True when some other AI session is alive although we hold the lock: marked leftovers, a registered live session,
+    or a harness root the watcher sees (the owner's own session; box scope counts every organism)."""
+    try:
+        if marked(root):
+            return True
+        import sessions
+        if sessions.alive_readonly(root):
+            return True
+        import watch
+        return bool(watch.foreign(root, org_id(root), box_scope(root)))
+    except Exception:
+        return True      # review S9: fail closed; the console asks for the next slot instead
+
+
+def _ledger_add(root: Path, who: str, tid: str, env: dict, stdout, minutes: float | None = None,
+                timed_out: bool = False) -> None:
+    """Review C9 (c): the concierge and the provider test spend money too. Their reported cost goes into the loop's
+    spend ledger (billing api only when an API key was in the session's environment; a signed-in account is a
+    subscription and costs no money per call)."""
+    usd = 0.0
+    for line in reversed(str(stdout or "").splitlines()):
+        try:
+            j = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(j, dict) and j.get("type", "result") == "result":
+            try:
+                usd = float(j.get("total_cost_usd") or 0)
+            except (TypeError, ValueError):
+                usd = 0.0
+            break
+    if not (usd == usd) or usd < 0 or usd > 1000:      # NaN, negative or absurd -> ignore
+        usd = 0.0
+    billing = "api" if env.get("ANTHROPIC_API_KEY") else "subscription"
+    rec = {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "turn": tid, "member": who, "pipe": "claude",
+           "credential": "claude-api-key" if billing == "api" else "claude-account", "billing": billing, "usd": usd,
+           "source": "reported" if usd else ("timed_out" if timed_out else "none"),
+           "minutes": round(minutes, 2) if minutes is not None else None, "console": True}
+    try:
+        with open(state_dir(root) / "ledger.jsonl", "a") as fh:
+            fh.write(json.dumps(rec) + "\n")
+    except OSError:
+        pass

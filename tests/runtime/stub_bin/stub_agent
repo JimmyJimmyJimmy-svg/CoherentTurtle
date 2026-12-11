@@ -32,10 +32,58 @@ if [[ $signed_in == false ]]; then
   printf '{"type":"result","is_error":true,"api_error":"no_credential","result":"Not logged in \u00b7 Please run /login"}\n'
   exit 1
 fi
+# STUB_CTL_DIR/<member>: per-member settings sourced here (turtle tests): STUB_SLEEP, STUB_EXIT, STUB_LIMIT=<epoch>
+# (fail like a usage limit), STUB_ESCAPE=1 (leave a setsid'd process behind), STUB_ACK=1 (ack every PENDING wall),
+# STUB_AGAIN="why" (ask the turtle for another turn), STUB_ASK=1 (ask the owner a yes-no decision), STUB_NOOP=1
+# (change nothing at all), STUB_WATER=<member> (try to start another member: queued in turtle mode)
+if [[ -n "${STUB_CTL_DIR:-}" && -n "${ORGANISM_MEMBER:-}" && -f "$STUB_CTL_DIR/$ORGANISM_MEMBER" ]]; then
+  # shellcheck source=/dev/null
+  source "$STUB_CTL_DIR/$ORGANISM_MEMBER"
+fi
+[[ -n "${STUB_TRACE:-}" ]] && echo "$(date +%s.%N) start ${ORGANISM_MEMBER:-?} $$" >> "$STUB_TRACE"
+# every exit writes its end line (an exit without one looks like a session that never ended)
+[[ -n "${STUB_TRACE:-}" ]] && trap 'echo "$(date +%s.%N) end ${ORGANISM_MEMBER:-?} $$" >> "$STUB_TRACE"' EXIT
+if [[ -n "${STUB_OVERLOAD:-}" ]]; then printf '{"type":"result","is_error":true,"result":"API Error: 529 overloaded_error"}\n'; exit 1; fi
+if [[ -n "${STUB_LIMIT:-}" ]]; then
+  printf '{"type":"result","is_error":true,"result":"Claude AI usage limit reached|%s"}\n' "$STUB_LIMIT"; exit 1
+fi
+if [[ -n "${STUB_ESCAPE:-}" ]]; then setsid nohup sleep "${STUB_ESCAPE_SEC:-30}" >/dev/null 2>&1 </dev/null & fi
 if [[ -n "${STUB_ARGV_LOG:-}" ]]; then printf '%s\n' "${STUB_NAME:-$(basename "$0")}" "$@" > "$STUB_ARGV_LOG"; fi
 [[ -n "${STUB_SLEEP:-}" ]] && sleep "$STUB_SLEEP"
 printf '{"type":"system","stub":"%s","member":"%s","cwd":"%s"}\n' "${STUB_NAME:-$(basename "$0")}" "${ORGANISM_MEMBER:-}" "$PWD"
-echo OK > ok.txt
+if [[ -n "${STUB_NOOP:-}" ]]; then
+  printf '{"type":"result","result":"nothing"}\n'; exit 0
+fi
+if [[ -n "${STUB_NEST:-}" ]]; then   # start another AI session from this one's shell (forbidden in a turtle turn)
+  env -u ORGANISM_MEMBER STUB_SLEEP=30 bash -c "\"$(dirname "$0")/claude\" -p nested >/dev/null 2>&1" &
+  sleep "${STUB_NEST_WAIT:-4}"
+fi
+if [[ -n "${STUB_DETACH:-}" ]]; then   # a detached AI session: environment cleared, outside the organism folder
+  ( cd /tmp && setsid env -i PATH="$PATH" HOME="$HOME" STUB_SLEEP=60 bash "$(dirname "$0")/stub_agent" -p detached \
+      >/dev/null 2>&1 < /dev/null & )
+  sleep "${STUB_DETACH_WAIT:-4}"
+fi
+if [[ -n "${STUB_TALK:-}" && -n "${ORGANISM_MEMBER:-}" ]]; then   # only talk: a directive wall, no work
+  organism wall write --from "$ORGANISM_MEMBER" --to "$STUB_TALK" --type DIRECTIVE --message "over to you $(date +%s%N)" \
+    --cite "F-CT-7: t" --anti-binder a --why-rejected b --resurrection c >/dev/null
+  for f in $(organism wall list --to "$ORGANISM_MEMBER" --status PENDING --json | jq -r '.[].file'); do
+    organism wall ack "$f" --status ACCEPTED --by "$ORGANISM_MEMBER" >/dev/null 2>&1
+  done
+  printf '{"type":"result","result":"talked"}\n'; exit 0
+fi
+[[ -z "${STUB_NOFILE:-}" ]] && echo "OK $(date +%s%N)" > ok.txt
+if [[ -n "${STUB_ACK:-}" && -n "${ORGANISM_MEMBER:-}" ]]; then
+  for f in $(organism wall list --to "$ORGANISM_MEMBER" --status PENDING --json | jq -r '.[].file'); do
+    organism wall ack "$f" --status COMPLETED --by "$ORGANISM_MEMBER" --result done >/dev/null 2>&1
+  done
+fi
+if [[ -n "${STUB_ASK:-}" && -n "${ORGANISM_MEMBER:-}" ]]; then
+  printf '{"question":"Go ahead?","context":{"background":"stub needs a yes"},"input_type":"yes-no","urgency":"routine","recommendation":"yes"}' > "$PWD/q.json"
+  organism wall write --from "$ORGANISM_MEMBER" --to owner --type OWNER_ADJUDICATION --payload-file "$PWD/q.json" \
+    --cite "F-CT-6: owner decides" --anti-binder "decide alone" --why-rejected "owner's call" --resurrection "never" >/dev/null
+fi
+[[ -n "${STUB_AGAIN:-}" ]] && organism turtle again --why "$STUB_AGAIN" >/dev/null
+[[ -n "${STUB_WATER:-}" ]] && organism water "$STUB_WATER" --task "stub asked" >> "${STUB_WATER_LOG:-/dev/null}" 2>&1
 # STUB_INBOX_LOG=F: record what this session finds in its inbox (proves a decision reaches the member's next run)
 if [[ -n "${STUB_INBOX_LOG:-}" && -n "${ORGANISM_MEMBER:-}" ]]; then
   organism wall list --to "$ORGANISM_MEMBER" --status PENDING > "$STUB_INBOX_LOG" 2>&1
@@ -50,5 +98,6 @@ if [[ -n "${ORGANISM_MEMBER:-}" ]]; then
     --cite "F-CT-12: ok.txt written in $PWD" --anti-binder "skip the report" \
     --why-rejected "the parent cannot see the result otherwise" --resurrection "never" >/dev/null
 fi
-printf '{"type":"result","result":"%s"}\n' "${STUB_RESULT:-OK}"
+if [[ -n "${STUB_COST:-}" ]]; then printf '{"type":"result","result":"%s","total_cost_usd":%s}\n' "${STUB_RESULT:-OK}" "$STUB_COST"
+else printf '{"type":"result","result":"%s"}\n' "${STUB_RESULT:-OK}"; fi
 exit "${STUB_EXIT:-0}"

@@ -1,0 +1,1846 @@
+#!/usr/bin/env python3
+"""organism turtle — Coherent Turtle: run the organism one AI session at a time, the most valuable work first.
+
+  organism turtle on [--local]             switch to turtle mode (--local: members default to OpenCode on the local
+                                           model server); `off` switches back (loop stopped, nothing running)
+  organism turtle run                      the loop (foreground); `install` runs it as a user service (+ ensure cron)
+  organism turtle ensure                   restart a dead or hung loop (cron backstop; harmless when it is healthy)
+  organism turtle status|queue [--json]    now / next / phase / holds;  what could run next, with reasons
+  organism turtle turns [--limit N]        finished turns (logs/turns.jsonl)
+  organism turtle pause|resume|stop-turn   owner controls (a running turn finishes / is wound down)
+  organism turtle pin|hold|release <member>
+  organism turtle urgent "<message>" [--now]   owner input to root, run next (--now: wind the current turn down)
+  organism turtle set KEY VALUE            owner settings (keys listed by `organism turtle set`)
+  organism turtle retry-pipe [credential]  lift a provider hold
+  organism turtle again --why "..."        (member) ask for another turn after this one; prints the request id
+  organism turtle enqueue <member> --task-file F [--by ID]   what `organism water` does in turtle mode
+
+State: loop-private $XDG_STATE_HOME/organism/<org-id>/turtle/ (control, stats, ledger, loop lock, heartbeat);
+in the organism: .organism/turtle/{requests/, current.json, status.json, notices.jsonl, tasks/}, logs/turns.jsonl.
+Design: docs/TURTLE.md. Owner words (2026-12-11): "only ONE instance ever runs at a time ... looping happens outside
+the coding harness"; "Build it around OpenCode first and foremost".
+"""
+from __future__ import annotations
+
+import fcntl
+import gzip
+import json
+import os
+import re
+import secrets
+import shutil
+import signal
+import socket
+import statistics
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+KIT = HERE.parents[1]
+sys.path[:0] = [str(HERE), str(KIT / "lib"), str(KIT / "core" / "registry"), str(KIT / "core" / "pillars")]
+import organism_common as oc  # noqa: E402
+import organism_events as events  # noqa: E402
+import reg  # noqa: E402
+import sessions  # noqa: E402
+import session_outcome  # noqa: E402
+import slot as slotmod  # noqa: E402
+import sense  # noqa: E402
+import progress  # noqa: E402
+import watch  # noqa: E402
+import cost  # noqa: E402
+import machine  # noqa: E402
+
+DEFAULTS = {
+    "turn_minutes": 45, "turn_minutes_local": 90, "turn_steps": 120, "turn_steps_local": 80,
+    "stall_minutes": 12, "wrap_up_at": 0.8, "stop_grace_sec": 120,
+    "root_cadence": "needed", "root_turns_per_day": 48, "reports_batch": 3, "reports_max_age_h": 2,
+    "starve_hours": 6, "age_cap_hours": 4, "max_in_row": 3, "max_turns_per_hour": 12, "max_gives": 2,
+    "spend_cap_usd": None, "spend_period": "month", "end_date": None,
+    "pipe_price": {"claude": 1.0, "codex": 1.0, "gemini": 0.6, "antigravity": 0.6, "open": 0.2},
+    "usd_per_minute": dict(cost.USD_PER_MIN), "prices": {},
+    "default_turn_minutes": 10, "no_progress_hold": 3, "hold_cooloff_h": 6, "member_crash_hold": 3,
+    "breaker_failures": 5, "min_free_mb": 500, "min_free_disk_mb": 2048, "log_budget_mb": 2048,
+    "idle_max_sec": 60, "slot_scope": "box", "watch_sec": 2.0, "sleep_polls": 3,
+    "model_start_timeout": 300, "orphan_grace_sec": 300, "model_profile": None, "model_start": {},
+}
+MINIMUM = {"turn_minutes": 1, "turn_minutes_local": 1, "turn_steps": 1, "turn_steps_local": 1, "stall_minutes": 1,
+           "max_turns_per_hour": 1, "max_in_row": 1, "watch_sec": 0.2, "idle_max_sec": 0.5, "root_turns_per_day": 1,
+           "reports_batch": 1, "no_progress_hold": 1, "breaker_failures": 1, "max_gives": 1, "stop_grace_sec": 5,
+           "model_start_timeout": 10, "orphan_grace_sec": 10}
+SETTABLE = {"turn_minutes": float, "turn_minutes_local": float, "turn_steps": int, "turn_steps_local": int,
+            "stall_minutes": float, "root_cadence": str, "root_turns_per_day": int, "reports_batch": int,
+            "starve_hours": float, "max_in_row": int, "max_turns_per_hour": int, "spend_cap_usd": float,
+            "spend_period": str, "end_date": str, "default_turn_minutes": float, "no_progress_hold": int,
+            "breaker_failures": int, "min_free_mb": int, "min_free_disk_mb": int, "log_budget_mb": int,
+            "idle_max_sec": float, "slot_scope": str, "watch_sec": float, "max_gives": int,
+            "stop_grace_sec": float, "hold_cooloff_h": float, "model_start_timeout": float,
+            "orphan_grace_sec": float, "model_profile": str, "model_start": str}
+PROVIDER_KINDS = {"rate_limit", "credit", "no_credential", "not_installed", "overloaded"}
+CRED_FILES = [Path.home() / ".claude.json", Path.home() / ".claude" / ".credentials.json",
+              Path.home() / ".codex" / "auth.json", Path.home() / ".gemini" / "settings.json"]
+
+
+# ------------------------------------------------------------------ files
+def odir(root: Path) -> Path:
+    """Organism-visible turtle files (queue, current turn copy, status copy, notices, tasks)."""
+    d = root / ".organism" / "turtle"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def sdir(root: Path) -> Path:
+    return slotmod.state_dir(root)
+
+
+def rj(p: Path, default):
+    try:
+        v = json.loads(Path(p).read_text())
+        return v if isinstance(v, type(default)) else default
+    except (OSError, ValueError):
+        return default
+
+
+def wj(p: Path, obj) -> None:
+    p = Path(p)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_name(f"{p.name}.tmp.{os.getpid()}.{threading.get_ident()}.{secrets.token_hex(3)}")
+    with open(tmp, "w") as fh:
+        fh.write(json.dumps(obj, indent=1, default=str) + "\n")
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(tmp, p)
+
+
+def append_line(p: Path, obj) -> None:
+    p.parent.mkdir(parents=True, exist_ok=True)
+    with open(p, "a") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        fh.write(json.dumps(obj, default=str) + "\n")
+        fh.flush()
+        os.fsync(fh.fileno())
+
+
+def org_meta(root: Path) -> dict:
+    return rj(root / ".organism" / "organism.json", {})
+
+
+def is_turtle(root: Path) -> bool:
+    return org_meta(root).get("run_mode") == "turtle"
+
+
+def control(root: Path) -> dict:
+    c = rj(sdir(root) / "control.json", {})
+    c.setdefault("settings", {})
+    return c
+
+
+def save_control(root: Path, c: dict) -> None:
+    wj(sdir(root) / "control.json", c)
+    kick(root)
+
+
+def cfg_of(root: Path) -> dict:
+    c = json.loads(json.dumps(DEFAULTS))
+    for k, v in control(root).get("settings", {}).items():
+        if k in DEFAULTS:
+            c[k] = v
+    return c
+
+
+def kick(root: Path) -> None:
+    (odir(root) / "kick").write_text(oc.utc_now() + "\n")
+
+
+def notice(root: Path, text: str, kind: str = "info") -> None:
+    append_line(odir(root) / "notices.jsonl", {"ts": oc.utc_now(), "kind": kind, "text": text})
+    events.emit(root, "turtle_notice", text=text, level=kind, by="turtle", via="turtle")
+
+
+def turns(root: Path, limit: int = 200) -> list[dict]:
+    """Finished turns, last record per turn id wins, unparseable lines skipped (review F23)."""
+    p = root / "logs" / "turns.jsonl"
+    seen: dict[str, dict] = {}
+    try:
+        with open(p, "rb") as fh:
+            fh.seek(max(0, p.stat().st_size - max(200_000, limit * 3000)))
+            lines = fh.read().decode("utf-8", "replace").splitlines()
+    except OSError:
+        return []
+    for line in lines:
+        try:
+            t = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(t, dict) and t.get("turn_id"):
+            seen.pop(t["turn_id"], None)
+            seen[t["turn_id"]] = t
+    return list(seen.values())[-limit:]
+
+
+def env_values(root: Path) -> dict:
+    """Organism .env merged under os.environ (used for names and endpoint settings; values never printed)."""
+    out = {}
+    try:
+        for line in (root / ".env").read_text().splitlines():
+            m = re.match(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$", line)
+            if m and m[2].strip():
+                out[m[1]] = m[2].strip().strip("\"'")
+    except OSError:
+        pass
+    out.update({k: v for k, v in os.environ.items() if v})
+    return out
+
+
+def cred_mtime(root: Path) -> float:
+    return max((p.stat().st_mtime for p in [root / ".env", *CRED_FILES] if p.exists()), default=0)
+
+
+# ------------------------------------------------------------------ budgets and phase
+def _period_start(cfg: dict) -> float:
+    import calendar
+    t = time.gmtime()
+    per = cfg.get("spend_period") or "month"
+    if per == "day":
+        return calendar.timegm((t.tm_year, t.tm_mon, t.tm_mday, 0, 0, 0))
+    if per == "week":
+        return calendar.timegm((t.tm_year, t.tm_mon, t.tm_mday, 0, 0, 0)) - t.tm_wday * 86400
+    if per == "total":
+        return 0.0
+    return calendar.timegm((t.tm_year, t.tm_mon, 1, 0, 0, 0))
+
+
+def ledger(root: Path) -> list[dict]:
+    out = []
+    try:
+        for line in (sdir(root) / "ledger.jsonl").read_text().splitlines():
+            try:
+                out.append(json.loads(line))
+            except ValueError:
+                continue
+    except OSError:
+        pass
+    seen, uniq = set(), []          # review C16: a crash between append and DONE re-appends the same turn
+    for e in reversed(out):
+        k = e.get("turn")
+        if k and k in seen:
+            continue
+        seen.add(k)
+        uniq.append(e)
+    return uniq[::-1]
+
+
+def spent(root: Path, cfg: dict) -> float:
+    """Money spent in the period: api-billed sessions as measured by the loop (never null, never self-reported)."""
+    t0 = _period_start(cfg)
+    return round(sum(float(e.get("usd") or 0) for e in ledger(root)
+                     if e.get("billing") == "api" and (sense._ts(e.get("at")) or 0) >= t0), 4)
+
+
+def _free_mb() -> int | None:
+    try:
+        for line in open("/proc/meminfo"):
+            if line.startswith("MemAvailable"):
+                return int(line.split()[1]) // 1024
+    except OSError:
+        return None
+    return None
+
+
+def phase(root: Path, cfg: dict, ctl: dict) -> tuple[str, str]:
+    if ctl.get("paused"):
+        return "PARKED", "paused by you"
+    if ctl.get("parked_reason"):
+        return "PARKED", ctl["parked_reason"]
+    try:
+        free_disk = shutil.disk_usage(root).free // (1024 * 1024)
+        if free_disk < int(cfg["min_free_disk_mb"]):
+            return "PARKED", f"only {free_disk} MB free disk (limit {cfg['min_free_disk_mb']} MB)"
+    except OSError:
+        pass
+    cap = cfg.get("spend_cap_usd")
+    latch = ctl.get("latch") or {}
+    if latch and latch.get("cap") == cap and latch.get("end_date") == cfg.get("end_date") \
+            and latch.get("period_start") == _period_start(cfg):
+        return "PARKED", "wound down near your limit; raise it, move the end date or resume"
+    fr = []
+    if isinstance(cap, (int, float)) and cap > 0:
+        sp = spent(root, cfg)
+        fr.append((1 - sp / cap, f"${sp:.2f} of ${cap:.2f} spent this {cfg.get('spend_period')}"))
+    if cfg.get("end_date"):
+        end = sense._ts(cfg["end_date"])
+        st = sense._ts(ctl.get("started_at")) or time.time()
+        if end:
+            fr.append(((end - time.time()) / max(1.0, end - st), f"project end date {cfg['end_date']}"))
+    free = _free_mb()
+    if free is not None and free < int(cfg["min_free_mb"]):
+        fr.append((0.2, f"only {free} MB free memory"))
+    if not fr:
+        return "NORMAL", ""
+    f, why = min(fr)
+    if f <= 0.05:
+        return "PARKED", f"limit reached: {why}"
+    if f <= 0.10:
+        return "WIND_DOWN", why
+    if f <= 0.25:
+        return "CONSERVE", why
+    return "NORMAL", why
+
+
+def expected_cost(root: Path, cfg: dict, member: str, pipe: str, minutes_cap: float) -> float:
+    """Headroom needed before an api-billed launch (review F5): the worst of the member's p90, the credential's p90
+    rate over a whole turn, and the conservative default rate."""
+    led = [e for e in ledger(root)[-400:] if not e.get("console")]   # review S5: console answers are not turns
+    cs = sorted(float(e.get("usd") or 0) for e in led if e.get("member") == member)
+    p90 = cs[min(len(cs) - 1, int(0.9 * len(cs)))] if len(cs) >= 3 else 0.0
+    base = pipe.split(":")[0]
+    rates = sorted(float(e["usd"]) / max(0.5, float(e.get("minutes") or 0.5)) for e in led
+                   if str(e.get("pipe", "")).split(":")[0] == base and e.get("usd")
+                   and "interrupted" not in str(e.get("source")))
+    obs = rates[min(len(rates) - 1, int(0.9 * len(rates)))] if len(rates) >= 3 else 0.0
+    default = float((cfg.get("usd_per_minute") or {}).get(base, 0.3))
+    return max(p90, obs * minutes_cap, default * minutes_cap * 0.25)
+
+
+# ------------------------------------------------------------------ member facts
+def member_facts(root: Path, mid: str, env: dict | None = None) -> dict:
+    r = reg.load(root)
+    m = reg.must_get(r, mid)
+    pipe = reg.effective_pipe(r, m)
+    env = env if env is not None else env_values(root)
+    billing = cost.billing_kind(root, pipe, env)
+    return {"pipe": pipe, "billing": billing, "credential": cost.credential_key(root, pipe, env),
+            "model": m.get("model"), "local": billing == "local"}
+
+
+# ------------------------------------------------------------------ choosing
+def queue(root: Path, cfg: dict | None = None, stats: dict | None = None) -> dict:
+    cfg = cfg or cfg_of(root)
+    stats = stats if stats is not None else rj(sdir(root) / "stats.json", {})
+    ctl = control(root)
+    ph, why = phase(root, cfg, ctl)
+    cands, stuck = sense.candidates(root, cfg, stats)
+    now = time.time()
+    held = set(ctl.get("held", []))
+    holds = stats.get("holds") or {}
+    env = env_values(root)
+    day_ago = now - 86400
+    root_today = sum(1 for t in turns(root, 400) if t.get("member") == "root"
+                     and (sense._ts(t.get("started_at")) or 0) > day_ago)
+    capv = cfg.get("spend_cap_usd")
+    money_left = (float(capv) - spent(root, cfg)) if isinstance(capv, (int, float)) and capv > 0 else None
+    ready, blocked = [], []
+    for c in cands:
+        mid = c["member"]
+        f = member_facts(root, mid, env)
+        c.update(credential=f["credential"], billing=f["billing"], local=f["local"])
+        ms = (stats.get("members") or {}).get(mid, {})
+        owner = "owner" in c["kinds"]
+        reason = None
+        h = holds.get(f["credential"])
+        if h and (h.get("until") is None or h["until"] > now):
+            reason = h.get("why", "provider not available")
+        elif mid in held:
+            reason = "held by you"
+        elif ms.get("auto_hold") and not owner and not _released(root, c, ms["auto_hold"], cfg):
+            reason = ms["auto_hold"].get("why", "held")
+        elif ph == "CONSERVE" and not (owner or {"recover", "notice"} & set(c["kinds"]) or c["parts"]["urgency"]):
+            reason = "saving budget: only your requests, urgent work and recovery run now"
+        elif ph == "WIND_DOWN" and mid != "root":
+            reason = "winding down: only root's handover turn runs"
+        elif (money_left is not None and f["billing"] == "api" and "wind_down" not in c["kinds"]
+              and expected_cost(root, cfg, mid, c["pipe"], float(cfg["turn_minutes"])) > money_left):
+            # review C4: only paid work waits; local and subscription members keep running; lifts at rollover
+            reason = f"a turn could pass your spending limit (${money_left:.2f} left this {cfg.get('spend_period')})"
+        elif mid == "root" and not owner and root_today >= int(cfg["root_turns_per_day"]):
+            reason = f"root already ran {root_today} times today (limit {cfg['root_turns_per_day']})"
+        if reason:
+            blocked.append({**c, "blocked": reason})
+        else:
+            ready.append(c)
+    if ph == "NORMAL" and not ready and blocked and money_left is not None and not ctl.get("latch") and all(
+            str(b.get("blocked", "")).startswith("a turn could pass your spending limit") for b in blocked):
+        ph, why = "WIND_DOWN", f"the spending limit is near (${money_left:.2f} left)"
+    if ph == "WIND_DOWN":     # the only turn now is root's handover, whatever root had waiting
+        ready = [c for c in ready if c["member"] != "root"]
+        blocked = [b for b in blocked if b["member"] != "root"]
+        f = member_facts(root, "root", env)
+        ready.insert(0, {"member": "root", "pipe": f["pipe"], "kinds": ["wind_down"], "refs": [], "pin": False,
+                         "score": 999, "parts": {}, "oldest_age_h": 0, "never_offered_age_h": 0,
+                         "reasons": ["write the handover before the limit"], "only_if_idle": False, "minutes": 10,
+                         "why": "root — write the handover before the limit", "credential": f["credential"],
+                         "billing": f["billing"], "local": f["local"]})
+    full = [c for c in ready if not c.get("only_if_idle")]     # reports wait for a batch unless nothing else runs
+    if full:
+        blocked += [{**c, "blocked": "reports are read in batches"} for c in ready if c.get("only_if_idle")]
+        ready = full
+    last = stats.get("recent", [])[-int(cfg["max_in_row"]):]
+    if len(last) == int(cfg["max_in_row"]) and len(set(last)) == 1 and len(ready) > 1:
+        ready = [c for c in ready if c["member"] != last[0]] + [c for c in ready if c["member"] == last[0]]
+    starved = sorted((c for c in ready if c.get("never_offered_age_h", 0) >= float(cfg["starve_hours"])),
+                     key=lambda c: -c["never_offered_age_h"])
+    if starved:
+        s0 = starved[0]
+        ready = [s0] + [c for c in ready if c is not s0]
+        s0["why"] += "; waited longest, taken first"
+    pins = [c for c in ready if c.get("pin") or c["member"] == ctl.get("pin")]
+    if pins:
+        p0 = pins[0]
+        ready = [p0] + [c for c in ready if c is not p0]
+        p0["why"] += "; you asked for it next"
+    return {"phase": ph, "phase_why": why, "ready": ready, "blocked": blocked, "stuck": stuck}
+
+
+def _released(root: Path, c: dict, hold: dict, cfg: dict) -> bool:
+    """An automatic hold ends when something new arrives for the member from someone else, or after the cool-off."""
+    t0 = sense._ts(hold.get("since")) or 0
+    if time.time() - t0 > float(cfg["hold_cooloff_h"]) * 3600:
+        return True
+    for ref in c.get("refs", []):
+        if not ref.startswith("walls/"):
+            continue
+        p = root / ref
+        try:
+            src = p.parent.name.split("-to-")[0]
+            if p.stat().st_mtime > t0 and src not in hold.get("with", []):
+                return True
+        except OSError:
+            continue
+    return False
+
+
+# ------------------------------------------------------------------ the task given to a turn
+def build_task(root: Path, c: dict, cfg: dict, stats: dict, limits: dict) -> str:
+    if "wind_down" in c["kinds"] or c.get("_phase") == "WIND_DOWN":
+        return ("The organism is winding down: the spending limit or end date is near. Write .swarms/HANDOFF.md and a "
+                "report wall to the owner: what is done, what is open, what you recommend next. Start nothing new.\n")
+    parts = []
+    ms = (stats.get("members") or {}).get(c["member"], {})
+    if ms.get("needs_recovery"):
+        parts.append(f"Your previous session ended before it finished ({ms.get('last_outcome', 'unknown')}"
+                     f"{': ' + ms['last_stop'] if ms.get('last_stop') else ''}). Read HANDOFF.md and state.json first "
+                     "and check for half-written files before new work.")
+        if str(ms.get("last_stop", "")).startswith("no output"):
+            parts.append("Your last step ran a long time with no output. Run long commands in the background with a log "
+                         "file, then end the session; check the log in your next turn.")
+        if ms.get("quarantined"):
+            parts.append("These walls you wrote did not parse and were moved to walls/quarantine/; rewrite them if "
+                         "still needed:\n" + "\n".join(f"- {q}" for q in ms["quarantined"]))
+        if ms.get("i1_violations"):
+            parts.append("Your last turn started another AI session from inside it; it was stopped. Do not start AI "
+                         "tools from your shell; write a wall to the member that should do the work.")
+    walls = [r for r in c["refs"] if r.startswith("walls/")]
+    if walls:
+        # absolute paths: the session runs in the member's own folder, not the organism root (seen live: a small
+        # model looked for walls/... under its own folder and spent steps searching)
+        parts.append("Process these walls addressed to you (oldest first); mark each with `organism wall ack`:\n"
+                     + "\n".join(f"- {root / w}" for w in walls))
+    for r in c["refs"]:
+        if r.startswith(".organism/turtle/requests/"):
+            q = rj(root / r, {})
+            if q.get("task"):
+                parts.append(f"Queued task (from {q.get('by', 'unknown')}):\n{q['task']}")
+            elif q.get("kind") == "again":
+                parts.append(f"You asked for another turn: {q.get('why', '')}")
+            elif q.get("kind") == "notice":
+                parts.append("Notice from the turtle: " + q.get("why", ""))
+            elif q.get("kind") == "owner_input":
+                parts.append("From the owner (urgent): " + q.get("why", ""))
+        elif r.startswith("loop:"):
+            parts.append(f"Your open loop '{r.split(':')[2]}' is due: check it and update active_loops.")
+    if "root_plan" in c["kinds"]:
+        parts.append("Members have finished turns since you last ran: read their reports, then plan the next steps "
+                     "(directive walls to the members that should act next), and end.")
+    if not parts:
+        parts.append("Continue your work from HANDOFF.md.")
+    parts.append(f"Limits for this turn: {limits['minutes']:.0f} minutes, {limits['steps']} model steps.")
+    return "\n\n".join(parts) + "\n"
+
+
+# ------------------------------------------------------------------ helpers
+def _cpu_seconds(pids: list[int]) -> float:
+    tck = os.sysconf("SC_CLK_TCK") if hasattr(os, "sysconf") else 100
+    s = 0.0
+    for p in pids:
+        try:
+            f = Path(f"/proc/{p}/stat").read_text().rsplit(")", 1)[1].split()
+            s += (int(f[11]) + int(f[12]) + int(f[13]) + int(f[14])) / tck
+        except (OSError, IndexError, ValueError):
+            continue
+    return s
+
+
+def _usage_for(root: Path, tid: str) -> dict | None:
+    p = root / "logs" / "usage.jsonl"
+    try:
+        with open(p, "rb") as fh:
+            fh.seek(max(0, p.stat().st_size - 400_000))
+            lines = fh.read().decode("utf-8", "replace").splitlines()
+    except OSError:
+        return None
+    for line in reversed(lines):
+        if tid in line:
+            try:
+                u = json.loads(line)
+                if u.get("turn") == tid:
+                    return u
+            except ValueError:
+                continue
+    return None
+
+
+def _log_of(root: Path, mid: str, since: float) -> str | None:
+    try:
+        logs = [p for p in (root / "logs").glob(f"{mid}-*.jsonl") if p.stat().st_mtime >= since - 2]
+    except OSError:
+        return None
+    def _mt(p):
+        try:
+            return p.stat().st_mtime
+        except OSError:      # review C21: deleted between glob and sort
+            return 0.0
+    logs.sort(key=_mt)
+    return str(logs[-1]) if logs else None
+
+
+def _boot_id() -> str:
+    try:
+        return Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+    except OSError:
+        return ""
+
+
+_SCOPE: dict = {}
+
+
+def scope_prefix(root: Path) -> list[str]:
+    """The turn's transient systemd scope (systemd itself refuses a second unit of the same name); [] when the user
+    manager is not reachable (cron fallback, macOS) or ORGANISM_TURTLE_SCOPE=0."""
+    if os.environ.get("ORGANISM_TURTLE_SCOPE", "auto") == "0":
+        return []
+    if "ok" not in _SCOPE:
+        try:
+            _SCOPE["ok"] = subprocess.run(["systemd-run", "--user", "--scope", "--quiet", "--collect", "true"],
+                                          capture_output=True, timeout=15).returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            _SCOPE["ok"] = False
+    if not _SCOPE["ok"]:
+        return []
+    return ["systemd-run", "--user", "--scope", "--quiet", "--collect", f"--unit={scope_name(root)}", "--"]
+
+
+def scope_name(root: Path) -> str:
+    return f"organism-{slotmod.org_id(root)}-turn.scope"
+
+
+def stop_scope(root: Path) -> None:
+    """Stop the turn's scope unit if one exists, also after a loop restart (review C8: no in-memory cache)."""
+    if os.environ.get("ORGANISM_TURTLE_SCOPE", "auto") == "0" or not shutil.which("systemctl"):
+        return
+    try:
+        subprocess.run(["systemctl", "--user", "stop", scope_name(root)], capture_output=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+def ensure_model(root: Path, pipe: str, env: dict, cfg: dict, tick=None) -> str | None:
+    """A local open-model endpoint must answer before its turn; start it once if the endpoint says how. Returns a
+    problem sentence or None. The model server is a long-lived service, not an AI session: it stays warm."""
+    if not pipe.startswith("open"):
+        return None
+    name, ep = cost.endpoint(root, pipe, env)
+    url = ep.get("base_url") or env.get(ep.get("base_url_env") or "", "")
+    if not url or not re.match(r"https?://(127\.0\.0\.1|localhost|\[::1\])[:/]", url):
+        return None
+    import urllib.request
+
+    def up() -> bool:
+        try:
+            with urllib.request.urlopen(url.rstrip("/") + "/models", timeout=3) as r:
+                return r.status == 200
+        except Exception:
+            return False
+    if up():
+        return None
+    # review C14: the command that starts the model server comes only from the owner's setting (loop-private state)
+    # or the toolkit's own endpoint list, never from files members can write (.env, .organism/open_endpoints.json)
+    start = (cfg.get("model_start") or {}).get(name) if isinstance(cfg.get("model_start"), dict) else None
+    if not start:
+        try:
+            kit_eps = json.loads((KIT / "lib" / "pipes" / "open_endpoints.json").read_text()).get("endpoints", {})
+            start = (kit_eps.get(name) or {}).get("start")
+        except (OSError, ValueError):
+            start = None
+    if not start:
+        return (f"the local model server for '{name}' is not answering at {url} (start it, or let the turtle start "
+                f"it: organism turtle set model_start '{name}=<command>')")
+    (root / "logs").mkdir(exist_ok=True)
+    with open(root / "logs" / f"model-{name}.log", "a") as lf:
+        pp = subprocess.Popen(["bash", "-c", start], cwd=str(root), stdout=lf, stderr=subprocess.STDOUT,
+                              stdin=subprocess.DEVNULL, start_new_session=True)
+    MODEL_PIDS.add(pp.pid)
+    end = time.time() + float(cfg["model_start_timeout"])
+    while time.time() < end:
+        if tick:
+            tick()          # waiting on a slow model load is progress: keep the watchdog fed
+        if up():
+            return None
+        time.sleep(3)
+    return f"the local model server for '{name}' did not start within {cfg['model_start_timeout']:.0f} s"
+
+
+# ------------------------------------------------------------------ the loop
+class Loop:
+    def __init__(self, root: Path):
+        self.root = root
+        self.o = odir(root)
+        self.s = sdir(root)
+        self.stop_ev = threading.Event()
+        self.state: dict = {"status": "starting"}
+        self.token = time.time()      # main-loop progress token: the watchdog is fed only while it is fresh (F18)
+        self.last_maint = 0.0
+        self.hb_lock = threading.Lock()
+
+    def _beat(self):
+        sock = os.environ.get("NOTIFY_SOCKET")
+        ready = False
+        while not self.stop_ev.is_set():
+            fresh = time.time() - self.token < 60
+            self._write_hb()
+            if sock and fresh:
+                try:
+                    s = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+                    s.connect("\0" + sock[1:] if sock.startswith("@") else sock)
+                    s.sendall(b"WATCHDOG=1" + (b"" if ready else b"\nREADY=1"))
+                    s.close()
+                    ready = True
+                except OSError:
+                    pass
+            self.stop_ev.wait(15)
+
+    def _write_hb(self):
+        with self.hb_lock:     # the beat thread and the main loop both write: never let an older state land last
+            hb = {"pid": os.getpid(), "at": oc.utc_now(), "token_age_s": round(time.time() - self.token),
+                  "loop_rss_mb": machine.self_rss_mb(), **self.state}
+            wj(self.s / "heartbeat.json", hb)
+            wj(self.o / "status.json", hb)
+
+    def set_state(self, **kw):
+        self.state = kw
+        self.token = time.time()
+        self._write_hb()
+
+    def stats(self) -> dict:
+        return rj(self.s / "stats.json", {"members": {}, "holds": {}, "recent": []})
+
+    def save_stats(self, st: dict) -> None:
+        wj(self.s / "stats.json", st)
+
+    def run(self) -> int:
+        lk = open(self.s / "loop.lock", "a")
+        try:
+            fcntl.flock(lk, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            hb = rj(self.s / "heartbeat.json", {})
+            print(f"turtle: already running (pid {hb.get('pid', '?')})", file=sys.stderr)
+            return 3
+        if not is_turtle(self.root):
+            print("turtle: this organism is not in turtle mode (organism turtle on)", file=sys.stderr)
+            return 2
+        for sg in (signal.SIGTERM, signal.SIGINT):
+            signal.signal(sg, lambda *_: self.stop_ev.set())
+        ctl = control(self.root)
+        if not ctl.get("started_at"):
+            ctl["started_at"] = oc.utc_now()
+            save_control(self.root, ctl)
+        threading.Thread(target=self._beat, daemon=True).start()
+        try:      # review C15: orphans of a turn re-parent to this loop, so a detached AI session stays visible
+            import ctypes
+            ctypes.CDLL("libc.so.6", use_errno=True).prctl(36, 1)     # PR_SET_CHILD_SUBREAPER
+            self.subreaper = True
+        except Exception:
+            self.subreaper = False
+        events.emit(self.root, "turtle_started", pid=os.getpid(), by="turtle", via="turtle")
+        if os.environ.get("ORGANISM_TURTLE_TEST") or os.environ.get("ORGANISM_TURTLE_HARNESS_NAMES"):
+            notice(self.root, "the turtle started with test settings for AI-session detection "
+                              "(ORGANISM_TURTLE_TEST / ORGANISM_TURTLE_HARNESS_NAMES); remove them outside tests", "i1")
+        self.after_reboot()
+        self.recover()
+        idle = min(5.0, float(cfg_of(self.root)["idle_max_sec"]))
+        while not self.stop_ev.is_set():
+            self.token = time.time()
+            if time.time() - self.last_maint > 3600:
+                self.maintain()
+            try:
+                did = self.step()
+            except Exception as e:      # review C2: bad input (a malformed wall, a race) never stops the loop
+                import traceback
+                traceback.print_exc()
+                did = False
+                key = f"{type(e).__name__}: {str(e)[:160]}"
+                if self.__dict__.get("last_error") != key:
+                    self.last_error = key
+                    notice(self.root, f"the turtle hit an error and keeps going ({key}); details in logs/turtle.log",
+                           "error")
+                self.set_state(status="resting", why=f"recovering from an error: {key}")
+            if did:
+                idle = min(5.0, float(cfg_of(self.root)["idle_max_sec"]))
+                continue
+            sig0 = self.signature()
+            end = time.time() + idle
+            while time.time() < end and not self.stop_ev.is_set():
+                self.token = time.time()
+                if self.signature() != sig0 or self.hold_expired():
+                    break
+                self.stop_ev.wait(1.0)
+            idle = min(float(cfg_of(self.root)["idle_max_sec"]), idle * 2)
+        self.set_state(status="stopped")
+        events.emit(self.root, "turtle_stopped", pid=os.getpid(), by="turtle", via="turtle")
+        return 0
+
+    def signature(self):
+        r = self.root
+        sig = []
+        for p in [r / "walls", self.o / "requests", self.s / "control.json", self.o / "kick", r / ".env",
+                  r / ".organism" / "events.jsonl", self.o / "yield.json", r / ".organism" / "registry.json"]:
+            try:
+                st = p.stat()
+                sig.append((st.st_mtime_ns, st.st_size))
+            except OSError:
+                sig.append(None)
+        wd = r / "walls"
+        if wd.is_dir():
+            for ch in wd.glob("*-to-*"):
+                try:
+                    sig.append(ch.stat().st_mtime_ns)
+                except OSError:
+                    pass
+        return tuple(sig)
+
+    def hold_expired(self) -> bool:
+        now = time.time()
+        return any(h.get("until") and h["until"] <= now for h in (self.stats().get("holds") or {}).values())
+
+    def after_reboot(self) -> None:
+        """New boot: move walls a power cut may have left empty or half-written aside (review F23)."""
+        st = self.stats()
+        b = _boot_id()
+        if not b or st.get("boot_id") == b:
+            return
+        if st.get("boot_id"):
+            n = 0
+            for f in list((self.root / "walls").glob("*-to-*/*.json")):
+                try:
+                    json.loads(f.read_text())
+                except (OSError, ValueError):
+                    dst = self.root / "walls" / "quarantine" / f"reboot_{f.parent.name}_{f.name}"
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    try:
+                        os.replace(f, dst)
+                        n += 1
+                    except OSError:      # review C21: already gone
+                        pass
+            if n:
+                notice(self.root, f"after a machine restart, {n} half-written message file(s) were moved to "
+                                  "walls/quarantine/", "recovery")
+        st["boot_id"] = b
+        self.save_stats(st)
+
+    def recover(self) -> None:
+        cur = rj(self.o / "current.json", {})
+        if cur.get("status") == "DONE" and cur.get("record") and \
+                cur["turn_id"] not in {t.get("turn_id") for t in turns(self.root, 50)}:
+            append_line(self.root / "logs" / "turns.jsonl", cur["record"])   # crashed between append and DONE
+        if cur.get("status") == "DONE" and isinstance(cur.get("record"), dict):
+            st = self.stats()
+            if "accounted" not in st:       # review S12: first start after upgrade or a stats reset: do not re-count
+                st["accounted"] = [cur.get("turn_id")]
+                self.save_stats(st)
+            else:
+                try:
+                    self.account(cur["record"], cur)       # review C16: no-op if it was counted already
+                except (KeyError, TypeError, ValueError):   # review S11: a damaged record must not crash-loop the loop
+                    notice(self.root, "the record of the last turn was damaged and was not counted", "recovery")
+        if cur.get("status") not in ("PLANNED", "RUNNING"):
+            return
+        self.set_state(status="recovering", member=cur.get("member"), turn=cur.get("turn_id"),
+                       why="waiting for the session of an interrupted turn to end")
+        cfg = cfg_of(self.root)
+        oid = slotmod.org_id(self.root)
+        t_start = sense._ts(cur.get("started_at")) or time.time()
+        cap = float((cur.get("limits") or {}).get("minutes") or cfg["turn_minutes"]) * 60 + float(cfg["stop_grace_sec"])
+        forced = None
+        while not self.stop_ev.is_set():
+            self.token = time.time()
+            own = slotmod.marked(self.root, cur["turn_id"])          # review C7: only our own interrupted turn
+            runner_alive = _pid_alive(cur.get("water_pid")) if cur.get("water_pid") else False
+            if not own and not runner_alive and not sessions.alive_readonly(self.root, cur.get("member")):
+                break
+            if time.time() - t_start > cap:
+                if forced is None:
+                    forced = time.time()
+                    stop_scope(self.root)
+                    slotmod.sweep(self.root, cur["turn_id"])
+                    for e in sessions.alive_readonly(self.root, cur.get("member")):
+                        watch.end([int(e["pid"])])
+                elif time.time() - forced > 300:
+                    who = slotmod.marked(self.root, cur["turn_id"])
+                    ctl = control(self.root)
+                    ctl["parked_reason"] = f"a process from an interrupted turn could not be stopped ({_describe(who)})"
+                    save_control(self.root, ctl)
+                    notice(self.root, ctl["parked_reason"], "recovery")
+                    return
+            time.sleep(2)
+        if self.stop_ev.is_set() and (slotmod.marked(self.root, cur["turn_id"]) or (
+                cur.get("water_pid") and _pid_alive(cur.get("water_pid")))):
+            return     # review C19: shutting down; the interrupted turn is still running, the next start closes it
+        self.finish(cur, rc=None, crashed=True)
+
+    def maintain(self) -> None:
+        """Hourly: rotate session logs (gzip after 2 days; delete after 30 days or above the size budget) (F21)."""
+        self.last_maint = time.time()
+        cfg = cfg_of(self.root)
+        logs = self.root / "logs"
+        now = time.time()
+        keep = {"turns.jsonl", "usage.jsonl", "water_audit.jsonl", "wake.jsonl"}
+        for p in logs.glob("*-*.jsonl"):
+            try:
+                if p.name not in keep and now - p.stat().st_mtime > 2 * 86400:
+                    with open(p, "rb") as src, gzip.open(str(p) + ".gz", "wb") as dst:
+                        shutil.copyfileobj(src, dst)
+                    p.unlink()
+            except OSError:
+                continue
+        try:
+            total = sum(p.stat().st_size for p in logs.iterdir() if p.is_file())
+            for p in sorted(logs.glob("*.jsonl.gz"), key=lambda p: p.stat().st_mtime):
+                if now - p.stat().st_mtime > 30 * 86400 or total > int(cfg["log_budget_mb"]) * 1024 * 1024:
+                    total -= p.stat().st_size
+                    p.unlink()
+        except OSError:
+            pass
+
+    def step(self) -> bool:
+        """Plan and run at most one turn. False = nothing can run now."""
+        root, cfg, ctl = self.root, cfg_of(self.root), control(self.root)
+        st = self.stats()
+        self._probe_holds(st)
+        y = slotmod.yield_active(self.o / "yield.json")     # review C9 (d): short, clamped
+        if y:
+            self.set_state(status="yielding", why=y.get("why", "you are using the console"))
+            return False
+        q = queue(root, cfg, st)
+        self._stuck(q["stuck"], st)
+        ph = q["phase"]
+        if ph == "PARKED":
+            self.set_state(status="parked", why=q["phase_why"], phase=ph)
+            return False
+        oid = slotmod.org_id(root)
+        fr = watch.foreign(root, oid, slotmod.box_scope(root))
+        if fr:
+            self.set_state(status="waiting", phase=ph, why=f"an AI session is already open in this organism (pid "
+                           f"{fr[0]['pid']}, {fr[0]['harness']}); the turtle waits until it closes")
+            return False
+        busy = slotmod.busy_reason(root)
+        if busy and not slotmod.is_held(root) and slotmod.marked(root):
+            # processes of a model session whose starter died (a console crash): nobody holds the slot any more;
+            # after a grace period they are ended so they cannot block the organism forever
+            first = self.__dict__.setdefault("orphans_since", time.time())
+            if time.time() - first > float(cfg.get("orphan_grace_sec", 300)):
+                found = slotmod.sweep_all(root)
+                notice(root, f"ended {len(found)} leftover process(es) of an interrupted AI session", "recovery")
+                self.__dict__.pop("orphans_since", None)
+                busy = slotmod.busy_reason(root)
+        else:
+            self.__dict__.pop("orphans_since", None)
+        if busy:
+            self.set_state(status="waiting", why=f"cannot start: {busy}", phase=ph)
+            return False
+        if not q["ready"]:
+            self.set_state(status="resting", why=_rest_reason(q), phase=ph, blocked=len(q["blocked"]))
+            return False
+        if time.time() < self.__dict__.get("refused_until", 0):    # review C3: no tight retry after a refusal
+            self.set_state(status="waiting", phase=ph, why=self.__dict__.get("refused_why", "a start was refused"))
+            return False
+        hour_ago = time.time() - 3600
+        n_hour = sum(1 for t in turns(root, 200) if (sense._ts(t.get("started_at")) or 0) > hour_ago
+                     and t.get("outcome") != "refused")
+        if n_hour >= int(cfg["max_turns_per_hour"]):
+            self.set_state(status="resting", phase=ph,
+                           why=f"{n_hour} turns in the last hour (limit {cfg['max_turns_per_hour']})")
+            return False
+        c = q["ready"][0]
+        c["_phase"] = ph
+        limits = self.limits(c, cfg, ph)
+
+        if c.get("local"):
+            self.set_state(status="preparing", member=c["member"], phase=ph,
+                           why="checking the local model server (starting it if needed; it then stays warm)")
+            prob = ensure_model(root, c["pipe"], env_values(root), cfg, tick=lambda: setattr(self, "token", time.time()))
+            if prob:
+                st.setdefault("holds", {})[c["credential"]] = {"until": time.time() + 600, "kind": "model_down",
+                                                               "since": oc.utc_now(),
+                                                               "why": prob + "; trying again in 10 min"}
+                self.save_stats(st)
+                notice(root, prob, "provider")
+                return False
+        self.turn(c, q, cfg, st, ph, limits)
+        return True
+
+    def limits(self, c: dict, cfg: dict, ph: str) -> dict:
+        local = bool(c.get("local"))
+        mins = float(cfg["turn_minutes_local"] if local else cfg["turn_minutes"])
+        steps = int(cfg["turn_steps_local"] if local else cfg["turn_steps"])
+        if ph == "CONSERVE":
+            mins, steps = mins / 2, max(10, steps // 2)
+        return {"minutes": mins, "steps": steps}
+
+    def _probe_holds(self, st: dict) -> None:
+        """Credit / credential holds lift when a credential file changes, or every 6 h for one probe turn (F13)."""
+        newest = cred_mtime(self.root)
+        changed = False
+        for k, h in list((st.get("holds") or {}).items()):     # review C1: an expired timed hold is removed
+            if h.get("until") is not None and h["until"] <= time.time():
+                del st["holds"][k]
+                changed = True
+        for k, h in list((st.get("holds") or {}).items()):
+            if h.get("until") is None and (newest > (h.get("files_mtime") or 0)
+                                           or time.time() - (sense._ts(h.get("since")) or 0) > 6 * 3600):
+                del st["holds"][k]
+                changed = True
+                notice(self.root, f"{k}: trying that provider again", "provider")
+        if changed:
+            self.save_stats(st)
+
+    def _stuck(self, stuck: list[str], st: dict) -> None:
+        seen = st.setdefault("stuck_noticed", {})
+        new = [s for s in stuck if s not in seen]
+        if not new:
+            return
+        for s in new:
+            seen[s] = oc.utc_now()
+        if len(seen) > 500:
+            st["stuck_noticed"] = dict(list(seen.items())[-300:])
+        self.save_stats(st)
+        enqueue(self.root, "root", "notice", by="turtle",
+                why="these messages were handed to their member twice and are still not done; decide what to do with "
+                    "them (re-send clearer, mark FAILED, or do it elsewhere):\n" + "\n".join(f"- {s}" for s in new))
+
+    def turn(self, c: dict, q: dict, cfg: dict, st: dict, ph: str, limits: dict) -> None:
+        root, mid = self.root, c["member"]
+        tid = f"{oc.utc_stamp()}_{mid}_{secrets.token_hex(3)}"
+        task = build_task(root, c, cfg, st, limits)
+        tf = self.o / "tasks" / f"{tid}.md"
+        tf.parent.mkdir(parents=True, exist_ok=True)
+        tf.write_text(task)
+        alts = [{"member": x["member"], "score": x["score"], "why": x["why"]} for x in q["ready"][1:4]]
+        cur = {"turn_id": tid, "member": mid, "pipe": c["pipe"], "credential": c.get("credential"),
+               "billing": c.get("billing"), "kinds": c["kinds"], "why": c["why"], "score": c["score"],
+               "parts": c["parts"], "alternatives": alts, "refs": c["refs"], "phase": ph, "limits": limits,
+               "status": "PLANNED", "planned_at": oc.utc_now()}
+        wj(self.o / "current.json", cur)
+        s = slotmod.try_take(root, f"turn {mid}", tid)
+        if s is None or self.stop_ev.is_set():      # review S15: no new paid session once a stop signal arrived
+            if s is not None:
+                s.release()
+            cur["status"] = "ABANDONED"
+            wj(self.o / "current.json", cur)
+            return
+        ticket = secrets.token_hex(16)
+        fd = os.open(self.o / "ticket", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        os.write(fd, f"{ticket} {tid}\n".encode())
+        os.close(fd)
+        before = progress.snap(root, mid)
+        env = dict(os.environ)
+        for k in ("ORGANISM_MEMBER", "WATERING_DOMAIN", "ORGANISM_PIPE_USED", "ORGANISM_MAX_SESSIONS",
+                  "ORGANISM_TURTLE_HARNESS_NAMES", "ORGANISM_TURTLE_TEST"):     # review S10: never into a session
+            env.pop(k, None)
+        env.update(s.env())
+        env.update({"ORGANISM_ROOT": str(root), "TURTLE_TICKET": ticket, "ORGANISM_VIA": "turtle",
+                    "ORGANISM_ACTOR": "turtle", "ORGANISM_TURTLE_LIMITS": f"{limits['minutes']:.0f}m/{limits['steps']}",
+                    "PATH": f"{KIT / 'core' / 'turtle' / 'shims'}:{env.get('PATH', '')}"})
+        cmd = [str(KIT / "bin" / "organism"), "water", mid, "--task-file", str(tf), "--wait"]
+        spfx = scope_prefix(root)
+        t_start = time.time()
+        cur.update(status="RUNNING", started_at=oc.utc_now(), scope="systemd" if spfx else "unavailable")
+        wj(self.o / "current.json", cur)
+        st = self.stats()       # review S13: re-read; ensure_model may have taken minutes since step() read it
+        for r in c["refs"]:     # remember what was offered: age counts from here; stuck after max_gives
+            st.setdefault("offered", {})[r] = t_start
+            if r.startswith("loop:"):
+                st.setdefault("loops_fired", {})[r[5:]] = oc.utc_now()
+            elif r.startswith("walls/"):
+                k = sense.wall_key(r, rj(root / r, {}))
+                st.setdefault("given", {})[k] = int(st.get("given", {}).get(k, 0)) + 1
+                cur.setdefault("given_keys", []).append(k)
+        for key in ("offered", "given"):
+            if len(st.get(key, {})) > 3000:
+                st[key] = dict(list(st[key].items())[-1500:])
+        self.save_stats(st)
+        self.set_state(status="working", member=mid, turn=tid, why=c["why"], started_at=cur["started_at"], phase=ph,
+                       limits=limits, billing=c.get("billing"))
+        events.emit(root, "turn_started", member=mid, turn=tid, why=c["why"], by="turtle", via="turtle")
+        p = subprocess.Popen(spfx + cmd, env=env, pass_fds=(s.fd,), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                             stdin=subprocess.DEVNULL, start_new_session=True, cwd=str(root))
+        cur["water_pid"] = p.pid
+        wj(self.o / "current.json", cur)
+        out_buf: list[str] = []
+        th = threading.Thread(target=lambda: out_buf.extend(p.stdout.read().decode("utf-8", "replace").splitlines()),
+                              daemon=True)
+        th.start()
+        meter = cost.LiveMeter(None, c["pipe"], member_facts(root, mid)["model"], cfg, c.get("billing", "api"))
+        rc = self.watch(p, cur, cfg, limits, meter, t_start)
+        th.join(timeout=5)
+        cur["water_out"] = out_buf[-6:]
+        try:      # review S6: the slot stays held until the turn's leftovers are swept and its scope is stopped
+            self.finish(cur, rc=rc, crashed=False, before=before, meter=meter, t_start=t_start)
+        finally:
+            s.release()
+
+    def watch(self, p, cur: dict, cfg: dict, limits: dict, meter, t_start: float):
+        """Wait for the turn to end: process watcher, live cost, limits, stall and owner controls on the way."""
+        root, mid = self.root, cur["member"]
+        oid = slotmod.org_id(root)
+        box = slotmod.box_scope(root)
+        cap_s = limits["minutes"] * 60
+        stall = float(cfg["stall_minutes"]) * 60
+        warned, stopping, kill_after = False, None, 0.0
+        last_size, last_grow = -1, time.time()
+        cpu_prev, cpu_at = None, time.time()
+        last_watch = last_live = 0.0
+        runner = None
+        capv = cfg.get("spend_cap_usd")
+        sp0 = spent(root, cfg) if isinstance(capv, (int, float)) and capv > 0 else 0.0
+        cur.setdefault("i1_violations", [])
+        last_mem = 0.0
+        mem = {"peak_rss_mb": 0, "model_rss_mb": 0, "vram_mb": None}
+        model_port = None
+        if cur.get("billing") == "local":
+            _env = env_values(root)
+            _n, ep = cost.endpoint(root, cur["pipe"], _env)
+            _url = ep.get("base_url") or _env.get(ep.get("base_url_env") or "", "")     # review C28
+            m = re.search(r":(\d+)/", (_url or "") + "/")
+            model_port = int(m.group(1)) if m else None
+        while True:
+            self.token = time.time()
+            rc = p.poll()
+            if rc is not None:
+                return rc
+            el = time.time() - t_start
+            log = _log_of(root, mid, t_start)
+            meter.attach(log)
+            meter.poll()
+            if runner is None:
+                live = sessions.alive_readonly(root, mid)
+                runner = int(live[0]["pid"]) if live else None
+            if time.time() - last_watch >= float(cfg["watch_sec"]):
+                last_watch = time.time()
+                found = watch.violations(root, oid, cur["turn_id"], runner, box,
+                                         mine=(watch.descendants(os.getpid()) - _threads_and_helpers())
+                                         if getattr(self, "subreaper", False) else None)
+                bad = [b for b in found if not b.get("spare")]
+                for b in found:
+                    if b.get("spare") and b["pid"] not in cur.setdefault("foreign_seen", []):
+                        cur["foreign_seen"].append(b["pid"])
+                        notice(root, f"an AI session the turtle did not start is open (pid {b['pid']}, {b['harness']}); "
+                                     "it is left alone; no new turn starts until it closes", "i1")
+                if bad:
+                    watch.end([b["pid"] for b in bad])
+                    for b in bad:
+                        cur["i1_violations"].append({"at": oc.utc_now(), "pid": b["pid"], "harness": b["harness"],
+                                                     "why": b["why"], "cmd": b["argv0"]})
+                    wj(self.o / "current.json", cur)
+                    notice(root, f"stopped {len(bad)} extra AI session(s) during {mid}'s turn: {bad[0]['why']}", "i1")
+            try:
+                size = os.path.getsize(log) if log else 0
+            except OSError:
+                size = 0
+            if size != last_size:
+                last_size, last_grow = size, time.time()
+            ctl = control(root)
+            usd, _src = meter.usd()
+            why = None
+            if ctl.get("stop_turn") in (cur["turn_id"], "current"):
+                why = "stopped by you"
+            elif ctl.get("wrap_now") in (cur["turn_id"], True):
+                why = "you sent urgent input"
+            elif self.stop_ev.is_set():      # review C19: a service stop or Ctrl-C winds the turn down, briefly
+                why = "the turtle is stopping"
+            elif el > cap_s:
+                why = f"reached the turn limit ({limits['minutes']:.0f} min)"
+            elif meter.steps > limits["steps"]:
+                why = f"reached the step limit ({limits['steps']} steps)"
+            elif isinstance(capv, (int, float)) and capv > 0 and cur.get("billing") == "api" \
+                    and sp0 + usd + (usd / max(el / 60, 0.5)) * 1.0 >= capv * 0.95:    # reserve ~1 min of spend
+                why = f"your spending limit (${capv:.2f}) is nearly reached"
+            elif time.time() - last_grow > stall:
+                # with a local model the work happens in the model server: its CPU counts as the turn working
+                cpu = _cpu_seconds(slotmod.marked(root, cur["turn_id"])
+                                   + (machine.server_pids(model_port) if model_port else []))
+                if cpu_prev is None or cpu - cpu_prev >= 2.0:
+                    cpu_prev, cpu_at = cpu, time.time()
+                elif time.time() - cpu_at > stall:
+                    why = f"no output and no work for {stall / 60:.0f} min"
+            if why and not stopping:
+                stopping = time.time()
+                cur["stop_reason"] = why
+                wj(self.o / "current.json", cur)
+                if ctl.get("wrap_now"):
+                    ctl.pop("wrap_now", None)
+                    save_control(root, ctl)
+                self.set_state(**{**self.state, "status": "stopping", "stop_reason": why})
+                grace = (300 if why.startswith("you sent") else 30 if "spending limit" in why
+                         else 60 if why == "the turtle is stopping" else float(cfg["stop_grace_sec"]))
+                kill_after = (90 if why == "the turtle is stopping" else float(cfg["stop_grace_sec"]) + 330)
+                threading.Thread(target=lambda: subprocess.run(
+                    [str(KIT / "bin" / "organism"), "stop", mid, "--grace", str(grace), "--from", "root", "--message",
+                     f"Turn ending ({why}): finish the current step, write .swarms/HANDOFF.md, update state.json, "
+                     "then end the session."], capture_output=True,
+                    env={**os.environ, "ORGANISM_ROOT": str(root)}), daemon=True).start()
+            elif not warned and not stopping and (el > cap_s * float(cfg["wrap_up_at"])
+                                                  or meter.sleeps >= int(cfg["sleep_polls"])
+                                                  or meter.steps > limits["steps"] * float(cfg["wrap_up_at"])):
+                warned = True
+                msg = ("You are waiting or polling: nothing else runs while you work, so end the session now; you will "
+                       "be started again when there is something new." if meter.sleeps >= int(cfg["sleep_polls"]) else
+                       "This turn is close to its limit: wrap up, write .swarms/HANDOFF.md and your report wall, then "
+                       "end (organism turtle again --why ... for more).")
+                subprocess.run([str(KIT / "bin" / "organism"), "urgent", "send", mid, "--message", msg],
+                               capture_output=True, env={**os.environ, "ORGANISM_ROOT": str(root)})
+            if stopping and self.stop_ev.is_set() and not cur.get("stop_capped"):
+                # review S3: a stop signal while the turn is already ending (owner stop, limit, urgent input) still
+                # ends it within 90 s, inside the service stop timeout; otherwise it would outlive the loop
+                cur["stop_capped"] = True
+                kill_after = min(kill_after, time.time() - stopping + 90)
+            if stopping and time.time() - stopping > kill_after:
+                try:
+                    os.killpg(p.pid, signal.SIGKILL)
+                except OSError:
+                    pass
+                stop_scope(root)
+            if time.time() - last_mem >= 3:      # memory first (owner goal): peak use of the turn and the model
+                last_mem = time.time()
+                mem["peak_rss_mb"] = max(mem["peak_rss_mb"], machine.rss_mb(slotmod.marked(root, cur["turn_id"])))
+                if model_port:
+                    mem["model_rss_mb"] = max(mem["model_rss_mb"], machine.rss_mb(machine.server_pids(model_port)))
+                v = machine.vram_used_mb()
+                if v is not None:
+                    mem["vram_mb"] = max(mem.get("vram_mb") or 0, v)
+                cur["memory"] = mem
+            if time.time() - last_live >= 10:
+                last_live = time.time()
+                cur["live"] = {"minutes": round(el / 60, 1), "steps": meter.steps, "usd": usd,
+                               "tokens_in": meter.tin, "tokens_out": meter.tout}
+                self.state["live"] = cur["live"]
+            time.sleep(1.0)
+
+    def finish(self, cur: dict, rc, crashed: bool, before: dict | None = None, meter=None,
+               t_start: float | None = None) -> None:
+        root, mid, tid = self.root, cur["member"], cur["turn_id"]
+        leftovers = slotmod.sweep(root, tid)
+        if getattr(self, "subreaper", False):     # anything the turn left behind, marker or not (C15)
+            rest = [p for p in watch.descendants(os.getpid()) if p not in _threads_and_helpers()]
+            if rest:
+                watch.end(rest)
+                leftovers += rest
+        stop_scope(root)
+        try:
+            if (self.o / "ticket").read_text().split()[-1] == tid:
+                (self.o / "ticket").unlink()
+        except (OSError, IndexError):
+            pass
+        cfg = cfg_of(root)
+        t0 = t_start or sense._ts(cur.get("started_at")) or time.time()
+        u = _usage_for(root, tid)
+        log = _log_of(root, mid, t0)
+        started = bool(u) or bool(log)
+        if u:
+            outcome = (u.get("outcome") or {}).get("kind", "unknown")
+            rc = u.get("rc", rc)
+            secs = u.get("seconds")
+        elif not started and not crashed:
+            outcome, secs = "refused", 0.0
+        elif not started and (cur.get("status") == "PLANNED" or not cur.get("water_pid")):
+            outcome, secs = "not_started", 0.0     # review C17: the loop died before the launch; not a crash
+        else:     # no exit record: the runner died too (loop crash, reboot, kill -9)
+            oc_ = session_outcome.classify(log, rc if rc is not None else 137, cur.get("pipe"))
+            outcome = oc_["kind"] if oc_["kind"] in PROVIDER_KINDS else "crash"
+            # review C5: it ended at its last sign of life (log write or runner pulse), never "now" after a power cut
+            last = 0.0
+            try:
+                last = os.path.getmtime(log) if log else 0.0
+            except OSError:
+                pass
+            pulse = sense._ts(rj(root / ".organism" / "run" / "heartbeats" / f"{mid}.json", {}).get("last_pulse"))
+            last = max(last, pulse or 0.0) or time.time()
+            cap = float((cur.get("limits") or {}).get("minutes") or 45) * 60 + float(cfg["stop_grace_sec"])
+            secs = round(max(0.0, min(last - t0, cap)), 1)
+            if meter is None and log:
+                meter = cost.LiveMeter(log, cur.get("pipe", "claude"), None, cfg, cur.get("billing") or "api")
+            if meter is not None:
+                meter.t0 = time.time() - secs        # minutes-based estimates use the capped duration
+                meter.interrupted = True
+        if cur.get("stop_reason") and outcome in ("ok", "stopped", "crash", "unknown"):
+            outcome = "stopped"
+        if meter is None and log:
+            meter = cost.LiveMeter(log, cur.get("pipe", "claude"), None, cfg, cur.get("billing") or "api")
+            meter.t0 = t0
+        if meter is not None:
+            meter.attach(log)
+            meter.poll()
+        usd, csrc = meter.usd() if (meter and started) else (0.0, "not started")
+        if getattr(meter, "interrupted", False):
+            csrc += " (interrupted)"
+        if u and isinstance(u.get("cost_usd_reported"), (int, float)) and cur.get("billing") != "local":
+            usd, csrc = float(u["cost_usd_reported"]), "reported"
+        prog: dict = {}
+        quarantined: list[str] = []
+        if before is not None:
+            prog = progress.diff(root, mid, before)
+        else:
+            for f in (root / "walls").glob(f"{mid}-to-*/*.json"):
+                try:
+                    json.loads(f.read_text())
+                except (OSError, ValueError):
+                    quarantined.append(str(f.relative_to(root)))
+        for qf in prog.get("walls_unparseable", []) + quarantined:
+            dst = root / "walls" / "quarantine" / f"{tid}_{Path(qf).name}"
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                os.replace(root / qf, dst)
+            except OSError:
+                pass
+        quarantined = prog.get("walls_unparseable", []) + quarantined
+        rec = {"turn_id": tid, "member": mid, "pipe": cur.get("pipe"), "credential": cur.get("credential"),
+               "billing": cur.get("billing"), "kinds": cur.get("kinds"), "why": cur.get("why"),
+               "score": cur.get("score"), "parts": cur.get("parts"), "alternatives": cur.get("alternatives"),
+               "phase": cur.get("phase"), "limits": cur.get("limits"), "started_at": cur.get("started_at"),
+               "ended_at": oc.utc_now(), "seconds": secs, "rc": rc, "outcome": outcome,
+               "refused_why": (" ".join(cur.get("water_out") or [])[-300:] or f"exit {rc}") if outcome == "refused" else None,
+               "stop_reason": cur.get("stop_reason"), "crashed_loop": crashed,
+               "progress": {k: v for k, v in prog.items() if k != "sample"}, "changed_sample": prog.get("sample"),
+               "quarantined": quarantined, "cost_usd": usd, "cost_source": csrc,
+               "steps": meter.steps if meter else None, "tokens_in": meter.tin if meter else None,
+               "tokens_out": meter.tout if meter else None, "sleep_polls": meter.sleeps if meter else None,
+               "leftovers_killed": len(leftovers), "i1_violations": cur.get("i1_violations", []),
+               "memory": {**(cur.get("memory") or {}), "loop_rss_mb": machine.self_rss_mb()},
+               "scope": cur.get("scope")}
+        # the record first (idempotent by turn id), then DONE: a crash in between re-appends on restart (F23)
+        append_line(root / "logs" / "turns.jsonl", rec)
+        if started:
+            append_line(self.s / "ledger.jsonl", {"at": rec["ended_at"], "turn": tid, "member": mid,
+                                                  "pipe": cur.get("pipe"), "credential": cur.get("credential"),
+                                                  "billing": cur.get("billing"), "usd": usd, "source": csrc,
+                                                  "minutes": round((secs or 0) / 60, 2)})
+        cur.update(status="DONE", ended_at=rec["ended_at"], record=rec)
+        wj(self.o / "current.json", cur)
+        self.account(rec, cur)
+        ctl = control(root)
+        dirty = False
+        if ctl.get("stop_turn") in (tid, "current"):
+            ctl.pop("stop_turn", None)
+            dirty = True
+        if ctl.get("pin") == mid:
+            ctl.pop("pin", None)
+            dirty = True
+        if ctl.get("wrap_now") in (tid, True):
+            ctl.pop("wrap_now", None)
+            dirty = True
+        if dirty:
+            save_control(root, ctl)
+        events.emit(root, "turn_ended", member=mid, turn=tid, outcome=outcome, seconds=secs, cost_usd=usd,
+                    progress=bool(prog.get("progress")), by="turtle", via="turtle")
+
+    def account(self, rec: dict, cur: dict) -> None:
+        root, mid, cfg = self.root, rec["member"], cfg_of(self.root)
+        st = self.stats()
+        if rec.get("turn_id") in st.get("accounted", []):     # review C16: a crash re-runs finish(); count once
+            return
+        if rec.get("outcome") == "not_started":     # review C17: nothing ran; no streak, no breaker
+            st["accounted"] = (st.get("accounted", []) + [rec.get("turn_id")])[-50:]
+            self.save_stats(st)
+            return
+        ms = st.setdefault("members", {}).setdefault(mid, {})
+        out = rec["outcome"]
+        cred = rec.get("credential") or rec.get("pipe") or "claude"
+        pipe = str(rec.get("pipe") or "claude")
+        agent = session_outcome.AGENT_WORD.get(pipe.split(":")[0], pipe)
+        prog = rec.get("progress") or {}
+        worked = bool(prog.get("progress")) or (rec.get("seconds") or 0) > 60
+        holds = st.setdefault("holds", {})
+        if out == "refused" or (out in PROVIDER_KINDS and not worked):
+            for k in cur.get("given_keys", []):    # the member never saw these walls: not a hand-over
+                if st.get("given", {}).get(k):
+                    st["given"][k] -= 1
+        if out == "refused":
+            why = rec.get("refused_why") or ""
+            self.refused_until = time.time() + 60
+            self.refused_why = f"the last start was refused ({why[-120:]}); trying again in a minute"
+            if not any(w in why for w in ("memory", "still running", "already exists", "live session")):
+                ms["auto_hold"] = {"since": oc.utc_now(), "why": f"could not be started: {why[-160:]}", "with": []}
+                notice(root, f"{mid} could not be started ({why[-160:]}); it is held until fixed", "held")
+        elif out in PROVIDER_KINDS:
+            h = holds.get(cred, {})
+            if out == "rate_limit":
+                lg = _log_of(root, mid, sense._ts(rec.get("started_at")) or 0)
+                ra = session_outcome.reset_at(session_outcome._tail(Path(lg)) if lg else "")
+                step = int(h.get("step", 0))
+                if ra and ra > time.time():
+                    until, how = ra + 120, "until its stated reset"
+                else:
+                    until, how = time.time() + min(240, 15 * 2 ** step) * 60, "and backing off"
+                    step += 1
+                holds[cred] = {"until": until, "step": step, "kind": out, "since": oc.utc_now(),
+                               "why": f"{agent} hit its usage limit; waiting {how} "
+                                      f"({time.strftime('%H:%M UTC', time.gmtime(until))})"}
+            elif out == "overloaded":
+                holds[cred] = {"until": time.time() + 180, "kind": out, "since": oc.utc_now(),
+                               "why": f"{agent} is overloaded; trying again in 3 min"}
+            else:
+                txt = session_outcome.TEXT.get(out, ("the provider failed", ""))[0].format(agent=agent)
+                holds[cred] = {"until": None, "kind": out, "since": oc.utc_now(), "files_mtime": cred_mtime(root),
+                               "why": txt + " (fix it under AI providers; checked again every 6 h)"}
+                notice(root, f"{txt}. Work on that provider waits until it is fixed.", "provider")
+            if worked:
+                ms["needs_recovery"] = True
+                ms["last_outcome"] = out
+        else:
+            holds.pop(cred, None)
+            ms["needs_recovery"] = out in ("crash", "unknown") or bool(rec.get("crashed_loop")) or bool(rec.get("stop_reason"))
+            ms["last_outcome"] = out
+            ms["last_stop"] = rec.get("stop_reason") or ""
+            ms["quarantined"] = rec.get("quarantined") or []
+            ms["i1_violations"] = len(rec.get("i1_violations") or [])
+            ms["crashes"] = int(ms.get("crashes", 0)) + 1 if out == "crash" else 0
+            if ms["crashes"] >= int(cfg["member_crash_hold"]):
+                ms["auto_hold"] = {"since": oc.utc_now(), "why": f"its last {ms['crashes']} sessions crashed", "with": []}
+                notice(root, f"{mid} is held: its last {ms['crashes']} sessions crashed", "held")
+            if prog.get("progress"):
+                ms["no_progress_streak"] = 0
+                if not ms.get("crashes"):
+                    ms.pop("auto_hold", None)
+            elif out in ("ok", "stopped") and rec.get("stop_reason") not in ("the turtle is stopping", "stopped by you"):
+                # review S14: a stop the owner or the service caused does not count against the member
+                ms["no_progress_streak"] = int(ms.get("no_progress_streak", 0)) + 1
+                if ms["no_progress_streak"] >= int(cfg["no_progress_hold"]):
+                    ms["auto_hold"] = {"since": oc.utc_now(), "with": [],
+                                       "why": f"its last {ms['no_progress_streak']} turns changed no work; held until "
+                                              "something new arrives for it"}
+                    self._tell(mid, f"{mid} made no progress in {ms['no_progress_streak']} turns and is held. Look at "
+                                    "its HANDOFF.md and walls; give it a clearer task or close the work.")
+            for r in cur.get("refs", []):    # requests given to a turn that ran are consumed
+                if r.startswith(".organism/turtle/requests/"):
+                    dst = self.o / "requests" / "done" / Path(r).name
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    try:
+                        os.replace(root / r, dst)
+                    except OSError:
+                        pass
+        ms["last_ended_at"] = rec["ended_at"]
+        ms["turns"] = int(ms.get("turns", 0)) + 1
+        if out not in PROVIDER_KINDS and out != "refused" and rec.get("seconds"):
+            hist = (ms.get("minutes_hist", []) + [round(rec["seconds"] / 60, 2)])[-9:]
+            ms["minutes_hist"] = hist
+            ms["median_minutes"] = round(statistics.median(hist), 1)
+        if out != "refused":
+            st["recent"] = (st.get("recent", []) + [mid])[-12:]
+            st["last_member"] = mid
+            st["last_ended_at"] = rec["ended_at"]
+            st["member_turns_since_root"] = 0 if mid == "root" else int(st.get("member_turns_since_root", 0)) + 1
+        fails = (st.get("fail_run", []) + [mid])[-int(cfg["breaker_failures"]):] if out in ("crash", "unknown") else []
+        st["fail_run"] = fails
+        ctl = control(root)
+        if len(fails) >= int(cfg["breaker_failures"]) and len(set(fails)) >= 2:
+            ctl["parked_reason"] = f"{len(fails)} sessions in a row ended with an error; paused so nothing more is spent"
+            save_control(root, ctl)
+            notice(root, ctl["parked_reason"] + ". Look at the last sessions, then resume.", "breaker")
+        if "wind_down" in (rec.get("kinds") or []) or (rec.get("phase") == "WIND_DOWN" and mid == "root"):
+            ctl["latch"] = {"cap": cfg.get("spend_cap_usd"), "end_date": cfg.get("end_date"),
+                            "period_start": _period_start(cfg), "at": oc.utc_now()}
+            save_control(root, ctl)
+            notice(root, "root wrote its handover near your limit; the turtle is parked until you raise the limit, "
+                         "move the end date or the period rolls over", "budget")
+        self._circles(st, rec)
+        st["accounted"] = (st.get("accounted", []) + [rec.get("turn_id")])[-50:]
+        self.save_stats(st)
+
+    def _tell(self, mid: str, text: str) -> None:
+        if mid != "root":
+            enqueue(self.root, "root", "notice", why=text, by="turtle")
+        notice(self.root, text, "held")
+
+    def _circles(self, st: dict, rec: dict) -> None:
+        """Last 8 turns with no work changed and no request closed -> hold those members, tell root once (F8)."""
+        if rec["outcome"] in PROVIDER_KINDS or rec["outcome"] == "refused":
+            return
+        p = rec.get("progress") or {}
+        work = bool(p.get("work_files_changed") or p.get("requests_closed") or p.get("members_added")
+                    or p.get("patches_filed") or p.get("decisions_asked"))
+        hist = (st.get("circle", []) + [{"m": rec["member"], "work": work}])[-8:]
+        st["circle"] = hist
+        if len(hist) < 8 or any(h["work"] for h in hist):
+            return
+        ms = sorted({h["m"] for h in hist})
+        if len(ms) == 1:      # review S4: one member alone for 8 turns, only queueing or messaging, no work
+            m = ms[0]
+            st["members"].setdefault(m, {})["auto_hold"] = {
+                "since": oc.utc_now(), "with": [], "why": "8 turns in a row without changing any work"}
+            st["circle"] = []
+            self._tell(m, f"{m} ran 8 turns in a row that only passed work on and changed nothing itself; it is held. "
+                          "Look at what it is doing and give it a clearer task or close the work.")
+            notice(self.root, f"{m} is held: 8 turns in a row without changing any work", "held")
+            return
+        if len(ms) < 2:
+            return
+        for m in ms:
+            st["members"].setdefault(m, {})["auto_hold"] = {
+                "since": oc.utc_now(), "with": [x for x in ms if x != m],
+                "why": "talking in circles with " + ", ".join(x for x in ms if x != m)}
+        st["circle"] = []
+        text = (f"{', '.join(ms)} passed messages for 8 turns without changing any work; they are held. Read the "
+                "exchange and decide what each should do.")
+        if "root" not in ms:
+            enqueue(self.root, "root", "notice", why=text, by="turtle")
+        notice(self.root, text, "held")
+
+
+MODEL_SERVERS = {"llama-server", "llama-cpp-server", "ollama", "vllm", "sglang"}
+MODEL_PIDS: set[int] = set()
+
+
+def _threads_and_helpers() -> set[int]:
+    """Descendants of the loop that are not part of any turn: the local model server it keeps warm (started by
+    ensure_model, possibly re-parented to the loop as subreaper) and that server's own children."""
+    keep = set()
+    for p, q in watch._procs().items():
+        if q["argv"] and os.path.basename(q["argv"][0]) in MODEL_SERVERS:
+            keep.add(p)
+    for p in list(MODEL_PIDS):
+        keep.add(p)
+    for p in list(keep):
+        keep |= watch.descendants(p)
+    return keep
+
+
+def _fd_holders(lock: Path) -> list[int]:
+    """Processes holding a file open (found through /proc/*/fd): who keeps the slot or the loop lock."""
+    try:
+        ino = os.stat(lock).st_ino
+    except OSError:
+        return []
+    out = []
+    for n in os.listdir("/proc"):
+        if not n.isdigit() or int(n) == os.getpid():
+            continue
+        try:
+            fds = os.listdir(f"/proc/{n}/fd")
+        except OSError:
+            continue
+        for fd in fds:
+            try:
+                if os.stat(f"/proc/{n}/fd/{fd}").st_ino == ino:
+                    out.append(int(n))
+                    break
+            except OSError:
+                continue
+    return out
+
+
+def _describe(pids: list[int]) -> str:
+    out = []
+    for p in pids[:3]:
+        try:
+            cmd = Path(f"/proc/{p}/cmdline").read_bytes().replace(b"\0", b" ").decode()[:100]
+            out.append(f"pid {p}: {cmd} (in {os.readlink(f'/proc/{p}/cwd')})")
+        except OSError:
+            out.append(f"pid {p}")
+    return "; ".join(out) or "unknown"
+
+
+def _rest_reason(q: dict) -> str:
+    if q["blocked"]:
+        b = q["blocked"][0]
+        return f"nothing can run now: {b['member']} — {b['blocked']}" + (
+            f" (+{len(q['blocked']) - 1} more)" if len(q["blocked"]) > 1 else "")
+    return "nothing to do; waiting for your next message"
+
+
+# ------------------------------------------------------------------ queue entries
+def enqueue(root: Path, member: str, kind: str, task: str = "", why: str = "", by: str | None = None,
+            urgency: str | None = None, pin: bool = False, extra: dict | None = None) -> Path:
+    import hashlib
+    d = sense.requests_dir(root)
+    d.mkdir(parents=True, exist_ok=True)
+    key = hashlib.sha256(f"{member}\0{kind}\0{task}\0{why}".encode()).hexdigest()[:12]
+    for f in d.glob(f"*_{key}.json"):   # the same request queued twice is one request
+        return f
+    q = {"member": member, "kind": kind, "task": task, "why": why, "by": by or events.actor(),
+         "created_at": oc.utc_now(), "urgency": urgency, "pin": pin, **(extra or {})}
+    p = d / f"{oc.utc_stamp()}_{kind}_{member}_{key}.json"
+    wj(p, q)
+    kick(root)
+    events.emit(root, "turn_queued", member=member, request=kind, why=(why or task)[:200] or None)
+    return p
+
+
+# ------------------------------------------------------------------ status
+def status(root: Path) -> dict:
+    cfg, ctl = cfg_of(root), control(root)
+    hb = rj(sdir(root) / "heartbeat.json", {})
+    age = time.time() - (sense._ts(hb.get("at")) or 0)
+    alive = bool(hb) and age < 90 and _pid_alive(hb.get("pid"))
+    q = queue(root, cfg)
+    cur = rj(odir(root) / "current.json", {})
+    st = rj(sdir(root) / "stats.json", {})
+    return {"mode": "turtle" if is_turtle(root) else "parallel", "loop_running": alive, "loop": hb,
+            "now": {k: cur.get(k) for k in ("turn_id", "member", "why", "started_at", "limits", "live", "pipe",
+                                             "billing", "stop_reason")} if cur.get("status") == "RUNNING" else None,
+            "phase": q["phase"], "phase_why": q["phase_why"], "paused": bool(ctl.get("paused")),
+            "parked_reason": ctl.get("parked_reason") or ("wound down near your limit" if ctl.get("latch") else None),
+            "next": [{"member": c["member"], "why": c["why"], "score": c["score"]} for c in q["ready"][:5]],
+            "blocked": [{"member": c["member"], "why": c["blocked"]} for c in q["blocked"]],
+            "stuck": q["stuck"], "spent_usd": spent(root, cfg), "spend_cap_usd": cfg.get("spend_cap_usd"),
+            "spend_period": cfg.get("spend_period"), "settings": {k: cfg[k] for k in SETTABLE if k in cfg},
+            "held": ctl.get("held", []), "holds": st.get("holds", {}),
+            "auto_held": {m: s["auto_hold"] for m, s in (st.get("members") or {}).items() if s.get("auto_hold")},
+            "slot": slotmod.holder(root)}
+
+
+def _pid_alive(pid) -> bool:
+    try:
+        os.kill(int(pid), 0)
+        return True
+    except (OSError, TypeError, ValueError):
+        return False
+
+
+# ------------------------------------------------------------------ CLI
+def _in_session() -> bool:
+    """Inside a member session: its variables, its session runner among the ancestors (organism_common), or an ancestor
+    carrying a turn marker (review C10: clearing the environment alone is not enough)."""
+    if os.environ.get("ORGANISM_TURN") or oc.member_session():
+        return True
+    pid = os.getpid()
+    for _ in range(64):
+        try:
+            pid = int(Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[1])
+            if pid <= 1:
+                return False
+            if b"ORGANISM_TURN=" in Path(f"/proc/{pid}/environ").read_bytes():
+                return True
+        except (OSError, ValueError, IndexError):
+            return False
+    return False
+
+
+def _owner_only(what: str) -> None:
+    if _in_session():
+        oc.die(f"{what} is the owner's (console or the owner's own shell), not a member session's", 2)
+
+
+def _ensure_id(root: Path) -> None:
+    meta = org_meta(root)
+    if not meta.get("id"):
+        meta["id"] = secrets.token_hex(6)
+        oc.atomic_write(root / ".organism" / "organism.json", json.dumps(meta, indent=2) + "\n")
+
+
+def _loop_lock_held(root: Path) -> bool:
+    return slotmod.loop_running(root)      # read from /proc/locks: probing never makes a real loop start fail (C20)
+
+
+def ensure(root: Path) -> int:
+    """Cron backstop (F18): start a loop if none runs; replace one whose heartbeat is stale > 3 min (hung)."""
+    if not is_turtle(root):
+        return 0
+    hb = rj(sdir(root) / "heartbeat.json", {})
+    age = time.time() - (sense._ts(hb.get("at")) or 0) + float(hb.get("token_age_s") or 0)   # review C11
+    if _loop_lock_held(root):
+        if age < 180:
+            return 0
+        for p in _fd_holders(sdir(root) / "loop.lock"):
+            try:
+                cmd = Path(f"/proc/{p}/cmdline").read_bytes()
+            except OSError:
+                continue
+            if b"turtle" in cmd and b"run" in cmd:
+                watch.end([p], grace=20)
+        time.sleep(1)
+        if _loop_lock_held(root):
+            print("turtle ensure: a hung loop could not be stopped", file=sys.stderr)
+            return 1
+    (root / "logs").mkdir(exist_ok=True)
+    subprocess.Popen([str(KIT / "bin" / "organism"), "turtle", "run"], cwd=str(root),
+                     stdout=open(root / "logs" / "turtle.log", "a"), stderr=subprocess.STDOUT,
+                     stdin=subprocess.DEVNULL, start_new_session=True, env={**os.environ, "ORGANISM_ROOT": str(root)})
+    print("turtle ensure: loop started")
+    return 0
+
+
+def gate(root: Path, a: list[str]) -> int:
+    """water.sh asks: may this real start happen? 0 = yes (ticket consumed), 10 = no: queue it, 11 = something of
+    this organism is still running."""
+    ticket = os.environ.get("TURTLE_TICKET", "")
+    tk = odir(root) / "ticket"
+    with open(odir(root) / "ticket.lock", "w") as lk:
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        try:
+            parts = tk.read_text().split()
+        except OSError:
+            parts = []
+        if not ticket or len(parts) != 2 or not secrets.compare_digest(parts[0], ticket):
+            return 10
+        tid = parts[1]
+        if os.environ.get(slotmod.MARK, "").split("/", 1)[-1] != tid:
+            return 10
+        tk.write_text(f"USED {tid}\n")          # one ticket = one start
+    anc = _ancestors(os.getpid())
+    others = [p for p in slotmod.marked(root) if p not in anc]
+    fr = [h["pid"] for h in watch.foreign(root, slotmod.org_id(root), slotmod.box_scope(root)) if h["pid"] not in anc]
+    live = sessions.alive(root)
+    if others or fr or live:
+        print(f"turtle gate: refused, still running: {others or fr or [e['pid'] for e in live]}", file=sys.stderr)
+        return 11
+    return 0
+
+
+def _ancestors(pid: int) -> set[int]:
+    out = set()
+    while pid > 1 and pid not in out:
+        out.add(pid)
+        try:
+            pid = int(Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[1])
+        except (OSError, IndexError, ValueError):
+            break
+    return out
+
+
+def main(argv: list[str]) -> int:
+    if not argv or argv[0] in ("-h", "--help", "help"):
+        print(__doc__)
+        return 0 if argv else 2
+    cmd, a = argv[0], argv[1:]
+    root = oc.org_root()
+    if cmd == "gate":
+        return gate(root, a)
+    if cmd == "active":    # water.sh: is the turtle in charge here? (mode flag OR a live loop: editing the flag
+        return 0 if is_turtle(root) or _loop_lock_held(root) else 1      # alone does not reopen parallel starts)
+    if cmd == "on":
+        _owner_only("switching modes")
+        if sessions.alive(root):
+            oc.die("sessions are running; stop them first (organism status)", 2)
+        _ensure_id(root)
+        meta = org_meta(root)
+        meta["run_mode"] = "turtle"
+        oc.atomic_write(root / ".organism" / "organism.json", json.dumps(meta, indent=2) + "\n")
+        if "--local" in a:
+            r = reg.load(root)
+            r["default_pipe"] = "open"
+            reg.save(r, root)
+        events.emit(root, "turtle_mode", mode="turtle")
+        print("turtle: on. Start the loop: organism turtle install (service) or organism turtle run (foreground).")
+        return 0
+    if cmd == "off":
+        _owner_only("switching modes")
+        if _loop_lock_held(root) or slotmod.is_held(root) or slotmod.marked(root):
+            oc.die("the turtle loop or a turn is running; organism turtle uninstall (or stop the loop) first", 2)
+        meta = org_meta(root)
+        meta.pop("run_mode", None)
+        oc.atomic_write(root / ".organism" / "organism.json", json.dumps(meta, indent=2) + "\n")
+        events.emit(root, "turtle_mode", mode="parallel")
+        print("turtle: off (parallel mode)")
+        return 0
+    if cmd == "run":
+        _owner_only("running the loop")
+        return Loop(root).run()
+    if cmd == "ensure":
+        return ensure(root)
+    if cmd == "machine":
+        m = machine.detect()
+        pick = machine.pick(m)
+        own = cfg_of(root).get("model_profile")
+        if "--json" in a:
+            print(json.dumps({"machine": m, "suggested": pick, "chosen": own or pick["id"],
+                              "profiles": machine.PROFILES}, indent=1))
+            return 0
+        g = ", ".join(f"{x['name']} {x['vram_mb']} MB ({x['vram_free_mb']} free)" for x in m["gpus"]) or "no GPU"
+        print(f"this machine: {m['ram_mb']} MB memory ({m['ram_free_mb']} MB free), {m['cpus']} CPUs, {g}")
+        print(f"suggested: {pick['id']}: {pick['model']}, context {pick['context']} ({pick['for']})"
+              + (f"  [{pick['warning']}]" if pick.get("warning") else ""))
+        if own:
+            print(f"chosen by you: {own}")
+        for p in machine.PROFILES:
+            print(f"  {p['id']:10} {p['model']:34} ctx {p['context']:6}  {p['for']}")
+        return 0
+    if cmd in ("status", "queue"):
+        out = status(root) if cmd == "status" else queue(root)
+        if "--json" in a:
+            print(json.dumps(out, indent=1, default=str))
+            return 0
+        if cmd == "queue":
+            print(f"phase {out['phase']}{': ' + out['phase_why'] if out['phase_why'] else ''}")
+            for i, c in enumerate(out["ready"], 1):
+                print(f"{i:2}. {c['why']}  [score {c['score']}]")
+            for c in out["blocked"]:
+                print(f"  - {c['member']}: waits ({c['blocked']})")
+            for s in out["stuck"]:
+                print(f"  ! stuck: {s}")
+            return 0
+        print(f"mode {out['mode']}; loop {'running' if out['loop_running'] else 'NOT running'}; phase {out['phase']}"
+              + (f" ({out['phase_why']})" if out["phase_why"] else ""))
+        if out["now"]:
+            print(f"now: {out['now']['why']} (since {out['now'].get('started_at')})")
+        elif out["loop"]:
+            print(f"now: {out['loop'].get('status')}: {out['loop'].get('why', '')}")
+        for n in out["next"]:
+            print(f"next: {n['why']}")
+        if out["spend_cap_usd"]:
+            print(f"spent ${out['spent_usd']:.2f} of ${out['spend_cap_usd']:.2f} this {out['spend_period']}")
+        return 0
+    if cmd == "turns":
+        try:
+            n = int(a[a.index("--limit") + 1]) if "--limit" in a else 20
+        except (IndexError, ValueError):
+            oc.die("turns --limit N", 2)
+        for t in turns(root, n):
+            print(f"{t.get('ended_at')} {t.get('member')}: {t.get('outcome')}, {t.get('seconds')} s, "
+                  f"progress={(t.get('progress') or {}).get('progress')}, ${t.get('cost_usd')} ({t.get('cost_source')})"
+                  f" — {t.get('why')}")
+        return 0
+    if cmd in ("pause", "resume", "stop-turn", "pin", "hold", "release", "set", "retry-pipe", "urgent"):
+        _owner_only(f"turtle {cmd}")
+        ctl = control(root)
+        if cmd == "pause":
+            ctl["paused"] = True
+        elif cmd == "resume":
+            for k in ("paused", "parked_reason", "latch"):
+                ctl.pop(k, None)
+        elif cmd == "stop-turn":      # review C18: bound to the running turn, never left set for the next one
+            cur = rj(odir(root) / "current.json", {})
+            if cur.get("status") != "RUNNING":
+                print("turtle: no turn is running")
+                return 0
+            ctl["stop_turn"] = cur["turn_id"]
+        elif cmd == "urgent":
+            if not a or a[0].startswith("--"):
+                oc.die('usage: organism turtle urgent "<message>" [--now]', 2)
+            enqueue(root, "root", "owner_input", why=a[0], by="owner", urgency="critical", pin=True)
+            cur = rj(odir(root) / "current.json", {})
+            if "--now" in a and cur.get("status") == "RUNNING":
+                ctl["wrap_now"] = cur["turn_id"]      # review C18: only this turn
+        elif cmd in ("pin", "hold", "release"):
+            if not a:
+                oc.die(f"usage: organism turtle {cmd} <member>", 2)
+            reg.must_get(reg.load(root), a[0])
+            if cmd == "pin":
+                ctl["pin"] = a[0]
+            elif cmd == "hold":
+                ctl["held"] = sorted(set(ctl.get("held", [])) | {a[0]})
+            else:
+                ctl["held"] = [m for m in ctl.get("held", []) if m != a[0]]
+                st = rj(sdir(root) / "stats.json", {})
+                ms = (st.get("members") or {}).get(a[0], {})
+                if ms.pop("auto_hold", None) is not None:
+                    ms["no_progress_streak"] = 0
+                    ms["crashes"] = 0
+                    wj(sdir(root) / "stats.json", st)
+        elif cmd == "set":
+            if len(a) != 2 or a[0] not in SETTABLE:
+                print("usage: organism turtle set KEY VALUE ('none' resets to the default). Keys and current values:")
+                cfg = cfg_of(root)
+                for k in sorted(SETTABLE):
+                    print(f"  {k} = {cfg.get(k)}")
+                return 2 if a else 0
+            k, v = a
+            if k == "model_start":     # endpoint=command (owner only; kept in the loop's private state)
+                if "=" not in v:
+                    oc.die("model_start: <endpoint>=<shell command that starts the model server>", 2)
+                ep, _, c = v.partition("=")
+                ms = dict(ctl["settings"].get("model_start") or {})
+                if c.strip():
+                    ms[ep.strip()] = c.strip()
+                else:
+                    ms.pop(ep.strip(), None)
+                ctl["settings"]["model_start"] = ms
+                save_control(root, ctl)
+                print(f"turtle: model_start for {ep.strip()} {'set' if c.strip() else 'removed'}")
+                return 0
+            if v in ("none", "null", ""):
+                ctl["settings"].pop(k, None)
+            else:
+                try:
+                    val = SETTABLE[k](v)
+                except ValueError:
+                    oc.die(f"{k}: not a {SETTABLE[k].__name__}", 2)
+                if isinstance(val, float) and (val != val or val in (float("inf"), float("-inf")) or val < 0):
+                    oc.die(f"{k}: a finite number >= 0", 2)       # review C23: nan made the cap silently void
+                if isinstance(val, (int, float)) and val < MINIMUM.get(k, 0):
+                    oc.die(f"{k}: at least {MINIMUM[k]}", 2)      # review S18: 0 turn minutes, 0 turns per hour ...
+                if k == "root_cadence" and not (val in ("every", "needed") or re.match(r"^batch:[1-9]\d*$", val)):
+                    oc.die("root_cadence: every | needed | batch:N", 2)
+                if k == "spend_period" and val not in ("day", "week", "month", "total"):
+                    oc.die("spend_period: day | week | month | total", 2)
+                if k == "slot_scope":
+                    if val not in ("organism", "box"):
+                        oc.die("slot_scope: organism | box", 2)
+                    mf = slotmod.machine_dir() / "machine.json"      # one answer for the whole machine (C6, S7)
+                    wj(mf, {"slot_scope": val, "at": oc.utc_now()})
+                if k == "end_date":       # review C12: accept a plain date, store the full form the loop reads
+                    if re.match(r"^\d{4}-\d{2}-\d{2}$", val):
+                        val = val + "T00:00:00Z"
+                    if not sense._ts(val):
+                        oc.die("end_date: YYYY-MM-DD or YYYY-MM-DDTHH:MM:SSZ", 2)
+                ctl["settings"][k] = val
+            if k in ("spend_cap_usd", "end_date", "spend_period"):
+                ctl.pop("parked_reason", None)
+        elif cmd == "set-model-start":
+            pass
+        elif cmd == "retry-pipe":
+            st = rj(sdir(root) / "stats.json", {})
+            hs = st.get("holds") or {}
+            for k in list(hs):
+                if not a or k == a[0] or k.startswith(a[0]):
+                    hs.pop(k)
+            wj(sdir(root) / "stats.json", st)
+        save_control(root, ctl)
+        events.emit(root, "turtle_control", action=cmd, arg=" ".join(a)[:200] or None)
+        print(f"turtle: {cmd} {' '.join(a)}".rstrip())
+        return 0
+    if cmd == "again":
+        mid = os.environ.get("ORGANISM_MEMBER")
+        if not mid:
+            oc.die("organism turtle again runs inside a member session (it asks for that member's next turn)", 2)
+        try:
+            why = a[a.index("--why") + 1] if "--why" in a else "continue"
+        except IndexError:
+            oc.die("again --why <reason>", 2)
+        turn = os.environ.get("ORGANISM_TURN", "")
+        for f, q in sense.open_requests(root):
+            if turn and q.get("kind") == "again" and q.get("member") == mid and q.get("turn") == turn:
+                print(f"turtle: already asked this turn (request id {f.stem})")
+                return 0
+        p = enqueue(root, mid, "again", why=why, by=mid, extra={"turn": turn})
+        print(f"turtle: {mid} will get another turn after this one (request id {p.stem}; list it in a decision's "
+              "blocked_requests to make it wait for the owner)")
+        return 0
+    if cmd == "enqueue":
+        if not a:
+            oc.die("usage: organism turtle enqueue <member> --task-file F [--by ID]", 2)
+        reg.must_get(reg.load(root), a[0])
+        task = Path(a[a.index("--task-file") + 1]).read_text() if "--task-file" in a else ""
+        by = a[a.index("--by") + 1] if "--by" in a else events.actor()
+        p = enqueue(root, a[0], "water", task=task, why=f"{by} asked: " + " ".join(task.split())[:120], by=by)
+        print(f"queued for the turtle: {a[0]} ({p.stem}; runs when it is the most valuable next turn)")
+        return 0
+    if cmd in ("install", "uninstall"):
+        _owner_only(f"turtle {cmd}")
+        import service
+        return service.main(root, cmd, a)
+    oc.die(f"unknown turtle command '{cmd}' (organism turtle --help)", 2)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

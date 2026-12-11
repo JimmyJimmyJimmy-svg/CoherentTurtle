@@ -42,6 +42,10 @@ cfg = {"$schema": "https://opencode.ai/config.json", "autoupdate": False, "share
                           "models": {model: {"name": model, "limit": {"context": ep.get("context", 32768),
                                                                       "output": ep.get("output", 8192)}}}}},
        "model": f"{pid}/{model}", "small_model": f"{pid}/{model}"}
+# Small local models: every tool definition costs prompt tokens (and minutes of prefill on a CPU). Members need read,
+# write, edit, bash, grep and glob; the rest is off (`question` would wait for a person who is not there).
+cfg["tools"] = {t: False for t in ("todowrite", "todoread", "webfetch", "websearch", "codesearch", "task", "skill",
+                                   "question", "batch", "patch", "list", "multiedit")}
 if ep.get("context", 0) >= 65536 and (root / "CLAUDE.md").is_file():
     cfg["instructions"] = [str(root / "CLAUDE.md")]   # room for the root charter next to the member's AGENTS.md
 print(key_env)

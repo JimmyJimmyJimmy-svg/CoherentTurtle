@@ -129,6 +129,10 @@ def main(argv: list[str]) -> int:
                                         "ended_at": None, "rc": None, "log": os.path.relpath(log, root)})
 
     task = " ".join(os.environ.pop("ORGANISM_SESSION_TASK", "").split())[:300]   # what the session was asked
+    # Coherent Turtle: this runner keeps the slot lock descriptor it inherited (the slot stays taken while it lives); the
+    # agent never gets it (close_fds), nor the one-time launch ticket, so tool children cannot hold or reuse them.
+    for k in ("TURTLE_TICKET", "ORGANISM_SLOT_FD"):
+        os.environ.pop(k, None)
     child = subprocess.Popen(cmd)
 
     def fwd(sig, _frame):
@@ -173,6 +177,8 @@ def main(argv: list[str]) -> int:
         _update_state_heartbeat(state, {"last_pulse": ended, "ended_at": ended, "rc": rc})
     usage = {"ts": ended, "member": member, "pipe": pipe, "model": model, "started_at": started, "ended_at": ended,
              "seconds": secs, "rc": rc, "log": os.path.relpath(log, root), "task": task}
+    if os.environ.get("ORGANISM_TURN"):
+        usage["turn"] = os.environ["ORGANISM_TURN"].split("/", 1)[-1]
     usage.update(parse_usage(log_p, pipe))
     try:
         oc_ = session_outcome.classify(log_p, rc, pipe)

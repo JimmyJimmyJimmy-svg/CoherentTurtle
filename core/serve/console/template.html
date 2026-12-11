@@ -602,6 +602,68 @@
         <span style="font-family: 'IBM Plex Mono', monospace; font-size: 9.5px; color: var(--mute);">{{ liveCount }} of {{ memberCount }}</span>
       </div>
       <div class="sd-scroll" style="flex: 1; min-height: 0; overflow-y: auto; padding: 4px 10px 10px; display: flex; flex-direction: column; gap: 6px;">
+        <!-- Coherent Turtle (turtle mode only): one session at a time; who, why, what next, controls -->
+        <sc-if value="{{ tOn }}" hint-placeholder-val="{{ false }}">
+          <div data-test="turtle-strip" style="display: flex; flex-direction: column; gap: 10px; padding: 12px; border-radius: 12px; background: var(--card); font-family: 'Space Grotesk', sans-serif;">
+            <div style="display: flex; align-items: center; gap: 8px;">
+              <span style="width: 6px; height: 6px; border-radius: 50%; background: {{ tLoopDot }};"></span>
+              <span style="font-family: 'IBM Plex Mono', monospace; font-size: 9px; letter-spacing: 0.18em; color: var(--mute);">coherent turtle · one at a time</span>
+            </div>
+            <sc-if value="{{ tRunning }}" hint-placeholder-val="{{ true }}">
+              <div style="display: flex; flex-direction: column; gap: 4px;">
+                <span style="font-size: 13.5px; color: var(--ink);"><span style="font-family: 'IBM Plex Mono', monospace; font-size: 12px;">{{ tName }}</span> is working</span>
+                <span style="font-size: 12.5px; line-height: 1.45; color: var(--ink2);">{{ tNowWhy }}</span>
+                <span style="font-family: 'IBM Plex Mono', monospace; font-size: 9.5px; color: var(--mute);">{{ tNowLine }}</span>
+              </div>
+            </sc-if>
+            <sc-if value="{{ tResting }}" hint-placeholder-val="{{ false }}">
+              <span data-test="turtle-rest" style="font-size: 13px; line-height: 1.45; color: var(--ink2);">{{ tRest }}</span>
+            </sc-if>
+            <div style="display: flex; flex-wrap: wrap; gap: 6px;">
+              <sc-if value="{{ !tPaused }}" hint-placeholder-val="{{ true }}"><button data-test="turtle-pause" onClick="{{ tPause }}" style="padding: 4px 10px; border: 1px solid var(--hair); border-radius: 12px; background: none; cursor: pointer; color: var(--ink2); font-family: 'IBM Plex Mono', monospace; font-size: 10px;" style-hover="background: var(--sel);">pause</button></sc-if>
+              <sc-if value="{{ tPaused }}" hint-placeholder-val="{{ false }}"><button data-test="turtle-resume" onClick="{{ tResume }}" style="padding: 4px 10px; border: 1px solid var(--hair); border-radius: 12px; background: none; cursor: pointer; color: var(--ink2); font-family: 'IBM Plex Mono', monospace; font-size: 10px;" style-hover="background: var(--sel);">resume</button></sc-if>
+              <sc-if value="{{ tRunning }}" hint-placeholder-val="{{ true }}">
+                <sc-if value="{{ !tStopConfirm }}" hint-placeholder-val="{{ true }}"><button data-test="turtle-stop" onClick="{{ tStopAsk }}" style="padding: 4px 10px; border: 1px solid var(--hair); border-radius: 12px; background: none; cursor: pointer; color: var(--ink2); font-family: 'IBM Plex Mono', monospace; font-size: 10px;" style-hover="background: var(--sel);">stop this turn</button></sc-if>
+                <sc-if value="{{ tStopConfirm }}" hint-placeholder-val="{{ false }}"><span style="display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--ink2);">it wraps up and stops —<button data-test="turtle-stop-yes" onClick="{{ tStopYes }}" style="padding: 4px 10px; border: 1px solid var(--hair); border-radius: 12px; background: none; cursor: pointer; color: var(--ink2); font-family: 'IBM Plex Mono', monospace; font-size: 10px; color: var(--red);">stop</button><button onClick="{{ tStopNo }}" style="padding: 4px 10px; border: 1px solid var(--hair); border-radius: 12px; background: none; cursor: pointer; color: var(--ink2); font-family: 'IBM Plex Mono', monospace; font-size: 10px;">keep going</button></span></sc-if>
+              </sc-if>
+            </div>
+            <sc-if value="{{ tHasHolds }}" hint-placeholder-val="{{ false }}">
+              <sc-for list="{{ tHolds }}" as="tp" hint-placeholder-count="1">
+                <div style="display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--ink2);"><span style="flex: 1;">{{ tp.why }}</span><button onClick="{{ tp.retry }}" style="padding: 4px 10px; border: 1px solid var(--hair); border-radius: 12px; background: none; cursor: pointer; color: var(--ink2); font-family: 'IBM Plex Mono', monospace; font-size: 10px;">try again now</button></div>
+              </sc-for>
+            </sc-if>
+            <sc-if value="{{ tHasNext }}" hint-placeholder-val="{{ true }}">
+              <span style="font-family: 'IBM Plex Mono', monospace; font-size: 9px; letter-spacing: 0.14em; color: var(--mute);">next</span>
+              <sc-for list="{{ tNext }}" as="tn" hint-placeholder-count="3">
+                <div data-test="turtle-next" style="display: flex; align-items: flex-start; gap: 8px;">
+                  <div style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px;"><span style="font-family: 'IBM Plex Mono', monospace; font-size: 11.5px; color: var(--ink);">{{ tn.name }}</span><span style="font-size: 12px; line-height: 1.4; color: var(--ink2);">{{ tn.why }}</span></div>
+                  <button onClick="{{ tn.doNext }}" style="padding: 4px 10px; border: 1px solid var(--hair); border-radius: 12px; background: none; cursor: pointer; color: var(--ink2); font-family: 'IBM Plex Mono', monospace; font-size: 10px;" style-hover="background: var(--sel);">do next</button>
+                  <button onClick="{{ tn.hold }}" style="padding: 4px 10px; border: 1px solid var(--hair); border-radius: 12px; background: none; cursor: pointer; color: var(--ink2); font-family: 'IBM Plex Mono', monospace; font-size: 10px;" style-hover="background: var(--sel);">hold</button>
+                </div>
+              </sc-for>
+            </sc-if>
+            <sc-if value="{{ tHasWaits }}" hint-placeholder-val="{{ false }}">
+              <span style="font-family: 'IBM Plex Mono', monospace; font-size: 9px; letter-spacing: 0.14em; color: var(--mute);">waiting</span>
+              <sc-for list="{{ tWaits }}" as="tb" hint-placeholder-count="2">
+                <div style="display: flex; align-items: flex-start; gap: 8px;">
+                  <div style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px;"><span style="font-family: 'IBM Plex Mono', monospace; font-size: 11.5px; color: var(--ink);">{{ tb.name }}</span><span style="font-size: 12px; line-height: 1.4; color: var(--mute);">{{ tb.why }}</span></div>
+                  <sc-if value="{{ tb.canRelease }}" hint-placeholder-val="{{ false }}"><button onClick="{{ tb.release }}" style="padding: 4px 10px; border: 1px solid var(--hair); border-radius: 12px; background: none; cursor: pointer; color: var(--ink2); font-family: 'IBM Plex Mono', monospace; font-size: 10px;" style-hover="background: var(--sel);">release</button></sc-if>
+                </div>
+              </sc-for>
+            </sc-if>
+            <sc-if value="{{ tHasHist }}" hint-placeholder-val="{{ true }}">
+              <span style="font-family: 'IBM Plex Mono', monospace; font-size: 9px; letter-spacing: 0.14em; color: var(--mute);">recent turns</span>
+              <sc-for list="{{ tHist }}" as="tt" hint-placeholder-count="3">
+                <div title="{{ tt.why }}" style="display: flex; gap: 8px; font-size: 11.5px; color: var(--ink2);"><span style="font-family: 'IBM Plex Mono', monospace; color: var(--ink);">{{ tt.name }}</span><span style="color: var(--mute);">{{ tt.line }}</span></div>
+              </sc-for>
+            </sc-if>
+            <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 11.5px; color: var(--mute);">
+              <span data-test="turtle-spend" style="flex-basis: 100%;">{{ tSpend }}</span>
+              <button onClick="{{ tSetCap }}" style="padding: 4px 10px; border: 1px solid var(--hair); border-radius: 12px; background: none; cursor: pointer; color: var(--ink2); font-family: 'IBM Plex Mono', monospace; font-size: 10px;" style-hover="background: var(--sel);">spending limit</button>
+              <button onClick="{{ tSetMin }}" style="padding: 4px 10px; border: 1px solid var(--hair); border-radius: 12px; background: none; cursor: pointer; color: var(--ink2); font-family: 'IBM Plex Mono', monospace; font-size: 10px;" style-hover="background: var(--sel);">turn length</button>
+            </div>
+          </div>
+        </sc-if>
         <sc-for list="{{ liveRows }}" as="lr" hint-placeholder-count="3">
           <button onClick="{{ lr.go }}" style="display: flex; flex-direction: column; gap: 8px; width: 100%; padding: 12px 12px 11px; border: none; border-radius: 12px; background: var(--card); cursor: pointer; text-align: left; color: var(--ink); font-family: 'Space Grotesk', sans-serif; transition: background 0.2s ease;" style-hover="background: var(--sel);">
             <div style="display: flex; align-items: center; gap: 10px; width: 100%;">

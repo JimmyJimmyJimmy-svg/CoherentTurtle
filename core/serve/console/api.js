@@ -52,7 +52,7 @@
       var kinds = ['wall_written', 'wall_status', 'decision', 'urgent_sent', 'watered', 'water_refused',
         'session_exited', 'stop_requested', 'stopped', 'speciated', 'surprise_filed', 'surprise_triaged',
         'patch_applied', 'patch_rejected', 'member_changed', 'file_changed', 'action_proposed', 'action_confirmed',
-        'action_rejected', 'snapshot_changed', 'reset'];
+        'action_rejected', 'snapshot_changed', 'reset', 'turn_started', 'turn_ended', 'turtle_control'];
       kinds.forEach(function (k) {
         es.addEventListener(k, function (e) { var d = null; try { d = JSON.parse(e.data); } catch (x) { d = null; } onEvent(k, d); });
       });
