@@ -12,15 +12,19 @@ violations(root, turn, runner_pid) -> harness processes that break the one-sessi
                        other roots, and harness processes started from a shell inside the turn (a member running
                        `claude -p` / `opencode run` from its tool shell). The turn's own agent is the harness root
                        whose parent is the session runner.
-Linux reads /proc; elsewhere `ps` (weaker: no environment, no cwd). Stdlib only.
+Process facts come from lib/organism_proc.py: /proc on Linux, libproc/sysctl on macOS (same facts: program, parent,
+working directory, environment); elsewhere `ps` (weaker: no environment, no cwd). Stdlib only.
 """
 from __future__ import annotations
 
 import os
 import signal
-import subprocess
+import sys
 import time
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "lib"))
+import organism_proc as proc  # noqa: E402
 
 HARNESS = {"opencode", "claude", "codex", "gemini", "agy", "antigravity"}
 NODE_HINTS = ("@anthropic-ai/claude-code", "@google/gemini-cli", "@openai/codex", "opencode-ai", "/opencode/",
@@ -41,57 +45,10 @@ def _names() -> set[str]:
     return HARNESS | extra
 
 
-def _read(p: str, binary=False):
-    try:
-        with open(p, "rb") as fh:
-            b = fh.read()
-        return b if binary else b.decode("utf-8", "replace")
-    except OSError:
-        return None
-
-
 def _procs() -> dict[int, dict]:
-    out = {}
-    if not os.path.isdir("/proc/self"):
-        return _procs_ps()
-    for n in os.listdir("/proc"):
-        if not n.isdigit():
-            continue
-        pid = int(n)
-        try:
-            if os.stat(f"/proc/{n}").st_uid != ME:
-                continue
-        except OSError:
-            continue
-        stat = _read(f"/proc/{n}/stat")
-        cmd = _read(f"/proc/{n}/cmdline", True)
-        if not stat or cmd is None:
-            continue
-        try:
-            rest = stat.rsplit(")", 1)[1].split()
-            state, ppid = rest[0], int(rest[1])
-        except (IndexError, ValueError):
-            continue
-        if state == "Z":
-            continue
-        argv = [a.decode("utf-8", "replace") for a in cmd.split(b"\0") if a]
-        out[pid] = {"pid": pid, "ppid": ppid, "argv": argv}
-    return out
-
-
-def _procs_ps() -> dict[int, dict]:
-    out = {}
-    try:
-        r = subprocess.run(["ps", "-U", str(ME), "-o", "pid=,ppid=,stat=,args="], capture_output=True, text=True,
-                           timeout=10)
-    except (OSError, subprocess.SubprocessError):
-        return out
-    for line in r.stdout.splitlines():
-        parts = line.split(None, 3)
-        if len(parts) < 4 or parts[2].startswith("Z"):
-            continue
-        out[int(parts[0])] = {"pid": int(parts[0]), "ppid": int(parts[1]), "argv": parts[3].split()}
-    return out
+    """This user's live processes: {pid: {pid, ppid, argv}} (exited-but-unreaped ones left out)."""
+    return {pid: {"pid": pid, "ppid": q["ppid"], "argv": q["argv"]} for pid, q in proc.procs().items()
+            if q["state"] != "Z"}
 
 
 def harness_of(argv: list[str]) -> str | None:
@@ -116,14 +73,12 @@ def harness_of(argv: list[str]) -> str | None:
 
 
 def _belongs(pid: int, root: Path, marker_prefix: bytes) -> bool:
-    try:
-        cwd = os.readlink(f"/proc/{pid}/cwd")
+    cwd = proc.cwd(pid)
+    if cwd is not None:
         r = str(root.resolve())
         if cwd == r or cwd.startswith(r + "/"):
             return True
-    except OSError:
-        pass
-    env = _read(f"/proc/{pid}/environ", True)
+    env = proc.environ(pid)
     if env:
         want_root = b"ORGANISM_ROOT=" + str(root).encode()
         for kv in env.split(b"\0"):
@@ -136,14 +91,14 @@ def _belongs_any(pid: int) -> bool:
     """Per-machine scope (owner decision 2026-12-11): a harness process of ANY organism of this user: its environment
     names an organism (ORGANISM_ROOT / ORGANISM_TURN, set for every organism session), or it runs inside a folder
     that holds an organism (an interactive session the owner opened there). Unrelated AI sessions do not count."""
-    env = _read(f"/proc/{pid}/environ", True) or b""
+    env = proc.environ(pid) or b""
     for kv in env.split(b"\0"):
         if kv.startswith(b"ORGANISM_TURN=") or kv.startswith(b"ORGANISM_ROOT="):
             return True
-    try:
-        d = Path(os.readlink(f"/proc/{pid}/cwd"))
-    except OSError:
+    c = proc.cwd(pid)
+    if c is None:
         return False
+    d = Path(c)
     for cand in [d, *list(d.parents)[:8]]:
         if (cand / ".organism" / "organism.json").is_file():
             return True
@@ -151,7 +106,7 @@ def _belongs_any(pid: int) -> bool:
 
 
 def _marker(pid: int) -> str | None:
-    env = _read(f"/proc/{pid}/environ", True)
+    env = proc.environ(pid)
     if env:
         for kv in env.split(b"\0"):
             if kv.startswith(b"ORGANISM_TURN="):
@@ -192,7 +147,8 @@ def scan(root: Path, org_id: str, box: bool = False, extra: set[int] | None = No
             cur = q["ppid"]
         out.append({"pid": pid, "ppid": p["ppid"], "harness": p["harness"], "root": anc is None,
                     "nested_via_shell": anc is not None and shell_between, "ancestor": anc,
-                    "marker": _marker(pid), "argv0": " ".join(p["argv"][:2])[:120]})
+                    "marker": _marker(pid), "env_unreadable": not proc.environ(pid),   # refused or empty
+                    "argv0": " ".join(p["argv"][:2])[:120]})
     return out
 
 
@@ -221,9 +177,13 @@ def violations(root: Path, org_id: str, turn: str, runner_pid: int | None, box: 
     want = f"{org_id}/{turn}"
     bad = []
     agent_seen = False
-    for h in sorted(hs, key=lambda x: (x["ppid"] != runner_pid, x["pid"])):
+    for h in sorted(hs, key=lambda x: (x["ppid"] != runner_pid, x["marker"] != want, x["pid"])):
         if h["root"]:
-            if (not agent_seen and h["marker"] == want
+            # the turn's own agent: its marker, or (where the system would not show its environment) its parent, the
+            # turn's session runner. /proc always shows it on Linux; this only matters if macOS ever hides it.
+            mine_by_marker = h["marker"] == want
+            mine_by_parent = h["env_unreadable"] and runner_pid is not None
+            if (not agent_seen and (mine_by_marker or mine_by_parent)
                     and (runner_pid is None or h["ppid"] == runner_pid)):
                 agent_seen = True       # the turn's own agent: the harness root started by the session runner
                 continue
@@ -254,14 +214,4 @@ def end(pids: list[int], grace: float = 5.0) -> None:
 
 
 def _alive(pid: int) -> bool:
-    st = _read(f"/proc/{pid}/stat")
-    if st is None:
-        try:
-            os.kill(pid, 0)
-            return True
-        except OSError:
-            return False
-    try:
-        return st.rsplit(")", 1)[1].split()[0] != "Z"
-    except IndexError:
-        return False
+    return proc.alive(pid)

@@ -15,6 +15,27 @@ def log(msg: str) -> None:
     print(f"[organism] {msg}", file=sys.stderr)
 
 
+# macOS ships placeholder programs for the Command Line Developer Tools: /usr/bin/git, python3, make, ... exist, but
+# running one opens an "install the developer tools" dialog when the tools are not installed. They count as absent.
+CLT_STUBS = {"git", "python3", "pip3", "make", "cc", "gcc", "clang", "c++", "g++", "lldb", "svn", "xcrun"}
+_CLT: dict = {}
+
+
+def real_tool(name: str) -> str | None:
+    """shutil.which(name), except a macOS developer-tools placeholder when those tools are not installed (never run)."""
+    import shutil
+    import subprocess
+    p = shutil.which(name)
+    if not p or sys.platform != "darwin" or name not in CLT_STUBS or os.path.dirname(os.path.realpath(p)) != "/usr/bin":
+        return p
+    if "ok" not in _CLT:
+        try:   # xcode-select -p only prints where the tools are (exit 2 when they are not); it never opens the dialog
+            _CLT["ok"] = subprocess.run(["/usr/bin/xcode-select", "-p"], capture_output=True, timeout=10).returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            _CLT["ok"] = False
+    return p if _CLT["ok"] else None
+
+
 def die(msg: str, code: int = 1) -> None:
     print(f"[organism] error: {msg}", file=sys.stderr)
     sys.exit(code)
@@ -129,19 +150,16 @@ def member_session() -> str | None:
     for k in SESSION_MARKERS:
         if os.environ.get(k):
             return os.environ[k]
+    import organism_proc as proc
     pid = os.getpid()
     for _ in range(64):
-        try:
-            stat = Path(f"/proc/{pid}/stat").read_text()
-            ppid = int(stat.rsplit(")", 1)[1].split()[1])
-        except (OSError, ValueError, IndexError):
+        ppid = proc.ppid(pid)
+        if ppid is None or ppid <= 1:
             return None
-        if ppid <= 1:
+        av = proc.argv(ppid)
+        if av is None:
             return None
-        try:
-            cmd = Path(f"/proc/{ppid}/cmdline").read_bytes().split(b"\0")
-        except OSError:
-            return None
+        cmd = [a.encode() for a in av]
         if any(c.endswith(b"core/water/run_session.py") for c in cmd):
             i = next(n for n, c in enumerate(cmd) if c.endswith(b"core/water/run_session.py"))
             return cmd[i + 1].decode(errors="replace") if len(cmd) > i + 1 else "unknown-member"

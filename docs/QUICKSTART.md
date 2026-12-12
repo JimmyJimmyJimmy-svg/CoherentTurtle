@@ -16,6 +16,8 @@ installs or checks everything below, sets up your first organism and runs `organ
 
 - Linux (or WSL) with `bash`, `jq`, `python3` (3.8+), `curl`, `flock`, `setsid`. Optional: `git` (history of your
   organism, patch files), `gpg` (encrypted backups), `crontab` (scheduled sensors).
+- Or a Mac with macOS 13 or newer: nothing to install first. `./install.sh --no-git` puts what is missing (Python,
+  jq) in the toolkit's own folder; no developer tools, no Homebrew. Details: [TURTLE.md, On a Mac](TURTLE.md#on-a-mac).
 - At least one agent CLI, logged in: Claude Code (`claude`), OpenAI Codex (`codex`), Gemini CLI (`gemini`),
   Google Antigravity (`agy`) or OpenCode (`opencode`, for open-weight models). Install them from their own
   publishers; the toolkit bundles none of them.

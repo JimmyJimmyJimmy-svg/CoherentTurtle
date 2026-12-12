@@ -1,10 +1,11 @@
-"""slot.py — the one-instance slot of a Coherent Turtle organism. Stdlib only, Linux-first.
+"""slot.py — the one-instance slot of a Coherent Turtle organism. Stdlib only; Linux and macOS (lib/organism_proc.py).
 
 Three independent checks keep "at most one agent CLI session alive" true (owner invariant I1; SW-11 gates, not text):
   1. the slot lock .organism/run/slot.lock (flock). Whoever starts a model session takes it and the open descriptor is
      inherited by the session, so the lock outlives a crashed loop for exactly as long as the orphan session lives;
   2. the turn marker: every session runs with ORGANISM_TURN=<org-id>/<turn-id> in its environment, which every
-     process it creates inherits (fork, exec, setsid). marked() finds them all through /proc/<pid>/environ;
+     process it creates inherits (fork, exec, setsid). marked() finds them all through each process's environment
+     (/proc/<pid>/environ on Linux, the same record through sysctl on macOS);
   3. the session registry (.organism/run/active.json, process-group aware: sessions.alive()).
 A launch needs the lock AND no marked process AND no registered session. After a session ends, sweep() ends whatever
 still carries its marker.
@@ -22,6 +23,7 @@ from pathlib import Path
 KIT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(KIT / "lib"), str(KIT / "core" / "registry")]
 import organism_common as oc  # noqa: E402
+import organism_proc as proc  # noqa: E402
 
 MARK = "ORGANISM_TURN"
 
@@ -76,15 +78,18 @@ def lock_path(root: Path) -> Path:
 
 def flock_held(p: Path) -> bool:
     """Is a flock held on p by anyone? Read from /proc/locks so probing never collides with a real try_take (review
-    C20); falls back to a non-blocking probe where /proc/locks is missing."""
+    C20); falls back to a non-blocking probe where there is no lock table (macOS): a probe holds the lock for
+    microseconds, and take_nb() retries briefly so a probe never makes a real take fail."""
     try:
         st = os.stat(p)
     except OSError:
         return False
-    try:
-        lines = Path("/proc/locks").read_text().splitlines()
-    except OSError:
-        lines = None
+    lines = None
+    if proc.has_lock_table():
+        try:
+            lines = Path("/proc/locks").read_text().splitlines()
+        except OSError:
+            lines = None
     if lines is not None:
         want = f"{os.major(st.st_dev):02x}:{os.minor(st.st_dev):02x}:{st.st_ino}"
         for ln in lines:
@@ -105,6 +110,20 @@ def flock_held(p: Path) -> bool:
         return False
     finally:
         os.close(fd)
+
+
+def take_nb(fd) -> bool:
+    """flock(LOCK_EX|LOCK_NB) on fd. Without a lock table (macOS) someone's flock_held() probe may hold the lock for a
+    few microseconds: retry for up to 0.3 s before calling it taken (review C20 on systems without /proc/locks)."""
+    tries = 1 if proc.has_lock_table() else 7
+    for i in range(tries):
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except OSError:
+            if i + 1 < tries:
+                time.sleep(0.05)
+    return False
 
 
 def loop_running(root: Path) -> bool:
@@ -142,9 +161,7 @@ def try_take(root: Path, who: str, turn: str) -> Slot | None:
     p = lock_path(root)
     p.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(p, os.O_RDWR | os.O_CREAT, 0o600)
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
+    if not take_nb(fd):
         os.close(fd)
         return None
     hi = fcntl.fcntl(fd, fcntl.F_DUPFD, 20)     # >= 20: clear of the shell's own descriptors (water.sh uses 9)
@@ -167,14 +184,6 @@ def holder(root: Path) -> dict | None:
         return {"who": "unknown"} if is_held(root) else None
 
 
-def _environ(pid: int) -> bytes | None:
-    try:
-        with open(f"/proc/{pid}/environ", "rb") as fh:
-            return fh.read()
-    except OSError:
-        return None
-
-
 def marked(root: Path, turn: str | None = None, own: bool = False) -> list[int]:
     """Pids of live processes carrying a turn marker. In box scope (turn None, own False) any organism's marker counts,
     because it keeps the machine's one slot busy; own=True limits it to this organism (used before killing anything:
@@ -185,24 +194,16 @@ def marked(root: Path, turn: str | None = None, own: bool = False) -> list[int]:
         pref = f"{MARK}=".encode()      # per machine: a turn of any organism keeps the slot busy
     me = os.getpid()
     out = []
-    try:
-        names = os.listdir("/proc")
-    except OSError:
-        return out
-    for n in names:
-        if not n.isdigit() or int(n) == me:
+    for n in proc.pids():
+        if n == me:
             continue
-        env = _environ(int(n))
+        env = proc.environ(n)
         if not env:
             continue
         for kv in env.split(b"\0"):
             if kv.startswith(pref) and (want is None or kv == want):
-                try:   # zombies have exited: they hold nothing
-                    st = Path(f"/proc/{n}/stat").read_text().rsplit(")", 1)[1].split()[0]
-                except (OSError, IndexError):
-                    st = "?"
-                if st != "Z":
-                    out.append(int(n))
+                if proc.state(n) != "Z":   # zombies have exited: they hold nothing
+                    out.append(n)
                 break
     return sorted(out)
 
@@ -277,22 +278,14 @@ def instance(root: Path, who: str) -> tuple["Slot | None", dict, list[str], obje
     prefix = []
     try:
         import subprocess
-        if os.environ.get("ORGANISM_TURTLE_SCOPE", "auto") != "0" and subprocess.run(
+        if os.environ.get("ORGANISM_TURTLE_SCOPE", "auto") != "0" and proc.backend() == "linux" and subprocess.run(
                 ["systemd-run", "--user", "--scope", "--quiet", "--collect", "true"], capture_output=True,
                 timeout=10).returncode == 0:
             prefix = ["systemd-run", "--user", "--scope", "--quiet", "--collect",
                       f"--unit=organism-{org_id(root)}-turn", "--"]
     except Exception:
         prefix = []
-    return s, env, prefix, _pdeathsig
-
-
-def _pdeathsig():
-    try:
-        import ctypes
-        ctypes.CDLL("libc.so.6", use_errno=True).prctl(1, signal.SIGKILL)   # PR_SET_PDEATHSIG = 1
-    except Exception:
-        pass
+    return s, env, prefix, proc.pdeathsig()     # None on macOS: no such call; the marker and the slot still hold
 
 
 def is_turtle(root: Path) -> bool:

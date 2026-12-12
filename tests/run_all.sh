@@ -3,7 +3,7 @@
 #   tests/**/test_*.sh  tests/**/test_*.py  integrations/*/tests/test_*
 # Each test runs in its own process with a 120 s limit (a test may raise it: a '# test-timeout: N' line). Exit 0 only if every test passed.
 set -uo pipefail
-KIT="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
+KIT="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || printf %s "${BASH_SOURCE[0]}")")/.." && pwd)"
 cd "$KIT"
 mapfile -t tests < <( { find tests -type f \( -name 'test_*.sh' -o -name 'test_*.py' \) ;
                         find integrations -path '*/tests/test_*' -type f 2>/dev/null; } | sort -u )

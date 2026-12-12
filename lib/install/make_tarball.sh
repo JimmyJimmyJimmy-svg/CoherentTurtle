@@ -9,13 +9,17 @@
 # OUT_DIR defaults to the current directory. Override the name with SEEDLING_TARBALL_NAME (default seedling).
 set -euo pipefail
 COPY=0; [[ "${1:-}" == --copy ]] && { COPY=1; shift; }
-KIT="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../.." && pwd)"
+KIT="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || printf %s "${BASH_SOURCE[0]}")")/../.." && pwd)"
 OUT="$(mkdir -p "${1:-.}" && cd "${1:-.}" && pwd)"
 NAME="${SEEDLING_TARBALL_NAME:-seedling}"
 DEST="$OUT/$NAME.tar.gz"
 tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
 
-if ((!COPY)) && command -v git >/dev/null 2>&1 && git -C "$KIT" rev-parse --is-inside-work-tree >/dev/null 2>&1 \
+real_git() {  # a macOS developer-tools placeholder at /usr/bin/git opens an install dialog: it does not count
+  command -v git >/dev/null 2>&1 || return 1
+  [[ "$(uname -s)" != Darwin || "$(command -v git)" != /usr/bin/git ]] || /usr/bin/xcode-select -p >/dev/null 2>&1
+}
+if ((!COPY)) && real_git && git -C "$KIT" rev-parse --is-inside-work-tree >/dev/null 2>&1 \
    && [[ "$(git -C "$KIT" rev-parse --show-toplevel)" == "$KIT" ]]; then
   [[ -z "$(git -C "$KIT" status --porcelain)" ]] || echo "note: uncommitted changes are NOT in the archive (it packs HEAD)" >&2
   git -C "$KIT" archive --format=tar --prefix="$NAME/" HEAD | gzip -9n > "$tmp/out.tar.gz"
@@ -72,8 +76,29 @@ if bad:
     sys.exit(1)
 PY2
   [[ -f "$tmp/$NAME/env.example" ]] || { echo "env.example missing from the copy; refusing" >&2; exit 1; }
-  (cd "$tmp" && tar --sort=name --mtime='2026-01-01 00:00:00Z' --owner=0 --group=0 --numeric-owner -cf - "$NAME") \
-    | gzip -9n > "$tmp/out.tar.gz"
+  if tar --version 2>/dev/null | grep -q 'GNU tar'; then
+    (cd "$tmp" && tar --sort=name --mtime='2026-01-01 00:00:00Z' --owner=0 --group=0 --numeric-owner -cf - "$NAME") \
+      | gzip -9n > "$tmp/out.tar.gz"
+  else    # macOS bsdtar has none of those options: the same archive (sorted, fixed dates, owner 0) from Python
+    python3 -I - "$tmp" "$NAME" <<'PY3' | gzip -9n > "$tmp/out.tar.gz"
+import os, sys, tarfile
+base, name = sys.argv[1], sys.argv[2]
+paths = []
+for d, dirs, files in os.walk(os.path.join(base, name)):
+    dirs.sort()
+    paths += [os.path.join(d, x) for x in dirs + files]
+paths = [os.path.join(base, name)] + sorted(paths)
+with tarfile.open(fileobj=sys.stdout.buffer, mode="w|", format=tarfile.GNU_FORMAT) as t:
+    for p in paths:
+        ti = t.gettarinfo(p, os.path.relpath(p, base))
+        ti.mtime, ti.uid, ti.gid, ti.uname, ti.gname = 1767225600, 0, 0, "", ""
+        if ti.isreg():
+            with open(p, "rb") as fh:
+                t.addfile(ti, fh)
+        else:
+            t.addfile(ti)
+PY3
+  fi
   how="copy of $KIT$( ((COPY)) && printf ' (--copy)' || printf ' (not a git checkout of the toolkit, or no git)')"
 fi
 # the archive must hold the installer and the command, and nothing that looks like a key file
@@ -84,7 +109,7 @@ if grep -E "(^|/)\.env(\..*)?$" <<<"$list" | grep -v '/env\.example$' | grep -q 
   echo "archive contains a .env file; refusing" >&2; exit 1
 fi
 mv "$tmp/out.tar.gz" "$DEST"
-(cd "$OUT" && sha256sum "$NAME.tar.gz" > "$NAME.tar.gz.sha256")
+(cd "$OUT" && { sha256sum "$NAME.tar.gz" 2>/dev/null || shasum -a 256 "$NAME.tar.gz"; } > "$NAME.tar.gz.sha256")
 echo "wrote $DEST ($(du -h "$DEST" | cut -f1), $(wc -l <<<"$list") entries; $how)"
 echo "sha256: $(cut -d' ' -f1 "$DEST.sha256")"
 echo "use: tar -xzf $NAME.tar.gz && cd $NAME && ./install.sh"

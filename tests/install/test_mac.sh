@@ -1,0 +1,215 @@
+#!/usr/bin/env bash
+# tests/install/test_mac.sh — the macOS path, without network or root. On Linux it stands in for a Mac: uname says
+# Darwin, sw_vers says 14.5, no flock/setsid/python3/jq/git on PATH (a Mac without developer tools), launchctl is a
+# recorder, the process facts come from the darwin backend fed by /proc (ORGANISM_PROC_BACKEND=darwin-emu). On a real
+# Mac it is written to run the same steps against the real system (real uname, real darwin backend, launchctl still a
+# recorder): .github/workflows/macos.yml and tests/mac/owner_check.sh run it there.
+# Covers: install.sh --no-git end to end (tools fetched into .tools/ and checked by sha256, OpenCode darwin build,
+# zsh rc, model server, organism, doctor), refusals (bad checksum, macOS < 13), moving a toolkit out of Downloads,
+# a stub turtle turn with no flock/setsid, the launchd agents (plists, load/unload, ensure via kickstart, refusal in
+# Documents), and the process backend's self-test and record parsers.
+# MAC_TEST_BASH=/path/to/bash-3.2 runs every toolkit script with that bash (macOS ships bash 3.2 as /bin/bash).
+# test-timeout: 600
+set -uo pipefail
+SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+T="$(mktemp -d "${TMPDIR:-/tmp}/seedling-mac-test.XXXXXX")"
+trap 'for p in $(cat "$T/pids" 2>/dev/null); do kill "$p" 2>/dev/null; done; rm -rf "$T"' EXIT
+P=0; F=0
+pass() { P=$((P+1)); printf '  ok   %s\n' "$*"; }
+failt() { F=$((F+1)); printf '  FAIL %s\n' "$*"; }
+has() { grep -qF -- "$2" <<<"$1"; }
+ck() { if has "$1" "$2"; then pass "$3"; else failt "$3"; printf '%s\n' "$1" | tail -15 | sed 's/^/      | /'; fi; }
+ck_not() { if has "$1" "$2"; then failt "$3"; printf '%s\n' "$1" | grep -F -- "$2" | head -3 | sed 's/^/      | /'; else pass "$3"; fi; }
+HOSTPY="$(command -v python3)"; HOSTJQ="$(command -v jq)"
+REAL_MAC=0; [[ "$(uname -s)" == Darwin ]] && REAL_MAC=1
+EMU=""; ((REAL_MAC)) || EMU=darwin-emu
+freeport() { "$HOSTPY" -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])'; }
+server() {
+  local port; port="$(freeport)"
+  "$HOSTPY" -B "$SRC/tests/install/fake_openai_server.py" "$port" "$1" "${2:-plain}" >/dev/null 2>&1 &
+  echo $! >> "$T/pids"
+  for _ in $(seq 50); do curl -s "http://127.0.0.1:$port/v1/models" >/dev/null 2>&1 && break; sleep 0.1; done
+  printf '%s' "$port"
+}
+sha() { "$HOSTPY" -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$1"; }
+
+# --- the toolkit, copied (the installer writes .tools/ into it)
+copy_kit() { mkdir -p "$1"; (cd "$SRC" && tar --exclude=.git --exclude=__pycache__ --exclude=.tools -cf - .) | (cd "$1" && tar -xf -); }
+copy_kit "$T/kit"; KIT="$T/kit"
+
+# --- PATH of a Mac without developer tools: no flock, setsid, python3, jq, git
+TB="$T/bin"; mkdir -p "$TB"
+for c in sh env curl tar gzip awk sed grep cat cmp mktemp dirname basename readlink mv cp rm mkdir chmod ln ls head tail \
+         tr cut sort uniq seq sleep date stat install touch wc find id tee xargs printf kill ps hostname nohup df du \
+         sha256sum shasum openssl lsof netstat vm_stat sysctl codesign xcode-select; do
+  p="$(command -v "$c" 2>/dev/null)" && [[ "$p" == /* ]] && ln -sf "$p" "$TB/$c"
+done
+ln -sf "${MAC_TEST_BASH:-$(command -v bash)}" "$TB/bash"
+if ((!REAL_MAC)); then
+  printf '#!/bin/sh\ncase "$1" in -s) echo Darwin ;; -m) echo arm64 ;; *) echo Darwin ;; esac\n' > "$TB/uname"
+  printf '#!/bin/sh\necho 14.5\n' > "$TB/sw_vers"
+  chmod +x "$TB/uname" "$TB/sw_vers"
+else
+  ln -sf "$(command -v uname)" "$TB/uname"; ln -sf "$(command -v sw_vers)" "$TB/sw_vers"
+fi
+cat > "$TB/launchctl" <<EOF
+#!/bin/sh
+echo "launchctl \$*" >> "$T/launchctl.log"
+exit 0
+EOF
+chmod +x "$TB/launchctl"
+"$TB/bash" -c 'echo "toolkit scripts run with bash $BASH_VERSION"'
+
+# --- what the installer downloads, as local files with their own lock
+mkdir -p "$T/pydist/python/bin"
+printf '#!/bin/sh\nexec %s "$@"\n' "$HOSTPY" > "$T/pydist/python/bin/python3"; chmod +x "$T/pydist/python/bin/python3"
+tar -czf "$T/py.tgz" -C "$T/pydist" python
+printf '#!/bin/sh\nexec %s "$@"\n' "$HOSTJQ" > "$T/jq.bin"; chmod +x "$T/jq.bin"
+{ echo "version python 3.12.16+test"; echo "version jq 1.8.2"
+  echo "python test-plat $(sha "$T/py.tgz") file://$T/py.tgz"; echo "jq test-plat $(sha "$T/jq.bin") file://$T/jq.bin"; } > "$T/tools.lock"
+sed "s/^python test-plat [0-9a-f]*/python test-plat $(printf '0%.0s' $(seq 64))/" "$T/tools.lock" > "$T/tools-bad.lock"
+mkdir -p "$T/ocpkg/package/bin"; printf '#!/bin/sh\necho 1.19.6\n' > "$T/ocpkg/package/bin/opencode"; chmod +x "$T/ocpkg/package/bin/opencode"
+tar -czf "$T/oc.tgz" -C "$T/ocpkg" package
+SRI="sha512-$("$HOSTPY" -c 'import base64,hashlib,sys; print(base64.b64encode(hashlib.sha512(open(sys.argv[1],"rb").read()).digest()).decode())' "$T/oc.tgz")"
+{ echo "version 1.19.6"; for p in darwin-arm64 darwin-x64 darwin-x64-baseline; do echo "$p $SRI file://$T/oc.tgz"; done; } > "$T/oc.lock"
+
+inst() {  # inst HOME KIT args...   (clean environment like a new Terminal window, zsh, no terminal to ask on)
+  local h="$1" k="$2"; shift 2; mkdir -p "$h"
+  env -i HOME="$h" SHELL=/bin/zsh PATH="$TB" LANG=C.UTF-8 TMPDIR="$T" SEEDLING_OPENCODE_LOCK="$T/oc.lock" \
+    SEEDLING_TOOLS_LOCK="${TLOCK:-$T/tools.lock}" SEEDLING_TOOLS_PLATFORM=test-plat SEEDLING_IGNORE_SYSTEM_PYTHON=1 \
+    SEEDLING_IGNORE_SYSTEM_JQ=1 ${EMU:+ORGANISM_PROC_BACKEND=$EMU} INSTALL_TOOLCHECK_TIMEOUT=20 \
+    "$TB/bash" "$k/install.sh" "$@" </dev/null 2>&1
+}
+
+echo "dry run on a Mac: the plan, nothing written"
+out="$(inst "$T/hd" "$KIT" --dry-run --no-git --no-org --no-model)"
+ck "$out" "system: macOS 14.5" "macOS recognised"
+ck "$out" "nothing from Apple's developer tools or Homebrew is needed" "no developer tools needed"
+ck "$out" "would download file://$T/py.tgz" "Python download planned"
+ck "$out" "would download file://$T/jq.bin" "jq download planned"
+[[ ! -e "$KIT/.tools" && -z "$(ls -A "$T/hd")" ]] && pass "dry run wrote nothing" || failt "dry run wrote something"
+
+echo "install --no-git on a Mac without developer tools"
+PORT="$(server tools-ok llama.cpp)"
+out="$(inst "$T/h1" "$KIT" --yes --no-git --org "$T/h1/my-org" --name mac --binder "Check the Mac path." \
+       --endpoint "http://127.0.0.1:$PORT")"; rc=$?
+[[ $rc == 0 ]] && pass "installer exit 0" || { failt "installer exit $rc"; printf '%s\n' "$out" | tail -30 | sed 's/^/      | /'; }
+ck "$out" "sha256 matches the pinned value" "downloads checked by sha256"
+[[ -x "$KIT/.tools/python/bin/python3" && -L "$KIT/.tools/bin/python3" ]] && pass "Python unpacked into the toolkit (.tools/python)" || failt "no .tools python"
+[[ -x "$KIT/.tools/bin/jq" ]] && pass "jq in .tools/bin" || failt "no .tools jq"
+[[ -x "$T/h1/.local/share/seedling/opencode/1.19.6/darwin-arm64/opencode" ]] && pass "OpenCode: the darwin-arm64 build" || failt "OpenCode darwin build missing"
+grep -qF "$KIT/bin" "$T/h1/.zshrc" 2>/dev/null && pass "PATH block in ~/.zshrc (macOS default shell)" || failt "no .zshrc block"
+ck "$out" "not needed on macOS: flock, setsid" "flock/setsid explained as not needed"
+ck "$out" "git: not installed (your choice" "git stays optional"
+ck_not "$out" "FAIL" "doctor: no FAIL"
+[[ "$("$HOSTPY" -c 'import json,sys; print(json.load(open(sys.argv[1])).get("run_mode"))' "$T/h1/my-org/.organism/organism.json" 2>/dev/null)" == turtle ]] \
+  && pass "organism in turtle mode" || failt "organism not in turtle mode"
+grep -q "127.0.0.1:$PORT/v1" "$T/h1/my-org/.organism/open_endpoints.json" 2>/dev/null && pass "model server written" || failt "endpoint not written"
+[[ ! -e "$T/h1/my-org/.git" ]] && pass "no .git in the organism" || failt ".git created"
+
+echo "running it again downloads nothing"
+out="$(inst "$T/h1" "$KIT" --yes --no-git --no-org --no-model)"
+ck_not "$out" "will download" "nothing downloaded on the second run"
+ck "$out" "jq: in the toolkit" "jq recognised"
+
+echo "a download that does not match its pinned sha256 is refused"
+copy_kit "$T/kit-bad"
+out="$(TLOCK="$T/tools-bad.lock" inst "$T/hb" "$T/kit-bad" --yes --no-git --no-org --no-model)"; rc=$?
+ck "$out" "REFUSED" "mismatch refused"
+[[ ! -e "$T/kit-bad/.tools/python" ]] && pass "nothing unpacked" || failt "unpacked despite mismatch"
+[[ $rc != 0 ]] && pass "installer fails without Python" || failt "rc 0 without Python"
+
+echo "a toolkit unpacked in Downloads is moved out (background services cannot read Downloads)"
+copy_kit "$T/h2/Downloads/seedling"
+out="$(inst "$T/h2" "$T/h2/Downloads/seedling" --yes --no-git --no-org --no-model)"
+ck "$out" "macOS does not let background services read that folder" "reason given"
+[[ -f "$T/h2/seedling/install.sh" && ! -e "$T/h2/Downloads/seedling" ]] && pass "moved to ~/seedling" || failt "not moved"
+ck "$out" "toolkit at $T/h2/seedling" "continued from ~/seedling"
+
+echo "a stub turtle turn: no flock, no setsid, darwin process backend"
+S="$KIT/tests/runtime/stub_bin"; ORG="$T/h1/my-org"
+turn_env=(env -i HOME="$T/h1" PATH="$S:$KIT/bin:$TB" LANG=C.UTF-8 TMPDIR="$T" ORGANISM_ROOT="$ORG" OPENCODE_BIN="$S/opencode"
+  ORGANISM_TURTLE_HARNESS_NAMES==stub_agent ORGANISM_TURTLE_TEST=1 ORGANISM_MIN_FREE_MB=1 ORGANISM_MACHINE_DIR="$T/h1/machine"
+  ${EMU:+ORGANISM_PROC_BACKEND=$EMU})
+(cd "$ORG" && "${turn_env[@]}" organism turtle set idle_max_sec 1 >/dev/null && "${turn_env[@]}" organism turtle urgent "Write hello." >/dev/null)
+run_for() {  # run_for SECONDS cmd...: like timeout(1), which macOS does not have
+  local s="$1"; shift; "$@" & local pid=$!
+  ( sleep "$s"; kill -TERM "$pid" 2>/dev/null ) & local k=$!
+  wait "$pid"; local rc=$?; kill "$k" 2>/dev/null; wait "$k" 2>/dev/null; return $rc
+}
+(cd "$ORG" && run_for 60 "${turn_env[@]}" organism turtle run > "$T/loop.log" 2>&1)
+if grep -q '"outcome": *"ok"' "$ORG/logs/turns.jsonl" 2>/dev/null; then pass "turn ok"
+else failt "no ok turn"; tail -20 "$T/loop.log" | sed 's/^/      | /'; tail -3 "$ORG/logs/turns.jsonl" 2>/dev/null | cut -c1-400 | sed 's/^/      | /'; fi
+grep -q '"i1_violations": *\[\]' "$ORG/logs/turns.jsonl" 2>/dev/null && pass "no extra AI session" || failt "i1 violations recorded"
+st="$(cd "$ORG" && "${turn_env[@]}" organism turtle status 2>&1)"
+ck "$st" "mode turtle" "turtle status works"
+
+echo "launchd agents"
+sv=(env -i HOME="$T/h1" PATH="$KIT/bin:$TB" LANG=C.UTF-8 ORGANISM_ROOT="$ORG" ORGANISM_SERVICE_PLATFORM=darwin ${EMU:+ORGANISM_PROC_BACKEND=$EMU})
+out="$(cd "$ORG" && "${sv[@]}" organism turtle install 2>&1)"; rc=$?
+id="$("$HOSTPY" -c 'import json,sys; print(json.load(open(sys.argv[1]))["id"])' "$ORG/.organism/organism.json")"
+LA="$T/h1/Library/LaunchAgents"; MP="$LA/to.organism.turtle.$id.plist"; EP="$LA/to.organism.turtle.$id.ensure.plist"
+[[ $rc == 0 ]] && pass "install exit 0" || { failt "install rc $rc"; printf '%s\n' "$out" | sed 's/^/      | /'; }
+chk="$("$HOSTPY" - "$MP" "$EP" "$KIT" "$ORG" <<'PY'
+import plistlib, sys
+m, e, kit, org = sys.argv[1:5]
+a, b = plistlib.load(open(m, "rb")), plistlib.load(open(e, "rb"))
+ok = (a["ProgramArguments"] == [kit + "/bin/organism", "turtle", "run"] and a["KeepAlive"] is True and a["RunAtLoad"] is True
+      and a["EnvironmentVariables"]["PATH"].startswith(kit + "/.tools/bin:") and a["EnvironmentVariables"]["ORGANISM_ROOT"] == org
+      and a["WorkingDirectory"] == org and b["ProgramArguments"][1:] == ["turtle", "ensure"] and b["StartInterval"] == 300
+      and "KeepAlive" not in b)
+print("PLIST_OK" if ok else f"PLIST_BAD {a} {b}")
+PY
+)"
+ck "$chk" "PLIST_OK" "both plists valid: loop (KeepAlive, RunAtLoad, toolkit tools first on PATH) and ensure (every 300 s)"
+ck "$(cat "$T/launchctl.log" 2>/dev/null)" "launchctl bootstrap gui/$(id -u) $MP" "loaded with launchctl bootstrap"
+out="$(cd "$ORG" && "${sv[@]}" organism turtle ensure 2>&1)"
+ck "$out" "loop started (launchd)" "ensure asks launchd (kickstart), never a second unmanaged loop"
+ck "$(cat "$T/launchctl.log")" "launchctl kickstart gui/$(id -u)/to.organism.turtle.$id" "kickstart sent"
+out="$(cd "$ORG" && "${sv[@]}" organism turtle uninstall 2>&1)"
+[[ ! -e "$MP" && ! -e "$EP" ]] && pass "uninstall removes both agents" || failt "plists left"
+ck "$(cat "$T/launchctl.log")" "launchctl bootout gui/$(id -u)/to.organism.turtle.$id.ensure" "agents booted out"
+mkdir -p "$T/h1/Documents"; cp -a "$ORG" "$T/h1/Documents/org"
+out="$(cd "$T/h1/Documents/org" && env -i HOME="$T/h1" PATH="$KIT/bin:$TB" LANG=C.UTF-8 ORGANISM_ROOT="$T/h1/Documents/org" \
+       ORGANISM_SERVICE_PLATFORM=darwin ${EMU:+ORGANISM_PROC_BACKEND=$EMU} organism turtle install 2>&1)"; rc=$?
+ck "$out" "is in your Documents folder" "organism in Documents: refused with the reason"
+[[ $rc != 0 && ! -e "$LA/to.organism.turtle.$id.plist" ]] && pass "no agent written for it" || failt "agent written in Documents case"
+
+echo "process backend"
+out="$(env ${EMU:+ORGANISM_PROC_BACKEND=$EMU} "$HOSTPY" -B "$KIT/lib/organism_proc.py" selftest 2>&1)"; rc=$?
+[[ $rc == 0 ]] && pass "selftest ($( ((REAL_MAC)) && echo darwin || echo darwin-emu)): argv, environment, cwd, parent, start, cpu, memory, lineage" \
+  || { failt "selftest"; printf '%s\n' "$out" | sed 's/^/      | /'; }
+out="$("$HOSTPY" -B - "$KIT/lib" <<'PY'
+import sys; sys.path.insert(0, sys.argv[1]); import organism_proc as p, struct
+vm = """Mach Virtual Memory Statistics: (page size of 16384 bytes)
+Pages free:                                5000.
+Pages active:                             200000.
+Pages inactive:                           190000.
+Pages speculative:                          5000.
+Pages wired down:                          90000.
+"""
+assert p.parse_vm_stat(vm) == (5000 + 5000 + 190000) * 16384 // 2**20, p.parse_vm_stat(vm)
+ls = "p812\nf7\nn127.0.0.1:1234\np99\nn*:11434\nn[::1]:8080\np5\nn[fe80::1]:7000\n"
+assert p.parse_lsof_listen(ls) == [(812, 1234, True), (99, 11434, True), (99, 8080, True), (5, 7000, False)], p.parse_lsof_listen(ls)
+ns = """Active Internet connections (including servers)
+Proto Recv-Q Send-Q  Local Address          Foreign Address        (state)      rhiwat  shiwat    pid   epid state  options
+tcp4       0      0  127.0.0.1.8080         *.*                    LISTEN       131072  131072   812      0 0x0100 0x00000006
+tcp46      0      0  *.11434                *.*                    LISTEN       131072  131072   99       0 0x0100 0x00000006
+tcp6       0      0  fe80::1%en0.7000       *.*                    LISTEN       131072  131072   5        0 0x0100 0x00000006
+tcp4       0      0  127.0.0.1.52000        127.0.0.1.8080         ESTABLISHED  408300  146988   7        0 0x0102 0x00000008
+"""
+assert p.parse_netstat_listen(ns) == [8080, 11434], p.parse_netstat_listen(ns)
+raw = struct.pack("<i", 2) + b"/usr/bin/x\0\0\0\0" + b"x\0-p\0A=1\0ORGANISM_TURN=o/t\0\0\0"
+assert p.parse_procargs(raw) == (["x", "-p"], b"A=1\0ORGANISM_TURN=o/t\0"), p.parse_procargs(raw)
+b = p.BSDINFO.pack(0, 5, 0, 42, 1, 501, 20, 501, 20, 501, 20, 0, b"sleep", b"sleep", 3, 40, 0, 0, 0, 0, 1700000000, 5)
+d = p.parse_bsdinfo(b)
+assert (d["pid"], d["ppid"], d["uid"], d["pgid"], d["status"], d["start"]) == (42, 1, 501, 40, 5, (1700000000, 5)), d
+assert p.BSDINFO.size == 136 and p.TASKINFO.size == 96 and p.VNODEPATH == 2352
+assert p.parse_vnodepath(b"\0" * 152 + b"/Users/me/org".ljust(1024, b"\0")) == "/Users/me/org"
+print("PARSERS_OK")
+PY
+)"
+ck "$out" "PARSERS_OK" "macOS record layouts and command outputs parse (proc_bsdinfo 136 B, procargs, vm_stat, lsof, netstat)"
+
+echo "test_mac: $P passed, $F failed"
+((F == 0))

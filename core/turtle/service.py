@@ -2,8 +2,13 @@
 
 Linux: a systemd user unit organism-turtle-<org-id>.service (Restart=always, WatchdogSec fed by the loop), enabled
 and started; reboot survival needs "linger" for the user (checked; the one command to turn it on is printed).
-macOS: a launchd agent ~/Library/LaunchAgents/to.organism.turtle.<org-id>.plist (KeepAlive, RunAtLoad).
+macOS: a launchd agent ~/Library/LaunchAgents/to.organism.turtle.<org-id>.plist (KeepAlive, RunAtLoad: restarted after
+a crash, started at login) and a second one, <label>.ensure, that runs `organism turtle ensure` every 5 minutes (it
+replaces a hung loop: launchd has no watchdog, and a user crontab would make macOS ask for permission). A launchd agent
+starts when the owner logs in, not at boot. macOS keeps background services out of Desktop, Documents, Downloads and
+iCloud Drive, so install refuses a toolkit or organism kept there.
 Neither available: prints a crontab @reboot line and the foreground command.
+ORGANISM_SERVICE_PLATFORM=darwin|linux forces one (tests; launchctl is then whatever is first on PATH).
 """
 from __future__ import annotations
 
@@ -12,6 +17,7 @@ import platform
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -59,10 +65,15 @@ def _cron(root: Path, install: bool) -> None:
     subprocess.run(["crontab", "-"], input="\n".join(new) + "\n", text=True)
 
 
+def _darwin() -> bool:
+    f = os.environ.get("ORGANISM_SERVICE_PLATFORM", "")
+    return f == "darwin" if f else platform.system() == "Darwin"
+
+
 def main(root: Path, cmd: str, a: list[str]) -> int:
-    _cron(root, cmd == "install")
-    if platform.system() == "Darwin":
+    if _darwin():
         return _launchd(root, cmd)
+    _cron(root, cmd == "install")
     if not shutil.which("systemctl") or subprocess.run(["systemctl", "--user", "show-environment"],
                                                         capture_output=True).returncode != 0:
         print("turtle: no systemd user manager here. Run it in the foreground (organism turtle run) or add to your "
@@ -93,29 +104,118 @@ def main(root: Path, cmd: str, a: list[str]) -> int:
     return 0
 
 
+def label(root: Path) -> str:
+    return f"to.organism.turtle.{slotmod.org_id(root)}"
+
+
+def plist_path(lbl: str) -> Path:
+    return Path.home() / "Library" / "LaunchAgents" / f"{lbl}.plist"
+
+
+PROTECTED = ("Desktop", "Documents", "Downloads", "Library/Mobile Documents")
+
+
+def protected(p: Path) -> str | None:
+    """The macOS privacy-protected folder p is in (launchd agents cannot read there without a System Settings grant)."""
+    rp = str(Path(p).resolve())
+    for d in PROTECTED:
+        h = str((Path.home() / d).resolve())
+        if rp == h or rp.startswith(h + "/"):
+            return d
+    return None
+
+
+def plist_data(root: Path, lbl: str, args: list[str], keep_alive: bool) -> dict:
+    tools = KIT / ".tools" / "bin"
+    path = ":".join([str(tools), str(KIT / "bin"), str(Path.home() / ".local" / "bin"), "/usr/bin", "/bin", "/usr/sbin",
+                     "/sbin", "/usr/local/bin", "/opt/homebrew/bin"])
+    d = {"Label": lbl, "ProgramArguments": [str(KIT / "bin" / "organism")] + args,
+         "EnvironmentVariables": {"ORGANISM_ROOT": str(root), "PATH": path},
+         "WorkingDirectory": str(root),
+         "StandardOutPath": str(root / "logs" / "turtle.log"), "StandardErrorPath": str(root / "logs" / "turtle.log"),
+         "ProcessType": "Standard"}
+    if keep_alive:
+        d["RunAtLoad"] = d["KeepAlive"] = True
+        d["ThrottleInterval"] = 10      # seconds between restarts after an exit
+        d["ExitTimeOut"] = 150          # seconds launchd waits after SIGTERM: the loop winds a running turn down
+    else:
+        d.update({"RunAtLoad": False, "StartInterval": 300})
+    return d
+
+
+def _lc(*args: str, timeout: float = 60) -> subprocess.CompletedProcess:
+    exe = shutil.which("launchctl") or "/bin/launchctl"
+    try:
+        return subprocess.run([exe, *args], capture_output=True, text=True, timeout=timeout)
+    except (OSError, subprocess.SubprocessError) as e:
+        return subprocess.CompletedProcess([exe, *args], 127, "", str(e))
+
+
+def _domain() -> str:
+    return f"gui/{os.getuid()}"
+
+
+def _load(p: Path, lbl: str) -> bool:
+    _lc("bootout", f"{_domain()}/{lbl}", timeout=180)     # a running loop may take up to ExitTimeOut (150 s) to stop
+    for i in range(3):          # right after a bootout, bootstrap can fail once ("Input/output error"): try again
+        if _lc("bootstrap", _domain(), str(p)).returncode == 0:
+            break
+        time.sleep(1 + i)
+    else:
+        _lc("load", "-w", str(p))       # older form; also works where the gui domain is not reachable (ssh session)
+    return _lc("print", f"{_domain()}/{lbl}").returncode == 0 or _lc("list", lbl).returncode == 0
+
+
+def _unload(p: Path, lbl: str) -> None:
+    if _lc("bootout", f"{_domain()}/{lbl}", timeout=180).returncode != 0 and p.exists():
+        _lc("unload", str(p))
+
+
+def managed_start(root: Path) -> bool:
+    """macOS with the launchd agent installed: ask launchd to start the loop (never a second, unmanaged copy). False on
+    Linux and when no agent is installed (the caller starts the loop itself)."""
+    if not _darwin():
+        return False
+    lbl = label(root)
+    if not plist_path(lbl).exists():
+        return False
+    return _lc("kickstart", f"{_domain()}/{lbl}").returncode == 0
+
+
 def _launchd(root: Path, cmd: str) -> int:
-    label = f"to.organism.turtle.{slotmod.org_id(root)}"
-    p = Path.home() / "Library" / "LaunchAgents" / f"{label}.plist"
+    import plistlib
+    lbl = label(root)
+    main_p, ens_p = plist_path(lbl), plist_path(lbl + ".ensure")
     if cmd == "uninstall":
-        subprocess.run(["launchctl", "unload", str(p)], capture_output=True)
-        if p.exists():
-            p.unlink()
-        print(f"turtle: launchd agent removed ({label})")
+        for p, l in ((ens_p, lbl + ".ensure"), (main_p, lbl)):
+            _unload(p, l)
+            if p.exists():
+                p.unlink()
+        print(f"turtle: launchd agent removed ({lbl})")
         return 0
-    p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(f"""<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict>
-<key>Label</key><string>{label}</string>
-<key>ProgramArguments</key><array><string>{KIT / 'bin' / 'organism'}</string><string>turtle</string><string>run</string></array>
-<key>EnvironmentVariables</key><dict><key>ORGANISM_ROOT</key><string>{root}</string>
-<key>PATH</key><string>{KIT / 'bin'}:/usr/local/bin:/usr/bin:/bin:/opt/homebrew/bin</string></dict>
-<key>WorkingDirectory</key><string>{root}</string>
-<key>RunAtLoad</key><true/><key>KeepAlive</key><true/>
-<key>StandardOutPath</key><string>{root / 'logs' / 'turtle.log'}</string>
-<key>StandardErrorPath</key><string>{root / 'logs' / 'turtle.log'}</string>
-</dict></plist>
-""")
-    subprocess.run(["launchctl", "load", "-w", str(p)], check=False)
-    print(f"turtle: launchd agent {label} loaded")
+    for what, p in (("the toolkit", KIT), ("the organism", root)):
+        d = protected(p)
+        if d:
+            name = "iCloud Drive" if d.startswith("Library") else d
+            print(f"turtle: {what} is in your {name} folder ({p}). macOS "
+                  "keeps background services out of Desktop, Documents, Downloads and iCloud Drive, so the service "
+                  "could not run it. Move it (for example to your home folder) and run: organism turtle install. "
+                  "Meanwhile: organism turtle run (in a terminal).", file=sys.stderr)
+            return 1
+    (root / "logs").mkdir(exist_ok=True)
+    main_p.parent.mkdir(parents=True, exist_ok=True)
+    for p, data in ((main_p, plist_data(root, lbl, ["turtle", "run"], True)),
+                    (ens_p, plist_data(root, lbl + ".ensure", ["turtle", "ensure"], False))):
+        tmp = p.with_suffix(".plist.tmp")
+        with open(tmp, "wb") as fh:
+            plistlib.dump(data, fh)
+        os.replace(tmp, p)
+    ok = _load(main_p, lbl)
+    _load(ens_p, lbl + ".ensure")
+    if not ok:
+        print(f"turtle: wrote {main_p} but launchd did not load it (log in to the Mac's desktop session, then run "
+              "organism turtle install again; or run it in a terminal: organism turtle run)", file=sys.stderr)
+        return 1
+    print(f"turtle: launchd agent {lbl} loaded: it restarts after a crash and starts when you log in "
+          f"(and {lbl}.ensure checks every 5 minutes that the loop is not stuck)")
     return 0

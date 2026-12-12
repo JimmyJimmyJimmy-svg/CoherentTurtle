@@ -4,7 +4,8 @@ do incredible things by just letting the machine run").
   detect()            -> {ram_mb, ram_free_mb, cpus, gpus: [{name, vram_mb, vram_free_mb}]}
   pick(m, profiles)   -> the largest model profile that fits this machine with a safety margin (owner may override)
   rss_mb(pids)        -> resident memory of a set of processes
-  vram_used_mb()      -> GPU memory in use (nvidia-smi), None without a GPU
+  vram_used_mb()      -> GPU memory in use (nvidia-smi), None without a GPU (and on Apple Silicon: the GPU shares the
+                         machine's memory, so a model's use shows up in rss_mb of the server instead)
   self_rss_mb()       -> this process's resident memory (the loop's own footprint)
 
 Profiles are starting values, to be replaced by what the soak measures (docs/TURTLE.md, memory table). The loop holds
@@ -13,9 +14,14 @@ no model and no heavy runtime: one model server on the machine, sized to it, kep
 from __future__ import annotations
 
 import os
+import platform
 import shutil
 import subprocess
+import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "lib"))
+import organism_proc as proc  # noqa: E402
 
 # (id, needs RAM MB without GPU, needs VRAM MB with GPU, model file hint, context, KV cache type, notes)
 # Sizes: Q4_K_M weights + KV cache at the given context with q8_0 KV + ~600 MB server overhead, rounded up.
@@ -36,18 +42,19 @@ PROFILES = [
 SAFETY = 0.85      # use at most 85% of what is free when picking
 
 
-def _meminfo() -> dict:
-    out = {}
-    try:
-        for line in open("/proc/meminfo"):
-            k, v = line.split(":", 1)
-            out[k] = int(v.split()[0]) // 1024
-    except OSError:
-        pass
-    return out
+def apple_silicon() -> bool:
+    """A Mac with Apple's own chip: one memory pool shared by the CPU and the GPU (Metal)."""
+    return proc.backend().startswith("darwin") and (
+        platform.machine() == "arm64" or os.environ.get("ORGANISM_TEST_APPLE_SILICON") == "1")
 
 
 def gpus() -> list[dict]:
+    if apple_silicon():
+        m = proc.memory()
+        if m.get("total_mb"):
+            return [{"name": "Apple GPU (shares the machine's memory)", "unified": True,
+                     "vram_mb": m["total_mb"], "vram_free_mb": m.get("available_mb") or 0}]
+        return []
     if not shutil.which("nvidia-smi"):
         return []
     try:
@@ -64,8 +71,8 @@ def gpus() -> list[dict]:
 
 
 def detect() -> dict:
-    mi = _meminfo()
-    return {"ram_mb": mi.get("MemTotal"), "ram_free_mb": mi.get("MemAvailable"), "cpus": os.cpu_count(),
+    mi = proc.memory()
+    return {"ram_mb": mi.get("total_mb"), "ram_free_mb": mi.get("available_mb"), "cpus": os.cpu_count(),
             "gpus": gpus()}
 
 
@@ -75,8 +82,17 @@ def pick(m: dict | None = None, profiles: list[dict] | None = None, reserved_mb:
     m = m or detect()
     profiles = profiles or PROFILES
     ram = (m.get("ram_free_mb") or 0) + reserved_mb
-    vram = sum(g.get("vram_free_mb", 0) for g in m.get("gpus") or [])
     fit = None
+    if any(g.get("unified") for g in m.get("gpus") or []):
+        # Apple Silicon: weights, KV cache and the server all come out of the same free memory
+        for p in profiles:
+            if p["ram_mb"] + (p["vram_mb"] or 0) <= ram * SAFETY:
+                if fit is None or p["ram_mb"] + (p["vram_mb"] or 0) >= fit["ram_mb"] + (fit["vram_mb"] or 0):
+                    fit = p
+        if fit is None:
+            fit = dict(profiles[0], warning="this machine has less free memory than the smallest profile needs")
+        return fit
+    vram = sum(g.get("vram_free_mb", 0) for g in m.get("gpus") or [])
     for p in profiles:
         if p["vram_mb"]:
             if vram and p["vram_mb"] <= vram * SAFETY and p["ram_mb"] <= ram * SAFETY:
@@ -90,16 +106,7 @@ def pick(m: dict | None = None, profiles: list[dict] | None = None, reserved_mb:
 
 
 def rss_mb(pids: list[int]) -> int:
-    tot = 0
-    for p in pids:
-        try:
-            for line in open(f"/proc/{p}/status"):
-                if line.startswith("VmRSS:"):
-                    tot += int(line.split()[1])
-                    break
-        except OSError:
-            continue
-    return tot // 1024
+    return sum(proc.rss_kb(p) or 0 for p in pids) // 1024
 
 
 def self_rss_mb() -> int:
@@ -107,38 +114,12 @@ def self_rss_mb() -> int:
 
 
 def vram_used_mb() -> int | None:
-    g = gpus()
+    g = [x for x in gpus() if not x.get("unified")]
     if not g:
         return None
     return sum(x["vram_mb"] - x["vram_free_mb"] for x in g)
 
 
 def server_pids(port: int) -> list[int]:
-    """Processes listening on a local TCP port (the model server), from /proc/net/tcp and /proc/*/fd."""
-    inodes = set()
-    for f in ("/proc/net/tcp", "/proc/net/tcp6"):
-        try:
-            for line in Path(f).read_text().splitlines()[1:]:
-                parts = line.split()
-                if parts[3] == "0A" and int(parts[1].split(":")[1], 16) == port:
-                    inodes.add(parts[9])
-        except (OSError, IndexError, ValueError):
-            continue
-    out = []
-    if not inodes:
-        return out
-    for n in os.listdir("/proc"):
-        if not n.isdigit():
-            continue
-        try:
-            for fd in os.listdir(f"/proc/{n}/fd"):
-                try:
-                    link = os.readlink(f"/proc/{n}/fd/{fd}")
-                except OSError:
-                    continue
-                if link.startswith("socket:[") and link[8:-1] in inodes:
-                    out.append(int(n))
-                    break
-        except OSError:
-            continue
-    return out
+    """Processes listening on a local TCP port (the model server): /proc on Linux, lsof on macOS."""
+    return proc.port_pids(port)

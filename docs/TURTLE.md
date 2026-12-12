@@ -21,7 +21,8 @@ It asks before every change and does this:
 
 1. installs the system tools that are missing (`bash jq python3 curl flock setsid tar`, and `crontab` and `gpg`
    as recommended) with apt, dnf or pacman; sudo only after you say yes. git is optional and offered once (default
-   no; `--no-git` never offers it): nothing in the turtle needs it;
+   no; `--no-git` never offers it): nothing in the turtle needs it. On a Mac it is different: see
+   [On a Mac](#on-a-mac);
 2. installs OpenCode, the open-source coding agent the turtle runs your model with, at the version this toolkit is
    tested with (`lib/install/opencode.lock`), refusing the download unless its sha512 matches, never self-updating;
 3. adds the toolkit's `bin/` to your PATH (one marked block in `~/.bashrc`, `~/.zshrc` or `~/.profile`);
@@ -63,9 +64,57 @@ Unsloth) start the server with `--jinja`; for vLLM add `--enable-auto-tool-choic
 Ollama pick a model whose page lists "tools" and set `OLLAMA_CONTEXT_LENGTH=32768`. Without tool calling the swarms
 cannot read or write files.
 
-**Not supported by the installer**: macOS (the turtle's one-session guard reads the Linux process table; use a Linux
-VM such as OrbStack, UTM or Lima), and Linux without apt, dnf or pacman (it lists what to install by hand). On WSL
+**Not supported by the installer**: Linux without apt, dnf or pacman (it lists what to install by hand). On WSL
 without systemd the turtle runs in a terminal (`organism turtle run`) or from cron instead of as a service.
+
+## On a Mac
+
+macOS 13 or newer, Apple Silicon or Intel. You need no developer tools, no Homebrew, no git and no administrator
+password. Start your model server first (LM Studio's local server, Ollama, `mlx_lm.server`, `llama-server`, or the one
+you use with Unsloth), then in Terminal:
+
+```bash
+cd ~ && tar -xzf ~/Downloads/seedling.tar.gz && cd seedling && ./install.sh --no-git
+```
+
+If Safari already unpacked it (a `seedling` folder in Downloads, no `.tar.gz`), run
+`cd ~/Downloads/seedling && ./install.sh --no-git` instead. If macOS says `install.sh` cannot be opened, type
+`bash install.sh --no-git`. Keep the toolkit and your organism outside Desktop, Documents, Downloads and iCloud Drive:
+macOS keeps background services out of those folders, so the installer offers to move a toolkit it finds there to
+`~/seedling`.
+
+What the installer does differently on a Mac:
+
+- **Python and jq**: it uses your own Python 3.8 or newer if you have one (Homebrew, python.org, conda, uv). If not, it
+  downloads a standalone Python 3.12 (about 25 MB) into the toolkit's own `.tools/` folder, and jq (1 MB) the same way
+  unless macOS has it (macOS 15 does). Each download is refused unless its checksum matches the one in
+  `lib/install/tools.lock`. It never runs `/usr/bin/python3` or `/usr/bin/git` on a Mac without Apple's developer
+  tools: those only open Apple's "install developer tools" window.
+- **OpenCode**: the Mac build, signed by the people who make it (an Apple Developer ID signature). Files the installer downloads with curl are not marked as
+  coming from the internet, so no security window should appear.
+- **Model servers**: found on any port of this Mac, whatever made them. For tool calling: `llama-server` needs
+  `--jinja`; in LM Studio load a model marked for tool use; on Ollama pick a model whose page lists "tools"; for
+  `mlx_lm.server` use a recent mlx-lm and a Qwen3 model.
+- **Background service**: a launchd agent (`~/Library/LaunchAgents/to.organism.turtle.<id>.plist`). It restarts the
+  turtle after a crash and starts it when you log in (not before you log in), and a second agent checks every 5
+  minutes that the loop is not stuck. macOS shows a "Background Items Added" notice; leave the item switched on in
+  System Settings > General > Login Items, or the turtle does not start. When the Mac sleeps, the turtle sleeps with
+  it; a turn that was running may be stopped right after the Mac wakes, as over its time limit. `organism turtle
+  uninstall` removes both agents. The scheduled sensors that Linux runs from cron (dashboard refresh, host watchdog,
+  drift check, pruning old walls) are not set up on a Mac; `organism doctor` may warn that they have not run.
+- **One session at a time**: the same check every two seconds, reading the same facts about each process (program,
+  folder, environment, parent) through macOS's own interfaces; `organism doctor` checks that this Mac shows them.
+  Differences from Linux:
+  - Linux hands the turtle every process a turn leaves behind. macOS has nothing like that; the turtle follows each
+    turn's processes as they start instead. So an AI session started from inside a turn through a short-lived
+    in-between process, with its environment cleared and its folder outside the organism, is usually caught on
+    Linux and usually not seen on a Mac. A session started any other way is found as on Linux.
+  - If the console crashes while it is talking to a model, its session ends with it on Linux; on a Mac it runs to its
+    end, and no new turn starts meanwhile.
+  - The turtle sees only your own user's processes on a Mac (on Linux it can also see other users').
+
+To check a Mac and send the result back: `bash ~/seedling/tests/mac/owner_check.sh` writes
+`~/seedling-mac-check.txt` (it changes nothing; the file lists folder paths, which include your user name).
 
 ## Start by hand in five steps
 
@@ -155,7 +204,8 @@ swarm continue. Your answer is run next.
   (checked again every 6 hours).
 - **Crashes and reboots**: every turn is written down before it starts and closed after; a turn interrupted by a crash
   or a reboot is closed on restart and its swarm is told to check for half-written files. As a service the turtle
-  restarts by itself; `organism turtle ensure` (installed in cron) restarts a loop that hung.
+  restarts by itself; `organism turtle ensure` (installed in cron; on a Mac, a second launchd agent) restarts a loop
+  that hung.
 - **Machine**: low memory makes it careful; a nearly full disk parks it; old session logs are compressed after 2 days
   and removed after 30.
 
@@ -171,6 +221,7 @@ machine. `organism turtle machine` shows the memory and GPU it finds and the mod
 | 8 GB GPU memory | a 9B model, 4-bit | 32k |
 | 16 GB GPU memory | a 9B model, 4-bit | 64k |
 | 2 x 16 GB GPU memory | a 35B mixture-of-experts model, 4-bit | 64k |
+| Mac with Apple chip, 16 GB | a 9B model, 4-bit (the GPU shares the Mac's memory) | 32k |
 
 These are starting points; each turn records the memory it really used, so you can see what your machine achieved.
 

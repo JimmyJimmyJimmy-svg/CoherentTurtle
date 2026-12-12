@@ -3,7 +3,8 @@
 # second AI session may start. Outside a turn it runs the real program (the next one on PATH).
 me="$(basename "$0")"; here="$(cd "$(dirname "$0")" && pwd)"
 # the turn's own agent is started directly by the session runner (core/water/run_session.py): let that one through
-parent="$(tr '\0' ' ' < "/proc/$PPID/cmdline" 2>/dev/null)"
+if [[ -r "/proc/$PPID/cmdline" ]]; then parent="$(tr '\0' ' ' < "/proc/$PPID/cmdline" 2>/dev/null)"
+else parent="$(ps -o command= -p "$PPID" 2>/dev/null)"; fi      # macOS: no /proc
 if [[ -n "${ORGANISM_TURN:-}" && "$parent" != *core/water/run_session.py* ]]; then
   echo "$me: you are inside a Coherent Turtle turn; only one AI session runs at a time. Write a wall to the member who" >&2
   echo "should do this, or 'organism turtle again --why ...', and end your session." >&2

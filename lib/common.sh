@@ -2,11 +2,17 @@
 # lib/common.sh — shared helpers for every toolkit script. Source it; do not copy it.
 #   source "$(dirname "$0")/../lib/common.sh"   (adjust the relative path to reach lib/)
 # Never run with `set -x` after load_env: it would print key values.
+# Runs on bash 3.2 (macOS /bin/bash) as well as bash 4/5: no associative arrays, no mapfile, and an array that may be
+# empty is expanded as ${a[@]+"${a[@]}"} (bash < 4.4 calls an empty "${a[@]}" unbound under set -u).
 
 if [[ -z "${KIT:-}" ]]; then
   KIT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 fi
 export KIT
+# tools the installer fetched into the toolkit itself (macOS without developer tools: python3, jq) come first
+if [[ -d "$KIT/.tools/bin" ]]; then
+  case ":$PATH:" in *":$KIT/.tools/bin:"*) ;; *) PATH="$KIT/.tools/bin:$PATH"; export PATH ;; esac
+fi
 
 ORGANISM_RESERVED_IDS=" root owner kit organism walls patches surprises archive logs stewards sub-roots templates all none "
 
@@ -45,7 +51,7 @@ load_env() {
   [[ -f "$__oe_f" ]] || return 0
   # Rule (same in every loader): a variable already set in the environment wins; otherwise the LAST non-empty
   # line for that name in .env wins; an empty value means unset (init writes every name empty).
-  local -A __oe_seen=()
+  local __oe_seen=" "      # names already taken from .env (a word list: bash 3.2 has no associative arrays)
   while IFS= read -r __oe_line || [[ -n "$__oe_line" ]]; do
     [[ "$__oe_line" =~ ^[[:space:]]*(#|$) ]] && continue
     [[ "$__oe_line" =~ ^[[:space:]]*(export[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$ ]] || continue
@@ -53,10 +59,19 @@ load_env() {
     __oe_val="${__oe_val%$'\r'}"; __oe_val="${__oe_val#"${__oe_val%%[![:space:]]*}"}"; __oe_val="${__oe_val%"${__oe_val##*[![:space:]]}"}"   # trim like the Python loader
     if [[ "$__oe_val" =~ ^\"(.*)\"$ ]] || [[ "$__oe_val" =~ ^\'(.*)\'$ ]]; then __oe_val="${BASH_REMATCH[1]}"; fi
     [[ -z "$__oe_val" ]] && continue
-    if [[ -n "${!__oe_key:-}" && -z "${__oe_seen[$__oe_key]:-}" ]]; then continue; fi
-    __oe_seen[$__oe_key]=1
+    if [[ -n "${!__oe_key:-}" && "$__oe_seen" != *" $__oe_key "* ]]; then continue; fi
+    __oe_seen="$__oe_seen$__oe_key "
     export "$__oe_key=$__oe_val"
   done < "$__oe_f"
+}
+
+# have_real <cmd>: command -v, except a macOS developer-tools placeholder (/usr/bin/git, python3, ...) when those tools
+# are not installed: running one opens an install dialog. Same rule as organism_common.real_tool.
+have_real() {
+  local p; p="$(command -v "$1" 2>/dev/null)" || return 1
+  [[ "$(uname -s)" == Darwin && "$p" == /usr/bin/* ]] || return 0
+  case " git python3 pip3 make cc gcc clang c++ g++ lldb svn xcrun " in *" $1 "*) ;; *) return 0 ;; esac
+  /usr/bin/xcode-select -p >/dev/null 2>&1
 }
 
 json_get() { require_cmd jq; jq -er "$2" "$1" 2>/dev/null; }

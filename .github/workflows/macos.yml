@@ -1,0 +1,112 @@
+# macOS: the owner's path on GitHub's Mac runners. Installs from the .tar.gz with --no-git, with Homebrew off PATH and
+# the runner's own Python and jq ignored (the installer downloads its pinned ones, as on a Mac without developer tools),
+# runs every toolkit script with macOS's /bin/bash (3.2), then a turtle turn with a stand-in agent, the macOS tests, the
+# turtle's test suite, a real launchd agent, and the owner check script (uploaded as an artifact).
+name: macos
+on:
+  workflow_dispatch:
+  push:
+  pull_request:
+
+jobs:
+  mac:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15          # Apple Silicon
+          - os: macos-14          # Apple Silicon
+          - os: macos-15-intel    # Intel (best effort)
+            best_effort: true
+    runs-on: ${{ matrix.os }}
+    continue-on-error: ${{ matrix.best_effort == true }}
+    timeout-minutes: 45
+    env:
+      BASE_PATH: /usr/bin:/bin:/usr/sbin:/sbin
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Machine
+        run: |
+          sw_vers; uname -m; /bin/bash --version | head -1
+          /usr/bin/xcode-select -p || true
+
+      - name: Pack the toolkit as the owner downloads it
+        run: /bin/bash lib/install/make_tarball.sh --copy "$RUNNER_TEMP/dist" && ls -l "$RUNNER_TEMP/dist"
+
+      - name: Install from the .tar.gz (no git, no Homebrew, pinned Python and jq downloaded)
+        run: |
+          set -x
+          mkdir -p "$HOME/ci" && tar -xzf "$RUNNER_TEMP/dist/seedling.tar.gz" -C "$HOME/ci"
+          K="$HOME/ci/seedling"
+          /usr/bin/python3 "$K/tests/install/fake_openai_server.py" 18080 tools-ok llama.cpp > "$RUNNER_TEMP/server.log" 2>&1 &
+          sleep 2
+          cd "$K"
+          env -i HOME="$HOME" PATH="$BASE_PATH" SHELL=/bin/zsh LANG=en_US.UTF-8 TMPDIR="$RUNNER_TEMP" \
+            SEEDLING_IGNORE_SYSTEM_PYTHON=1 SEEDLING_IGNORE_SYSTEM_JQ=1 \
+            /bin/bash ./install.sh --no-git --yes --org "$HOME/ci-org" --name ci --purpose "Check the macOS path." \
+              --endpoint http://127.0.0.1:18080 | tee "$RUNNER_TEMP/install.log"
+          test "${PIPESTATUS[0]}" = 0
+          "$K/.tools/bin/python3" -V
+          "$K/.tools/bin/jq" --version
+          ls "$HOME"/.local/share/seedling/opencode/1.19.6/
+          "$HOME"/.local/share/seedling/opencode/1.19.6/darwin-*/opencode --version
+          codesign --verify --verbose=1 "$HOME"/.local/share/seedling/opencode/1.19.6/darwin-*/opencode
+          codesign -dv --verbose=2 "$HOME"/.local/share/seedling/opencode/1.19.6/darwin-*/opencode 2>&1 | grep 'Authority=Developer ID Application' 
+
+      - name: A turtle turn with the stand-in agent (/bin/bash 3.2, no flock, no setsid)
+        run: |
+          K="$HOME/ci/seedling"; S="$K/tests/runtime/stub_bin"; cd "$HOME/ci-org"
+          E=(env -i HOME="$HOME" PATH="$S:$K/bin:$K/.tools/bin:$BASE_PATH" LANG=en_US.UTF-8 ORGANISM_ROOT="$HOME/ci-org"
+             OPENCODE_BIN="$S/opencode" ORGANISM_TURTLE_HARNESS_NAMES==stub_agent ORGANISM_TURTLE_TEST=1 ORGANISM_MIN_FREE_MB=1)
+          "${E[@]}" organism turtle set idle_max_sec 1
+          "${E[@]}" organism turtle urgent "Write hello."
+          "${E[@]}" organism turtle run > "$RUNNER_TEMP/loop.log" 2>&1 & LOOP=$!
+          for i in $(seq 90); do grep -q '"outcome": *"ok"' logs/turns.jsonl 2>/dev/null && break; sleep 1; done
+          kill -TERM "$LOOP"; wait "$LOOP" || true
+          tail -20 "$RUNNER_TEMP/loop.log"
+          grep '"outcome": *"ok"' logs/turns.jsonl
+          grep -q '"i1_violations": *\[\]' logs/turns.jsonl
+          "${E[@]}" organism doctor
+
+      - name: Process facts on this Mac
+        run: |
+          K="$HOME/ci/seedling"
+          "$K/.tools/bin/python3" -B "$K/lib/organism_proc.py" selftest
+
+      - name: macOS installer and service tests (stand-ins, /bin/bash 3.2)
+        run: |
+          K="$HOME/ci/seedling"
+          env PATH="$K/.tools/bin:$BASE_PATH" MAC_TEST_BASH=/bin/bash /bin/bash "$K/tests/install/test_mac.sh"
+
+      - name: The turtle's test suite (real macOS process facts)
+        run: |
+          K="$HOME/ci/seedling"
+          env PATH="$K/.tools/bin:$K/bin:$BASE_PATH" "$K/.tools/bin/python3" -B "$K/tests/runtime/test_turtle.py"
+
+      - name: A real launchd agent (install, heartbeat, uninstall)
+        continue-on-error: true
+        run: |
+          K="$HOME/ci/seedling"; cd "$HOME/ci-org"
+          E=(env -i HOME="$HOME" PATH="$K/bin:$K/.tools/bin:$BASE_PATH" LANG=en_US.UTF-8 ORGANISM_ROOT="$HOME/ci-org")
+          "${E[@]}" organism turtle install
+          id="$("$K/.tools/bin/python3" -c 'import json; print(json.load(open(".organism/organism.json"))["id"])')"
+          launchctl print "gui/$(id -u)/to.organism.turtle.$id" | head -30
+          sleep 20
+          "${E[@]}" organism turtle status
+          "${E[@]}" organism turtle uninstall
+          ! launchctl print "gui/$(id -u)/to.organism.turtle.$id" >/dev/null 2>&1
+
+      - name: Owner check script
+        if: always()
+        run: /bin/bash "$HOME/ci/seedling/tests/mac/owner_check.sh" "$RUNNER_TEMP/seedling-mac-check.txt" || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mac-${{ matrix.os }}
+          path: |
+            ${{ runner.temp }}/seedling-mac-check.txt
+            ${{ runner.temp }}/install.log
+            ${{ runner.temp }}/loop.log
+            ~/ci-org/logs/

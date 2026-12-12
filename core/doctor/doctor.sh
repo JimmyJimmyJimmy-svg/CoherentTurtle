@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # organism doctor — checks that cost nothing and change nothing. Exit 1 if any FAIL (WARN does not fail).
-#   tools      bash, jq, python3 (>= 3.8), curl, flock, setsid (required); git, gpg, crontab (optional)
+#   tools      bash, jq, python3 (>= 3.8), curl, flock, setsid (required; flock and setsid not on macOS); git, gpg,
+#              crontab (optional)
 #   pipes      which agent CLIs are installed, and signs that each is logged in (files / keys present; no API call)
 #   organism   registry valid (bounds, owns, dirs), charters + AGENTS.md mirrors, rules copies current, hooks current,
 #              .env mode 600, URGENT key present, root binder filled in, uncertified members, sensor liveness
 #   keys       for each integration: which of its keys are missing from .env (names only, never values)
 set -uo pipefail
-HERE="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+HERE="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || printf %s "${BASH_SOURCE[0]}")")" && pwd)"
 # shellcheck source=../../lib/common.sh
 source "$HERE/../../lib/common.sh"
 [[ "${1:-}" == -h || "${1:-}" == --help ]] && { sed -n '2,8p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0; }
@@ -16,13 +17,23 @@ warn() { printf '  WARN  %s\n' "$*"; WARNS=$((WARNS+1)); }
 fail() { printf '  FAIL  %s\n' "$*"; FAILS=$((FAILS+1)); }
 
 echo "tools"
-for c in bash jq python3 curl flock setsid; do
-  command -v "$c" >/dev/null 2>&1 && ok "$c" || fail "$c not found"
+DARWIN=0; [[ "$(uname -s)" == Darwin ]] && DARWIN=1
+need="bash jq python3 curl flock setsid"; ((DARWIN)) && need="bash jq python3 curl"   # macOS: lib/portable.py
+for c in $need; do
+  have_real "$c" && ok "$c" || fail "$c not found$( ((DARWIN)) && [[ $c == jq || $c == python3 ]] && printf ' (./install.sh fetches it into the toolkit)')"
 done
-python3 -c 'import sys; sys.exit(sys.version_info < (3, 8))' 2>/dev/null && ok "python3 >= 3.8" || fail "python3 >= 3.8 needed"
-for c in gpg crontab; do command -v "$c" >/dev/null 2>&1 && ok "$c (optional)" || warn "$c not found (optional)"; done
+have_real python3 && python3 -c 'import sys; sys.exit(sys.version_info < (3, 8))' 2>/dev/null && ok "python3 >= 3.8" || fail "python3 >= 3.8 needed"
+if ((DARWIN)) && have_real python3; then     # macOS: can the toolkit see what the one-session check needs?
+  st="$(python3 -B "$KIT/lib/organism_proc.py" selftest 2>/dev/null)"
+  if grep -q '"all_ok": true' <<<"$st" && grep -q '"environ_agent": null' <<<"$st" && ls "$HOME"/.local/share/seedling/opencode/*/*/opencode >/dev/null 2>&1; then
+    warn "process facts readable, but whether macOS shows OpenCode's environment could not be checked (python3 $KIT/lib/organism_proc.py selftest)"
+  elif grep -q '"all_ok": true' <<<"$st"; then ok "process facts readable (program, folder, environment, parent)"
+  else fail "this Mac does not show the toolkit enough about processes for the one-session check (python3 $KIT/lib/organism_proc.py selftest)"; fi
+fi
+opt="gpg crontab"; ((DARWIN)) && opt="gpg"    # macOS: a launchd agent restarts a stuck turtle, not cron
+for c in $opt; do command -v "$c" >/dev/null 2>&1 && ok "$c (optional)" || warn "$c not found (optional)"; done
 # git: not needed to run; without it there is no organism history and .patch files in patch bundles cannot be applied
-command -v git >/dev/null 2>&1 && ok "git (optional)" || printf '  --    git not installed (optional: organism history, patch files)\n'
+have_real git && ok "git (optional)" || printf '  --    git not installed (optional: organism history, patch files)\n'
 
 ROOT=""
 if ROOT="$(org_root 2>/dev/null)"; then :; else ROOT=""; fi
@@ -61,7 +72,7 @@ else
   out="$($PY "$KIT/rules/render.py" check 2>&1)" && ok "rules copies current" || fail "rules: $(grep STALE <<<"$out" | tr '\n' ';') (fix: organism rules render)"
   out="$($PY "$KIT/core/hooks/install.py" install --check 2>&1)" && ok "hooks installed" || fail "hooks stale or missing (fix: organism hooks install)"
   if [[ -f "$ROOT/.env" ]]; then
-    m="$(stat -c %a "$ROOT/.env")"; [[ "$m" == 600 ]] && ok ".env mode 600" || fail ".env mode $m (fix: chmod 600 .env)"
+    m="$(stat -c %a "$ROOT/.env" 2>/dev/null || stat -f %Lp "$ROOT/.env")"; [[ "$m" == 600 ]] && ok ".env mode 600" || fail ".env mode $m (fix: chmod 600 .env)"
   else warn "no .env"; fi
   klen="$(tr -d '[:space:]' < "$ROOT/.organism/urgent_hmac.key" 2>/dev/null | wc -c)"
   (( klen >= 32 )) && ok "URGENT signing key present" || fail "URGENT signing key missing or shorter than 32 characters (.organism/urgent_hmac.key)"
@@ -72,11 +83,11 @@ else
   for s in walls patches surprises archive; do
     f="$ROOT/$s/state.json"
     if [[ ! -f "$f" ]]; then warn "$s/state.json missing (organism refresh)"
-    elif [[ $(( $(date +%s) - $(stat -c %Y "$f") )) -gt 3600 ]]; then warn "$s/state.json older than 1 h (cron not running? organism cron print)"
+    elif [[ $(( $(date +%s) - $(stat -c %Y "$f" 2>/dev/null || stat -f %m "$f") )) -gt 3600 ]]; then warn "$s/state.json older than 1 h (cron not running? organism cron print)"
     else ok "$s/state.json fresh"; fi
   done
   wd="$ROOT/logs/host_watchdog.jsonl"
-  if [[ -f "$wd" && $(( $(date +%s) - $(stat -c %Y "$wd") )) -lt 3600 ]]; then ok "host watchdog alive"
+  if [[ -f "$wd" && $(( $(date +%s) - $(stat -c %Y "$wd" 2>/dev/null || stat -f %m "$wd") )) -lt 3600 ]]; then ok "host watchdog alive"
   else warn "host watchdog has not run in the last hour (organism cron install --yes)"; fi
   crit="$(jq -r '.open_by_urgency.critical // 0' "$ROOT/surprises/state.json" 2>/dev/null || echo 0)"
   [[ "$crit" == 0 ]] && ok "no open critical surprises" || warn "$crit open critical surprise(s): organism surprise list"

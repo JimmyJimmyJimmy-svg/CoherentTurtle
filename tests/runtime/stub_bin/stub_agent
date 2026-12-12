@@ -40,14 +40,17 @@ if [[ -n "${STUB_CTL_DIR:-}" && -n "${ORGANISM_MEMBER:-}" && -f "$STUB_CTL_DIR/$
   # shellcheck source=/dev/null
   source "$STUB_CTL_DIR/$ORGANISM_MEMBER"
 fi
-[[ -n "${STUB_TRACE:-}" ]] && echo "$(date +%s.%N) start ${ORGANISM_MEMBER:-?} $$" >> "$STUB_TRACE"
+# portable bits (macOS: BSD date has no %N, there is no setsid(1)); same behaviour on Linux
+now() { local t; t="$(date +%s.%N)"; [[ "$t" == *N ]] && t="$(python3 -c 'import time; print("%.6f" % time.time())')"; printf '%s' "$t"; }
+SETSID=(setsid); command -v setsid >/dev/null 2>&1 || SETSID=(python3 -B "$(cd "$(dirname "$0")/../../.." && pwd)/lib/portable.py" setsid)
+[[ -n "${STUB_TRACE:-}" ]] && echo "$(now) start ${ORGANISM_MEMBER:-?} $$" >> "$STUB_TRACE"
 # every exit writes its end line (an exit without one looks like a session that never ended)
-[[ -n "${STUB_TRACE:-}" ]] && trap 'echo "$(date +%s.%N) end ${ORGANISM_MEMBER:-?} $$" >> "$STUB_TRACE"' EXIT
+[[ -n "${STUB_TRACE:-}" ]] && trap 'echo "$(now) end ${ORGANISM_MEMBER:-?} $$" >> "$STUB_TRACE"' EXIT
 if [[ -n "${STUB_OVERLOAD:-}" ]]; then printf '{"type":"result","is_error":true,"result":"API Error: 529 overloaded_error"}\n'; exit 1; fi
 if [[ -n "${STUB_LIMIT:-}" ]]; then
   printf '{"type":"result","is_error":true,"result":"Claude AI usage limit reached|%s"}\n' "$STUB_LIMIT"; exit 1
 fi
-if [[ -n "${STUB_ESCAPE:-}" ]]; then setsid nohup sleep "${STUB_ESCAPE_SEC:-30}" >/dev/null 2>&1 </dev/null & fi
+if [[ -n "${STUB_ESCAPE:-}" ]]; then "${SETSID[@]}" nohup sleep "${STUB_ESCAPE_SEC:-30}" >/dev/null 2>&1 </dev/null & fi
 if [[ -n "${STUB_ARGV_LOG:-}" ]]; then printf '%s\n' "${STUB_NAME:-$(basename "$0")}" "$@" > "$STUB_ARGV_LOG"; fi
 [[ -n "${STUB_SLEEP:-}" ]] && sleep "$STUB_SLEEP"
 printf '{"type":"system","stub":"%s","member":"%s","cwd":"%s"}\n' "${STUB_NAME:-$(basename "$0")}" "${ORGANISM_MEMBER:-}" "$PWD"
@@ -59,7 +62,7 @@ if [[ -n "${STUB_NEST:-}" ]]; then   # start another AI session from this one's 
   sleep "${STUB_NEST_WAIT:-4}"
 fi
 if [[ -n "${STUB_DETACH:-}" ]]; then   # a detached AI session: environment cleared, outside the organism folder
-  ( cd /tmp && setsid env -i PATH="$PATH" HOME="$HOME" STUB_SLEEP=60 bash "$(dirname "$0")/stub_agent" -p detached \
+  ( cd /tmp && "${SETSID[@]}" env -i PATH="$PATH" HOME="$HOME" STUB_SLEEP=60 bash "$(dirname "$0")/stub_agent" -p detached \
       >/dev/null 2>&1 < /dev/null & )
   sleep "${STUB_DETACH_WAIT:-4}"
 fi

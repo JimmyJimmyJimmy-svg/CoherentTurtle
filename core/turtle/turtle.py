@@ -43,6 +43,7 @@ KIT = HERE.parents[1]
 sys.path[:0] = [str(HERE), str(KIT / "lib"), str(KIT / "core" / "registry"), str(KIT / "core" / "pillars")]
 import organism_common as oc  # noqa: E402
 import organism_events as events  # noqa: E402
+import organism_proc as proc  # noqa: E402
 import reg  # noqa: E402
 import sessions  # noqa: E402
 import session_outcome  # noqa: E402
@@ -240,13 +241,7 @@ def spent(root: Path, cfg: dict) -> float:
 
 
 def _free_mb() -> int | None:
-    try:
-        for line in open("/proc/meminfo"):
-            if line.startswith("MemAvailable"):
-                return int(line.split()[1]) // 1024
-    except OSError:
-        return None
-    return None
+    return proc.memory().get("available_mb")
 
 
 def phase(root: Path, cfg: dict, ctl: dict) -> tuple[str, str]:
@@ -461,15 +456,7 @@ def build_task(root: Path, c: dict, cfg: dict, stats: dict, limits: dict) -> str
 
 # ------------------------------------------------------------------ helpers
 def _cpu_seconds(pids: list[int]) -> float:
-    tck = os.sysconf("SC_CLK_TCK") if hasattr(os, "sysconf") else 100
-    s = 0.0
-    for p in pids:
-        try:
-            f = Path(f"/proc/{p}/stat").read_text().rsplit(")", 1)[1].split()
-            s += (int(f[11]) + int(f[12]) + int(f[13]) + int(f[14])) / tck
-        except (OSError, IndexError, ValueError):
-            continue
-    return s
+    return proc.cpu_seconds(pids)
 
 
 def _usage_for(root: Path, tid: str) -> dict | None:
@@ -506,10 +493,7 @@ def _log_of(root: Path, mid: str, since: float) -> str | None:
 
 
 def _boot_id() -> str:
-    try:
-        return Path("/proc/sys/kernel/random/boot_id").read_text().strip()
-    except OSError:
-        return ""
+    return proc.boot_id()
 
 
 _SCOPE: dict = {}
@@ -518,7 +502,7 @@ _SCOPE: dict = {}
 def scope_prefix(root: Path) -> list[str]:
     """The turn's transient systemd scope (systemd itself refuses a second unit of the same name); [] when the user
     manager is not reachable (cron fallback, macOS) or ORGANISM_TURTLE_SCOPE=0."""
-    if os.environ.get("ORGANISM_TURTLE_SCOPE", "auto") == "0":
+    if os.environ.get("ORGANISM_TURTLE_SCOPE", "auto") == "0" or proc.backend() != "linux":
         return []
     if "ok" not in _SCOPE:
         try:
@@ -537,7 +521,8 @@ def scope_name(root: Path) -> str:
 
 def stop_scope(root: Path) -> None:
     """Stop the turn's scope unit if one exists, also after a loop restart (review C8: no in-memory cache)."""
-    if os.environ.get("ORGANISM_TURTLE_SCOPE", "auto") == "0" or not shutil.which("systemctl"):
+    if os.environ.get("ORGANISM_TURTLE_SCOPE", "auto") == "0" or not shutil.which("systemctl") \
+            or proc.backend() != "linux":
         return
     try:
         subprocess.run(["systemctl", "--user", "stop", scope_name(root)], capture_output=True, timeout=60)
@@ -602,6 +587,8 @@ class Loop:
         self.token = time.time()      # main-loop progress token: the watchdog is fed only while it is fresh (F18)
         self.last_maint = 0.0
         self.hb_lock = threading.Lock()
+        self.subreaper = False
+        self.lineage = None     # per turn, only where there is no subreaper (macOS): proc.Lineage of the turn
 
     def _beat(self):
         sock = os.environ.get("NOTIFY_SOCKET")
@@ -640,9 +627,7 @@ class Loop:
 
     def run(self) -> int:
         lk = open(self.s / "loop.lock", "a")
-        try:
-            fcntl.flock(lk, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
+        if not slotmod.take_nb(lk):        # (one try on Linux; on macOS a status probe may hold it for microseconds)
             hb = rj(self.s / "heartbeat.json", {})
             print(f"turtle: already running (pid {hb.get('pid', '?')})", file=sys.stderr)
             return 3
@@ -656,12 +641,9 @@ class Loop:
             ctl["started_at"] = oc.utc_now()
             save_control(self.root, ctl)
         threading.Thread(target=self._beat, daemon=True).start()
-        try:      # review C15: orphans of a turn re-parent to this loop, so a detached AI session stays visible
-            import ctypes
-            ctypes.CDLL("libc.so.6", use_errno=True).prctl(36, 1)     # PR_SET_CHILD_SUBREAPER
-            self.subreaper = True
-        except Exception:
-            self.subreaper = False
+        # review C15: orphans of a turn re-parent to this loop, so a detached AI session stays visible (Linux). Where
+        # there is no subreaper (macOS) each turn follows its processes with proc.Lineage instead (see watch()).
+        self.subreaper = proc.set_subreaper()
         events.emit(self.root, "turtle_started", pid=os.getpid(), by="turtle", via="turtle")
         if os.environ.get("ORGANISM_TURTLE_TEST") or os.environ.get("ORGANISM_TURTLE_HARNESS_NAMES"):
             notice(self.root, "the turtle started with test settings for AI-session detection "
@@ -982,6 +964,10 @@ class Loop:
         self.set_state(status="working", member=mid, turn=tid, why=c["why"], started_at=cur["started_at"], phase=ph,
                        limits=limits, billing=c.get("billing"))
         events.emit(root, "turn_started", member=mid, turn=tid, why=c["why"], by="turtle", via="turtle")
+        if not self.subreaper:
+            if self.lineage:
+                self.lineage.close()
+            self.lineage = proc.Lineage([os.getpid()], exclude=_helpers_in)
         p = subprocess.Popen(spfx + cmd, env=env, pass_fds=(s.fd,), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                              stdin=subprocess.DEVNULL, start_new_session=True, cwd=str(root))
         cur["water_pid"] = p.pid
@@ -1035,11 +1021,14 @@ class Loop:
             if runner is None:
                 live = sessions.alive_readonly(root, mid)
                 runner = int(live[0]["pid"]) if live else None
+                if runner and self.lineage:
+                    self.lineage.add_root(runner)
             if time.time() - last_watch >= float(cfg["watch_sec"]):
                 last_watch = time.time()
                 found = watch.violations(root, oid, cur["turn_id"], runner, box,
                                          mine=(watch.descendants(os.getpid()) - _threads_and_helpers())
-                                         if getattr(self, "subreaper", False) else None)
+                                         if getattr(self, "subreaper", False)
+                                         else (self.lineage.members() if self.lineage else None))
                 bad = [b for b in found if not b.get("spare")]
                 for b in found:
                     if b.get("spare") and b["pid"] not in cur.setdefault("foreign_seen", []):
@@ -1142,6 +1131,14 @@ class Loop:
         leftovers = slotmod.sweep(root, tid)
         if getattr(self, "subreaper", False):     # anything the turn left behind, marker or not (C15)
             rest = [p for p in watch.descendants(os.getpid()) if p not in _threads_and_helpers()]
+            if rest:
+                watch.end(rest)
+                leftovers += rest
+        elif self.lineage:                         # the same without a subreaper: what the turn's lineage still holds
+            self.lineage.refresh()
+            rest = [p for p in self.lineage.members() if p not in _threads_and_helpers() and proc.alive(p)]
+            self.lineage.close()
+            self.lineage = None
             if rest:
                 watch.end(rest)
                 leftovers += rest
@@ -1410,6 +1407,11 @@ MODEL_SERVERS = {"llama-server", "llama-cpp-server", "ollama", "vllm", "sglang"}
 MODEL_PIDS: set[int] = set()
 
 
+def _helpers_in(ps: dict) -> set[int]:
+    """The model servers among ps (a proc.procs() table): a turn's lineage never follows them."""
+    return {p for p, q in ps.items() if q["argv"] and os.path.basename(q["argv"][0]) in MODEL_SERVERS} | set(MODEL_PIDS)
+
+
 def _threads_and_helpers() -> set[int]:
     """Descendants of the loop that are not part of any turn: the local model server it keeps warm (started by
     ensure_model, possibly re-parented to the loop as subreaper) and that server's own children."""
@@ -1425,37 +1427,18 @@ def _threads_and_helpers() -> set[int]:
 
 
 def _fd_holders(lock: Path) -> list[int]:
-    """Processes holding a file open (found through /proc/*/fd): who keeps the slot or the loop lock."""
-    try:
-        ino = os.stat(lock).st_ino
-    except OSError:
-        return []
-    out = []
-    for n in os.listdir("/proc"):
-        if not n.isdigit() or int(n) == os.getpid():
-            continue
-        try:
-            fds = os.listdir(f"/proc/{n}/fd")
-        except OSError:
-            continue
-        for fd in fds:
-            try:
-                if os.stat(f"/proc/{n}/fd/{fd}").st_ino == ino:
-                    out.append(int(n))
-                    break
-            except OSError:
-                continue
-    return out
+    """Processes holding a file open (/proc/*/fd on Linux, lsof on macOS): who keeps the slot or the loop lock."""
+    return proc.fd_holders(lock)
 
 
 def _describe(pids: list[int]) -> str:
     out = []
     for p in pids[:3]:
-        try:
-            cmd = Path(f"/proc/{p}/cmdline").read_bytes().replace(b"\0", b" ").decode()[:100]
-            out.append(f"pid {p}: {cmd} (in {os.readlink(f'/proc/{p}/cwd')})")
-        except OSError:
+        av, cw = proc.argv(p), proc.cwd(p)
+        if av is None or cw is None:
             out.append(f"pid {p}")
+        else:
+            out.append(f"pid {p}: {' '.join(av)[:100]} (in {cw})")
     return "; ".join(out) or "unknown"
 
 
@@ -1524,14 +1507,14 @@ def _in_session() -> bool:
         return True
     pid = os.getpid()
     for _ in range(64):
-        try:
-            pid = int(Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[1])
-            if pid <= 1:
-                return False
-            if b"ORGANISM_TURN=" in Path(f"/proc/{pid}/environ").read_bytes():
-                return True
-        except (OSError, ValueError, IndexError):
+        pid = proc.ppid(pid)
+        if pid is None or pid <= 1:
             return False
+        env = proc.environ(pid)
+        if env is None:
+            return False
+        if b"ORGANISM_TURN=" in env:
+            return True
     return False
 
 
@@ -1548,7 +1531,7 @@ def _ensure_id(root: Path) -> None:
 
 
 def _loop_lock_held(root: Path) -> bool:
-    return slotmod.loop_running(root)      # read from /proc/locks: probing never makes a real loop start fail (C20)
+    return slotmod.loop_running(root)      # /proc/locks on Linux; elsewhere a probe, which take_nb() retries around (C20)
 
 
 def ensure(root: Path) -> int:
@@ -1561,17 +1544,21 @@ def ensure(root: Path) -> int:
         if age < 180:
             return 0
         for p in _fd_holders(sdir(root) / "loop.lock"):
-            try:
-                cmd = Path(f"/proc/{p}/cmdline").read_bytes()
-            except OSError:
+            av = proc.argv(p)
+            if av is None:
                 continue
-            if b"turtle" in cmd and b"run" in cmd:
+            cmd = " ".join(av)          # substring test on the whole command line, as before (".../turtle.py run")
+            if "turtle" in cmd and "run" in cmd:
                 watch.end([p], grace=20)
         time.sleep(1)
         if _loop_lock_held(root):
             print("turtle ensure: a hung loop could not be stopped", file=sys.stderr)
             return 1
     (root / "logs").mkdir(exist_ok=True)
+    import service
+    if service.managed_start(root):       # macOS: the launchd agent owns the loop; ask it to start it (no second copy)
+        print("turtle ensure: loop started (launchd)")
+        return 0
     subprocess.Popen([str(KIT / "bin" / "organism"), "turtle", "run"], cwd=str(root),
                      stdout=open(root / "logs" / "turtle.log", "a"), stderr=subprocess.STDOUT,
                      stdin=subprocess.DEVNULL, start_new_session=True, env={**os.environ, "ORGANISM_ROOT": str(root)})
@@ -1610,10 +1597,10 @@ def _ancestors(pid: int) -> set[int]:
     out = set()
     while pid > 1 and pid not in out:
         out.add(pid)
-        try:
-            pid = int(Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[1])
-        except (OSError, IndexError, ValueError):
+        nxt = proc.ppid(pid)
+        if nxt is None:
             break
+        pid = nxt
     return out
 
 

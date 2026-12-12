@@ -21,7 +21,7 @@
 # logs/water_audit.jsonl (no prompt text, no key values) and .organism/events.jsonl, and run under run_session.py
 # (heartbeat, usage ledger logs/usage.jsonl, exit record). Only the keys the pipe needs are exported from .env.
 set -euo pipefail
-HERE="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+HERE="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || printf %s "${BASH_SOURCE[0]}")")" && pwd)"
 # shellcheck source=../../lib/common.sh
 source "$HERE/../../lib/common.sh"
 PY="python3 -B"
@@ -161,7 +161,13 @@ if kind:
 PY
 }
 
-exec 9>"$ROOT/.organism/run/water.lock"; flock -w 30 -x 9 || die "another start of this organism is stuck holding water.lock (30 s)" 6
+exec 9>"$ROOT/.organism/run/water.lock"
+# flock(1) and setsid(1) are util-linux; where they are missing (macOS) lib/portable.py does the same through Python
+if command -v flock >/dev/null 2>&1 && [[ -z "${ORGANISM_FORCE_PORTABLE:-}" ]]; then
+  flock -w 30 -x 9 || die "another start of this organism is stuck holding water.lock (30 s)" 6
+else
+  $PY "$KIT/lib/portable.py" flock 9 30 || die "another start of this organism is stuck holding water.lock (30 s)" 6
+fi
 alive="$($PY "$SESS" alive "$MEMBER")"
 if [[ -n "$alive" ]]; then
   if [[ "$FORCE" -ne 1 ]]; then
@@ -174,23 +180,25 @@ if [[ -n "$alive" ]]; then
 fi
 max="${ORGANISM_MAX_SESSIONS:-4}"; n="$($PY "$SESS" count)"
 if (( n >= max )); then audit refused_capacity; die "$n live sessions (max $max, ORGANISM_MAX_SESSIONS); try again later" 4; fi
-free_mb=$(awk '/MemAvailable/ {print int($2/1024)}' /proc/meminfo 2>/dev/null || echo 999999)
+if [[ -r /proc/meminfo ]]; then free_mb=$(awk '/MemAvailable/ {print int($2/1024)}' /proc/meminfo 2>/dev/null || echo 999999)
+else free_mb="$($PY "$KIT/lib/organism_proc.py" mem 2>/dev/null)"; [[ "$free_mb" =~ ^[0-9]+$ ]] || free_mb=999999; fi
 if (( free_mb < ${ORGANISM_MIN_FREE_MB:-500} )); then
   audit refused_memory; die "only ${free_mb} MB free memory (< ORGANISM_MIN_FREE_MB=${ORGANISM_MIN_FREE_MB:-500})" 3
 fi
 
-export_from_env "${DISPATCH_KEYS[@]}"
+export_from_env ${DISPATCH_KEYS[@]+"${DISPATCH_KEYS[@]}"}
 # codex exec reads CODEX_API_KEY; the console stores the OpenAI key as OPENAI_API_KEY (one name per provider)
 [[ "$BASE" == codex && -z "${CODEX_API_KEY:-}" && -n "${OPENAI_API_KEY:-}" ]] && export CODEX_API_KEY="$OPENAI_API_KEY"
 export ORGANISM_MEMBER="$MEMBER" WATERING_DOMAIN="$MEMBER" ORGANISM_PIPE_USED="$PIPE"
 export PATH="$KIT/bin:$PATH"
 cd "$MDIR"
 # run_session.py keeps the heartbeat, the usage ledger and the exit record (it passes signals to the agent)
-ORGANISM_SESSION_TASK="$(head -c 600 "$TMPD/task")" setsid nohup $PY "$HERE/run_session.py" "$MEMBER" "$PIPE" "${MODEL:--}" "$LOG" -- "${DISPATCH_CMD[@]}" >"$LOG" 2>&1 </dev/null 9>&- &
+SETSID=(setsid); command -v setsid >/dev/null 2>&1 && [[ -z "${ORGANISM_FORCE_PORTABLE:-}" ]] || SETSID=($PY "$KIT/lib/portable.py" setsid)
+ORGANISM_SESSION_TASK="$(head -c 600 "$TMPD/task")" "${SETSID[@]}" nohup $PY "$HERE/run_session.py" "$MEMBER" "$PIPE" "${MODEL:--}" "$LOG" -- "${DISPATCH_CMD[@]}" >"$LOG" 2>&1 </dev/null 9>&- &
 PID=$!
 $PY "$SESS" register "$MEMBER" "$PID" "$PIPE" "$LOG"
 audit launched "$PID"
-flock -u 9; exec 9>&-
+command -v flock >/dev/null 2>&1 && flock -u 9; exec 9>&-
 echo "WATERING $MEMBER pipe=$PIPE pid=$PID"
 echo "  log: $LOG"
 if [[ "$WAIT" -eq 1 ]]; then

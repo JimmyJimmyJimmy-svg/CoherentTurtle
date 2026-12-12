@@ -94,7 +94,7 @@ def main(argv: list[str]) -> int:
         with open(gi, "a") as fh:
             fh.write(("\n" if have and have[-1] else "") + "\n".join(add) + "\n")
 
-    use_git = not a.no_git and shutil.which("git") is not None
+    use_git = not a.no_git and oc.real_tool("git") is not None
     if not a.no_git and not use_git:
         print("git is not installed, so the organism is not made a git repository (it works the same; "
               "install git later and run `git init` in it to keep its history)")

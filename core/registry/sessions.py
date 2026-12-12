@@ -1,7 +1,8 @@
 """sessions.py — live-session tracking in .organism/run/active.json (who is running now). Stdlib only.
 
-An entry: {"pid", "member", "pipe", "started_at", "log", "proc_start"}. proc_start is field 22 of /proc/<pid>/stat,
-so a recycled pid is not mistaken for the session (F-CT-12: check the process, not the record).
+An entry: {"pid", "member", "pipe", "started_at", "log", "proc_start"}. proc_start is the process start time (field 22
+of /proc/<pid>/stat on Linux; seconds.microseconds from the kernel on macOS), so a recycled pid is not mistaken for the
+session (F-CT-12: check the process, not the record).
 CLI (used by water.sh):  sessions.py alive <member> | register <member> <pid> <pipe> <log> | prune | count
 """
 from __future__ import annotations
@@ -14,6 +15,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "lib"))
 import organism_common as oc  # noqa: E402
+import organism_proc as proc  # noqa: E402
 
 
 def _file(root: Path) -> Path:
@@ -21,30 +23,13 @@ def _file(root: Path) -> Path:
 
 
 def proc_start(pid: int) -> str | None:
-    try:
-        raw = Path(f"/proc/{pid}/stat").read_text()
-        return raw.rsplit(")", 1)[1].split()[19]
-    except (OSError, IndexError):
-        return None
+    return proc.start_token(pid)
 
 
 def group_alive(pgid: int) -> bool:
     """Any live (non-zombie) process in process group pgid? A session runner is its group's leader (setsid), so a
     killed runner whose agent survived is still a live session."""
-    try:
-        names = os.listdir("/proc")
-    except OSError:
-        return False
-    for n in names:
-        if not n.isdigit():
-            continue
-        try:
-            f = Path(f"/proc/{n}/stat").read_text().rsplit(")", 1)[1].split()
-            if int(f[2]) == pgid and f[0] != "Z":
-                return True
-        except (OSError, IndexError, ValueError):
-            continue
-    return False
+    return bool(proc.group_members(pgid))
 
 
 def is_alive(e: dict) -> bool:

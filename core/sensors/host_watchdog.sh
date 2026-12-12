@@ -7,13 +7,14 @@
 # command), it is run with the alert text as its single argument. Prints one status line; exits 1 on any breach.
 # Its own liveness: every run appends to logs/host_watchdog.jsonl; `organism doctor` warns when that is stale (SW-10).
 set -uo pipefail
-HERE="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+HERE="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || printf %s "${BASH_SOURCE[0]}")")" && pwd)"
 # shellcheck source=../../lib/common.sh
 source "$HERE/../../lib/common.sh"
 [[ "${1:-}" == -h || "${1:-}" == --help ]] && { sed -n '2,9p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0; }
 ROOT="$(org_root)"; NOFILE=0; [[ "${1:-}" == --no-file ]] && NOFILE=1
 
-mem_mb=$(awk '/MemAvailable/ {print int($2/1024)}' /proc/meminfo 2>/dev/null || echo -1)
+if [[ -r /proc/meminfo ]]; then mem_mb=$(awk '/MemAvailable/ {print int($2/1024)}' /proc/meminfo 2>/dev/null || echo -1)
+else mem_mb="$(python3 -B "$KIT/lib/organism_proc.py" mem 2>/dev/null)"; [[ "$mem_mb" =~ ^-?[0-9]+$ ]] || mem_mb=-1; fi
 used=$(df -P "$ROOT" | awk 'NR==2 {print $(5)}'); used="${used%\%}"; disk_pct=$((100 - ${used:-0}))
 logs_mb=$(du -sm "$ROOT/logs" 2>/dev/null | awk '{print $1}'); logs_mb=${logs_mb:-0}
 breach=()
@@ -24,7 +25,7 @@ breach=()
 mkdir -p "$ROOT/logs"
 printf '{"ts":"%s","mem_mb":%s,"disk_free_pct":%s,"logs_mb":%s,"breaches":%s}\n' "$(utc_now)" "$mem_mb" "$disk_pct" \
   "$logs_mb" "${#breach[@]}" >> "$ROOT/logs/host_watchdog.jsonl"
-for b in "${breach[@]}"; do
+for b in ${breach[@]+"${breach[@]}"}; do
   IFS='|' read -r key urg text <<<"$b"
   log "host: BREACH $text"
   if [[ "$NOFILE" -eq 0 ]]; then

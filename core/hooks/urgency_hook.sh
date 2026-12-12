@@ -7,7 +7,7 @@
 # Identity: $ORGANISM_MEMBER (set by `organism water`), else the deepest member whose directory holds $PWD.
 set -u
 cat >/dev/null 2>&1 || true
-KIT="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../.." && pwd)"
+KIT="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || printf %s "${BASH_SOURCE[0]}")")/../.." && pwd)"
 
 root="${ORGANISM_ROOT:-}"
 if [[ -z "$root" ]]; then
@@ -31,7 +31,7 @@ for f in "${files[@]}"; do
   target="$(basename "$f" .json)"; target="${target#URGENT_}"
   [[ "$target" == "$me" || "$target" == all ]] || continue
   if [[ "$target" == all ]]; then   # a broadcast is delivered once per member: remember it by content hash
-    seen="$root/walls/consumed/seen_all/${me}_$(sha256sum "$f" | cut -c1-16)"
+    seen="$root/walls/consumed/seen_all/${me}_$( { sha256sum "$f" 2>/dev/null || shasum -a 256 "$f"; } | cut -c1-16)"
     [[ -e "$seen" ]] && continue
   fi
   if (( $(tr -d '[:space:]' < "$root/.organism/urgent_hmac.key" 2>/dev/null | wc -c) < 32 )); then

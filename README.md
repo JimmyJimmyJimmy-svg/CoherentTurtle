@@ -28,7 +28,8 @@ or, from a clone or an unpacked download: `./install.sh`. It checks and (after a
 OpenCode for local models), puts `organism` on your PATH, finds the model server running on your machine and checks
 it can call tools, creates your first organism in Coherent Turtle mode, runs `organism doctor`, and ends with what is
 installed, what is missing and the command that fixes it. `./install.sh --dry-run` shows the plan and changes nothing;
-`--help` lists the options. Linux and WSL (apt, dnf, pacman); on a Mac, run it in a Linux VM. Details:
+`--help` lists the options. Linux and WSL (apt, dnf, pacman), and macOS 13 or newer (no developer tools or Homebrew
+needed: `./install.sh --no-git`). Details:
 [docs/TURTLE.md](docs/TURTLE.md).
 
 Without git: get the toolkit as a `.tar.gz`, unpack it and run `./install.sh` in the folder it makes (for one made

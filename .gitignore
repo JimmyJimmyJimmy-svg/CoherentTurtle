@@ -10,3 +10,4 @@ browser-check/
 browser-capture/
 browser-runtime/
 browser-flow/
+/.tools/

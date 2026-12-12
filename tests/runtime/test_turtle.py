@@ -191,8 +191,9 @@ def main():
     meta = json.loads((o.root / ".organism/organism.json").read_text())
     meta.pop("run_mode")
     (o.root / ".organism/organism.json").write_text(json.dumps(meta))
-    hold = subprocess.Popen(["flock", str(TMP / "state" / "organism" / slot.org_id(o.root) / "turtle" / "loop.lock"),
-                             "sleep", "8"])
+    hold = subprocess.Popen([sys.executable, "-c", "import fcntl, sys, time; f = open(sys.argv[1], 'a'); "
+                             "fcntl.flock(f, fcntl.LOCK_EX); time.sleep(8)",
+                             str(TMP / "state" / "organism" / slot.org_id(o.root) / "turtle" / "loop.lock")])
     time.sleep(0.5)
     r = o.run("water", "sub-support", "--task", "flag edited", check=False)
     ok("editing the mode flag does not reopen parallel starts while a loop lives", "queued for the turtle" in r.stdout,

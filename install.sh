@@ -8,11 +8,16 @@
 #                                download with curl), then continues from there
 #   tar -xzf seedling.tar.gz && cd seedling && ./install.sh
 #                                from a downloaded .tar.gz of the toolkit: no git needed
+# Linux (Debian/Ubuntu, Fedora, Arch, WSL) and macOS 13 or newer (Apple Silicon or Intel). On a Mac nothing from Apple's
+# developer tools or Homebrew is needed: what is missing (Python, jq) is downloaded into the toolkit's own .tools/ folder.
 #
 # What it does, asking before each change (nothing is installed without your yes):
 #   1. system tools: bash, jq, python3 (3.8+), curl, flock and setsid (util-linux), tar; and, recommended,
 #      crontab (restarts a stuck turtle) and gpg (encrypted backups). Uses apt, dnf or pacman, with sudo only
 #      after you say yes. git is optional and offered once (default no): nothing needs it.
+#      macOS: bash, curl and tar come with the system; python3 (3.8+) is used if a real one is installed (Homebrew,
+#      python.org, conda, uv), else a pinned standalone Python is downloaded into .tools/ (sha256 checked); jq too
+#      unless macOS has it (15+). No sudo, nothing outside the toolkit folder.
 #   2. OpenCode, the open-source coding agent the turtle runs your local model with: the pinned version from
 #      lib/install/opencode.lock, checked against its sha512 before use, never self-updating.
 #   3. the toolkit's bin/ (and ~/.local/bin) on your PATH, through one marked block in your shell's rc file.
@@ -20,7 +25,8 @@
 #      LM Studio, Unsloth, ...), lets you pick one and a model, checks with one small request that the model can
 #      call tools, and reads its context length (or asks).
 #   5. your first organism (optional): organism init + turtle mode on the local model, the server written into its
-#      .organism/open_endpoints.json; offers to install the turtle as a background service.
+#      .organism/open_endpoints.json; offers to install the turtle as a background service (systemd user service on
+#      Linux, launchd agent on macOS).
 #   6. organism doctor, then a plain summary: what is installed, what is missing, the command that fixes it.
 # Safe to run again: it repairs what is broken and upgrades OpenCode when the toolkit pins a new version.
 # It asks for no keys, prints none, and sends nothing anywhere except the downloads it lists before making them.
@@ -48,12 +54,26 @@ REPO_URL="${SEEDLING_REPO_URL:-https://github.com/JimmyJimmyJimmy-svg/coherence-
 REPO_REF="${SEEDLING_REF:-}"
 
 # ------------------------------------------------------------------ small helpers
+IS_MAC=0 TOOLS_DIR=""
 YES=0 DRY=0 ORG="" ORG_ASKED=0 NO_ORG=0 NAME="" BINDER="" EP_URL="" EP_MODEL="" EP_CTX="" NO_MODEL=0 SERVICE=""
 KIT_DIR="$HOME/seedling" NO_RC=0 NO_GIT=0 ARGS=("$@") EP_URLS=() ORG_FROM_CWD=0
 INSTALLED=() PRESENT=() MISSING=() NOTES=()
 say()  { printf '%s\n' "$*"; }
 head1() { printf '\n== %s\n' "$*"; }
 have() { command -v "$1" >/dev/null 2>&1; }
+# have_real: like have, but on macOS a developer-tools placeholder (/usr/bin/git, /usr/bin/python3, ...) counts as
+# missing when those tools are not installed: running one would open Apple's "install developer tools" dialog.
+have_real() {
+  local p; p="$(command -v "$1" 2>/dev/null)" || return 1
+  [[ "$(uname -s)" == Darwin && "$p" == /usr/bin/* ]] || return 0
+  case " git python3 pip3 make cc gcc clang c++ g++ lldb svn xcrun " in *" $1 "*) ;; *) return 0 ;; esac
+  /usr/bin/xcode-select -p >/dev/null 2>&1
+}
+sha256_of() {  # sha256 of a file with whatever this system has (Linux sha256sum; macOS shasum or openssl)
+  if have sha256sum; then sha256sum "$1" | awk '{print $1}'
+  elif have shasum; then shasum -a 256 "$1" | awk '{print $1}'
+  else openssl dgst -sha256 -r "$1" | awk '{print $1}'; fi
+}
 tty_ok() { [[ -r /dev/tty && -w /dev/tty ]] && { : </dev/tty; } 2>/dev/null; }
 # ask "question" default(y|n) -> 0 yes / 1 no. --yes answers yes; without a terminal the answer is no (consent first).
 ask() {
@@ -111,12 +131,17 @@ parse_args() {
 
 # ------------------------------------------------------------------ 0. where are we
 detect_os() {
-  OS="$(uname -s)"; ARCH="$(uname -m)"; DISTRO="unknown"; PM=""; WSL=0
+  OS="$(uname -s)"; ARCH="$(uname -m)"; DISTRO="unknown"; PM=""; WSL=0; IS_MAC=0
   if [[ "$OS" == Darwin ]]; then
-    say "This is macOS. Coherent Turtle needs Linux: its one-session-at-a-time guard reads the Linux process table"
-    say "(/proc), and parts of the toolkit use GNU tools. On a Mac, run it in a Linux virtual machine (for example"
-    say "OrbStack, UTM or Lima with Ubuntu) and run this installer inside it."
-    exit 3
+    IS_MAC=1; SUDO=""
+    local v; v="$(sw_vers -productVersion 2>/dev/null)"; DISTRO="macOS ${v:-?}"
+    # Rosetta: a shell translated from Intel reports x86_64 on an Apple Silicon Mac; use the native builds
+    [[ "$ARCH" == x86_64 && "$(sysctl -n sysctl.proc_translated 2>/dev/null)" == 1 ]] && ARCH=arm64
+    say "system: $DISTRO ($ARCH)"
+    if [[ "${v%%.*}" =~ ^[0-9]+$ ]] && (( ${v%%.*} < 13 )); then
+      say "  macOS 13 (Ventura) or newer is needed; this Mac has $v."; exit 3
+    fi
+    return 0
   fi
   if [[ "$OS" != Linux ]]; then say "This installer supports Linux (and WSL). Found: $OS."; exit 3; fi
   [[ -r /etc/os-release ]] && DISTRO="$(. /etc/os-release; printf '%s' "${PRETTY_NAME:-$ID}")"
@@ -169,8 +194,8 @@ system_tools() {
   local req=() rec=() cmd_req=() cmd_rec=() s
   for t in "${need[@]}"; do req+=("$(pkg_for "$t")"); done
   for t in "${opt[@]}"; do rec+=("$(pkg_for "$t")"); done
-  ((${#req[@]})) && mapfile -t req < <(printf '%s\n' "${req[@]}" | awk 'NF && !s[$0]++')
-  ((${#rec[@]})) && mapfile -t rec < <(printf '%s\n' "${rec[@]}" | awk 'NF && !s[$0]++')
+  local x; if ((${#req[@]})); then local u=(); while IFS= read -r x; do u+=("$x"); done < <(printf '%s\n' "${req[@]}" | awk 'NF && !s[$0]++'); req=(${u[@]+"${u[@]}"}); fi
+  if ((${#rec[@]})); then local u2=(); while IFS= read -r x; do u2+=("$x"); done < <(printf '%s\n' "${rec[@]}" | awk 'NF && !s[$0]++'); rec=(${u2[@]+"${u2[@]}"}); fi
   pm_cmd() {  # pm_cmd first(0|1) pkgs... -> PMC array
     case "$PM" in
       apt-get) PMC=(apt-get install -y --no-install-recommends "${@:2}") ;;
@@ -201,22 +226,159 @@ system_tools() {
     return 0
   fi
   local ok=1
-  if [[ "$PM" == apt-get ]]; then "${pre[@]}" apt-get update -q || ok=0; fi
-  ((${#cmd_req[@]})) && { "${pre[@]}" "${cmd_req[@]}" || ok=0; }
-  ((${#cmd_rec[@]})) && { "${pre[@]}" "${cmd_rec[@]}" || ok=0; }
+  if [[ "$PM" == apt-get ]]; then ${pre[@]+"${pre[@]}"} apt-get update -q || ok=0; fi
+  ((${#cmd_req[@]})) && { ${pre[@]+"${pre[@]}"} "${cmd_req[@]}" || ok=0; }
+  ((${#cmd_rec[@]})) && { ${pre[@]+"${pre[@]}"} "${cmd_rec[@]}" || ok=0; }
   hash -r
-  for t in "${need[@]}" "${opt[@]}"; do
+  for t in ${need[@]+"${need[@]}"} ${opt[@]+"${opt[@]}"}; do
     [[ "$t" == certs ]] && continue
     if have "$t"; then INSTALLED+=("$t"); else MISSING+=("$t: $(fix_for "$t")"); fi
   done
   ((ok)) || say "  the package manager reported an error (see above)"
 }
 
+# ------------------------------------------------------------------ 1 (macOS). tools into the toolkit's own folder
+# No Xcode tools, no Homebrew, no sudo: bash, curl and tar ship with macOS; a real python3 >= 3.8 is used if there is one,
+# else a pinned standalone Python goes into $KIT/.tools/python; jq likewise (macOS 15 has /usr/bin/jq). Every download
+# is checked against lib/install/tools.lock. SEEDLING_TOOLS_PLATFORM / SEEDLING_IGNORE_SYSTEM_PYTHON are for tests.
+tools_platform() {
+  if [[ -n "${SEEDLING_TOOLS_PLATFORM:-}" ]]; then printf '%s' "$SEEDLING_TOOLS_PLATFORM"; return; fi
+  case "$ARCH" in arm64|aarch64) printf 'darwin-arm64' ;; x86_64) printf 'darwin-x64' ;; *) return 1 ;; esac
+}
+py_ok() { [[ -x "$1" ]] && "$1" -c 'import sys, ctypes, fcntl, json, sqlite3; sys.exit(sys.version_info < (3, 8))' >/dev/null 2>&1; }
+# py_stable: a Python the background service can rely on: not a virtual or conda environment (those come and go with
+# projects such as an Unsloth install), and built for this Mac's chip (not an Intel build under Rosetta)
+py_stable() {
+  WANT_ARCH="$ARCH" "$1" -c 'import os, platform, sys
+env = sys.prefix != getattr(sys, "base_prefix", sys.prefix) or "/envs/" in sys.prefix or os.path.isdir(os.path.join(sys.prefix, "conda-meta")) and "/envs/" in sys.executable
+sys.exit(1 if env or platform.machine() != os.environ["WANT_ARCH"] else 0)' >/dev/null 2>&1
+}
+find_python() {  # echo the first stable real python3 >= 3.8 (never runs a developer-tools placeholder)
+  local c cands=()
+  [[ -n "${SEEDLING_IGNORE_SYSTEM_PYTHON:-}" ]] && return 1
+  cands+=(/Library/Frameworks/Python.framework/Versions/Current/bin/python3 /opt/homebrew/bin/python3 /usr/local/bin/python3)
+  for c in "$HOME"/.local/share/uv/python/cpython-3*/bin/python3; do [[ -x "$c" ]] && cands+=("$c"); done
+  cands+=("$HOME/miniforge3/bin/python3" "$HOME/miniconda3/bin/python3" "$HOME/anaconda3/bin/python3")
+  have_real python3 && cands+=("$(command -v python3)")
+  for c in python3.13 python3.12 python3.11 python3.10 python3.9; do have "$c" && cands+=("$(command -v "$c")"); done
+  if /usr/bin/xcode-select -p >/dev/null 2>&1; then cands+=(/usr/bin/python3); fi
+  for c in "${cands[@]}"; do
+    [[ "$c" == "$TOOLS_DIR/"* || "$c" == */shims/* ]] && continue
+    case "$c" in /usr/bin/python3) /usr/bin/xcode-select -p >/dev/null 2>&1 || continue ;; esac
+    if py_ok "$c" && py_stable "$c"; then printf '%s' "$c"; return 0; fi
+  done
+  return 1
+}
+lock_line() {  # lock_line tool platform -> "sha256 url"
+  local a b c d
+  while read -r a b c d; do
+    [[ "$a" == "$1" && "$b" == "$2" ]] && { printf '%s %s\n' "$c" "$d"; return 0; }
+  done < "${SEEDLING_TOOLS_LOCK:-$KIT/lib/install/tools.lock}"
+}
+lock_version() {  # lock_version tool -> its pinned version
+  local a b c d
+  while read -r a b c d; do [[ "$a" == version && "$b" == "$1" ]] && { printf '%s' "$c"; return 0; }; done \
+    < "${SEEDLING_TOOLS_LOCK:-$KIT/lib/install/tools.lock}"
+}
+fetch_checked() {  # fetch_checked url sha256 out: download, refuse unless the sha256 matches
+  local url="$1" want="$2" out="$3" got
+  curl -fL --retry 3 --progress-bar -o "$out" "$url" || { say "  download failed: $url"; return 1; }
+  got="$(sha256_of "$out")"
+  if [[ "$got" != "$want" ]]; then rm -f "$out"; say "  REFUSED: $url does not match its pinned sha256 (nothing installed)"; return 1; fi
+  say "  sha256 matches the pinned value"
+}
+fetch_python() {
+  local plat line sha url tmp ver
+  plat="$(tools_platform)" || { MISSING+=("python3: no standalone build for $ARCH"); return 1; }
+  line="$(lock_line python "$plat")"; sha="${line%% *}"; url="${line#* }"
+  [[ -n "$line" ]] || { MISSING+=("python3: $plat not in tools.lock"); return 1; }
+  ver="$(lock_version python)"
+  say "  no Python 3.8+ found (the /usr/bin/python3 on a Mac without developer tools is only an installer prompt)"
+  say "  will download Python $ver (about 25 MB; 80 MB unpacked) into $TOOLS_DIR/python, checked against its pinned sha256"
+  if ! ask "  Download it?" y; then MISSING+=("python3 3.8+: run ./install.sh again and say yes to the Python download"); return 1; fi
+  if ((DRY)); then say "  would download $url and unpack it to $TOOLS_DIR/python"; return 0; fi
+  tmp="$(mktemp -d "${TMPDIR:-/tmp}/seedling-python.XXXXXX")" || return 1
+  if ! fetch_checked "$url" "$sha" "$tmp/py.tgz"; then rm -rf "$tmp"; MISSING+=("python3: download failed; run ./install.sh again"); return 1; fi
+  mkdir -p "$tmp/x" "$TOOLS_DIR/bin"
+  if ! tar -xzf "$tmp/py.tgz" -C "$tmp/x" || ! py_ok "$tmp/x/python/bin/python3"; then
+    rm -rf "$tmp"; MISSING+=("python3: the downloaded Python does not run here"); return 1
+  fi
+  rm -rf "$TOOLS_DIR/python.old"; [[ -d "$TOOLS_DIR/python" ]] && mv "$TOOLS_DIR/python" "$TOOLS_DIR/python.old"
+  mv "$tmp/x/python" "$TOOLS_DIR/python" && rm -rf "$tmp" "$TOOLS_DIR/python.old"
+  ln -sfn ../python/bin/python3 "$TOOLS_DIR/bin/python3"
+  INSTALLED+=("Python $ver (in the toolkit)")
+}
+fetch_jq() {
+  local plat line sha url tmp
+  plat="$(tools_platform)" || { MISSING+=("jq: no build for $ARCH"); return 1; }
+  line="$(lock_line jq "$plat")"; sha="${line%% *}"; url="${line#* }"
+  [[ -n "$line" ]] || { MISSING+=("jq: $plat not in tools.lock"); return 1; }
+  say "  jq is not installed: will download jq (about 1 MB) into $TOOLS_DIR/bin, checked against its pinned sha256"
+  if ! ask "  Download it?" y; then MISSING+=("jq: run ./install.sh again and say yes to the jq download"); return 1; fi
+  if ((DRY)); then say "  would download $url to $TOOLS_DIR/bin/jq"; return 0; fi
+  tmp="$(mktemp -d "${TMPDIR:-/tmp}/seedling-jq.XXXXXX")" || return 1
+  if ! fetch_checked "$url" "$sha" "$tmp/jq"; then rm -rf "$tmp"; MISSING+=("jq: download failed; run ./install.sh again"); return 1; fi
+  mkdir -p "$TOOLS_DIR/bin"; chmod 755 "$tmp/jq"
+  if ! "$tmp/jq" --version >/dev/null 2>&1; then rm -rf "$tmp"; MISSING+=("jq: the downloaded jq does not run here"); return 1; fi
+  mv -f "$tmp/jq" "$TOOLS_DIR/bin/jq"; rm -rf "$tmp"
+  INSTALLED+=("jq (in the toolkit)")
+}
+mac_tools() {
+  head1 "1. Tools (macOS: nothing from Apple's developer tools or Homebrew is needed)"
+  TOOLS_DIR="$KIT/.tools"
+  say "  bash, curl, tar: part of macOS"; PRESENT+=(bash curl tar)
+  local py=""
+  if py_ok "$TOOLS_DIR/bin/python3" && [[ -z "${SEEDLING_IGNORE_SYSTEM_PYTHON:-}" || -d "$TOOLS_DIR/python" ]]; then
+    say "  python3: $(readlink "$TOOLS_DIR/bin/python3" 2>/dev/null || echo "$TOOLS_DIR/bin/python3") ($("$TOOLS_DIR/bin/python3" -V 2>&1))"; PRESENT+=(python3)
+  elif py="$(find_python)"; then
+    say "  python3: using $py ($("$py" -V 2>&1)); the toolkit links it as $TOOLS_DIR/bin/python3"
+    if ((DRY)); then say "  would link $TOOLS_DIR/bin/python3 -> $py"
+    else mkdir -p "$TOOLS_DIR/bin"; ln -sfn "$py" "$TOOLS_DIR/bin/python3"; fi
+    PRESENT+=(python3)
+  else
+    fetch_python
+  fi
+  if [[ -x "$TOOLS_DIR/bin/jq" ]] && "$TOOLS_DIR/bin/jq" --version >/dev/null 2>&1; then say "  jq: in the toolkit"; PRESENT+=(jq)
+  elif have_real jq && [[ -z "${SEEDLING_IGNORE_SYSTEM_JQ:-}" ]]; then say "  jq: $(command -v jq)"; PRESENT+=(jq)
+  else fetch_jq; fi
+  [[ -d "$TOOLS_DIR/bin" ]] && export PATH="$TOOLS_DIR/bin:$PATH"
+  hash -r
+  say "  not needed on macOS: flock, setsid (the toolkit does their job in Python), cron (launchd restarts the turtle)"
+  have gpg || NOTES+=("gpg is not installed: backups are not encrypted (optional)")
+  return 0
+}
+
+# macOS keeps apps and launchd agents out of Desktop, Documents, Downloads and iCloud Drive unless they are granted
+# access in System Settings; the turtle's background service could not read a toolkit or organism kept there.
+mac_protected() {
+  case "$1/" in "$HOME/Desktop/"*|"$HOME/Documents/"*|"$HOME/Downloads/"*|"$HOME/Library/Mobile Documents/"*) return 0 ;; esac
+  return 1
+}
+mac_move_kit() {
+  ((IS_MAC)) && mac_protected "$KIT" || return 0
+  local dest="$HOME/seedling"
+  say ""
+  say "The toolkit is in $(dirname "$KIT"). macOS does not let background services read that folder, so the turtle"
+  say "could not run there as a service. The usual place is $dest."
+  if [[ -e "$dest" ]]; then
+    say "  $dest already exists: move this folder somewhere outside Desktop, Documents and Downloads, then run install.sh from there."
+    NOTES+=("the toolkit is in $(dirname "$KIT"): the background service cannot use it there (move it, then ./install.sh again)")
+    return 0
+  fi
+  if ask "  Move the toolkit to $dest and continue from there?" y; then
+    if ((DRY)); then say "  would move $KIT to $dest"; return 0; fi
+    mv "$KIT" "$dest" || { say "  could not move it; continuing here"; return 0; }
+    say "  moved; continuing from $dest/install.sh"
+    exec bash "$dest/install.sh" ${ARGS[@]+"${ARGS[@]}"}
+  fi
+  NOTES+=("the toolkit is in $(dirname "$KIT"): the background service cannot use it there (move it, then ./install.sh again)")
+}
+
 # git is optional: nothing in the turtle needs it. It keeps your organism's history and applies patch bundles that
 # carry .patch files. Offered once, default no; a no (or --no-git) is remembered and never asked again.
 GIT_DECLINED="${XDG_DATA_HOME:-$HOME/.local/share}/seedling/git-declined"
 git_offer() {
-  if have git; then PRESENT+=(git); return 0; fi
+  if have_real git; then PRESENT+=(git); return 0; fi
   local why="nothing needs it; with it your organism keeps a history of its changes and can apply patch files"
   if ((NO_GIT)) || [[ -f "$GIT_DECLINED" ]]; then
     say "  git: not installed (your choice; $why). To be asked again: rm $GIT_DECLINED"
@@ -226,14 +388,14 @@ git_offer() {
   say "  git: not installed. Optional: $why."
   local cmd=""
   case "$PM" in apt-get) cmd="apt-get install -y --no-install-recommends git" ;; dnf) cmd="dnf install -y git" ;; pacman) cmd="pacman -S --needed --noconfirm git" ;; esac
-  if [[ -z "$cmd" || "$SUDO" == none ]]; then NOTES+=("git is not installed; that is fine (optional: organism history, patch files)"); return 0; fi
+  if [[ -z "$cmd" || "$SUDO" == none ]]; then NOTES+=("git is not installed; that is fine (optional: organism history, patch files)"); return 0; fi   # macOS: no package manager here, never the developer-tools dialog
   local pre=(); [[ -n "$SUDO" ]] && pre=(sudo)
   if ask "  Install git (optional)?" n; then
     if ((DRY)); then say "  would run: ${pre[*]:+${pre[*]} }$cmd"; return 0; fi
-    [[ "$PM" == apt-get ]] && "${pre[@]}" apt-get update -q
+    [[ "$PM" == apt-get ]] && ${pre[@]+"${pre[@]}"} apt-get update -q
     # shellcheck disable=SC2086
-    "${pre[@]}" $cmd; hash -r
-    if have git; then INSTALLED+=(git); else NOTES+=("git did not install; that is fine (optional)"); fi
+    ${pre[@]+"${pre[@]}"} $cmd; hash -r
+    if have_real git; then INSTALLED+=(git); else NOTES+=("git did not install; that is fine (optional)"); fi
   else
     if tty_ok && ! ((YES)) && ! ((DRY)); then mkdir -p "$(dirname "$GIT_DECLINED")" && : > "$GIT_DECLINED"; say "  not installing git; you will not be asked again (to be asked again: rm $GIT_DECLINED)"; fi
     NOTES+=("git is not installed; that is fine (optional: organism history, patch files)")
@@ -269,12 +431,12 @@ bootstrap() {
   say "Coherent Turtle installer (no toolkit here yet)"
   root_guard
   detect_os
-  if ! have curl || ! have tar; then
+  if ((!IS_MAC)) && { ! have curl || ! have tar; }; then
     REQUIRED=(curl tar); OPTIONAL=(); system_tools
     have curl && have tar || { say "curl and tar are needed to get the toolkit; install them and run this again."; exit 1; }
   fi
   head1 "Get the toolkit"
-  if [[ -f "$KIT_DIR/bin/organism" && -d "$KIT_DIR/.git" ]] && have git; then
+  if [[ -f "$KIT_DIR/bin/organism" && -d "$KIT_DIR/.git" ]] && have_real git; then
     say "  toolkit already at $KIT_DIR"
     if ask "  Update it (git pull --ff-only)?" y; then run git -C "$KIT_DIR" pull --ff-only || say "  update failed; using it as it is"; fi
   elif [[ -f "$KIT_DIR/bin/organism" ]]; then
@@ -285,12 +447,12 @@ bootstrap() {
     if [[ "$REPO_URL" == @@* && -z "${SEEDLING_TARBALL_URL:-}" ]]; then
       say "  no repository address in this copy of the installer; set SEEDLING_REPO_URL (or SEEDLING_TARBALL_URL)"; exit 1
     fi
-    if have git && [[ "$REPO_URL" != @@* ]]; then
+    if have_real git && [[ "$REPO_URL" != @@* ]]; then
       say "  will clone $REPO_URL to $KIT_DIR"
       ask "  Clone it now?" y || exit 1
       run git clone ${REPO_REF:+--branch "$REPO_REF"} "$REPO_URL" "$KIT_DIR" || exit 1
     else
-      if have git; then say "  downloading the toolkit as a .tar.gz"
+      if have_real git; then say "  downloading the toolkit as a .tar.gz"
       else say "  git is not installed, so the toolkit is downloaded as a .tar.gz instead (git is not needed)"; fi
       say "  will download it to $KIT_DIR"
       ask "  Download it now?" y || exit 1
@@ -299,12 +461,20 @@ bootstrap() {
     fi
   fi
   if ((DRY)) && [[ ! -f "$KIT_DIR/install.sh" ]]; then say "(dry run: the rest of the plan is shown once the toolkit is here)"; exit 0; fi
-  exec bash "$KIT_DIR/install.sh" "${ARGS[@]}"
+  exec bash "$KIT_DIR/install.sh" ${ARGS[@]+"${ARGS[@]}"}
 }
 
 # ------------------------------------------------------------------ 2. OpenCode
 oc_platform() {
   local p
+  if ((IS_MAC)); then
+    case "$ARCH" in
+      arm64) p=darwin-arm64 ;;
+      x86_64) p=darwin-x64; sysctl -n machdep.cpu.leaf7_features 2>/dev/null | grep -qw AVX2 || p=darwin-x64-baseline ;;
+      *) return 1 ;;
+    esac
+    printf '%s' "$p"; return 0
+  fi
   case "$ARCH" in
     x86_64|amd64) p=linux-x64; grep -qw avx2 /proc/cpuinfo 2>/dev/null || p=linux-x64-baseline ;;
     aarch64|arm64) p=linux-arm64 ;;
@@ -324,7 +494,7 @@ opencode_step() {
   read -r _ sri url < <(awk -v p="$plat" '$1==p' "$lock")
   [[ -n "${sri:-}" ]] || { MISSING+=("OpenCode: $plat not in $lock"); return 0; }
   OC_BIN="$OPENCODE_HOME/$ver/$plat/opencode"
-  if [[ -x "$OC_BIN" && -f "$OC_BIN.sha256" ]] && (cd "$(dirname "$OC_BIN")" && sha256sum -c --status opencode.sha256 2>/dev/null) \
+  if [[ -x "$OC_BIN" && -f "$OC_BIN.sha256" ]] && [[ "$(sha256_of "$OC_BIN" 2>/dev/null)" == "$(awk '{print $1}' "$OC_BIN.sha256" 2>/dev/null)" ]] \
      && [[ "$("$OC_BIN" --version 2>/dev/null | tr -d '[:space:]')" == "$ver" ]]; then
     say "  OpenCode $ver present ($OC_BIN)"; PRESENT+=("OpenCode $ver")
   else
@@ -347,9 +517,12 @@ opencode_step() {
       tar -xzf "$tmp/oc.tgz" -C "$tmp" package/bin/opencode || { rm -rf "$tmp"; MISSING+=("OpenCode: unpack failed"); OC_BIN=""; return 0; }
       mkdir -p "$(dirname "$OC_BIN")"
       install -m 755 "$tmp/package/bin/opencode" "$OC_BIN.new" && mv -f "$OC_BIN.new" "$OC_BIN"
-      (cd "$(dirname "$OC_BIN")" && sha256sum opencode > opencode.sha256)
+      printf '%s  opencode\n' "$(sha256_of "$OC_BIN")" > "$OC_BIN.sha256"
       rm -rf "$tmp"
       local v; v="$("$OC_BIN" --version 2>/dev/null | tr -d '[:space:]')"
+      if [[ "$v" != "$ver" ]] && ((IS_MAC)); then   # macOS: the darwin builds carry a Developer ID signature; say why if not
+        say "  OpenCode did not start; its signature check says: $(codesign --verify "$OC_BIN" 2>&1 | head -1)"
+      fi
       if [[ "$v" != "$ver" ]]; then MISSING+=("OpenCode: installed but does not run here (got '$v')"); OC_BIN=""; return 0; fi
       INSTALLED+=("OpenCode $ver")
     fi
@@ -370,12 +543,14 @@ opencode_step() {
 path_step() {
   head1 "3. The organism command on your PATH"
   local line="export PATH=\"$KIT/bin:\$HOME/.local/bin:\$PATH\""
+  # macOS: the toolkit's own python3/jq come first, so nothing you start by hand meets Apple's /usr/bin/python3 prompt
+  ((IS_MAC)) && line="export PATH=\"$KIT/.tools/bin:$KIT/bin:\$HOME/.local/bin:\$PATH\""
   export PATH="$KIT/bin:$LOCAL_BIN:$PATH"
   if ((NO_RC)); then say "  add this to your shell's startup file: $line"; NOTES+=("PATH: add to your shell rc: $line"); return 0; fi
   local rc
   case "$(basename "${SHELL:-bash}")" in
     zsh) rc="$HOME/.zshrc" ;;
-    bash) rc="$HOME/.bashrc" ;;
+    bash) rc="$HOME/.bashrc"; ((IS_MAC)) && rc="$HOME/.bash_profile" ;;   # macOS Terminal starts login shells
     fish) say "  fish: run once: fish_add_path $KIT/bin $LOCAL_BIN"; NOTES+=("PATH (fish): fish_add_path $KIT/bin $LOCAL_BIN"); return 0 ;;
     *) rc="$HOME/.profile" ;;
   esac
@@ -411,12 +586,12 @@ model_step() {
   head1 "4. Your local model server"
   ((NO_MODEL)) && { say "  skipped (--no-model)"; return 0; }
   local py=(python3 -B "$KIT/lib/install/local_model.py") js n u urlargs=() want="[]" i
-  for i in "${!EP_URLS[@]}"; do   # an address typed without http:// still counts
+  for i in ${EP_URLS[@]+"${!EP_URLS[@]}"}; do   # an address typed without http:// still counts
     u="${EP_URLS[$i]%/}"; [[ "$u" =~ ^https?:// ]] || u="http://$u"; EP_URLS[$i]="$u"
     urlargs+=(--url "$u"); want="$(jq -c --arg u "$u" '. + [$u, $u + "/v1"]' <<<"$want")"
   done
   say "  looking for model servers on this machine${EP_URL:+ and at ${EP_URLS[*]}} ..."
-  js="$("${py[@]}" scan "${urlargs[@]}" 2>/dev/null)" || js="[]"
+  js="$("${py[@]}" scan ${urlargs[@]+"${urlargs[@]}"} 2>/dev/null)" || js="[]"
   if ((${#EP_URLS[@]})); then   # you named servers: use only those
     js="$(jq -c --argjson w "$want" '[.[] | select(.base_url as $b | $w | index($b))]' <<<"$js")"
   fi
@@ -428,7 +603,8 @@ model_step() {
       local u; u="$(prompt "  If yours is running, type its address (e.g. http://127.0.0.1:8080/v1), or press Enter to skip" "")"
       if [[ -n "$u" ]]; then EP_URL="$u"; EP_URLS=("$u"); model_step; return; fi
     fi
-    MISSING+=("model server: start yours (for example llama-server --jinja -m model.gguf --port 8080), then run ./install.sh again")
+    if ((IS_MAC)); then MISSING+=("model server: start yours (LM Studio's server, Ollama, mlx_lm.server, or llama-server --jinja -m model.gguf --port 8080), then run ./install.sh again")
+    else MISSING+=("model server: start yours (for example llama-server --jinja -m model.gguf --port 8080), then run ./install.sh again"); fi
     return 0
   fi
   local i=0 pick=0
@@ -522,6 +698,11 @@ org_step() {
     else say "  not now. Later: ./install.sh --org ~/my-org"; return 0; fi
   fi
   ORG="${ORG/#\~/$HOME}"; [[ "$ORG" == /* ]] || ORG="$(pwd)/$ORG"
+  if ((IS_MAC)) && mac_protected "$ORG"; then
+    say "  note: macOS keeps background services out of Desktop, Documents, Downloads and iCloud Drive; the turtle service"
+    say "  could not work on an organism in $ORG. A folder such as $HOME/my-org works."
+    NOTES+=("organism $ORG is in a folder macOS hides from background services: run the turtle in a terminal (organism turtle run) or move it")
+  fi
   local created=0
   if is_org "$ORG"; then
     say "  using the organism at $ORG"
@@ -607,11 +788,16 @@ service_step() {
   [[ -n "$ORG" ]] && is_org "$ORG" || return 0
   head1 "Background service"
   local unit; unit="organism-turtle-$(jq -r '.id // ""' "$ORG/.organism/organism.json").service"
-  if have systemctl && systemctl --user is-active --quiet "$unit" 2>/dev/null; then
+  if ((IS_MAC)); then unit="to.organism.turtle.$(jq -r '.id // ""' "$ORG/.organism/organism.json")"; fi
+  if ((IS_MAC)) && launchctl print "gui/$(id -u)/$unit" >/dev/null 2>&1; then
+    say "  the turtle service is already running ($unit, launchd)"; PRESENT+=("turtle service"); SERVICE_STATE="running"; return 0
+  fi
+  if ((!IS_MAC)) && have systemctl && systemctl --user is-active --quiet "$unit" 2>/dev/null; then
     say "  the turtle service is already running ($unit)"; PRESENT+=("turtle service"); SERVICE_STATE="running"; return 0
   fi
   [[ "$SERVICE" == no ]] && { SERVICE_STATE="not installed"; return 0; }
-  say "  The turtle can run in the background and start again after a crash or a reboot."
+  if ((IS_MAC)); then say "  The turtle can run in the background (a launchd agent) and start again after a crash, and when you log in."
+  else say "  The turtle can run in the background and start again after a crash or a reboot."; fi
   local yes=0
   if [[ "$SERVICE" == yes ]]; then yes=1
   elif ! ((YES)) && tty_ok && ask "  Install it as a service now?" n; then yes=1; fi
@@ -677,15 +863,15 @@ root_guard() {  # sudo ./install.sh would set everything up for root; --yes does
 main() {
   parse_args "$@"
   local here=""
-  [[ -n "${BASH_SOURCE[0]:-}" && -f "${BASH_SOURCE[0]}" ]] && here="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+  [[ -n "${BASH_SOURCE[0]:-}" && -f "${BASH_SOURCE[0]}" ]] && here="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || printf %s "${BASH_SOURCE[0]}")")" && pwd)"
   if [[ -z "$here" || ! -f "$here/bin/organism" ]]; then bootstrap; return; fi
   KIT="$here"
   root_guard
   say "Coherent Turtle installer — toolkit at $KIT$( ((DRY)) && printf ' (dry run: nothing will change)')"
   detect_os
-  system_tools
+  if ((IS_MAC)); then mac_move_kit; mac_tools; else system_tools; fi
   git_offer
-  local m; for m in jq python3; do have "$m" || { summary; say "Cannot continue without $m."; return 1; }; done
+  local m; for m in jq python3; do have_real "$m" || { summary; say "Cannot continue without $m."; return 1; }; done
   opencode_step
   path_step
   model_step

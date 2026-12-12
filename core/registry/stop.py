@@ -26,6 +26,7 @@ KIT = HERE.parents[1]
 sys.path[:0] = [str(KIT / "lib"), str(HERE), str(KIT / "core" / "pillars")]
 import organism_common as oc  # noqa: E402
 import organism_events as events  # noqa: E402
+import organism_proc as proc  # noqa: E402
 import reg  # noqa: E402
 import sessions  # noqa: E402
 
@@ -51,16 +52,7 @@ def _signal_group(pid: int, sig: int) -> None:
 
 
 def _group_members(pgid: int) -> list[int]:
-    out = []
-    for d in Path("/proc").iterdir():
-        if not d.name.isdigit():
-            continue
-        try:
-            if int((d / "stat").read_text().rsplit(")", 1)[1].split()[2]) == pgid:
-                out.append(int(d.name))
-        except (OSError, ValueError, IndexError):
-            continue
-    return out
+    return [p for p, q in proc.procs(all_users=True).items() if q["pgid"] == pgid]
 
 
 def _kill_agent(pid: int) -> None:

@@ -10,7 +10,7 @@
 #   hourly wake idle members (dry run unless ORGANISM_WAKE_APPLY=1)
 #   */10  host watchdog (memory, disk)          every 6h drift sensor        daily 03:17 prune old walls
 set -euo pipefail
-HERE="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+HERE="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || printf %s "${BASH_SOURCE[0]}")")" && pwd)"
 # shellcheck source=../../lib/common.sh
 source "$HERE/../../lib/common.sh"
 

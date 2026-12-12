@@ -8,7 +8,7 @@
 #    OWNER_ADJUDICATION_RESPONSE, the gateway's tokens, proposed actions or console settings: denied (F-CT-6).
 # Never blocks anything else; always exits 0. Citation strings come from rules/generated/banner.sh (SW-7).
 set -u
-KIT="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../.." && pwd)"
+KIT="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || printf %s "${BASH_SOURCE[0]}")")/../.." && pwd)"
 RULES_VERSION="?"; RULES_CITE_WALL_WRITE="F-DRIFT-3 + F-DRIFT-5"; RULES_CITE_DISPATCH="F-CT-7 + F-CT-6 + F-CT-14"
 # shellcheck source=../../rules/generated/banner.sh
 [[ -r "$KIT/rules/generated/banner.sh" ]] && source "$KIT/rules/generated/banner.sh"

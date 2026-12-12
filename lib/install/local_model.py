@@ -29,6 +29,8 @@ import urllib.request
 from pathlib import Path
 
 KIT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(KIT / "lib"))
+import organism_proc as proc  # noqa: E402
 COMMON_PORTS = [8080, 11434, 8000, 1234, 30000, 8888, 5000, 5001, 7860, 8001, 8081, 8082, 4000, 9000]
 FIX = {
     "llama.cpp": "restart llama-server with --jinja (it then uses the model's own tool-calling template)",
@@ -36,9 +38,12 @@ FIX = {
     "vllm": "restart vLLM with --enable-auto-tool-choice --tool-call-parser hermes (the parser for Qwen models)",
     "lm-studio": "load a model LM Studio marks as supporting tool use",
     "sglang": "restart SGLang with --tool-call-parser qwen25 (or the parser for your model)",
+    "mlx": "update mlx-lm (its server learned tool calls in newer versions) and use a model whose chat template "
+           "supports tools (Qwen3 models do); or serve the same model with llama.cpp's llama-server --jinja",
 }
 FIX_DEFAULT = ("turn tool calling on in your model server. If it is built on llama.cpp (Unsloth, llama-server), "
-               "start it with --jinja; for vLLM add --enable-auto-tool-choice --tool-call-parser hermes")
+               "start it with --jinja; for vLLM add --enable-auto-tool-choice --tool-call-parser hermes; "
+               "for MLX (mlx_lm.server) update mlx-lm and use a Qwen3 model")
 
 
 def get(url: str, timeout: float = 2.0):
@@ -58,26 +63,8 @@ def get(url: str, timeout: float = 2.0):
 
 
 def listening_ports() -> list[int]:
-    """TCP ports in LISTEN state on loopback or all addresses (Linux /proc; empty elsewhere)."""
-    ports = set()
-    for f, local in (("/proc/net/tcp", ("0100007F", "00000000")), ("/proc/net/tcp6", None)):
-        try:
-            lines = open(f).read().splitlines()[1:]
-        except OSError:
-            continue
-        for line in lines:
-            parts = line.split()
-            if len(parts) < 4 or parts[3] != "0A":
-                continue
-            addr, port = parts[1].split(":")
-            if local is None:
-                if addr not in ("00000000000000000000000000000000", "00000000000000000000000001000000",
-                                "0000000000000000FFFF00000100007F"):
-                    continue
-            elif addr not in local:
-                continue
-            ports.add(int(port, 16))
-    return sorted(ports)
+    """TCP ports in LISTEN state on loopback or all addresses (Linux /proc; macOS lsof + netstat)."""
+    return proc.listening_ports()
 
 
 def kind_of(base: str, headers: dict, models_json) -> str:
@@ -96,6 +83,8 @@ def kind_of(base: str, headers: dict, models_json) -> str:
         return "lm-studio"
     if any(isinstance(m, dict) and m.get("owned_by") == "sglang" for m in data):
         return "sglang"
+    if any(isinstance(m, dict) and "mlx" in str(m.get("id", "")).lower() for m in data):
+        return "mlx"           # mlx_lm.server (Apple's MLX): lists Hugging Face ids such as mlx-community/...
     # last resort only: Unsloth models are often served by Ollama or llama.cpp, which the probes above recognise
     blob = json.dumps(models_json or {}).lower() + " " + json.dumps(headers).lower()
     return "unsloth" if "unsloth" in blob else "server"

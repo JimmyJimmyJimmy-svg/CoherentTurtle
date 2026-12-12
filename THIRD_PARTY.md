@@ -26,4 +26,6 @@ You install these yourself, under their own licences and terms, and only the one
 | Node.js + npm | browser module | MIT (Node.js); Artistic-2.0 (npm) |
 | playwright-core (npm, pinned in `integrations/browser/package.json`) | browser module | Apache-2.0 (Microsoft) |
 | Chromium (downloaded by Playwright's installer) | browser module | BSD-3-Clause and bundled third-party licences (The Chromium Authors) |
+| Python, standalone build (python-build-standalone, downloaded by `install.sh` into `.tools/` on a Mac without Python 3.8+; pinned in `lib/install/tools.lock`) | runs the toolkit | PSF-2.0 (CPython) and bundled third-party licences (Astral) |
+| jq release binary (downloaded by `install.sh` into `.tools/` on a Mac without jq; pinned in `lib/install/tools.lock`) | runtime helper | MIT |
 | openssl, jq, curl, git, gpg | runtime helpers | Apache-2.0 / MIT / curl / GPL-2.0 / GPL-3.0 (run as separate programs, not linked) |
