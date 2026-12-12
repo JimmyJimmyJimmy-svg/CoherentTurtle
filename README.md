@@ -31,8 +31,9 @@ installed, what is missing and the command that fixes it. `./install.sh --dry-ru
 `--help` lists the options. Linux and WSL (apt, dnf, pacman); on a Mac, run it in a Linux VM. Details:
 [docs/TURTLE.md](docs/TURTLE.md).
 
-Without git: download the toolkit as a `.tar.gz`, then `tar -xzf seedling.tar.gz && cd seedling && ./install.sh`.
-The `curl | bash` form also works without git (it downloads the `.tar.gz` with curl). git is optional everywhere:
+Without git: get the toolkit as a `.tar.gz`, unpack it and run `./install.sh` in the folder it makes (for one made
+by `lib/install/make_tarball.sh`: `tar -xzf seedling.tar.gz && cd seedling && ./install.sh`). The `curl | bash` form
+also works without git (it downloads the repository's `.tar.gz` archive with curl). git is optional everywhere:
 without it your organism has no change history and patch bundles that carry `.patch` files cannot be applied;
 everything else, including turtle turns, works the same. To make the `.tar.gz` from a copy of the toolkit:
 `lib/install/make_tarball.sh [OUT_DIR]`.

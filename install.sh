@@ -38,7 +38,7 @@
 #   --service           install the turtle as a background service at the end   --no-service   do not ask
 #   --kit-dir DIR       where the curl|bash form clones the toolkit (default ~/seedling)
 #   --no-rc             do not touch shell rc files (print the PATH line instead)
-#   --no-git            do not offer git (it is optional); remembered for later runs
+#   --no-git            do not offer git (it is optional; --yes alone installs it); remembered for later runs
 #   -h, --help
 set -uo pipefail
 
@@ -219,7 +219,7 @@ git_offer() {
   if have git; then PRESENT+=(git); return 0; fi
   local why="nothing needs it; with it your organism keeps a history of its changes and can apply patch files"
   if ((NO_GIT)) || [[ -f "$GIT_DECLINED" ]]; then
-    say "  git: not installed (your choice; $why)"
+    say "  git: not installed (your choice; $why). To be asked again: rm $GIT_DECLINED"
     if ((NO_GIT)) && ! ((DRY)) && [[ ! -f "$GIT_DECLINED" ]]; then mkdir -p "$(dirname "$GIT_DECLINED")" && : > "$GIT_DECLINED"; fi
     return 0
   fi
@@ -235,7 +235,7 @@ git_offer() {
     "${pre[@]}" $cmd; hash -r
     if have git; then INSTALLED+=(git); else NOTES+=("git did not install; that is fine (optional)"); fi
   else
-    if tty_ok && ! ((YES)) && ! ((DRY)); then mkdir -p "$(dirname "$GIT_DECLINED")" && : > "$GIT_DECLINED"; say "  not installing git; you will not be asked again"; fi
+    if tty_ok && ! ((YES)) && ! ((DRY)); then mkdir -p "$(dirname "$GIT_DECLINED")" && : > "$GIT_DECLINED"; say "  not installing git; you will not be asked again (to be asked again: rm $GIT_DECLINED)"; fi
     NOTES+=("git is not installed; that is fine (optional: organism history, patch files)")
   fi
 }
@@ -254,6 +254,7 @@ fetch_tarball() {
   url="$(tarball_url)" || { say "  no download address for $REPO_URL; set SEEDLING_TARBALL_URL, or install git"; return 1; }
   if ((DRY)); then say "  would download $url and unpack it to $dest"; return 0; fi
   tmp="$(mktemp -d "$(dirname "$dest")/.seedling-download.XXXXXX")" || return 1
+  trap 'rm -rf "$tmp"' EXIT; trap 'rm -rf "$tmp"; exit 130' INT TERM    # an interrupted download leaves nothing
   say "  downloading $url"
   if ! curl -fsSL --retry 2 -o "$tmp/kit.tar.gz" "$url"; then say "  download failed"; rm -rf "$tmp"; return 1; fi
   mkdir "$tmp/x"
@@ -262,7 +263,7 @@ fetch_tarball() {
   top="${top%/bin/organism}"
   if [[ -z "$top" || ! -f "$top/bin/organism" || ! -f "$top/install.sh" ]]; then say "  the download does not contain the toolkit"; rm -rf "$tmp"; return 1; fi
   mv "$top" "$dest" || { rm -rf "$tmp"; return 1; }
-  rm -rf "$tmp"
+  rm -rf "$tmp"; trap - EXIT INT TERM
 }
 bootstrap() {
   say "Coherent Turtle installer (no toolkit here yet)"

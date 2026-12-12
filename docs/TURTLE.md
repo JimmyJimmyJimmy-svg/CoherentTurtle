@@ -32,16 +32,18 @@ It asks before every change and does this:
    server into its `.organism/open_endpoints.json`; offers to install the turtle as a background service;
 6. runs `organism doctor` and prints what is installed, what is missing and the command that fixes it.
 
-No git? Download the toolkit as a `.tar.gz` and run the installer from it:
+No git? Get the toolkit as a `.tar.gz` (one made with `lib/install/make_tarball.sh` unpacks to `seedling/`; a
+GitHub archive of the repository unpacks to a folder named after the repository and branch) and run the installer
+in the folder it unpacks to:
 
 ```bash
 tar -xzf seedling.tar.gz && cd seedling && ./install.sh
 ```
 
-The `curl | bash` form works without git too (it downloads the same `.tar.gz` with curl and tar). Without git an
+The `curl | bash` form works without git too: it downloads the repository's `.tar.gz` archive with curl and unpacks
+it to `~/seedling`. git is offered once (default no); `--no-git` never offers it, and `--yes` alone installs it. Without git an
 organism has no change history and patch bundles with `.patch` files cannot be applied (`organism patch apply` says
-so and leaves them as they are); turtle turns, the console and `organism doctor` work the same. The `.tar.gz` is
-made with `lib/install/make_tarball.sh`.
+so and leaves them as they are); turtle turns, the console and `organism doctor` work the same.
 
 Then:
 

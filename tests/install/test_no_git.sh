@@ -37,13 +37,29 @@ SRI="sha512-$(python3 -c 'import base64,hashlib,sys; print(base64.b64encode(hash
 
 echo "make the .tar.gz without git"
 out="$(env -i HOME="$T" PATH="$TB" LANG=C.UTF-8 bash "$KIT/lib/install/make_tarball.sh" "$T/dist" 2>&1)"; rc=$?
-ck "$out" "(no git)" "packed as a plain copy"
+ck "$out" "or no git)" "packed as a plain copy"
 [[ $rc == 0 && -s "$T/dist/seedling.tar.gz" ]] && pass "seedling.tar.gz written" || failt "make_tarball rc=$rc"
 (cd "$T/dist" && sha256sum -c --status seedling.tar.gz.sha256) && pass "sha256 file matches" || failt "sha256 file"
 list="$(tar -tzf "$T/dist/seedling.tar.gz")"
 ck "$list" "seedling/install.sh" "archive holds install.sh under seedling/"
 ck_not "$list" "/.git/" "no .git in the archive"
 ck_not "$list" "__pycache__" "no caches in the archive"
+
+echo "copy mode leaves out ignored and local files, refuses key-like files"
+mkdir -p "$T/cp"; tar -xzf "$T/dist/seedling.tar.gz" -C "$T/cp"; C="$T/cp/seedling"
+mkdir -p "$C/browser-flow" "$C/integrations/x"; echo s > "$C/browser-flow/state.json"; echo k > "$C/.env"
+cp "$T/dist/seedling.tar.gz" "$C/seedling.tar.gz"
+out="$(env -i HOME="$T" PATH="$TB" LANG=C.UTF-8 bash "$C/lib/install/make_tarball.sh" "$C" 2>&1)"; rc=$?
+l2="$(tar -tzf "$C/seedling.tar.gz" 2>/dev/null)"
+[[ $rc == 0 ]] && pass "packed (output inside the toolkit)" || failt "rc=$rc $out"
+ck_not "$l2" "browser-flow" "ignored folder left out"
+ck_not "$l2" "seedling/.env" ".env left out"
+ck_not "$l2" "seedling/seedling.tar.gz" "an earlier archive is not packed into the new one"
+echo x > "$C/integrations/x/.npmrc"; echo x > "$C/integrations/x/svc-service-account.json"
+out="$(env -i HOME="$T" PATH="$TB" LANG=C.UTF-8 bash "$C/lib/install/make_tarball.sh" "$T/cp-out" 2>&1)"; rc=$?
+ck "$out" "look like keys or credentials" "key-like files stop the run"
+ck "$out" "integrations/x/.npmrc" "and are named"
+[[ $rc != 0 && ! -e "$T/cp-out/seedling.tar.gz" ]] && pass "no archive written" || failt "archive written (rc=$rc)"
 
 echo "unpack and install with no git (--yes)"
 mkdir -p "$T/h1"; tar -xzf "$T/dist/seedling.tar.gz" -C "$T/h1"; K="$T/h1/seedling"
@@ -134,6 +150,10 @@ out="$(env -i HOME="$T/h5" SHELL=/bin/bash PATH="$TB" LANG=C.UTF-8 SEEDLING_TARB
        bash -s -- --yes --no-org --no-model --kit-dir "$T/h5/kit" < "$K/install.sh" 2>&1)"; rc=$?
 ck "$out" "not a readable .tar.gz" "a broken download is refused"
 [[ $rc != 0 && ! -e "$T/h5/kit" ]] && pass "nothing left at the toolkit path" || failt "rc=$rc / kit dir exists"
+out="$(env -i HOME="$T/h7" SHELL=/bin/bash PATH="$TB" LANG=C.UTF-8 SEEDLING_TARBALL_URL="file://$T/nothing-here.tar.gz" \
+       bash -s -- --yes --no-org --no-model --kit-dir "$T/h7/kit" < "$K/install.sh" 2>&1)"; rc=$?
+ck "$out" "download failed" "a failed download is said plainly"
+[[ $rc != 0 && -z "$(ls -A "$T/h7" 2>/dev/null | grep -v '^\.local$')" ]] && pass "a failed download leaves nothing behind" || failt "left: $(ls -A "$T/h7")"
 out="$(env -i HOME="$T/h6" PATH="$TB" LANG=C.UTF-8 SEEDLING_REPO_URL=https://github.com/example/toolkit bash -s -- --dry-run --no-org --no-model --kit-dir "$T/h6/kit" < "$K/install.sh" 2>&1)"
 ck "$out" "would download https://github.com/example/toolkit/archive/HEAD.tar.gz" "dry run names the repository's .tar.gz"
 [[ ! -e "$T/h6/kit" ]] && pass "dry run downloads nothing" || failt "dry run wrote"
