@@ -3,6 +3,15 @@
 From an empty machine to an organism with a steward and two sub-roots, and a first session started. About ten
 minutes. Every command below is run by the toolkit's own tests (`tests/runtime/`).
 
+## The short way
+
+```bash
+curl -fsSL https://github.com/JimmyJimmyJimmy-svg/coherence-swarm/raw/HEAD/install.sh | bash      # or, from a clone: ./install.sh
+```
+
+installs or checks everything below, sets up your first organism and runs `organism doctor`
+([TURTLE.md](TURTLE.md) says what it does, step by step). The rest of this page is the same by hand.
+
 ## 0. What you need
 
 - Linux (or WSL) with `bash`, `jq`, `python3` (3.8+), `git`, `curl`, `flock`, `setsid`. Optional: `gpg` (encrypted

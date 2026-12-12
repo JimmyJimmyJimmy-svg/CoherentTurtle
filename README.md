@@ -18,7 +18,20 @@ behind the rules on day one, so you don't have to build them yourself.
 | Console | `organism serve`: a web console (the organism as a live map, decisions waiting on you, what members made, member actions, a concierge that proposes and never acts without your click), plus the HTTP API, live event stream and MCP tools behind it. Owner decisions (`organism decide`), stop, heartbeats, artifacts, event journal, usage ledger. One command registry for CLI, HTTP and MCP; owner-only verbs never reach agents. [docs/CONSOLE.md](docs/CONSOLE.md) | `core/serve/` |
 | Theory | why the rules are what they are: coherence and the three budgets, the seeding protocol, speciation triggers, coordination canon, patterns | `theory/` |
 
-## Quick start
+## Install: one command
+
+```bash
+curl -fsSL https://github.com/JimmyJimmyJimmy-svg/coherence-swarm/raw/HEAD/install.sh | bash
+```
+
+or, from a clone: `./install.sh`. It checks and (after asking) installs everything the toolkit needs (system tools,
+OpenCode for local models), puts `organism` on your PATH, finds the model server running on your machine and checks
+it can call tools, creates your first organism in Coherent Turtle mode, runs `organism doctor`, and ends with what is
+installed, what is missing and the command that fixes it. `./install.sh --dry-run` shows the plan and changes nothing;
+`--help` lists the options. Linux and WSL (apt, dnf, pacman); on a Mac, run it in a Linux VM. Details:
+[docs/TURTLE.md](docs/TURTLE.md).
+
+## Quick start (by hand)
 
 ```bash
 git clone https://github.com/JimmyJimmyJimmy-svg/coherence-swarm.git ~/seedling

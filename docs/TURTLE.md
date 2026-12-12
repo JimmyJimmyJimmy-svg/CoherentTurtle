@@ -8,7 +8,52 @@ It is made for one machine running an open model locally: one model loaded, kept
 and turns limited by work done as well as by minutes. Long unattended runs are the point: start it and let the machine
 work. It also runs Claude Code, Codex, Gemini and Antigravity sessions the same way, one at a time.
 
-## Start in five steps
+## Install in one command
+
+If you already run a model server on this machine (llama.cpp, Ollama, vLLM, LM Studio, Unsloth or any server that
+speaks the OpenAI API):
+
+```bash
+curl -fsSL https://github.com/JimmyJimmyJimmy-svg/coherence-swarm/raw/HEAD/install.sh | bash      # or, from a clone: ./install.sh
+```
+
+It asks before every change and does this:
+
+1. installs the system tools that are missing (`bash jq python3 git curl flock setsid tar`, and `crontab` and `gpg`
+   as recommended) with apt, dnf or pacman; sudo only after you say yes;
+2. installs OpenCode, the open-source coding agent the turtle runs your model with, at the version this toolkit is
+   tested with (`lib/install/opencode.lock`), refusing the download unless its sha512 matches, never self-updating;
+3. adds the toolkit's `bin/` to your PATH (one marked block in `~/.bashrc`, `~/.zshrc` or `~/.profile`);
+4. finds your model server (the usual ports 8080, 11434, 8000, 1234, 30000 and other ports listening on 127.0.0.1; or give the address with --endpoint),
+   lets you pick it and the model, sends one small request to check the model can call tools, and reads the context
+   length from the server (or asks);
+5. creates your organism (name and one-sentence purpose), switches it to turtle mode on that model and writes the
+   server into its `.organism/open_endpoints.json`; offers to install the turtle as a background service;
+6. runs `organism doctor` and prints what is installed, what is missing and the command that fixes it.
+
+Then:
+
+```bash
+cd ~/my-org
+organism turtle run                 # watch it work; or install the service and use organism turtle status
+organism turtle urgent "Build a price list page for the shop and keep it up to date."
+```
+
+Run it again whenever you like: it repairs what is broken, upgrades OpenCode when the toolkit pins a new version,
+and changes nothing that is already right. Useful options: `--dry-run` (show the plan, change nothing), `--yes`
+(agree to every install in advance), `--org DIR --name N --purpose "..."`, `--endpoint URL --model ID --context N`
+(skip the search), `--service`. It asks for no keys and sends nothing anywhere except the downloads it lists first.
+
+**If tool calling does not work**, the installer says so and how to fix it: for llama.cpp-based servers (llama-server,
+Unsloth) start the server with `--jinja`; for vLLM add `--enable-auto-tool-choice --tool-call-parser hermes`; on
+Ollama pick a model whose page lists "tools" and set `OLLAMA_CONTEXT_LENGTH=32768`. Without tool calling the swarms
+cannot read or write files.
+
+**Not supported by the installer**: macOS (the turtle's one-session guard reads the Linux process table; use a Linux
+VM such as OrbStack, UTM or Lima), and Linux without apt, dnf or pacman (it lists what to install by hand). On WSL
+without systemd the turtle runs in a terminal (`organism turtle run`) or from cron instead of as a service.
+
+## Start by hand in five steps
 
 ```bash
 organism init ~/my-org --name my-org --binder "What this organism is for, in one sentence."

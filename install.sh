@@ -1,0 +1,629 @@
+#!/usr/bin/env bash
+# install.sh — one command from nothing to a working `organism turtle run`.
+#
+#   ./install.sh                 from a clone of the toolkit
+#   curl -fsSL https://github.com/JimmyJimmyJimmy-svg/coherence-swarm/raw/HEAD/install.sh | bash
+#                                without a clone: gets the tools it needs, clones the toolkit to ~/seedling
+#                                (--kit-dir DIR to choose), then continues from the clone
+#
+# What it does, asking before each change (nothing is installed without your yes):
+#   1. system tools: bash, jq, python3 (3.8+), git, curl, flock and setsid (util-linux), tar; and, recommended,
+#      crontab (restarts a stuck turtle) and gpg (encrypted backups). Uses apt, dnf or pacman, with sudo only
+#      after you say yes.
+#   2. OpenCode, the open-source coding agent the turtle runs your local model with: the pinned version from
+#      lib/install/opencode.lock, checked against its sha512 before use, never self-updating.
+#   3. the toolkit's bin/ (and ~/.local/bin) on your PATH, through one marked block in your shell's rc file.
+#   4. your local model server: finds servers that speak the OpenAI API on this machine (llama.cpp, Ollama, vLLM,
+#      LM Studio, Unsloth, ...), lets you pick one and a model, checks with one small request that the model can
+#      call tools, and reads its context length (or asks).
+#   5. your first organism (optional): organism init + turtle mode on the local model, the server written into its
+#      .organism/open_endpoints.json; offers to install the turtle as a background service.
+#   6. organism doctor, then a plain summary: what is installed, what is missing, the command that fixes it.
+# Safe to run again: it repairs what is broken and upgrades OpenCode when the toolkit pins a new version.
+# It asks for no keys, prints none, and sends nothing anywhere except the downloads it lists before making them.
+#
+# Options:
+#   --yes, -y           yes to every install question (system packages, OpenCode, shell rc, an organism named with
+#                       --org); an organism found in the current directory is changed only with --org or a typed yes
+#   --dry-run           show the plan; change nothing, download nothing
+#   --org DIR           create (or reuse) the organism in DIR     --no-org     skip the organism step
+#   --name NAME         organism name (default: the directory name)
+#   --purpose "..."     one sentence: what the organism is for (also accepted as --binder)
+#   --endpoint URL      your model server (e.g. http://127.0.0.1:8080/v1) instead of searching (repeatable)
+#   --model ID          the model id to use on it          --context N   its context length in tokens
+#   --no-model          skip the model server step
+#   --service           install the turtle as a background service at the end   --no-service   do not ask
+#   --kit-dir DIR       where the curl|bash form clones the toolkit (default ~/seedling)
+#   --no-rc             do not touch shell rc files (print the PATH line instead)
+#   -h, --help
+set -uo pipefail
+
+OPENCODE_HOME="${XDG_DATA_HOME:-$HOME/.local/share}/seedling/opencode"
+LOCAL_BIN="$HOME/.local/bin"
+REPO_URL="${SEEDLING_REPO_URL:-https://github.com/JimmyJimmyJimmy-svg/coherence-swarm}"
+REPO_REF="${SEEDLING_REF:-}"
+
+# ------------------------------------------------------------------ small helpers
+YES=0 DRY=0 ORG="" ORG_ASKED=0 NO_ORG=0 NAME="" BINDER="" EP_URL="" EP_MODEL="" EP_CTX="" NO_MODEL=0 SERVICE=""
+KIT_DIR="$HOME/seedling" NO_RC=0 ARGS=("$@") EP_URLS=() ORG_FROM_CWD=0
+INSTALLED=() PRESENT=() MISSING=() NOTES=()
+say()  { printf '%s\n' "$*"; }
+head1() { printf '\n== %s\n' "$*"; }
+have() { command -v "$1" >/dev/null 2>&1; }
+tty_ok() { [[ -r /dev/tty && -w /dev/tty ]] && { : </dev/tty; } 2>/dev/null; }
+# ask "question" default(y|n) -> 0 yes / 1 no. --yes answers yes; without a terminal the answer is no (consent first).
+ask() {
+  local q="$1" def="${2:-n}" ans hint="[y/N]"; [[ "$def" == y ]] && hint="[Y/n]"
+  if ((YES)); then say "$q $hint y (--yes)"; return 0; fi
+  if ((DRY)); then say "$q $hint (dry run: showing what yes would do)"; return 0; fi
+  if ! tty_ok; then say "$q $hint n (no terminal to ask on; --yes to agree in advance)"; return 1; fi
+  printf '%s %s ' "$q" "$hint" >/dev/tty; IFS= read -r ans </dev/tty || ans=""
+  ans="${ans:-$def}"; [[ "$ans" =~ ^[Yy] ]]
+}
+# prompt "question" default -> echoes the answer (default without a terminal)
+prompt() {
+  local q="$1" def="${2:-}" ans
+  if ! tty_ok; then printf '%s' "$def"; return; fi
+  printf '%s%s: ' "$q" "${def:+ [$def]}" >/dev/tty; IFS= read -r ans </dev/tty || ans=""
+  printf '%s' "${ans:-$def}"
+}
+run() {  # run a changing command, or show it under --dry-run
+  if ((DRY)); then say "  would run: $*"; return 0; fi
+  say "  running: $*"; "$@"
+}
+
+usage() {
+  if [[ -n "${BASH_SOURCE[0]:-}" && -f "${BASH_SOURCE[0]}" ]]; then sed -n '2,/^set -uo/p' "${BASH_SOURCE[0]}" | sed '$d; s/^# \{0,1\}//'
+  else say "Options: --yes --dry-run --org DIR --name N --purpose \"...\" --endpoint URL --model ID --context N --no-model"
+       say "         --no-org --service --no-service --kit-dir DIR --no-rc. Full help: ./install.sh --help in the clone."; fi
+}
+
+parse_args() {
+  while (($#)); do
+    case "$1" in
+      -y|--yes) YES=1 ;;
+      --dry-run) DRY=1 ;;
+      --org) ORG="${2:?--org needs a directory}"; ORG_ASKED=1; shift ;;
+      --no-org) NO_ORG=1 ;;
+      --name) NAME="${2:?}"; shift ;;
+      --binder|--purpose) BINDER="${2:?}"; shift ;;
+      --endpoint) EP_URLS+=("${2:?}"); EP_URL="$2"; shift ;;
+      --model) EP_MODEL="${2:?}"; shift ;;
+      --context) EP_CTX="${2:?}"; shift ;;
+      --no-model) NO_MODEL=1 ;;
+      --service) SERVICE=yes ;;
+      --no-service) SERVICE=no ;;
+      --kit-dir) KIT_DIR="${2:?}"; shift ;;
+      --no-rc) NO_RC=1 ;;
+      -h|--help) usage; exit 0 ;;
+      *) say "install.sh: unknown option '$1' (see --help)"; exit 2 ;;
+    esac
+    shift
+  done
+  [[ -n "$EP_CTX" && ! "$EP_CTX" =~ ^[0-9]+$ ]] && { say "install.sh: --context must be a number of tokens"; exit 2; }
+  return 0
+}
+
+# ------------------------------------------------------------------ 0. where are we
+detect_os() {
+  OS="$(uname -s)"; ARCH="$(uname -m)"; DISTRO="unknown"; PM=""; WSL=0
+  if [[ "$OS" == Darwin ]]; then
+    say "This is macOS. Coherent Turtle needs Linux: its one-session-at-a-time guard reads the Linux process table"
+    say "(/proc), and parts of the toolkit use GNU tools. On a Mac, run it in a Linux virtual machine (for example"
+    say "OrbStack, UTM or Lima with Ubuntu) and run this installer inside it."
+    exit 3
+  fi
+  if [[ "$OS" != Linux ]]; then say "This installer supports Linux (and WSL). Found: $OS."; exit 3; fi
+  [[ -r /etc/os-release ]] && DISTRO="$(. /etc/os-release; printf '%s' "${PRETTY_NAME:-$ID}")"
+  grep -qi microsoft /proc/version 2>/dev/null && WSL=1
+  for p in apt-get dnf pacman; do have "$p" && { PM="$p"; break; }; done
+  SUDO=""; if [[ $EUID -ne 0 ]]; then have sudo && SUDO="sudo" || SUDO="none"; fi
+  say "system: $DISTRO ($ARCH)$( ((WSL)) && printf ', WSL')${PM:+, packages via $PM}"
+}
+
+pkg_for() {  # tool -> package name for this package manager
+  local t="$1"
+  case "$PM:$t" in
+    *:jq|*:git|*:curl|*:tar|*:bash) printf '%s' "$t" ;;
+    pacman:python3) printf 'python' ;;
+    *:python3) printf 'python3' ;;
+    *:flock|*:setsid) printf 'util-linux' ;;
+    apt-get:crontab) printf 'cron' ;;
+    *:crontab) printf 'cronie' ;;
+    apt-get:gpg|pacman:gpg) printf 'gnupg' ;;
+    dnf:gpg) printf 'gnupg2' ;;
+    *:certs) printf 'ca-certificates' ;;
+  esac
+}
+
+# ------------------------------------------------------------------ 1. system tools
+REQUIRED=(bash jq python3 git curl flock setsid tar)
+OPTIONAL=(crontab gpg)
+system_tools() {
+  head1 "1. System tools"
+  local need=() opt=() pk=() t
+  for t in "${REQUIRED[@]}"; do have "$t" && PRESENT+=("$t") || need+=("$t"); done
+  for t in "${OPTIONAL[@]}"; do have "$t" && PRESENT+=("$t") || opt+=("$t"); done
+  local cf certs=0
+  for cf in /etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle.crt /etc/ssl/cert.pem \
+            /etc/ca-certificates/extracted/tls-ca-bundle.pem; do [[ -s "$cf" ]] && certs=1; done
+  ((certs)) || need+=(certs)
+  if have python3 && ! python3 -c 'import sys; sys.exit(sys.version_info < (3, 8))' 2>/dev/null; then
+    MISSING+=("python3 3.8 or newer (found $(python3 -V 2>&1)); install a newer Python from your system's packages")
+  fi
+  ((${#need[@]} + ${#opt[@]})) || { say "  all present: ${REQUIRED[*]} ${OPTIONAL[*]}"; return 0; }
+  ((${#need[@]})) && say "  missing (required): ${need[*]//certs/ca-certificates}"
+  ((${#opt[@]})) && say "  missing (recommended): ${opt[*]}  (crontab restarts a stuck turtle; gpg encrypts backups)"
+  if [[ -z "$PM" ]]; then
+    for t in "${need[@]}"; do MISSING+=("$t (required): install it with your system's package manager"); done
+    for t in "${opt[@]}"; do MISSING+=("$t (recommended): install it with your system's package manager"); done
+    return 0
+  fi
+  # required and recommended packages go in separate commands, so a recommended one that fails cannot block the rest
+  local pre=(); [[ -n "$SUDO" && "$SUDO" != none ]] && pre=(sudo)
+  local req=() rec=() cmd_req=() cmd_rec=() s
+  for t in "${need[@]}"; do req+=("$(pkg_for "$t")"); done
+  for t in "${opt[@]}"; do rec+=("$(pkg_for "$t")"); done
+  ((${#req[@]})) && mapfile -t req < <(printf '%s\n' "${req[@]}" | awk 'NF && !s[$0]++')
+  ((${#rec[@]})) && mapfile -t rec < <(printf '%s\n' "${rec[@]}" | awk 'NF && !s[$0]++')
+  pm_cmd() {  # pm_cmd first(0|1) pkgs... -> PMC array
+    case "$PM" in
+      apt-get) PMC=(apt-get install -y --no-install-recommends "${@:2}") ;;
+      dnf) PMC=(dnf install -y "${@:2}") ;;
+      pacman) if [[ "$1" == 1 ]]; then PMC=(pacman -Syu --needed --noconfirm "${@:2}"); else PMC=(pacman -S --needed --noconfirm "${@:2}"); fi ;;
+    esac
+  }
+  local first=1
+  if ((${#req[@]})); then pm_cmd 1 "${req[@]}"; cmd_req=("${PMC[@]}"); first=0; fi
+  if ((${#rec[@]})); then pm_cmd "$first" "${rec[@]}"; cmd_rec=("${PMC[@]}"); fi
+  local p="${pre[*]:+${pre[*]} }" upd=""; [[ "$PM" == apt-get ]] && upd="${p}apt-get update && "
+  local shown_req="${cmd_req[*]:+$upd$p${cmd_req[*]}}" shown_rec="${cmd_rec[*]:+$upd$p${cmd_rec[*]}}"
+  fix_for() { local x; for x in "${need[@]}"; do [[ "$x" == "$1" ]] && { printf '%s' "$shown_req"; return; }; done; printf '%s' "$shown_rec"; }
+  if [[ "$SUDO" == none ]]; then
+    say "  Installing these needs administrator rights and sudo is not available. As root, run:"
+    [[ -n "$shown_req" ]] && say "    $shown_req"; [[ -n "$shown_rec" ]] && say "    $shown_rec"
+    for t in "${need[@]}" "${opt[@]}"; do MISSING+=("${t//certs/ca-certificates}: as root, $(fix_for "$t")"); done
+    return 0
+  fi
+  say "  will run:"; [[ -n "$shown_req" ]] && say "    $shown_req"; [[ -n "$shown_rec" ]] && say "    $shown_rec"
+  [[ "$PM" == pacman ]] && say "  (pacman -Syu also brings the rest of the system up to date, as Arch requires)"
+  if ! ask "  Install them now${pre[*]:+ (sudo will ask for your password)}?" y; then
+    for t in "${need[@]}" "${opt[@]}"; do MISSING+=("${t//certs/ca-certificates}: $(fix_for "$t")"); done
+    return 0
+  fi
+  if ((DRY)); then
+    [[ -n "$shown_req" ]] && say "  would run: $shown_req"; [[ -n "$shown_rec" ]] && say "  would run: $shown_rec"
+    return 0
+  fi
+  local ok=1
+  if [[ "$PM" == apt-get ]]; then "${pre[@]}" apt-get update -q || ok=0; fi
+  ((${#cmd_req[@]})) && { "${pre[@]}" "${cmd_req[@]}" || ok=0; }
+  ((${#cmd_rec[@]})) && { "${pre[@]}" "${cmd_rec[@]}" || ok=0; }
+  hash -r
+  for t in "${need[@]}" "${opt[@]}"; do
+    [[ "$t" == certs ]] && continue
+    if have "$t"; then INSTALLED+=("$t"); else MISSING+=("$t: $(fix_for "$t")"); fi
+  done
+  ((ok)) || say "  the package manager reported an error (see above)"
+}
+
+# ------------------------------------------------------------------ bootstrap (curl | bash, no clone yet)
+bootstrap() {
+  say "Coherent Turtle installer (no toolkit clone here yet)"
+  root_guard
+  detect_os
+  local need_kit=0
+  have git && have curl || need_kit=1
+  if ((need_kit)); then
+    REQUIRED=(git curl tar); OPTIONAL=(); system_tools
+    have git || { say "git is needed to get the toolkit; install it and run this again."; exit 1; }
+  fi
+  head1 "Get the toolkit"
+  if [[ -f "$KIT_DIR/bin/organism" && -d "$KIT_DIR/.git" ]]; then
+    say "  toolkit already at $KIT_DIR"
+    if ask "  Update it (git pull --ff-only)?" y; then run git -C "$KIT_DIR" pull --ff-only || say "  update failed; using it as it is"; fi
+  elif [[ -e "$KIT_DIR" ]]; then
+    say "  $KIT_DIR exists and is not the toolkit; choose another place with --kit-dir DIR"; exit 1
+  else
+    if [[ "$REPO_URL" == @@* ]]; then say "  no repository address in this copy of the installer; set SEEDLING_REPO_URL"; exit 1; fi
+    say "  will clone $REPO_URL to $KIT_DIR"
+    ask "  Clone it now?" y || exit 1
+    run git clone ${REPO_REF:+--branch "$REPO_REF"} "$REPO_URL" "$KIT_DIR" || exit 1
+  fi
+  if ((DRY)) && [[ ! -f "$KIT_DIR/install.sh" ]]; then say "(dry run: the rest of the plan is shown once the toolkit is cloned)"; exit 0; fi
+  exec bash "$KIT_DIR/install.sh" "${ARGS[@]}"
+}
+
+# ------------------------------------------------------------------ 2. OpenCode
+oc_platform() {
+  local p
+  case "$ARCH" in
+    x86_64|amd64) p=linux-x64; grep -qw avx2 /proc/cpuinfo 2>/dev/null || p=linux-x64-baseline ;;
+    aarch64|arm64) p=linux-arm64 ;;
+    *) return 1 ;;
+  esac
+  if ldd --version 2>&1 | grep -qi musl || ls /lib/ld-musl-* >/dev/null 2>&1; then p="$p-musl"; fi
+  printf '%s' "$p"
+}
+opencode_step() {
+  head1 "2. OpenCode (runs your local model)"
+  local lock="${SEEDLING_OPENCODE_LOCK:-$KIT/lib/install/opencode.lock}" ver plat sri url
+  ver="$(awk '$1=="version"{print $2}' "$lock")"
+  if ! plat="$(oc_platform)"; then
+    MISSING+=("OpenCode: no build for $ARCH; install it from https://opencode.ai and set OPENCODE_BIN in your organism's .env")
+    say "  no OpenCode build for $ARCH"; return 0
+  fi
+  read -r _ sri url < <(awk -v p="$plat" '$1==p' "$lock")
+  [[ -n "${sri:-}" ]] || { MISSING+=("OpenCode: $plat not in $lock"); return 0; }
+  OC_BIN="$OPENCODE_HOME/$ver/$plat/opencode"
+  if [[ -x "$OC_BIN" && -f "$OC_BIN.sha256" ]] && (cd "$(dirname "$OC_BIN")" && sha256sum -c --status opencode.sha256 2>/dev/null) \
+     && [[ "$("$OC_BIN" --version 2>/dev/null | tr -d '[:space:]')" == "$ver" ]]; then
+    say "  OpenCode $ver present ($OC_BIN)"; PRESENT+=("OpenCode $ver")
+  else
+    [[ -e "$OC_BIN" ]] && say "  OpenCode $ver at $OC_BIN is damaged or incomplete: it will be installed again"
+    say "  will download $url"
+    say "  (about 80 MB; 200 MB unpacked) to $OPENCODE_HOME/$ver/, and check its sha512 before using it"
+    if ! ask "  Install OpenCode $ver?" y; then MISSING+=("OpenCode $ver: re-run ./install.sh"); OC_BIN=""; return 0; fi
+    if ((DRY)); then say "  would download, check sha512, unpack bin/opencode to $OC_BIN"; else
+      have curl && have tar || { MISSING+=("OpenCode: needs curl and tar first"); OC_BIN=""; return 0; }
+      local tmp; tmp="$(mktemp -d)"
+      if ! curl -fL --retry 3 --progress-bar -o "$tmp/oc.tgz" "${SEEDLING_OPENCODE_URL:-$url}"; then
+        rm -rf "$tmp"; MISSING+=("OpenCode: download failed (network?); re-run ./install.sh"); OC_BIN=""; return 0
+      fi
+      local got; got="sha512-$(python3 -c 'import base64,hashlib,sys; h=hashlib.sha512(open(sys.argv[1],"rb").read()); print(base64.b64encode(h.digest()).decode())' "$tmp/oc.tgz")"
+      if [[ "$got" != "$sri" ]]; then
+        rm -rf "$tmp"; say "  REFUSED: the download does not match the pinned sha512 (nothing installed)"
+        MISSING+=("OpenCode: download did not match its checksum; try again later"); OC_BIN=""; return 0
+      fi
+      say "  sha512 matches the pinned value"
+      tar -xzf "$tmp/oc.tgz" -C "$tmp" package/bin/opencode || { rm -rf "$tmp"; MISSING+=("OpenCode: unpack failed"); OC_BIN=""; return 0; }
+      mkdir -p "$(dirname "$OC_BIN")"
+      install -m 755 "$tmp/package/bin/opencode" "$OC_BIN.new" && mv -f "$OC_BIN.new" "$OC_BIN"
+      (cd "$(dirname "$OC_BIN")" && sha256sum opencode > opencode.sha256)
+      rm -rf "$tmp"
+      local v; v="$("$OC_BIN" --version 2>/dev/null | tr -d '[:space:]')"
+      if [[ "$v" != "$ver" ]]; then MISSING+=("OpenCode: installed but does not run here (got '$v')"); OC_BIN=""; return 0; fi
+      INSTALLED+=("OpenCode $ver")
+    fi
+  fi
+  # the command name: ~/.local/bin/opencode -> the pinned copy, unless you have your own there
+  local link="$LOCAL_BIN/opencode"
+  if [[ -L "$link" && "$(readlink "$link")" == "$OPENCODE_HOME/"* ]] || [[ ! -e "$link" && ! -L "$link" ]]; then
+    if [[ "$(readlink "$link" 2>/dev/null)" != "$OC_BIN" ]]; then
+      if ((DRY)); then say "  would link $link -> $OC_BIN"; else mkdir -p "$LOCAL_BIN"; ln -sfn "$OC_BIN" "$link"; say "  linked $link"; fi
+    fi
+  else
+    say "  $link is your own OpenCode; left as it is. Organisms set up here use the pinned copy (OPENCODE_BIN)."
+  fi
+  return 0
+}
+
+# ------------------------------------------------------------------ 3. PATH
+path_step() {
+  head1 "3. The organism command on your PATH"
+  local line="export PATH=\"$KIT/bin:\$HOME/.local/bin:\$PATH\""
+  export PATH="$KIT/bin:$LOCAL_BIN:$PATH"
+  if ((NO_RC)); then say "  add this to your shell's startup file: $line"; NOTES+=("PATH: add to your shell rc: $line"); return 0; fi
+  local rc
+  case "$(basename "${SHELL:-bash}")" in
+    zsh) rc="$HOME/.zshrc" ;;
+    bash) rc="$HOME/.bashrc" ;;
+    fish) say "  fish: run once: fish_add_path $KIT/bin $LOCAL_BIN"; NOTES+=("PATH (fish): fish_add_path $KIT/bin $LOCAL_BIN"); return 0 ;;
+    *) rc="$HOME/.profile" ;;
+  esac
+  local begin="# >>> seedling (added by install.sh; run it again to repair) >>>" end="# <<< seedling <<<"
+  local want; want="$(printf '%s\n%s\n%s' "$begin" "$line" "$end")"
+  if [[ -f "$rc" ]] && awk -v b="$begin" -v e="$end" '$0==b{f=1} f{print} $0==e{f=0}' "$rc" | cmp -s - <(printf '%s\n' "$want"); then
+    say "  already in $rc"; PRESENT+=("PATH in $rc"); return 0
+  fi
+  local nb ne
+  nb="$(grep -cxF "$begin" "$rc" 2>/dev/null)"; ne="$(grep -cxF "$end" "$rc" 2>/dev/null)"
+  local order_ok=1
+  [[ -f "$rc" ]] && ! awk -v b="$begin" -v e="$end" '$0==b{if(open)bad=1; open=1} $0==e{if(!open)bad=1; open=0} END{exit (bad||open)}' "$rc" && order_ok=0
+  if [[ -f "$rc" ]] && { [[ "${nb:-0}" != "${ne:-0}" ]] || ((${nb:-0} > 1)) || ! ((order_ok)); }; then
+    say "  $rc has a damaged seedling block (start and end lines do not pair up): not touching it."
+    MISSING+=("PATH: fix the lines between '$begin' and '$end' in $rc by hand, keeping only: $line")
+    return 0
+  fi
+  say "  will add to $rc:"; say "    $line"
+  ask "  Change $rc?" y || { NOTES+=("PATH: add to $rc: $line"); return 0; }
+  ((DRY)) && { say "  would update $rc"; return 0; }
+  local tmp; tmp="$(mktemp)"
+  [[ -f "$rc" ]] && awk -v b="$begin" -v e="$end" '$0==b{skip=1; next} skip&&$0==e{skip=0; next} !skip' "$rc" > "$tmp"
+  printf '%s\n' "$want" >> "$tmp"
+  if [[ -f "$rc" ]]; then cp -p "$rc" "$rc.seedling-backup" 2>/dev/null; fi
+  if cat "$tmp" > "$rc" 2>/dev/null; then INSTALLED+=("PATH in $rc"); RC_CHANGED="$rc"
+  else say "  could not write $rc"; MISSING+=("PATH: could not write $rc; add this line yourself: $line"); fi
+  rm -f "$tmp"
+}
+
+# ------------------------------------------------------------------ 4. local model server
+EP_NAME="" EP_BASE="" EP_TOOLS="" EP_KIND=""
+model_step() {
+  head1 "4. Your local model server"
+  ((NO_MODEL)) && { say "  skipped (--no-model)"; return 0; }
+  local py=(python3 -B "$KIT/lib/install/local_model.py") js n u urlargs=() want="[]" i
+  for i in "${!EP_URLS[@]}"; do   # an address typed without http:// still counts
+    u="${EP_URLS[$i]%/}"; [[ "$u" =~ ^https?:// ]] || u="http://$u"; EP_URLS[$i]="$u"
+    urlargs+=(--url "$u"); want="$(jq -c --arg u "$u" '. + [$u, $u + "/v1"]' <<<"$want")"
+  done
+  say "  looking for model servers on this machine${EP_URL:+ and at ${EP_URLS[*]}} ..."
+  js="$("${py[@]}" scan "${urlargs[@]}" 2>/dev/null)" || js="[]"
+  if ((${#EP_URLS[@]})); then   # you named servers: use only those
+    js="$(jq -c --argjson w "$want" '[.[] | select(.base_url as $b | $w | index($b))]' <<<"$js")"
+  fi
+  n="$(jq length <<<"$js")"
+  if [[ "$n" == 0 ]]; then
+    if [[ -n "$EP_URL" ]]; then say "  nothing answered at $EP_URL (GET .../v1/models)"
+    else say "  no model server answered (looked at ports 8080, 11434, 8000, 1234, 30000, ... and other ports listening on 127.0.0.1)"; fi
+    if [[ -z "$EP_URL" ]] && tty_ok && ! ((YES)); then
+      local u; u="$(prompt "  If yours is running, type its address (e.g. http://127.0.0.1:8080/v1), or press Enter to skip" "")"
+      if [[ -n "$u" ]]; then EP_URL="$u"; EP_URLS=("$u"); model_step; return; fi
+    fi
+    MISSING+=("model server: start yours (for example llama-server --jinja -m model.gguf --port 8080), then run ./install.sh again")
+    return 0
+  fi
+  local i=0 pick=0
+  say "  found:"
+  while ((i < n)); do
+    say "    $((i+1)). $(jq -r ".[$i] | \"\(.kind) at \(.base_url)\" + (if .needs_key then \" (wants an access key)\" else \" — \" + ([.models[].id] | join(\", \")) end)" <<<"$js")"
+    i=$((i+1))
+  done
+  if ((n > 1)); then
+    if tty_ok && ! ((YES)); then
+      while :; do
+        pick="$(prompt "  Which one (number)" 1)"
+        [[ "$pick" =~ ^[0-9]+$ ]] && ((pick >= 1 && pick <= n)) && { pick=$((pick-1)); break; }
+        say "  please type a number from 1 to $n"
+      done
+    else pick=0; fi
+  fi
+  local s; s="$(jq -c ".[$pick]" <<<"$js")"
+  EP_BASE="$(jq -r .base_url <<<"$s")"; EP_KIND="$(jq -r .kind <<<"$s")"
+  if [[ "$(jq -r .needs_key <<<"$s")" == true ]]; then
+    say "  $EP_BASE wants an access key. This installer never handles keys: use the 'custom' endpoint instead"
+    say "  (put OPEN_PIPE_BASE_URL, OPEN_PIPE_MODEL and OPEN_PIPE_API_KEY in your organism's .env; see docs/TURTLE.md)."
+    MISSING+=("model server at $EP_BASE: needs a key; set the custom endpoint in .env (docs/TURTLE.md)"); EP_BASE=""; return 0
+  fi
+  local nm; nm="$(jq '.models | length' <<<"$s")"
+  if [[ -z "$EP_MODEL" ]]; then
+    if ((nm == 0)); then EP_MODEL="$(prompt "  The server lists no models. Model id to use" "")"
+    elif ((nm == 1)); then EP_MODEL="$(jq -r '.models[0].id' <<<"$s")"
+    elif tty_ok && ! ((YES)); then
+      jq -r '.models | to_entries[] | "    \(.key+1). \(.value.id)"' <<<"$s"
+      local k
+      while :; do
+        k="$(prompt "  Which model (number or id)" 1)"
+        if [[ "$k" =~ ^[0-9]+$ ]] && ((k >= 1 && k <= nm)); then EP_MODEL="$(jq -r --argjson k "$((k-1))" '.models[$k].id' <<<"$s")"; break; fi
+        if jq -e --arg m "$k" 'any(.models[]; .id == $m)' <<<"$s" >/dev/null; then EP_MODEL="$k"; break; fi
+        say "  please type a number from 1 to $nm, or one of the ids above"
+      done
+    else EP_MODEL="$(jq -r '.models[0].id' <<<"$s")"; fi
+  fi
+  [[ -n "$EP_MODEL" ]] || { MISSING+=("model id: run ./install.sh --model <id>"); EP_BASE=""; return 0; }
+  if ((nm > 0)) && ! jq -e --arg m "$EP_MODEL" 'any(.models[]; .id == $m)' <<<"$s" >/dev/null; then
+    say "  note: the server does not list a model called '$EP_MODEL' (it lists: $(jq -r '[.models[].id] | join(", ")' <<<"$s"))"
+    NOTES+=("model '$EP_MODEL' is not in the server's list; check the id (./install.sh --model <id>)")
+  fi
+  say "  using $EP_MODEL on $EP_BASE ($EP_KIND)"
+  local c note; c="$(jq -r --arg m "$EP_MODEL" '(.models[] | select(.id==$m) | .context) // empty' <<<"$s")"
+  note="$(jq -r --arg m "$EP_MODEL" '(.models[] | select(.id==$m) | .context_note) // empty' <<<"$s")"
+  [[ -n "$note" ]] && say "  note: $note"
+  if [[ -z "$EP_CTX" ]]; then
+    if [[ -n "$c" && "$c" != null ]]; then EP_CTX="$c"; say "  context length (from the server): $EP_CTX tokens"
+    else
+      if tty_ok && ! ((YES)); then
+        EP_CTX="$(prompt "  Context length the server gives this model, in tokens (it did not say)" 32768)"
+        [[ "$EP_CTX" =~ ^[0-9]+$ ]] || EP_CTX=32768
+      else
+        EP_CTX=32768
+        say "  the server did not say its context length: ASSUMING $EP_CTX tokens. If yours is smaller, run again with --context N"
+        NOTES+=("context length $EP_CTX was assumed, not read from the server; set the real one with ./install.sh --context N")
+      fi
+    fi
+  fi
+  ((EP_CTX < 16384)) && NOTES+=("context $EP_CTX is small: swarm prompts start near 8k tokens; give the model 32k if it fits (llama-server -c 32768)")
+  if ((DRY)); then say "  would check tool calling with one small request"; EP_TOOLS="not checked (dry run)"
+  else
+    say "  checking that the model can call tools (one small request; can take a minute or two on a CPU) ..."
+    local r; r="$("${py[@]}" toolcheck "$EP_BASE" "$EP_MODEL" "$EP_KIND")"
+    if [[ "$(jq -r .ok <<<"$r")" == true ]]; then EP_TOOLS="works"; say "  tool calling works: $(jq -r .detail <<<"$r")"
+    else
+      EP_TOOLS="NOT working"
+      say "  TOOL CALLING DOES NOT WORK: $(jq -r .detail <<<"$r")."
+      say "  Swarms need it to read and write files. Fix: $(jq -r .fix <<<"$r"); then run ./install.sh again."
+      MISSING+=("tool calling on $EP_MODEL at $EP_BASE: $(jq -r .fix <<<"$r"); then ./install.sh again")
+    fi
+  fi
+  case "$EP_KIND" in llama.cpp) EP_NAME=llamacpp ;; lm-studio) EP_NAME=lmstudio ;; vllm-like) EP_NAME=vllm ;; server) EP_NAME=my-server ;; *) EP_NAME="$EP_KIND" ;; esac
+  [[ "$EP_BASE" =~ ^https?://(127\.0\.0\.1|localhost|\[::1\])[:/] ]] || \
+    NOTES+=("$EP_BASE is not on this machine: the turtle counts it as a paid provider for your spending limit")
+}
+
+# ------------------------------------------------------------------ 5. organism
+is_org() { [[ -f "$1/.organism/registry.json" && -f "$1/.organism/organism.json" ]]; }
+org_step() {
+  head1 "5. Your organism"
+  ((NO_ORG)) && { say "  skipped (--no-org)"; return 0; }
+  if [[ -z "$ORG" ]]; then
+    local cur; cur="$(pwd)"
+    if is_org "$cur"; then ORG="$cur"; ORG_FROM_CWD=1; say "  this directory is an organism: $ORG"
+    elif ((YES)); then say "  no --org given: not creating one (unattended). Later: ./install.sh --org ~/my-org"; return 0
+    elif ! tty_ok; then say "  no terminal to ask on: not creating one. Later: ./install.sh --org ~/my-org"; return 0
+    elif ask "  Create your first organism now?" y; then ORG="$(prompt "  Where" "$HOME/my-org")"
+    else say "  not now. Later: ./install.sh --org ~/my-org"; return 0; fi
+  fi
+  ORG="${ORG/#\~/$HOME}"; [[ "$ORG" == /* ]] || ORG="$(pwd)/$ORG"
+  local created=0
+  if is_org "$ORG"; then
+    say "  using the organism at $ORG"
+  else
+    [[ -e "$ORG" && -n "$(ls -A "$ORG" 2>/dev/null)" ]] && { say "  $ORG exists and is not empty; choose another directory"; MISSING+=("organism: $ORG is not empty"); ORG=""; return 0; }
+    [[ -n "$NAME" ]] || NAME="$(prompt "  Name" "$(basename "$ORG")")"
+    [[ -n "$BINDER" ]] || BINDER="$(prompt "  In one sentence, what is it for" "")"
+    local args=("$ORG" --name "$NAME"); [[ -n "$BINDER" ]] && args+=(--binder "$BINDER")
+    [[ -n "$BINDER" ]] || NOTES+=("write the organism's purpose (one sentence) at the top of $ORG/CLAUDE.md")
+    run organism init "${args[@]}" || { MISSING+=("organism: init failed (see above)"); ORG=""; return 0; }
+    created=1
+    ((DRY)) || INSTALLED+=("organism $ORG")
+  fi
+  # what would change in the organism
+  local mode="" dp="" oldef="" envoc="" changes=() set_mode=0 set_ep=0 set_oc=0
+  if ! ((created)) || ! ((DRY)); then
+    mode="$(jq -r '.run_mode // ""' "$ORG/.organism/organism.json" 2>/dev/null)"
+    dp="$(jq -r '.default_pipe // ""' "$ORG/.organism/registry.json" 2>/dev/null)"
+    oldef="$(jq -r '.default // ""' "$ORG/.organism/open_endpoints.json" 2>/dev/null)"
+    envoc="$(python3 -B "$KIT/lib/install/local_model.py" getenv "$ORG" OPENCODE_BIN 2>/dev/null)"
+  fi
+  if [[ -z "$EP_BASE" ]]; then
+    if [[ "$mode" != turtle || "$dp" != open ]]; then
+      say "  no model server chosen, so its swarms are not switched to the local model"
+      NOTES+=("when your model server runs: ./install.sh --org $(printf '%q' "$ORG") (switches it to turtle mode on that model)")
+    fi
+  else
+    local erc=3 emsg=""
+    if ! ((created && DRY)); then
+      emsg="$(python3 -B "$KIT/lib/install/local_model.py" check "$ORG" "$EP_NAME" "$EP_BASE" "$EP_MODEL" "$EP_CTX" 2>&1)"; erc=$?
+    fi
+    if ((erc != 0 && erc != 3)); then       # the endpoints file is damaged: change nothing about the model (else swarms break)
+      say "  $emsg"; say "  so the organism's mode and model server are left as they are"
+      MISSING+=("model server not written: $emsg")
+    else
+      [[ "$mode" == turtle && "$dp" == open ]] || { set_mode=1; changes+=("turtle mode, every swarm on your local model (organism turtle on --local)"); }
+      if ((erc == 3)); then
+        set_ep=1
+        if [[ -n "$oldef" && "$oldef" != "$EP_NAME" ]]; then changes+=("make '$EP_NAME' ($EP_MODEL at $EP_BASE) the default model server instead of '$oldef'")
+        else changes+=("model server '$EP_NAME': $EP_MODEL at $EP_BASE, context $EP_CTX"); fi
+      else say "  model server '$EP_NAME' ($EP_MODEL at $EP_BASE): already the default"; fi
+    fi
+  fi
+  if [[ -n "${OC_BIN:-}" && "$envoc" != "$OC_BIN" ]]; then
+    if [[ -n "$envoc" && "$envoc" != "$OPENCODE_HOME/"* ]]; then
+      say "  .env names your own OpenCode ($envoc): left as it is"
+    else set_oc=1; changes+=("OPENCODE_BIN in .env -> the pinned OpenCode"); fi
+  fi
+  ((${#changes[@]})) || { say "  nothing to change"; return 0; }
+  if ! ((created)); then        # an organism that was already there: ask first
+    say "  this would change $ORG:"; printf '    - %s\n' "${changes[@]}"
+    if ((ORG_FROM_CWD && YES)); then  # --yes covers installs, not an organism you did not name
+      say "  not changed: name it to change it unattended (./install.sh --yes --org $(printf '%q' "$ORG"))"
+      NOTES+=("organism left as it was; to switch it: ./install.sh --org $(printf '%q' "$ORG")"); return 0
+    fi
+    if ! ask "  Make these changes?" y; then
+      NOTES+=("organism left as it was; to switch it later: ./install.sh --org $(printf '%q' "$ORG")"); return 0
+    fi
+  fi
+  if ((DRY)); then printf '  would: %s\n' "${changes[@]}"; return 0; fi
+  if ((set_mode)); then
+    (cd "$ORG" && ORGANISM_ROOT="$ORG" organism turtle on --local) || MISSING+=("turtle mode: cd $(printf '%q' "$ORG") && organism turtle on --local")
+  elif [[ -n "$EP_BASE" && "$mode" == turtle && "$dp" == open ]]; then say "  turtle mode on the local model: already on"; fi
+  if ((set_ep)); then
+    local f
+    if f="$(python3 -B "$KIT/lib/install/local_model.py" write "$ORG" "$EP_NAME" "$EP_BASE" "$EP_MODEL" "$EP_CTX" 2>&1)"; then
+      say "  model server written to $f (endpoint '$EP_NAME', the default)"
+      local bk; bk="$(cd "$KIT/core/turtle" && python3 -B -c 'import sys, cost; from pathlib import Path; print(cost.billing_kind(Path(sys.argv[1]), "open", {}))' "$ORG" 2>/dev/null)"
+      [[ "$bk" == local ]] && say "  the turtle will count it as a local model (\$0)"
+    else say "  $f"; MISSING+=("model server not written: $f"); fi
+  fi
+  if ((set_oc)); then
+    # the organism names the pinned OpenCode itself, so another opencode earlier on a PATH (the service's PATH starts
+    # with /usr/local/bin) is never picked by mistake
+    local se
+    if se="$(python3 -B "$KIT/lib/install/local_model.py" setenv "$ORG" OPENCODE_BIN "$OC_BIN" 2>&1)"; then
+      say "  OPENCODE_BIN set in $ORG/.env (the pinned OpenCode; the previous .env is kept as .env.before-install)"
+    else say "  $se"; MISSING+=("OPENCODE_BIN: could not update $ORG/.env ($se); add the line OPENCODE_BIN=$OC_BIN"); fi
+  fi
+}
+
+service_step() {
+  [[ -n "$ORG" ]] && is_org "$ORG" || return 0
+  head1 "Background service"
+  local unit; unit="organism-turtle-$(jq -r '.id // ""' "$ORG/.organism/organism.json").service"
+  if have systemctl && systemctl --user is-active --quiet "$unit" 2>/dev/null; then
+    say "  the turtle service is already running ($unit)"; PRESENT+=("turtle service"); SERVICE_STATE="running"; return 0
+  fi
+  [[ "$SERVICE" == no ]] && { SERVICE_STATE="not installed"; return 0; }
+  say "  The turtle can run in the background and start again after a crash or a reboot."
+  local yes=0
+  if [[ "$SERVICE" == yes ]]; then yes=1
+  elif ! ((YES)) && tty_ok && ask "  Install it as a service now?" n; then yes=1; fi
+  if ((yes)); then
+    if ((DRY)); then say "  would run: organism turtle install"; SERVICE_STATE="would install"
+    elif (cd "$ORG" && ORGANISM_ROOT="$ORG" organism turtle install); then SERVICE_STATE="installed"; INSTALLED+=("turtle service")
+    else SERVICE_STATE="not installed"; MISSING+=("turtle service: cd $(printf '%q' "$ORG") && organism turtle install (or run it in a terminal: organism turtle run)"); fi
+  else SERVICE_STATE="not installed (later: cd $(printf '%q' "$ORG") && organism turtle install)"; fi
+}
+
+doctor_step() {
+  head1 "6. Check (organism doctor)"
+  if ((DRY)) && ! { [[ -n "$ORG" ]] && is_org "$ORG"; }; then say "  would run organism doctor"; return 0; fi
+  local out rc
+  if [[ -n "$ORG" ]] && is_org "$ORG"; then out="$(cd "$ORG" && ORGANISM_ROOT="$ORG" organism doctor 2>&1)"; rc=$?
+  else out="$(cd "$HOME" && env -u ORGANISM_ROOT organism doctor 2>&1)"; rc=$?; fi
+  printf '%s\n' "$out" | sed 's/^/  /'
+  DOCTOR_LINE="$(tail -1 <<<"$out")"
+  while IFS= read -r l; do MISSING+=("doctor: ${l#*FAIL  }"); done < <(grep '^  FAIL' <<<"$out")
+  return 0
+}
+
+summary() {
+  head1 "Summary"
+  ((DRY)) && say "  (dry run: nothing was changed)"
+  ((${#INSTALLED[@]})) && say "  installed now:  $(IFS=,; printf '%s' "${INSTALLED[*]}" | sed 's/,/, /g')"
+  ((${#PRESENT[@]}))   && say "  already there:  $(IFS=,; printf '%s' "${PRESENT[*]}" | sed 's/,/, /g')"
+  [[ -n "$EP_BASE" ]] && say "  model server:   $EP_MODEL at $EP_BASE (context $EP_CTX; tool calling ${EP_TOOLS:-not checked})"
+  if [[ -n "$ORG" ]] && is_org "$ORG"; then say "  organism:       $ORG ($(jq -r '.run_mode // "normal"' "$ORG/.organism/organism.json" 2>/dev/null) mode, default pipe $(jq -r '.default_pipe // "claude"' "$ORG/.organism/registry.json" 2>/dev/null))"
+  elif [[ -n "$ORG" ]] && ((DRY)); then say "  organism:       $ORG (would be created)"; fi
+  [[ -n "${SERVICE_STATE:-}" ]] && say "  service:        $SERVICE_STATE"
+  [[ -n "${DOCTOR_LINE:-}" ]] && say "  check:          $DOCTOR_LINE"
+  if ((${#MISSING[@]})); then
+    say ""; say "Still missing, and the command that fixes it:"
+    printf '%s\n' "${MISSING[@]}" | awk '!s[$0]++' | sed 's/^/  - /'
+  fi
+  if ((${#NOTES[@]})); then say ""; say "Notes:"; printf '%s\n' "${NOTES[@]}" | sed 's/^/  - /'; fi
+  say ""
+  if [[ -n "${RC_CHANGED:-}" ]]; then say "Open a new terminal (or run: source $RC_CHANGED) so the organism command is found."; fi
+  if [[ -n "$ORG" ]] && { is_org "$ORG" || ((DRY)); }; then
+    say "Next:"
+    say "  cd $(printf '%q' "$ORG")"
+    case "${SERVICE_STATE:-}" in
+      installed|running) say "  organism turtle status        # the turtle is running in the background" ;;
+      *) say "  organism turtle run           # watch it work (Ctrl-C stops it)" ;;
+    esac
+    say "  organism turtle urgent \"What you want done, in a sentence or two.\""
+  else
+    say "Next: ./install.sh --org ~/my-org   (creates your organism on the model server found above)"
+  fi
+  ((${#MISSING[@]} == 0))
+}
+
+root_guard() {  # sudo ./install.sh would set everything up for root; --yes does not cover going on
+  if [[ $EUID -eq 0 && -n "${SUDO_USER:-}" ]]; then
+    say "You ran this with sudo: everything would be set up for root, not for $SUDO_USER."
+    say "Run it as yourself (./install.sh); it asks for sudo only for system packages."
+    local a=""; if tty_ok; then printf 'Continue as root anyway? [y/N] ' >/dev/tty; IFS= read -r a </dev/tty || a=""; fi
+    [[ "$a" =~ ^[Yy] ]] || { say "Stopped (--yes does not cover this; answer on a terminal to go on as root)."; exit 1; }
+  fi
+}
+
+main() {
+  parse_args "$@"
+  local here=""
+  [[ -n "${BASH_SOURCE[0]:-}" && -f "${BASH_SOURCE[0]}" ]] && here="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+  if [[ -z "$here" || ! -f "$here/bin/organism" ]]; then bootstrap; return; fi
+  KIT="$here"
+  root_guard
+  say "Coherent Turtle installer — toolkit at $KIT$( ((DRY)) && printf ' (dry run: nothing will change)')"
+  detect_os
+  system_tools
+  local m; for m in jq python3; do have "$m" || { summary; say "Cannot continue without $m."; return 1; }; done
+  opencode_step
+  path_step
+  model_step
+  org_step
+  doctor_step
+  service_step
+  summary
+}
+
+main "$@"
