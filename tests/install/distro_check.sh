@@ -8,7 +8,10 @@
 # found endpoint.
 # Adjustments a real machine does not need, because only uid 0 exists here: apt sandbox user root; chown/chgrp to
 # other ids made to succeed; pacman DisableSandbox, CheckSpace off, keyring initialised (an Arch first boot does this).
-# Needs: unshare (util-linux) with user namespaces enabled, curl, git, python3, xz. Work dir: $DISTRO_CHECK_DIR
+# DISTRO_CHECK_NO_GIT=1: the machine never gets git. The toolkit comes as the .tar.gz (lib/install/make_tarball.sh)
+# downloaded by curl in the curl | bash form, the installer runs with --no-git, and then a turtle turn runs with the
+# test stand-in agent; PASS also needs: no git on the machine, no .git in the organism, one ok turn.
+# Needs: unshare (util-linux) with user namespaces enabled, curl, git (not in NO_GIT mode), python3, xz. Work dir: $DISTRO_CHECK_DIR
 # (default /tmp/seedling-distro-check). Default distributions: debian ubuntu fedora archlinux.
 set -uo pipefail
 KIT="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../.." && pwd)"
@@ -18,10 +21,16 @@ declare -A REL=([debian]=bookworm [ubuntu]=noble [fedora]=44 [archlinux]=current
 DISTROS=("$@"); ((${#DISTROS[@]})) || DISTROS=(debian ubuntu fedora archlinux)
 unshare -r true 2>/dev/null || { echo "user namespaces are not available here"; exit 2; }
 
-# the toolkit as a git repository (what a clone would give)
+NO_GIT="${DISTRO_CHECK_NO_GIT:-0}"
 rm -rf "$W/kit"; mkdir -p "$W/kit"
-(cd "$KIT" && tar --exclude=.git --exclude=__pycache__ --exclude=browser-capture -cf - .) | (cd "$W/kit" && tar -xf -)
-git -C "$W/kit" init -q && git -C "$W/kit" add -A && git -C "$W/kit" -c user.name=check -c user.email=check@localhost commit -qm kit
+if [[ "$NO_GIT" == 1 ]]; then   # the toolkit as the downloadable .tar.gz
+  bash "$KIT/lib/install/make_tarball.sh" --copy "$W/kit" >/dev/null || { echo "make_tarball failed"; exit 2; }
+  SRC_ENV="SEEDLING_TARBALL_URL=file:///srv/kit/seedling.tar.gz"; EXTRA="--no-git"
+else                            # the toolkit as a git repository (what a clone would give)
+  (cd "$KIT" && tar --exclude=.git --exclude=__pycache__ --exclude=browser-capture -cf - .) | (cd "$W/kit" && tar -xf -)
+  git -C "$W/kit" init -q && git -C "$W/kit" add -A && git -C "$W/kit" -c user.name=check -c user.email=check@localhost commit -qm kit
+  SRC_ENV="SEEDLING_REPO_URL=/srv/kit"; EXTRA=""
+fi
 
 PORT="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')"
 python3 -B "$KIT/tests/install/fake_openai_server.py" "$PORT" tools-ok llama.cpp >/dev/null 2>&1 & SRV=$!
@@ -54,15 +63,28 @@ for d in "${DISTROS[@]}"; do
   unshare -r -m -p -f bash -c "
     mount -t proc proc '$R/proc' && mount --rbind /dev '$R/dev' && mount --rbind '$W/kit' '$R/srv/kit' || exit 9
     /usr/sbin/chroot '$R' /usr/bin/env -i HOME=/root SHELL=/bin/bash TERM=dumb LANG=C.UTF-8 \
-      PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin SEEDLING_REPO_URL=/srv/kit \
+      PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin $SRC_ENV \
       bash -c '[ -x /usr/bin/pacman-key ] && { pacman-key --init; pacman-key --populate archlinux; } >/dev/null 2>&1
-        cd /root && bash -s -- --yes --org /root/my-org --name check --binder \"Check the installer.\" \
-          --endpoint http://127.0.0.1:$PORT < /tmp/install.sh; echo INSTALLER_EXIT=\$?'
+        cd /root && bash -s -- --yes $EXTRA --org /root/my-org --name check --binder \"Check the installer.\" \
+          --endpoint http://127.0.0.1:$PORT < /tmp/install.sh; echo INSTALLER_EXIT=\$?
+        if [ $NO_GIT = 1 ]; then
+          command -v git >/dev/null 2>&1 && echo GIT_PRESENT || echo GIT_ABSENT
+          [ -e /root/my-org/.git ] && echo ORG_GIT_PRESENT
+          K=/root/seedling; S=\$K/tests/runtime/stub_bin
+          export PATH=\$S:\$K/bin:\$PATH ORGANISM_ROOT=/root/my-org OPENCODE_BIN=\$S/opencode \
+            ORGANISM_TURTLE_HARNESS_NAMES==stub_agent ORGANISM_TURTLE_TEST=1 ORGANISM_TURTLE_SCOPE=0 ORGANISM_MIN_FREE_MB=1
+          cd /root/my-org && organism turtle set idle_max_sec 1 >/dev/null && organism turtle urgent \"Write hello.\" >/dev/null
+          timeout -s TERM 45 organism turtle run >/tmp/loop.log 2>&1
+          grep -q \"outcome.: *.ok\" logs/turns.jsonl 2>/dev/null && echo TURN_OK || { echo TURN_FAIL; tail -20 /tmp/loop.log; }
+        fi'
   " > "$log" 2>&1
   ok=1
   grep -q '^INSTALLER_EXIT=0' "$log" || ok=0
   [[ "$(unshare -r cat "$R/root/my-org/.organism/organism.json" 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("run_mode"))' 2>/dev/null)" == turtle ]] || ok=0
   unshare -r grep -q "127.0.0.1:$PORT/v1" "$R/root/my-org/.organism/open_endpoints.json" 2>/dev/null || ok=0
+  if [[ "$NO_GIT" == 1 ]]; then
+    grep -qx GIT_ABSENT "$log" && grep -qx TURN_OK "$log" && ! grep -qx ORG_GIT_PRESENT "$log" || ok=0
+  fi
   if ((ok)); then echo "PASS $d ($(sed -n 's/^  installed now:  //p' "$log"))"
   else echo "FAIL $d (log: $log)"; sed -n '/== Summary/,$p' "$log" | head -20 | sed 's/^/    /'; rc_all=1; fi
 done

@@ -121,6 +121,9 @@ def apply(root: Path, bdir: Path, dry_run: bool = False) -> int:
         oc.die(f"target_base {base} does not exist")
     patches = [bdir / p for p in pay.get("patch_files", [])]
     news = [p for p in (bdir / "new_files").rglob("*") if p.is_file()] if (bdir / "new_files").is_dir() else []
+    if patches and shutil.which("git") is None:
+        oc.die("this bundle has .patch files, and applying them needs git, which is not installed "
+               "(bundles with only new_files/ apply without git); the bundle is left as it was")
     lock = root / ".organism" / "run" / "patch.lock"
     lock.parent.mkdir(parents=True, exist_ok=True)
     with open(lock, "w") as lk:

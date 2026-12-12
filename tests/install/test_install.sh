@@ -169,7 +169,7 @@ mkdir -p "$T/src"; (cd "$KIT" && tar --exclude=.git --exclude=__pycache__ -cf - 
 git -C "$T/src" init -q && git -C "$T/src" add -A && git -C "$T/src" -c user.name=t -c user.email=t@t commit -qm kit
 out="$(env -i HOME="$T/h11" SHELL=/bin/bash PATH="$TB" LANG=C.UTF-8 SEEDLING_OPENCODE_LOCK="$T/good.lock" \
        SEEDLING_REPO_URL="$T/src" bash -s -- --yes --no-org --no-model --kit-dir "$T/h11/kit" < "$KIT/install.sh" 2>&1)"
-ck "$out" "no toolkit clone here yet" "bootstrap mode"
+ck "$out" "no toolkit here yet" "bootstrap mode"
 [[ -x "$T/h11/kit/bin/organism" ]] && pass "toolkit cloned" || failt "not cloned"
 ck "$out" "toolkit at $T/h11/kit" "continued from the clone"
 grep -qF "$T/h11/kit/bin" "$T/h11/.bashrc" && pass "PATH points at the clone" || failt "PATH"

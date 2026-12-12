@@ -14,8 +14,8 @@ installs or checks everything below, sets up your first organism and runs `organ
 
 ## 0. What you need
 
-- Linux (or WSL) with `bash`, `jq`, `python3` (3.8+), `git`, `curl`, `flock`, `setsid`. Optional: `gpg` (encrypted
-  backups), `crontab` (scheduled sensors).
+- Linux (or WSL) with `bash`, `jq`, `python3` (3.8+), `curl`, `flock`, `setsid`. Optional: `git` (history of your
+  organism, patch files), `gpg` (encrypted backups), `crontab` (scheduled sensors).
 - At least one agent CLI, logged in: Claude Code (`claude`), OpenAI Codex (`codex`), Gemini CLI (`gemini`),
   Google Antigravity (`agy`) or OpenCode (`opencode`, for open-weight models). Install them from their own
   publishers; the toolkit bundles none of them.
@@ -28,7 +28,10 @@ export PATH="$HOME/seedling/bin:$PATH"     # add this line to ~/.bashrc to keep 
 organism help
 ```
 
-The toolkit directory (KIT) is never written at run time; update it with `git pull`.
+Without git, download the toolkit as a `.tar.gz` instead of cloning: `tar -xzf seedling.tar.gz -C ~` (it unpacks to
+`~/seedling`), then the same `export PATH` line.
+
+The toolkit directory (KIT) is never written at run time; update it with `git pull` (or a new download).
 
 ## 2. Create an organism
 
@@ -39,7 +42,8 @@ cd ~/my-org
 
 This makes the root member (`CLAUDE.md`, `CANON.md`, `.swarms/state.json`), the member registry
 (`.organism/registry.json`), the four channels (`walls/ patches/ surprises/ archive/`), a `.env` for your keys
-(mode 600, git-ignored), the hooks in `.claude/settings.json`, and a git repository.
+(mode 600, git-ignored), the hooks in `.claude/settings.json`, and a git repository (when git is installed; without it, init says so once
+and everything else is the same).
 
 Open `CLAUDE.md` and read it: it is the root's charter. The binder is the one sentence everything serves.
 

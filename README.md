@@ -24,12 +24,18 @@ behind the rules on day one, so you don't have to build them yourself.
 curl -fsSL https://github.com/JimmyJimmyJimmy-svg/coherence-swarm/raw/HEAD/install.sh | bash
 ```
 
-or, from a clone: `./install.sh`. It checks and (after asking) installs everything the toolkit needs (system tools,
+or, from a clone or an unpacked download: `./install.sh`. It checks and (after asking) installs everything the toolkit needs (system tools,
 OpenCode for local models), puts `organism` on your PATH, finds the model server running on your machine and checks
 it can call tools, creates your first organism in Coherent Turtle mode, runs `organism doctor`, and ends with what is
 installed, what is missing and the command that fixes it. `./install.sh --dry-run` shows the plan and changes nothing;
 `--help` lists the options. Linux and WSL (apt, dnf, pacman); on a Mac, run it in a Linux VM. Details:
 [docs/TURTLE.md](docs/TURTLE.md).
+
+Without git: download the toolkit as a `.tar.gz`, then `tar -xzf seedling.tar.gz && cd seedling && ./install.sh`.
+The `curl | bash` form also works without git (it downloads the `.tar.gz` with curl). git is optional everywhere:
+without it your organism has no change history and patch bundles that carry `.patch` files cannot be applied;
+everything else, including turtle turns, works the same. To make the `.tar.gz` from a copy of the toolkit:
+`lib/install/make_tarball.sh [OUT_DIR]`.
 
 ## Quick start (by hand)
 
@@ -56,8 +62,9 @@ read-only unless you pass `--write`, `--send` or `--deploy`; payment smokes refu
 
 ## Two directories
 
-The toolkit you cloned (the kit) is code only and is never written at run time; update it with `git pull`. Your
-organism (made by `organism init`) holds your charters, canon, state and channels; keep it in its own git repository.
+The toolkit you cloned (the kit) is code only and is never written at run time; update it with `git pull` (or by
+downloading a new `.tar.gz`). Your organism (made by `organism init`) holds your charters, canon, state and channels;
+keep it in its own git repository if you use git.
 
 ## Always-on servers
 

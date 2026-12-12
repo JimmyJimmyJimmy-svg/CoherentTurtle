@@ -6,7 +6,8 @@ Creates a new organism in <dir> (created if missing; must not already hold one):
   .organism/{organism.json,registry.json,urgent_hmac.key,run/}                  identity, members, URGENT signing key
   walls/ patches/ surprises/ archive/ stewards/ logs/                           the four pillars + member and log dirs
   .env (from the toolkit's env.example when present; mode 600), .gitignore, .claude/settings.json (hooks)
-Runs `git init` when <dir> is not inside a git repository (skip with --no-git). Writes nothing in the toolkit.
+Runs `git init` when <dir> is not inside a git repository (skip with --no-git; skipped, with one line saying so,
+when git is not installed). Writes nothing in the toolkit.
 """
 from __future__ import annotations
 
@@ -14,6 +15,7 @@ import argparse
 import json
 import os
 import secrets
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -92,7 +94,11 @@ def main(argv: list[str]) -> int:
         with open(gi, "a") as fh:
             fh.write(("\n" if have and have[-1] else "") + "\n".join(add) + "\n")
 
-    if not a.no_git:
+    use_git = not a.no_git and shutil.which("git") is not None
+    if not a.no_git and not use_git:
+        print("git is not installed, so the organism is not made a git repository (it works the same; "
+              "install git later and run `git init` in it to keep its history)")
+    if use_git:
         inside = subprocess.run(["git", "-C", str(root), "rev-parse", "--is-inside-work-tree"],
                                 capture_output=True, text=True).returncode == 0
         if not inside:
@@ -113,7 +119,8 @@ def main(argv: list[str]) -> int:
         print("  $EDITOR CLAUDE.md          # read the root charter (your binder is in it)")
     print("  $EDITOR .env               # add the keys you need (see docs/QUICKSTART.md)")
     print("  organism doctor")
-    print("  git add -A && git commit -m 'organism init'   # keep your organism's history (.env is ignored)")
+    if use_git:
+        print("  git add -A && git commit -m 'organism init'   # keep your organism's history (.env is ignored)")
     return 0
 
 

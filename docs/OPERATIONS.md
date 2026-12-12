@@ -41,7 +41,8 @@ Claude Code session.
 | archive | `organism archive` (hourly by cron) | `archive/<member>/`, `archive/index.jsonl` | append-only |
 
 Rules the tools enforce: every wall has `citations` and a full `anti_binder`; a patch is applied only after
-`git apply --check` passes, and is rolled back if a verification gate fails; a surprise filed with `--key` updates
+`git apply --check` passes (bundles with `.patch` files need git; bundles with only new files do not), and is
+rolled back if a verification gate fails; a surprise filed with `--key` updates
 the open one with that key instead of piling up copies.
 
 `organism refresh` rebuilds the dashboards: `walls/state.json` (pending per channel, oldest pending, reply fraction,

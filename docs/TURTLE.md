@@ -19,8 +19,9 @@ curl -fsSL https://github.com/JimmyJimmyJimmy-svg/coherence-swarm/raw/HEAD/insta
 
 It asks before every change and does this:
 
-1. installs the system tools that are missing (`bash jq python3 git curl flock setsid tar`, and `crontab` and `gpg`
-   as recommended) with apt, dnf or pacman; sudo only after you say yes;
+1. installs the system tools that are missing (`bash jq python3 curl flock setsid tar`, and `crontab` and `gpg`
+   as recommended) with apt, dnf or pacman; sudo only after you say yes. git is optional and offered once (default
+   no; `--no-git` never offers it): nothing in the turtle needs it;
 2. installs OpenCode, the open-source coding agent the turtle runs your model with, at the version this toolkit is
    tested with (`lib/install/opencode.lock`), refusing the download unless its sha512 matches, never self-updating;
 3. adds the toolkit's `bin/` to your PATH (one marked block in `~/.bashrc`, `~/.zshrc` or `~/.profile`);
@@ -30,6 +31,17 @@ It asks before every change and does this:
 5. creates your organism (name and one-sentence purpose), switches it to turtle mode on that model and writes the
    server into its `.organism/open_endpoints.json`; offers to install the turtle as a background service;
 6. runs `organism doctor` and prints what is installed, what is missing and the command that fixes it.
+
+No git? Download the toolkit as a `.tar.gz` and run the installer from it:
+
+```bash
+tar -xzf seedling.tar.gz && cd seedling && ./install.sh
+```
+
+The `curl | bash` form works without git too (it downloads the same `.tar.gz` with curl and tar). Without git an
+organism has no change history and patch bundles with `.patch` files cannot be applied (`organism patch apply` says
+so and leaves them as they are); turtle turns, the console and `organism doctor` work the same. The `.tar.gz` is
+made with `lib/install/make_tarball.sh`.
 
 Then:
 

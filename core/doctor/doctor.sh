@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # organism doctor — checks that cost nothing and change nothing. Exit 1 if any FAIL (WARN does not fail).
-#   tools      bash, jq, python3 (>= 3.8), git, curl, flock, setsid (required); gpg, crontab (optional)
+#   tools      bash, jq, python3 (>= 3.8), curl, flock, setsid (required); git, gpg, crontab (optional)
 #   pipes      which agent CLIs are installed, and signs that each is logged in (files / keys present; no API call)
 #   organism   registry valid (bounds, owns, dirs), charters + AGENTS.md mirrors, rules copies current, hooks current,
 #              .env mode 600, URGENT key present, root binder filled in, uncertified members, sensor liveness
@@ -16,11 +16,13 @@ warn() { printf '  WARN  %s\n' "$*"; WARNS=$((WARNS+1)); }
 fail() { printf '  FAIL  %s\n' "$*"; FAILS=$((FAILS+1)); }
 
 echo "tools"
-for c in bash jq python3 git curl flock setsid; do
+for c in bash jq python3 curl flock setsid; do
   command -v "$c" >/dev/null 2>&1 && ok "$c" || fail "$c not found"
 done
 python3 -c 'import sys; sys.exit(sys.version_info < (3, 8))' 2>/dev/null && ok "python3 >= 3.8" || fail "python3 >= 3.8 needed"
 for c in gpg crontab; do command -v "$c" >/dev/null 2>&1 && ok "$c (optional)" || warn "$c not found (optional)"; done
+# git: not needed to run; without it there is no organism history and .patch files in patch bundles cannot be applied
+command -v git >/dev/null 2>&1 && ok "git (optional)" || printf '  --    git not installed (optional: organism history, patch files)\n'
 
 ROOT=""
 if ROOT="$(org_root 2>/dev/null)"; then :; else ROOT=""; fi

@@ -1,15 +1,18 @@
 #!/usr/bin/env bash
 # install.sh — one command from nothing to a working `organism turtle run`.
 #
-#   ./install.sh                 from a clone of the toolkit
+#   ./install.sh                 from a clone or an unpacked copy of the toolkit
 #   curl -fsSL https://github.com/JimmyJimmyJimmy-svg/coherence-swarm/raw/HEAD/install.sh | bash
-#                                without a clone: gets the tools it needs, clones the toolkit to ~/seedling
-#                                (--kit-dir DIR to choose), then continues from the clone
+#                                without a copy: gets the tools it needs, puts the toolkit in ~/seedling
+#                                (--kit-dir DIR to choose; git clone if git is installed, else a .tar.gz
+#                                download with curl), then continues from there
+#   tar -xzf seedling.tar.gz && cd seedling && ./install.sh
+#                                from a downloaded .tar.gz of the toolkit: no git needed
 #
 # What it does, asking before each change (nothing is installed without your yes):
-#   1. system tools: bash, jq, python3 (3.8+), git, curl, flock and setsid (util-linux), tar; and, recommended,
+#   1. system tools: bash, jq, python3 (3.8+), curl, flock and setsid (util-linux), tar; and, recommended,
 #      crontab (restarts a stuck turtle) and gpg (encrypted backups). Uses apt, dnf or pacman, with sudo only
-#      after you say yes.
+#      after you say yes. git is optional and offered once (default no): nothing needs it.
 #   2. OpenCode, the open-source coding agent the turtle runs your local model with: the pinned version from
 #      lib/install/opencode.lock, checked against its sha512 before use, never self-updating.
 #   3. the toolkit's bin/ (and ~/.local/bin) on your PATH, through one marked block in your shell's rc file.
@@ -35,6 +38,7 @@
 #   --service           install the turtle as a background service at the end   --no-service   do not ask
 #   --kit-dir DIR       where the curl|bash form clones the toolkit (default ~/seedling)
 #   --no-rc             do not touch shell rc files (print the PATH line instead)
+#   --no-git            do not offer git (it is optional); remembered for later runs
 #   -h, --help
 set -uo pipefail
 
@@ -45,7 +49,7 @@ REPO_REF="${SEEDLING_REF:-}"
 
 # ------------------------------------------------------------------ small helpers
 YES=0 DRY=0 ORG="" ORG_ASKED=0 NO_ORG=0 NAME="" BINDER="" EP_URL="" EP_MODEL="" EP_CTX="" NO_MODEL=0 SERVICE=""
-KIT_DIR="$HOME/seedling" NO_RC=0 ARGS=("$@") EP_URLS=() ORG_FROM_CWD=0
+KIT_DIR="$HOME/seedling" NO_RC=0 NO_GIT=0 ARGS=("$@") EP_URLS=() ORG_FROM_CWD=0
 INSTALLED=() PRESENT=() MISSING=() NOTES=()
 say()  { printf '%s\n' "$*"; }
 head1() { printf '\n== %s\n' "$*"; }
@@ -75,7 +79,7 @@ run() {  # run a changing command, or show it under --dry-run
 usage() {
   if [[ -n "${BASH_SOURCE[0]:-}" && -f "${BASH_SOURCE[0]}" ]]; then sed -n '2,/^set -uo/p' "${BASH_SOURCE[0]}" | sed '$d; s/^# \{0,1\}//'
   else say "Options: --yes --dry-run --org DIR --name N --purpose \"...\" --endpoint URL --model ID --context N --no-model"
-       say "         --no-org --service --no-service --kit-dir DIR --no-rc. Full help: ./install.sh --help in the clone."; fi
+       say "         --no-org --service --no-service --kit-dir DIR --no-rc --no-git. Full help: ./install.sh --help in the clone."; fi
 }
 
 parse_args() {
@@ -95,6 +99,7 @@ parse_args() {
       --no-service) SERVICE=no ;;
       --kit-dir) KIT_DIR="${2:?}"; shift ;;
       --no-rc) NO_RC=1 ;;
+      --no-git) NO_GIT=1 ;;
       -h|--help) usage; exit 0 ;;
       *) say "install.sh: unknown option '$1' (see --help)"; exit 2 ;;
     esac
@@ -137,7 +142,7 @@ pkg_for() {  # tool -> package name for this package manager
 }
 
 # ------------------------------------------------------------------ 1. system tools
-REQUIRED=(bash jq python3 git curl flock setsid tar)
+REQUIRED=(bash jq python3 curl flock setsid tar)
 OPTIONAL=(crontab gpg)
 system_tools() {
   head1 "1. System tools"
@@ -207,30 +212,92 @@ system_tools() {
   ((ok)) || say "  the package manager reported an error (see above)"
 }
 
-# ------------------------------------------------------------------ bootstrap (curl | bash, no clone yet)
+# git is optional: nothing in the turtle needs it. It keeps your organism's history and applies patch bundles that
+# carry .patch files. Offered once, default no; a no (or --no-git) is remembered and never asked again.
+GIT_DECLINED="${XDG_DATA_HOME:-$HOME/.local/share}/seedling/git-declined"
+git_offer() {
+  if have git; then PRESENT+=(git); return 0; fi
+  local why="nothing needs it; with it your organism keeps a history of its changes and can apply patch files"
+  if ((NO_GIT)) || [[ -f "$GIT_DECLINED" ]]; then
+    say "  git: not installed (your choice; $why)"
+    if ((NO_GIT)) && ! ((DRY)) && [[ ! -f "$GIT_DECLINED" ]]; then mkdir -p "$(dirname "$GIT_DECLINED")" && : > "$GIT_DECLINED"; fi
+    return 0
+  fi
+  say "  git: not installed. Optional: $why."
+  local cmd=""
+  case "$PM" in apt-get) cmd="apt-get install -y --no-install-recommends git" ;; dnf) cmd="dnf install -y git" ;; pacman) cmd="pacman -S --needed --noconfirm git" ;; esac
+  if [[ -z "$cmd" || "$SUDO" == none ]]; then NOTES+=("git is not installed; that is fine (optional: organism history, patch files)"); return 0; fi
+  local pre=(); [[ -n "$SUDO" ]] && pre=(sudo)
+  if ask "  Install git (optional)?" n; then
+    if ((DRY)); then say "  would run: ${pre[*]:+${pre[*]} }$cmd"; return 0; fi
+    [[ "$PM" == apt-get ]] && "${pre[@]}" apt-get update -q
+    # shellcheck disable=SC2086
+    "${pre[@]}" $cmd; hash -r
+    if have git; then INSTALLED+=(git); else NOTES+=("git did not install; that is fine (optional)"); fi
+  else
+    if tty_ok && ! ((YES)) && ! ((DRY)); then mkdir -p "$(dirname "$GIT_DECLINED")" && : > "$GIT_DECLINED"; say "  not installing git; you will not be asked again"; fi
+    NOTES+=("git is not installed; that is fine (optional: organism history, patch files)")
+  fi
+}
+
+# ------------------------------------------------------------------ bootstrap (curl | bash, no toolkit here yet)
+# Where the toolkit download comes from when git is not installed: SEEDLING_TARBALL_URL, else the repository's
+# archive of SEEDLING_REF (default: its main branch).
+tarball_url() {
+  if [[ -n "${SEEDLING_TARBALL_URL:-}" ]]; then printf '%s' "$SEEDLING_TARBALL_URL"; return; fi
+  [[ "$REPO_URL" == https://github.com/* ]] || return 1
+  printf '%s/archive/%s.tar.gz' "${REPO_URL%.git}" "${REPO_REF:-HEAD}"
+}
+# fetch_tarball DEST: download, unpack into a temporary directory beside DEST, check it is the toolkit, move it to DEST
+fetch_tarball() {
+  local dest="$1" url tmp top
+  url="$(tarball_url)" || { say "  no download address for $REPO_URL; set SEEDLING_TARBALL_URL, or install git"; return 1; }
+  if ((DRY)); then say "  would download $url and unpack it to $dest"; return 0; fi
+  tmp="$(mktemp -d "$(dirname "$dest")/.seedling-download.XXXXXX")" || return 1
+  say "  downloading $url"
+  if ! curl -fsSL --retry 2 -o "$tmp/kit.tar.gz" "$url"; then say "  download failed"; rm -rf "$tmp"; return 1; fi
+  mkdir "$tmp/x"
+  if ! tar -xzf "$tmp/kit.tar.gz" -C "$tmp/x" --no-same-owner; then say "  the download is not a readable .tar.gz"; rm -rf "$tmp"; return 1; fi
+  top="$tmp/x"; [[ -f "$top/bin/organism" ]] || top="$(find "$tmp/x" -mindepth 2 -maxdepth 3 -path '*/bin/organism' -type f -print -quit)"
+  top="${top%/bin/organism}"
+  if [[ -z "$top" || ! -f "$top/bin/organism" || ! -f "$top/install.sh" ]]; then say "  the download does not contain the toolkit"; rm -rf "$tmp"; return 1; fi
+  mv "$top" "$dest" || { rm -rf "$tmp"; return 1; }
+  rm -rf "$tmp"
+}
 bootstrap() {
-  say "Coherent Turtle installer (no toolkit clone here yet)"
+  say "Coherent Turtle installer (no toolkit here yet)"
   root_guard
   detect_os
-  local need_kit=0
-  have git && have curl || need_kit=1
-  if ((need_kit)); then
-    REQUIRED=(git curl tar); OPTIONAL=(); system_tools
-    have git || { say "git is needed to get the toolkit; install it and run this again."; exit 1; }
+  if ! have curl || ! have tar; then
+    REQUIRED=(curl tar); OPTIONAL=(); system_tools
+    have curl && have tar || { say "curl and tar are needed to get the toolkit; install them and run this again."; exit 1; }
   fi
   head1 "Get the toolkit"
-  if [[ -f "$KIT_DIR/bin/organism" && -d "$KIT_DIR/.git" ]]; then
+  if [[ -f "$KIT_DIR/bin/organism" && -d "$KIT_DIR/.git" ]] && have git; then
     say "  toolkit already at $KIT_DIR"
     if ask "  Update it (git pull --ff-only)?" y; then run git -C "$KIT_DIR" pull --ff-only || say "  update failed; using it as it is"; fi
+  elif [[ -f "$KIT_DIR/bin/organism" ]]; then
+    say "  toolkit already at $KIT_DIR (to update it: download a new copy, or run this with --kit-dir to put it elsewhere)"
   elif [[ -e "$KIT_DIR" ]]; then
     say "  $KIT_DIR exists and is not the toolkit; choose another place with --kit-dir DIR"; exit 1
   else
-    if [[ "$REPO_URL" == @@* ]]; then say "  no repository address in this copy of the installer; set SEEDLING_REPO_URL"; exit 1; fi
-    say "  will clone $REPO_URL to $KIT_DIR"
-    ask "  Clone it now?" y || exit 1
-    run git clone ${REPO_REF:+--branch "$REPO_REF"} "$REPO_URL" "$KIT_DIR" || exit 1
+    if [[ "$REPO_URL" == @@* && -z "${SEEDLING_TARBALL_URL:-}" ]]; then
+      say "  no repository address in this copy of the installer; set SEEDLING_REPO_URL (or SEEDLING_TARBALL_URL)"; exit 1
+    fi
+    if have git && [[ "$REPO_URL" != @@* ]]; then
+      say "  will clone $REPO_URL to $KIT_DIR"
+      ask "  Clone it now?" y || exit 1
+      run git clone ${REPO_REF:+--branch "$REPO_REF"} "$REPO_URL" "$KIT_DIR" || exit 1
+    else
+      if have git; then say "  downloading the toolkit as a .tar.gz"
+      else say "  git is not installed, so the toolkit is downloaded as a .tar.gz instead (git is not needed)"; fi
+      say "  will download it to $KIT_DIR"
+      ask "  Download it now?" y || exit 1
+      mkdir -p "$(dirname "$KIT_DIR")" 2>/dev/null
+      fetch_tarball "$KIT_DIR" || exit 1
+    fi
   fi
-  if ((DRY)) && [[ ! -f "$KIT_DIR/install.sh" ]]; then say "(dry run: the rest of the plan is shown once the toolkit is cloned)"; exit 0; fi
+  if ((DRY)) && [[ ! -f "$KIT_DIR/install.sh" ]]; then say "(dry run: the rest of the plan is shown once the toolkit is here)"; exit 0; fi
   exec bash "$KIT_DIR/install.sh" "${ARGS[@]}"
 }
 
@@ -616,6 +683,7 @@ main() {
   say "Coherent Turtle installer — toolkit at $KIT$( ((DRY)) && printf ' (dry run: nothing will change)')"
   detect_os
   system_tools
+  git_offer
   local m; for m in jq python3; do have "$m" || { summary; say "Cannot continue without $m."; return 1; }; done
   opencode_step
   path_step
