@@ -28,8 +28,9 @@ export PATH="$HOME/seedling/bin:$PATH"     # add this line to ~/.bashrc to keep 
 organism help
 ```
 
-Without git, download the toolkit as a `.tar.gz` instead of cloning: `tar -xzf seedling.tar.gz -C ~` (it unpacks to
-`~/seedling`), then the same `export PATH` line.
+Without git, get the toolkit as a `.tar.gz` instead of cloning (one made with `lib/install/make_tarball.sh` unpacks to
+`seedling/`; a GitHub archive of the repository unpacks to a folder named after the repository and branch):
+`tar -xzf seedling.tar.gz -C ~` gives `~/seedling`; then the same `export PATH` line.
 
 The toolkit directory (KIT) is never written at run time; update it with `git pull` (or a new download).
 

@@ -55,10 +55,13 @@ l2="$(tar -tzf "$C/seedling.tar.gz" 2>/dev/null)"
 ck_not "$l2" "browser-flow" "ignored folder left out"
 ck_not "$l2" "seedling/.env" ".env left out"
 ck_not "$l2" "seedling/seedling.tar.gz" "an earlier archive is not packed into the new one"
-echo x > "$C/integrations/x/.npmrc"; echo x > "$C/integrations/x/svc-service-account.json"
+echo x > "$C/integrations/x/.npmrc"; echo x > "$C/integrations/x/svc-service-account.json"; echo x > "$C/integrations/x/credentials.json"
+mkdir -p "$C/integrations/x/.aws"; echo x > "$C/integrations/x/.aws/config"
 out="$(env -i HOME="$T" PATH="$TB" LANG=C.UTF-8 bash "$C/lib/install/make_tarball.sh" "$T/cp-out" 2>&1)"; rc=$?
 ck "$out" "look like keys or credentials" "key-like files stop the run"
 ck "$out" "integrations/x/.npmrc" "and are named"
+ck "$out" "integrations/x/credentials.json" "credentials.json refused"
+ck "$out" "integrations/x/.aws/config" ".aws folder refused"
 [[ $rc != 0 && ! -e "$T/cp-out/seedling.tar.gz" ]] && pass "no archive written" || failt "archive written (rc=$rc)"
 
 echo "unpack and install with no git (--yes)"
@@ -153,6 +156,7 @@ ck "$out" "not a readable .tar.gz" "a broken download is refused"
 out="$(env -i HOME="$T/h7" SHELL=/bin/bash PATH="$TB" LANG=C.UTF-8 SEEDLING_TARBALL_URL="file://$T/nothing-here.tar.gz" \
        bash -s -- --yes --no-org --no-model --kit-dir "$T/h7/kit" < "$K/install.sh" 2>&1)"; rc=$?
 ck "$out" "download failed" "a failed download is said plainly"
+ck_not "$out" "unbound variable" "no shell error after a failed download"
 [[ $rc != 0 && -z "$(ls -A "$T/h7" 2>/dev/null | grep -v '^\.local$')" ]] && pass "a failed download leaves nothing behind" || failt "left: $(ls -A "$T/h7")"
 out="$(env -i HOME="$T/h6" PATH="$TB" LANG=C.UTF-8 SEEDLING_REPO_URL=https://github.com/example/toolkit bash -s -- --dry-run --no-org --no-model --kit-dir "$T/h6/kit" < "$K/install.sh" 2>&1)"
 ck "$out" "would download https://github.com/example/toolkit/archive/HEAD.tar.gz" "dry run names the repository's .tar.gz"

@@ -256,13 +256,13 @@ fetch_tarball() {
   tmp="$(mktemp -d "$(dirname "$dest")/.seedling-download.XXXXXX")" || return 1
   trap 'rm -rf "$tmp"' EXIT; trap 'rm -rf "$tmp"; exit 130' INT TERM    # an interrupted download leaves nothing
   say "  downloading $url"
-  if ! curl -fsSL --retry 2 -o "$tmp/kit.tar.gz" "$url"; then say "  download failed"; rm -rf "$tmp"; return 1; fi
+  if ! curl -fsSL --retry 2 -o "$tmp/kit.tar.gz" "$url"; then say "  download failed"; rm -rf "$tmp"; trap - EXIT INT TERM; return 1; fi
   mkdir "$tmp/x"
-  if ! tar -xzf "$tmp/kit.tar.gz" -C "$tmp/x" --no-same-owner; then say "  the download is not a readable .tar.gz"; rm -rf "$tmp"; return 1; fi
+  if ! tar -xzf "$tmp/kit.tar.gz" -C "$tmp/x" --no-same-owner; then say "  the download is not a readable .tar.gz"; rm -rf "$tmp"; trap - EXIT INT TERM; return 1; fi
   top="$tmp/x"; [[ -f "$top/bin/organism" ]] || top="$(find "$tmp/x" -mindepth 2 -maxdepth 3 -path '*/bin/organism' -type f -print -quit)"
   top="${top%/bin/organism}"
-  if [[ -z "$top" || ! -f "$top/bin/organism" || ! -f "$top/install.sh" ]]; then say "  the download does not contain the toolkit"; rm -rf "$tmp"; return 1; fi
-  mv "$top" "$dest" || { rm -rf "$tmp"; return 1; }
+  if [[ -z "$top" || ! -f "$top/bin/organism" || ! -f "$top/install.sh" ]]; then say "  the download does not contain the toolkit"; rm -rf "$tmp"; trap - EXIT INT TERM; return 1; fi
+  mv "$top" "$dest" || { rm -rf "$tmp"; trap - EXIT INT TERM; return 1; }
   rm -rf "$tmp"; trap - EXIT INT TERM
 }
 bootstrap() {

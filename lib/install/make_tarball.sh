@@ -38,7 +38,9 @@ for line in open(os.path.join(kit, ".gitignore"), encoding="utf-8", errors="repl
 ALWAYS = {".git", ".organism", "logs", "node_modules", "__pycache__", ".claude"}
 ARCHIVE = re.compile(r".*\.(gz|tgz|zip|7z|tar|bz2|xz|zst|rar)$", re.I)
 KEYLIKE = re.compile(r"^(\.env(\..*)?|.*\.key|.*\.pem|id_(rsa|ed25519|ecdsa|dsa)(\.pub)?|.*\.p12|.*\.pfx|\.netrc|\.npmrc"
-                     r"|\.pypirc|\.pgpass|\.git-credentials|.*service[-_]?account.*|.*storage[-_]?state.*)$", re.I)
+                     r"|\.pypirc|\.pgpass|\.git-credentials|.*credential.*|.*service[-_]?account.*|.*storage[-_]?state.*"
+                     r"|.*secret.*|.*token.*\.json|.*cookie.*|.*\.kdbx)$", re.I)
+KEY_OK = {"env.example", "organism_secrets.py"}   # toolkit code whose name only looks like a key file
 def ignored(rel, is_dir):
     name, hit = rel.rsplit("/", 1)[-1], False
     for neg, dir_only, anchored, pat in rules:
@@ -58,7 +60,7 @@ for root, dirs, files in os.walk(kit):
         rel = rr + f
         if ignored(rel, False) or ARCHIVE.match(f) or f.endswith(".sha256") and ARCHIVE.match(f[:-7]):
             continue
-        if KEYLIKE.match(f) and f != "env.example":
+        if (KEYLIKE.match(f) or "/.aws/" in "/" + rel) and f not in KEY_OK:
             bad.append(rel)
             continue
         d = os.path.join(dest, rel)
