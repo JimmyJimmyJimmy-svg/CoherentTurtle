@@ -6,7 +6,7 @@ minutes. Every command below is run by the toolkit's own tests (`tests/runtime/`
 ## The short way
 
 ```bash
-curl -fsSL https://github.com/JimmyJimmyJimmy-svg/coherence-swarm/raw/HEAD/install.sh | bash      # or, from a clone: ./install.sh
+curl -fsSL https://github.com/JimmyJimmyJimmy-svg/CoherentTurtle/raw/HEAD/install.sh | bash      # or, from a clone: ./install.sh
 ```
 
 installs or checks everything below, sets up your first organism and runs `organism doctor`
@@ -25,7 +25,7 @@ installs or checks everything below, sets up your first organism and runs `organ
 ## 1. Get the toolkit and put it on your PATH
 
 ```bash
-git clone https://github.com/JimmyJimmyJimmy-svg/coherence-swarm.git ~/seedling
+git clone https://github.com/JimmyJimmyJimmy-svg/CoherentTurtle.git ~/seedling
 export PATH="$HOME/seedling/bin:$PATH"     # add this line to ~/.bashrc to keep it
 organism help
 ```

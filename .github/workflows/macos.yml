@@ -6,7 +6,7 @@ name: macos
 on:
   workflow_dispatch:
   push:
-  pull_request:
+    branches: [coherent-turtle]
 
 jobs:
   mac:

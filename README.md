@@ -21,7 +21,7 @@ behind the rules on day one, so you don't have to build them yourself.
 ## Install: one command
 
 ```bash
-curl -fsSL https://github.com/JimmyJimmyJimmy-svg/coherence-swarm/raw/HEAD/install.sh | bash
+curl -fsSL https://github.com/JimmyJimmyJimmy-svg/CoherentTurtle/raw/HEAD/install.sh | bash
 ```
 
 or, from a clone or an unpacked download: `./install.sh`. It checks and (after asking) installs everything the toolkit needs (system tools,
@@ -42,7 +42,7 @@ everything else, including turtle turns, works the same. To make the `.tar.gz` f
 ## Quick start (by hand)
 
 ```bash
-git clone https://github.com/JimmyJimmyJimmy-svg/coherence-swarm.git ~/seedling
+git clone https://github.com/JimmyJimmyJimmy-svg/CoherentTurtle.git ~/seedling
 export PATH="$HOME/seedling/bin:$PATH"
 organism init ~/my-org --name my-org --binder "Keep the shop's orders, invoices and support running."
 cd ~/my-org

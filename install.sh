@@ -2,7 +2,7 @@
 # install.sh — one command from nothing to a working `organism turtle run`.
 #
 #   ./install.sh                 from a clone or an unpacked copy of the toolkit
-#   curl -fsSL https://github.com/JimmyJimmyJimmy-svg/coherence-swarm/raw/HEAD/install.sh | bash
+#   curl -fsSL https://github.com/JimmyJimmyJimmy-svg/CoherentTurtle/raw/HEAD/install.sh | bash
 #                                without a copy: gets the tools it needs, puts the toolkit in ~/seedling
 #                                (--kit-dir DIR to choose; git clone if git is installed, else a .tar.gz
 #                                download with curl), then continues from there
@@ -50,7 +50,7 @@ set -uo pipefail
 
 OPENCODE_HOME="${XDG_DATA_HOME:-$HOME/.local/share}/seedling/opencode"
 LOCAL_BIN="$HOME/.local/bin"
-REPO_URL="${SEEDLING_REPO_URL:-https://github.com/JimmyJimmyJimmy-svg/coherence-swarm}"
+REPO_URL="${SEEDLING_REPO_URL:-https://github.com/JimmyJimmyJimmy-svg/CoherentTurtle}"
 REPO_REF="${SEEDLING_REF:-}"
 
 # ------------------------------------------------------------------ small helpers

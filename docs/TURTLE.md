@@ -14,7 +14,7 @@ If you already run a model server on this machine (llama.cpp, Ollama, vLLM, LM S
 speaks the OpenAI API):
 
 ```bash
-curl -fsSL https://github.com/JimmyJimmyJimmy-svg/coherence-swarm/raw/HEAD/install.sh | bash      # or, from a clone: ./install.sh
+curl -fsSL https://github.com/JimmyJimmyJimmy-svg/CoherentTurtle/raw/HEAD/install.sh | bash      # or, from a clone: ./install.sh
 ```
 
 It asks before every change and does this:
