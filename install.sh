@@ -23,13 +23,15 @@
 #   3. the toolkit's bin/ (and ~/.local/bin) on your PATH, through one marked block in your shell's rc file.
 #   4. your local model server: finds servers that speak the OpenAI API on this machine (llama.cpp, Ollama, vLLM,
 #      LM Studio, Unsloth, ...), lets you pick one and a model, checks with one small request that the model can
-#      call tools, and reads its context length (or asks).
+#      call tools, and reads its context length (or asks). A server started with an access key (it answers 401):
+#      asks for the key with hidden typing (or --api-key-env), checks it, and stores it only in the organism's .env.
 #   5. your first organism (optional): organism init + turtle mode on the local model, the server written into its
 #      .organism/open_endpoints.json; offers to install the turtle as a background service (systemd user service on
-#      Linux, launchd agent on macOS).
+#      Linux, launchd agent on macOS), only once the organism is in turtle mode and its model server answers.
 #   6. organism doctor, then a plain summary: what is installed, what is missing, the command that fixes it.
 # Safe to run again: it repairs what is broken and upgrades OpenCode when the toolkit pins a new version.
-# It asks for no keys, prints none, and sends nothing anywhere except the downloads it lists before making them.
+# The one key it asks for is your own model server's, when that server wants one; it is sent only to that server and
+# stored only in the organism's .env. It prints no key, and sends nothing anywhere except the downloads it lists.
 #
 # Options:
 #   --yes, -y           yes to every install question (system packages, OpenCode, shell rc, an organism named with
@@ -40,6 +42,8 @@
 #   --purpose "..."     one sentence: what the organism is for (also accepted as --binder)
 #   --endpoint URL      your model server (e.g. http://127.0.0.1:8080/v1) instead of searching (repeatable)
 #   --model ID          the model id to use on it          --context N   its context length in tokens
+#   --api-key-env NAME  your model server's key is in the exported variable NAME (unattended runs); stored in the
+#                       organism's .env under the same NAME. Without it the installer asks on the terminal (hidden).
 #   --no-model          skip the model server step
 #   --service           install the turtle as a background service at the end   --no-service   do not ask
 #   --kit-dir DIR       where the curl|bash form clones the toolkit (default ~/seedling)
@@ -55,6 +59,7 @@ REPO_REF="${SEEDLING_REF:-}"
 
 # ------------------------------------------------------------------ small helpers
 IS_MAC=0 TOOLS_DIR=""
+API_KEY_ENV="" EP_KEY="" EP_KEY_ENV="" KEYED_S=""
 YES=0 DRY=0 ORG="" ORG_ASKED=0 NO_ORG=0 NAME="" BINDER="" EP_URL="" EP_MODEL="" EP_CTX="" NO_MODEL=0 SERVICE=""
 KIT_DIR="$HOME/seedling" NO_RC=0 NO_GIT=0 ARGS=("$@") EP_URLS=() ORG_FROM_CWD=0
 INSTALLED=() PRESENT=() MISSING=() NOTES=()
@@ -99,7 +104,7 @@ run() {  # run a changing command, or show it under --dry-run
 usage() {
   if [[ -n "${BASH_SOURCE[0]:-}" && -f "${BASH_SOURCE[0]}" ]]; then sed -n '2,/^set -uo/p' "${BASH_SOURCE[0]}" | sed '$d; s/^# \{0,1\}//'
   else say "Options: --yes --dry-run --org DIR --name N --purpose \"...\" --endpoint URL --model ID --context N --no-model"
-       say "         --no-org --service --no-service --kit-dir DIR --no-rc --no-git. Full help: ./install.sh --help in the clone."; fi
+       say "         --api-key-env NAME --no-org --service --no-service --kit-dir DIR --no-rc --no-git. Full help: ./install.sh --help in the clone."; fi
 }
 
 parse_args() {
@@ -114,6 +119,8 @@ parse_args() {
       --endpoint) EP_URLS+=("${2:?}"); EP_URL="$2"; shift ;;
       --model) EP_MODEL="${2:?}"; shift ;;
       --context) EP_CTX="${2:?}"; shift ;;
+      --api-key-env) API_KEY_ENV="${2:?--api-key-env needs a variable name}"; shift
+                     [[ "$API_KEY_ENV" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || { say "install.sh: --api-key-env takes a variable name"; exit 2; } ;;
       --no-model) NO_MODEL=1 ;;
       --service) SERVICE=yes ;;
       --no-service) SERVICE=no ;;
@@ -546,18 +553,19 @@ path_step() {
   # macOS: the toolkit's own python3/jq come first, so nothing you start by hand meets Apple's /usr/bin/python3 prompt
   ((IS_MAC)) && line="export PATH=\"$KIT/.tools/bin:$KIT/bin:\$HOME/.local/bin:\$PATH\""
   export PATH="$KIT/bin:$LOCAL_BIN:$PATH"
+  RC_LINE="$line"
   if ((NO_RC)); then say "  add this to your shell's startup file: $line"; NOTES+=("PATH: add to your shell rc: $line"); return 0; fi
   local rc
   case "$(basename "${SHELL:-bash}")" in
     zsh) rc="$HOME/.zshrc" ;;
     bash) rc="$HOME/.bashrc"; ((IS_MAC)) && rc="$HOME/.bash_profile" ;;   # macOS Terminal starts login shells
-    fish) say "  fish: run once: fish_add_path $KIT/bin $LOCAL_BIN"; NOTES+=("PATH (fish): fish_add_path $KIT/bin $LOCAL_BIN"); return 0 ;;
+    fish) say "  fish: run once: fish_add_path $KIT/bin $LOCAL_BIN"; NOTES+=("PATH (fish): fish_add_path $KIT/bin $LOCAL_BIN"); RC_LINE="fish_add_path $KIT/bin $LOCAL_BIN"; return 0 ;;
     *) rc="$HOME/.profile" ;;
   esac
   local begin="# >>> seedling (added by install.sh; run it again to repair) >>>" end="# <<< seedling <<<"
   local want; want="$(printf '%s\n%s\n%s' "$begin" "$line" "$end")"
   if [[ -f "$rc" ]] && awk -v b="$begin" -v e="$end" '$0==b{f=1} f{print} $0==e{f=0}' "$rc" | cmp -s - <(printf '%s\n' "$want"); then
-    say "  already in $rc"; PRESENT+=("PATH in $rc"); return 0
+    say "  already in $rc"; PRESENT+=("PATH in $rc"); RC_CHANGED="$rc"; return 0
   fi
   local nb ne
   nb="$(grep -cxF "$begin" "$rc" 2>/dev/null)"; ne="$(grep -cxF "$end" "$rc" 2>/dev/null)"
@@ -582,6 +590,75 @@ path_step() {
 
 # ------------------------------------------------------------------ 4. local model server
 EP_NAME="" EP_BASE="" EP_TOOLS="" EP_KIND=""
+# The organism this run will use, when it already exists (to reuse the key it holds for a server).
+org_guess() {
+  local o="$ORG"
+  [[ -z "$o" ]] && ! ((NO_ORG)) && is_org "$(pwd)" && o="$(pwd)"
+  [[ -n "$o" ]] || return 1
+  o="${o/#\~/$HOME}"; [[ "$o" == /* ]] || o="$(pwd)/$o"
+  is_org "$o" && printf '%s' "$o"
+}
+# The key travels only in SEEDLING_MODEL_KEY in the environment of these python3 calls: never on a command line,
+# never printed. local_model.py sends it only to the server named with --url.
+key_valid() {
+  SEEDLING_MODEL_KEY="$1" python3 -B -c 'import os, sys; sys.path.insert(0, sys.argv[1]); import model_probe
+sys.exit(not model_probe.key_ok(os.environ["SEEDLING_MODEL_KEY"]))' "$KIT/lib"
+}
+key_try() {  # key_try BASE: prints the server's scan entry and returns 0 when it accepts $EP_KEY
+  local r; r="$(SEEDLING_MODEL_KEY="$EP_KEY" python3 -B "$KIT/lib/install/local_model.py" scan --url "$1" 2>/dev/null)" || r="[]"
+  r="$(jq -c --arg b "$1" '[.[] | select(.base_url == $b)][0] // empty' <<<"$r" 2>/dev/null)"
+  [[ -n "$r" && "$(jq -r .needs_key <<<"$r")" == false ]] || return 1
+  printf '%s' "$r"
+}
+KEY_FIX="put the key in an exported variable (for example: read -rs MODEL_KEY && export MODEL_KEY) and add --api-key-env MODEL_KEY, or run ./install.sh in a terminal: it asks"
+# model_key BASE: get the server's key (the organism's .env, --api-key-env, or typed hidden) and check the server takes
+# it. Sets EP_KEY, EP_KEY_ENV (empty = name chosen later), KEYED_S (the server's entry seen with the key).
+model_key() {
+  local base="$1" org k r tries=0
+  EP_KEY="" EP_KEY_ENV="" KEYED_S=""
+  if org="$(org_guess)"; then
+    k="$(python3 -B "$KIT/lib/install/local_model.py" keyfor "$org" "$base" 2>/dev/null)"
+    if [[ -n "$k" ]]; then
+      EP_KEY="$(python3 -B "$KIT/lib/install/local_model.py" getenv "$org" "$k" 2>/dev/null)"
+      if r="$(key_try "$base")"; then EP_KEY_ENV="$k"; KEYED_S="$r"; say "  using the key already in $org/.env ($k)"; return 0; fi
+      say "  the model server refused the key in $org/.env ($k)"; EP_KEY=""
+    fi
+  fi
+  if [[ -n "$API_KEY_ENV" ]]; then
+    EP_KEY="${!API_KEY_ENV:-}"
+    if [[ -z "$EP_KEY" ]]; then
+      say "  --api-key-env $API_KEY_ENV: that variable is empty or not exported"
+      MISSING+=("model server at $base wants its key: \$$API_KEY_ENV is empty; $KEY_FIX"); return 1
+    fi
+    if ! key_valid "$EP_KEY"; then
+      EP_KEY=""; say "  the key in \$$API_KEY_ENV cannot be stored in .env as it is (spaces, control characters, or a quote at either end)"
+      MISSING+=("model server key in \$$API_KEY_ENV: .env cannot hold it as it is; give the server a key without spaces or quotes"); return 1
+    fi
+    if r="$(key_try "$base")"; then EP_KEY_ENV="$API_KEY_ENV"; KEYED_S="$r"; say "  the model server accepted the key from \$$API_KEY_ENV"; return 0; fi
+    EP_KEY=""; say "  the model server refused the key from \$$API_KEY_ENV"
+    MISSING+=("model server at $base refused the key in \$$API_KEY_ENV: check it, then ./install.sh again"); return 1
+  fi
+  if ((DRY)); then say "  would ask for the server's key (typing hidden; stored only in the organism's .env)"; return 1; fi
+  if ! tty_ok; then
+    say "  no terminal to type the key on"
+    MISSING+=("model server at $base wants its key: $KEY_FIX"); return 1
+  fi
+  say "  Its key is stored only in your organism's .env (mode 600): not shown, not logged, sent only to this server."
+  while ((tries < 3)); do
+    tries=$((tries+1))
+    printf '  Key for %s (typing is hidden; Enter to skip): ' "$base" >/dev/tty
+    IFS= read -rs EP_KEY </dev/tty || EP_KEY=""
+    printf '\n' >/dev/tty
+    [[ -n "$EP_KEY" ]] || break
+    if ! key_valid "$EP_KEY"; then
+      EP_KEY=""; say "  that key cannot be stored in .env as it is (spaces, control characters, or a quote at either end)"; continue
+    fi
+    if r="$(key_try "$base")"; then KEYED_S="$r"; say "  the model server accepted the key"; return 0; fi
+    EP_KEY=""; say "  the model server refused that key"
+  done
+  MISSING+=("model server at $base: no key it accepts was given; when you have it: ./install.sh --org <your organism> (asks again)")
+  return 1
+}
 model_step() {
   head1 "4. Your local model server"
   ((NO_MODEL)) && { say "  skipped (--no-model)"; return 0; }
@@ -625,9 +702,9 @@ model_step() {
   local s; s="$(jq -c ".[$pick]" <<<"$js")"
   EP_BASE="$(jq -r .base_url <<<"$s")"; EP_KIND="$(jq -r .kind <<<"$s")"
   if [[ "$(jq -r .needs_key <<<"$s")" == true ]]; then
-    say "  $EP_BASE wants an access key. This installer never handles keys: use the 'custom' endpoint instead"
-    say "  (put OPEN_PIPE_BASE_URL, OPEN_PIPE_MODEL and OPEN_PIPE_API_KEY in your organism's .env; see docs/TURTLE.md)."
-    MISSING+=("model server at $EP_BASE: needs a key; set the custom endpoint in .env (docs/TURTLE.md)"); EP_BASE=""; return 0
+    say "  $EP_BASE wants an access key (the server was started with one)."
+    model_key "$EP_BASE" || { EP_BASE=""; return 0; }
+    s="$KEYED_S"; EP_KIND="$(jq -r .kind <<<"$s")"
   fi
   local nm; nm="$(jq '.models | length' <<<"$s")"
   if [[ -z "$EP_MODEL" ]]; then
@@ -670,7 +747,7 @@ model_step() {
   if ((DRY)); then say "  would check tool calling with one small request"; EP_TOOLS="not checked (dry run)"
   else
     say "  checking that the model can call tools (one small request; can take a minute or two on a CPU) ..."
-    local r; r="$("${py[@]}" toolcheck "$EP_BASE" "$EP_MODEL" "$EP_KIND")"
+    local r; r="$(SEEDLING_MODEL_KEY="$EP_KEY" "${py[@]}" toolcheck "$EP_BASE" "$EP_MODEL" "$EP_KIND")"
     if [[ "$(jq -r .ok <<<"$r")" == true ]]; then EP_TOOLS="works"; say "  tool calling works: $(jq -r .detail <<<"$r")"
     else
       EP_TOOLS="NOT working"
@@ -680,6 +757,9 @@ model_step() {
     fi
   fi
   case "$EP_KIND" in llama.cpp) EP_NAME=llamacpp ;; lm-studio) EP_NAME=lmstudio ;; vllm-like) EP_NAME=vllm ;; server) EP_NAME=my-server ;; *) EP_NAME="$EP_KIND" ;; esac
+  if [[ -n "$EP_KEY" && -z "$EP_KEY_ENV" ]]; then     # e.g. MY_SERVER_API_KEY, LLAMACPP_API_KEY
+    EP_KEY_ENV="$(printf '%s' "$EP_NAME" | tr 'abcdefghijklmnopqrstuvwxyz.-' 'ABCDEFGHIJKLMNOPQRSTUVWXYZ__' | tr -cd 'A-Z0-9_')_API_KEY"
+  fi
   [[ "$EP_BASE" =~ ^https?://(127\.0\.0\.1|localhost|\[::1\])[:/] ]] || \
     NOTES+=("$EP_BASE is not on this machine: the turtle counts it as a paid provider for your spending limit")
 }
@@ -717,7 +797,7 @@ org_step() {
     ((DRY)) || INSTALLED+=("organism $ORG")
   fi
   # what would change in the organism
-  local mode="" dp="" oldef="" envoc="" changes=() set_mode=0 set_ep=0 set_oc=0
+  local mode="" dp="" oldef="" envoc="" changes=() set_mode=0 set_ep=0 set_oc=0 set_key=0
   if ! ((created)) || ! ((DRY)); then
     mode="$(jq -r '.run_mode // ""' "$ORG/.organism/organism.json" 2>/dev/null)"
     dp="$(jq -r '.default_pipe // ""' "$ORG/.organism/registry.json" 2>/dev/null)"
@@ -732,7 +812,7 @@ org_step() {
   else
     local erc=3 emsg=""
     if ! ((created && DRY)); then
-      emsg="$(python3 -B "$KIT/lib/install/local_model.py" check "$ORG" "$EP_NAME" "$EP_BASE" "$EP_MODEL" "$EP_CTX" 2>&1)"; erc=$?
+      emsg="$(python3 -B "$KIT/lib/install/local_model.py" check "$ORG" "$EP_NAME" "$EP_BASE" "$EP_MODEL" "$EP_CTX" "$EP_KEY_ENV" 2>&1)"; erc=$?
     fi
     if ((erc != 0 && erc != 3)); then       # the endpoints file is damaged: change nothing about the model (else swarms break)
       say "  $emsg"; say "  so the organism's mode and model server are left as they are"
@@ -744,6 +824,12 @@ org_step() {
         if [[ -n "$oldef" && "$oldef" != "$EP_NAME" ]]; then changes+=("make '$EP_NAME' ($EP_MODEL at $EP_BASE) the default model server instead of '$oldef'")
         else changes+=("model server '$EP_NAME': $EP_MODEL at $EP_BASE, context $EP_CTX"); fi
       else say "  model server '$EP_NAME' ($EP_MODEL at $EP_BASE): already the default"; fi
+      if [[ -n "$EP_KEY" ]]; then
+        local curk=""
+        ((created && DRY)) || curk="$(python3 -B "$KIT/lib/install/local_model.py" getenv "$ORG" "$EP_KEY_ENV" 2>/dev/null)"
+        [[ "$curk" == "$EP_KEY" ]] || { set_key=1; changes+=("the model server's key into $ORG/.env as $EP_KEY_ENV (mode 600; never shown)"); }
+        curk=""
+      fi
     fi
   fi
   if [[ -n "${OC_BIN:-}" && "$envoc" != "$OC_BIN" ]]; then
@@ -763,12 +849,21 @@ org_step() {
     fi
   fi
   if ((DRY)); then printf '  would: %s\n' "${changes[@]}"; return 0; fi
+  if ((set_key)); then      # first: without its key the server refuses every turn, so nothing else switches over
+    local ke
+    if ke="$(SEEDLING_MODEL_KEY="$EP_KEY" python3 -B "$KIT/lib/install/local_model.py" setkey "$ORG" "$EP_KEY_ENV" 2>&1)"; then
+      say "  key stored in $ORG/.env as $EP_KEY_ENV (mode 600)"
+    else
+      say "  $ke"; MISSING+=("model server key not stored ($ke); then ./install.sh --org $(printf '%q' "$ORG") again")
+      set_mode=0; set_ep=0
+    fi
+  fi
   if ((set_mode)); then
     (cd "$ORG" && ORGANISM_ROOT="$ORG" organism turtle on --local) || MISSING+=("turtle mode: cd $(printf '%q' "$ORG") && organism turtle on --local")
   elif [[ -n "$EP_BASE" && "$mode" == turtle && "$dp" == open ]]; then say "  turtle mode on the local model: already on"; fi
   if ((set_ep)); then
     local f
-    if f="$(python3 -B "$KIT/lib/install/local_model.py" write "$ORG" "$EP_NAME" "$EP_BASE" "$EP_MODEL" "$EP_CTX" 2>&1)"; then
+    if f="$(python3 -B "$KIT/lib/install/local_model.py" write "$ORG" "$EP_NAME" "$EP_BASE" "$EP_MODEL" "$EP_CTX" "$EP_KEY_ENV" 2>&1)"; then
       say "  model server written to $f (endpoint '$EP_NAME', the default)"
       local bk; bk="$(cd "$KIT/core/turtle" && python3 -B -c 'import sys, cost; from pathlib import Path; print(cost.billing_kind(Path(sys.argv[1]), "open", {}))' "$ORG" 2>/dev/null)"
       [[ "$bk" == local ]] && say "  the turtle will count it as a local model (\$0)"
@@ -787,15 +882,52 @@ org_step() {
 service_step() {
   [[ -n "$ORG" ]] && is_org "$ORG" || return 0
   head1 "Background service"
-  local unit; unit="organism-turtle-$(jq -r '.id // ""' "$ORG/.organism/organism.json").service"
-  if ((IS_MAC)); then unit="to.organism.turtle.$(jq -r '.id // ""' "$ORG/.organism/organism.json")"; fi
-  if ((IS_MAC)) && launchctl print "gui/$(id -u)/$unit" >/dev/null 2>&1; then
-    say "  the turtle service is already running ($unit, launchd)"; PRESENT+=("turtle service"); SERVICE_STATE="running"; return 0
+  local oid unit file="" installed=0 kitok=1 mode dp ready=0 why="" l
+  oid="$(python3 -B -c 'import sys; sys.path.insert(0, sys.argv[1]); import slot; from pathlib import Path
+print(slot.org_id(Path(sys.argv[2])))' "$KIT/core/turtle" "$ORG" 2>/dev/null)"     # the id the service is named by
+  if ((IS_MAC)); then unit="to.organism.turtle.$oid"; file="$HOME/Library/LaunchAgents/$unit.plist"
+  else unit="organism-turtle-$oid.service"; file="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/$unit"; fi
+  [[ -f "$file" ]] && installed=1
+  ((installed)) && ! grep -qF "$KIT/bin/organism" "$file" 2>/dev/null && kitok=0
+  # only for an organism that can work unattended: turtle mode, members on the local model, the model server answering
+  mode="$(jq -r '.run_mode // ""' "$ORG/.organism/organism.json" 2>/dev/null)"
+  dp="$(jq -r '.default_pipe // ""' "$ORG/.organism/registry.json" 2>/dev/null)"
+  if [[ "$mode" != turtle || "$dp" != open ]]; then
+    why="the organism is not in turtle mode on a local model"
+  else
+    l="$(python3 -B "$KIT/lib/model_probe.py" doctor "$ORG" 2>/dev/null | head -1)"
+    case "$l" in "ok "*|"-- "*) ready=1 ;; "") why="its model server could not be checked" ;; *) why="${l#* }" ;; esac
   fi
-  if ((!IS_MAC)) && have systemctl && systemctl --user is-active --quiet "$unit" 2>/dev/null; then
-    say "  the turtle service is already running ($unit)"; PRESENT+=("turtle service"); SERVICE_STATE="running"; return 0
+  if ((installed)); then
+    if ! ((ready)); then
+      say "  the turtle service is installed ($unit), but $why."
+      say "  It starts no AI sessions meanwhile: it waits, and begins on its own once that is fixed."
+      SERVICE_STATE="installed, waiting ($why)"
+      NOTES+=("the turtle service waits until the organism is set up; or remove it: cd $(printf '%q' "$ORG") && organism turtle uninstall")
+      return 0
+    fi
+    if ((kitok)); then
+      if ((IS_MAC)) && launchctl print "gui/$(id -u)/$unit" >/dev/null 2>&1; then
+        say "  the turtle service is installed and loaded ($unit, launchd)"; PRESENT+=("turtle service"); SERVICE_STATE="running"; return 0
+      fi
+      if ((!IS_MAC)) && have systemctl && systemctl --user is-active --quiet "$unit" 2>/dev/null; then
+        say "  the turtle service is already running ($unit)"; PRESENT+=("turtle service"); SERVICE_STATE="running"; return 0
+      fi
+      say "  the turtle service is installed ($unit) but not loaded: installing it again"
+    else
+      say "  the turtle service ($unit) runs another copy of the toolkit: installing it again for $KIT"
+    fi
+    if ((DRY)); then say "  would run: organism turtle install"; SERVICE_STATE="would reinstall"
+    elif (cd "$ORG" && ORGANISM_ROOT="$ORG" organism turtle install); then SERVICE_STATE="installed"; INSTALLED+=("turtle service")
+    else SERVICE_STATE="not working"; MISSING+=("turtle service: cd $(printf '%q' "$ORG") && organism turtle install"); fi
+    return 0
   fi
   [[ "$SERVICE" == no ]] && { SERVICE_STATE="not installed"; return 0; }
+  if ! ((ready)) && ! ((DRY)); then
+    say "  not offered: $why. A background turtle would have nothing to run on."
+    SERVICE_STATE="not installed ($why)"
+    return 0
+  fi
   if ((IS_MAC)); then say "  The turtle can run in the background (a launchd agent) and start again after a crash, and when you log in."
   else say "  The turtle can run in the background and start again after a crash or a reboot."; fi
   local yes=0
@@ -836,9 +968,15 @@ summary() {
   fi
   if ((${#NOTES[@]})); then say ""; say "Notes:"; printf '%s\n' "${NOTES[@]}" | sed 's/^/  - /'; fi
   say ""
-  if [[ -n "${RC_CHANGED:-}" ]]; then say "Open a new terminal (or run: source $RC_CHANGED) so the organism command is found."; fi
+  # the shell you ran this from does not see the PATH change: make that the first step, not a note
+  local first=""
+  if ! ((DRY)) && ! (unset -f organism 2>/dev/null; PATH="$PATH0"; hash -r; command -v organism >/dev/null 2>&1); then  # (bash 3.2: no VAR=x before a builtin)
+    if [[ -n "${RC_CHANGED:-}" ]]; then first="source $RC_CHANGED"
+    elif [[ -n "${RC_LINE:-}" ]]; then first="$RC_LINE"; fi
+  fi
   if [[ -n "$ORG" ]] && { is_org "$ORG" || ((DRY)); }; then
     say "Next:"
+    [[ -n "$first" ]] && say "  $first      # FIRST: this terminal does not know the organism command yet (new terminals do)"
     say "  cd $(printf '%q' "$ORG")"
     case "${SERVICE_STATE:-}" in
       installed|running) say "  organism turtle status        # the turtle is running in the background" ;;
@@ -846,7 +984,9 @@ summary() {
     esac
     say "  organism turtle urgent \"What you want done, in a sentence or two.\""
   else
-    say "Next: ./install.sh --org ~/my-org   (creates your organism on the model server found above)"
+    say "Next:"
+    [[ -n "$first" ]] && say "  $first      # FIRST: this terminal does not know the organism command yet (new terminals do)"
+    say "  ./install.sh --org ~/my-org   (creates your organism on the model server found above)"
   fi
   ((${#MISSING[@]} == 0))
 }
@@ -860,6 +1000,7 @@ root_guard() {  # sudo ./install.sh would set everything up for root; --yes does
   fi
 }
 
+PATH0="$PATH"     # the PATH of the shell that ran the installer (the summary tells it how to find organism)
 main() {
   parse_args "$@"
   local here=""

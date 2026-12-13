@@ -39,6 +39,7 @@ After=network-online.target
 Type=notify
 NotifyAccess=all
 Environment=ORGANISM_ROOT={root}
+Environment=ORGANISM_TURTLE_SERVICE=1
 Environment=PATH={path}
 WorkingDirectory={root}
 ExecStart={KIT / 'bin' / 'organism'} turtle run
@@ -130,7 +131,7 @@ def plist_data(root: Path, lbl: str, args: list[str], keep_alive: bool) -> dict:
     path = ":".join([str(tools), str(KIT / "bin"), str(Path.home() / ".local" / "bin"), "/usr/bin", "/bin", "/usr/sbin",
                      "/sbin", "/usr/local/bin", "/opt/homebrew/bin"])
     d = {"Label": lbl, "ProgramArguments": [str(KIT / "bin" / "organism")] + args,
-         "EnvironmentVariables": {"ORGANISM_ROOT": str(root), "PATH": path},
+         "EnvironmentVariables": {"ORGANISM_ROOT": str(root), "PATH": path, "ORGANISM_TURTLE_SERVICE": "1"},
          "WorkingDirectory": str(root),
          "StandardOutPath": str(root / "logs" / "turtle.log"), "StandardErrorPath": str(root / "logs" / "turtle.log"),
          "ProcessType": "Standard"}

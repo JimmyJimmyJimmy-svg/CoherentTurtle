@@ -1,0 +1,157 @@
+#!/usr/bin/env python3
+"""model_probe.py — ask a model server whether it answers, sending its access key when the endpoint has one.
+One place for this so the installer, the turtle and doctor tell the same story. Stdlib only. Never prints a key.
+
+  models(base, key, timeout) -> (status, JSON or None, body)   status 0 = nothing answered
+  state(status)              -> "answering" | "refused the key" | "not answering"
+  endpoint_key(ep, env)      -> the key value an endpoint names in key_env ("" when none)
+  key_ok(value)              -> may this value be stored as KEY=value in .env and read back the same by every loader?
+
+CLI (doctor):  model_probe.py doctor ROOT
+  one line per check for the organism's default open endpoint when it is on this machine:
+  "ok <text>" | "warn <text>" | "fail <text>" | "-- <text>" (nothing to check)
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import sys
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+LOCAL_RE = re.compile(r"https?://(127\.0\.0\.1|localhost|\[::1\])[:/]")
+_ENV_RE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$")
+
+
+def key_ok(v: str) -> bool:
+    """Printable ASCII without spaces, not starting or ending with a quote: every .env loader in the toolkit (bash
+    load_env, Python load_env, open_config, water.sh envsel, secrets) then reads back exactly these bytes."""
+    return bool(re.fullmatch(r"[\x21-\x7e]+", v or "")) and v[0] not in "\"'" and v[-1] not in "\"'"
+
+
+def headers(key: str | None) -> dict:
+    h = {"Accept": "application/json"}
+    if key:
+        h["Authorization"] = f"Bearer {key}"
+    return h
+
+
+def get(url: str, key: str | None = None, timeout: float = 3.0):
+    """(status, headers, parsed JSON or None). Error statuses keep their JSON body (a keyed server says why)."""
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, headers=headers(key)), timeout=timeout) as r:
+            body = r.read(2_000_000)
+            try:
+                return r.status, dict(r.headers), json.loads(body)
+            except ValueError:
+                return r.status, dict(r.headers), None
+    except urllib.error.HTTPError as e:
+        try:
+            j = json.loads(e.read(20_000))
+        except Exception:
+            j = None
+        return e.code, dict(e.headers or {}), j
+    except Exception:
+        return 0, {}, None
+
+
+def models(base: str, key: str | None = None, timeout: float = 3.0):
+    st, _, j = get(base.rstrip("/") + "/models", key, timeout)
+    return st, j
+
+
+def state(status: int) -> str:
+    if status == 200:
+        return "answering"
+    if status in (401, 403):
+        return "refused the key"
+    return "not answering"
+
+
+def looks_like_api_refusal(j) -> bool:
+    """A 401/403 from an API server carries a JSON error ({"error": ...} from llama.cpp, vLLM, OpenAI-style servers;
+    {"detail": ...} from FastAPI ones such as Unsloth Studio). A login page or another web app usually does not."""
+    return isinstance(j, dict) and ("error" in j or "detail" in j or "message" in j)
+
+
+def env_file(root: Path) -> dict:
+    out = {}
+    try:
+        for line in (Path(root) / ".env").read_text(errors="replace").splitlines():
+            m = _ENV_RE.match(line)
+            if not m or line.lstrip().startswith("#"):
+                continue
+            v = m[2].strip()
+            if len(v) >= 2 and v[0] == v[-1] and v[0] in "\"'":
+                v = v[1:-1]
+            if v:
+                out[m[1]] = v
+    except OSError:
+        pass
+    return out
+
+
+def endpoint_key(ep: dict, env: dict) -> str:
+    k = ep.get("key_env") or ""
+    return (env.get(k) or "") if k else ""
+
+
+def _endpoints(root: Path) -> dict:
+    for p in (Path(root) / ".organism" / "open_endpoints.json", Path(__file__).resolve().parent / "pipes" / "open_endpoints.json"):
+        try:
+            return json.loads(p.read_text())
+        except (OSError, ValueError):
+            continue
+    return {}
+
+
+def doctor(root: Path) -> list[str]:
+    root = Path(root)
+    try:
+        meta = json.loads((root / ".organism" / "organism.json").read_text())
+        reg = json.loads((root / ".organism" / "registry.json").read_text())
+    except (OSError, ValueError):
+        return []
+    if meta.get("run_mode") != "turtle" or reg.get("default_pipe", "claude") != "open":
+        return []
+    env = {**env_file(root), **{k: v for k, v in os.environ.items() if v}}
+    eps = _endpoints(root)
+    name = env.get("OPEN_PIPE_ENDPOINT") or eps.get("default") or "local"
+    ep = (eps.get("endpoints") or {}).get(name) or {}
+    base = ep.get("base_url") or env.get(ep.get("base_url_env") or "", "")
+    if not base or not LOCAL_RE.match(base):
+        return [f"-- model server '{name}' is not on this machine: not checked"]
+    kenv = ep.get("key_env") or ""
+    key = endpoint_key(ep, env)
+    if kenv and not key:
+        return [f"fail model server '{name}' needs its key in .env ({kenv}): run ./install.sh --org {root} again"]
+    st, j = models(base, key or None)
+    s = state(st)
+    if s == "answering":
+        ids = [m.get("id") for m in (j or {}).get("data", []) if isinstance(m, dict)] if isinstance(j, dict) else []
+        want = ep.get("model") or env.get(ep.get("model_env") or "", "")
+        if want and ids and want not in ids:
+            return [f"warn model server '{name}' answers at {base} but does not list the model '{want}' "
+                    f"(it lists: {', '.join(map(str, ids[:5]))})"]
+        return [f"ok model server '{name}' answers at {base}" + (f" (with its key, {kenv})" if key else "")]
+    if s == "refused the key":
+        if key:
+            return [f"fail the model server at {base} refused the key in .env ({kenv}): put the server's current key "
+                    f"there (./install.sh --org {root} asks for it)"]
+        return [f"fail the model server at {base} wants an access key: ./install.sh --org {root} asks for it"]
+    return [f"warn model server '{name}' is not answering at {base} (start it; the turtle waits for it)"]
+
+
+def main(a: list[str]) -> int:
+    if len(a) == 2 and a[0] == "doctor":
+        for line in doctor(Path(a[1])):
+            print(line)
+        return 0
+    print(__doc__, file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

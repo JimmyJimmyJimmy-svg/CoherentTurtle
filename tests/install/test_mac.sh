@@ -7,7 +7,8 @@
 # Covers: install.sh --no-git end to end (tools fetched into .tools/ and checked by sha256, OpenCode darwin build,
 # zsh rc, model server, organism, doctor), refusals (bad checksum, macOS < 13), moving a toolkit out of Downloads,
 # a stub turtle turn with no flock/setsid, the launchd agents (plists, load/unload, ensure via kickstart, refusal in
-# Documents), and the process backend's self-test and record parsers.
+# Documents), the owner's first real run replayed (keyed model server, agent installed early, one re-run), and the
+# process backend's self-test and record parsers.
 # MAC_TEST_BASH=/path/to/bash-3.2 runs every toolkit script with that bash (macOS ships bash 3.2 as /bin/bash).
 # test-timeout: 600
 set -uo pipefail
@@ -174,6 +175,48 @@ out="$(cd "$T/h1/Documents/org" && env -i HOME="$T/h1" PATH="$KIT/bin:$TB" LANG=
        ORGANISM_SERVICE_PLATFORM=darwin ${EMU:+ORGANISM_PROC_BACKEND=$EMU} organism turtle install 2>&1)"; rc=$?
 ck "$out" "is in your Documents folder" "organism in Documents: refused with the reason"
 [[ $rc != 0 && ! -e "$LA/to.organism.turtle.$id.plist" ]] && pass "no agent written for it" || failt "agent written in Documents case"
+
+echo "the owner's first real Mac run, replayed: a keyed model server (Unsloth on 8888), service installed early"
+KEY='sk-unsloth_T3st#a$b=c/d'
+KPORT="$(freeport)"
+FAKE_MODEL_KEY="$KEY" "$HOSTPY" -B "$SRC/tests/install/fake_openai_server.py" "$KPORT" keyed plain >/dev/null 2>&1 &
+echo $! >> "$T/pids"; for _ in $(seq 50); do curl -s "http://127.0.0.1:$KPORT/v1/models" >/dev/null 2>&1 && break; sleep 0.1; done
+KURL="http://127.0.0.1:$KPORT/v1"; KO="$T/hk/my-org"
+out="$(inst "$T/hk" "$KIT" --yes --no-git --org "$KO" --name mine --binder "Owner replay." --endpoint "$KURL")"
+ck "$out" "wants an access key (the server was started with one)" "keyed server: asks for its key instead of a dead end"
+ck "$out" "not offered: the organism is not in turtle mode" "service not offered for a normal-mode organism"
+# what the owner has now: the launchd agent installed for the normal-mode organism
+kv=(env -i HOME="$T/hk" PATH="$KIT/bin:$TB" LANG=C.UTF-8 ORGANISM_ROOT="$KO" ORGANISM_SERVICE_PLATFORM=darwin ${EMU:+ORGANISM_PROC_BACKEND=$EMU})
+(cd "$KO" && "${kv[@]}" organism turtle install >/dev/null 2>&1)
+kid="$("$HOSTPY" -c 'import json,sys; print(json.load(open(sys.argv[1]))["id"])' "$KO/.organism/organism.json")"
+[[ -f "$T/hk/Library/LaunchAgents/to.organism.turtle.$kid.plist" ]] && pass "owner state: agent installed, organism in normal mode" || failt "no agent"
+out="$(inst "$T/hk" "$KIT" --yes --no-git --org "$KO" --name mine --endpoint "$KURL")"
+ck "$out" "installed (to.organism.turtle.$kid), but the organism is not in turtle mode" "re-run without a key: the waiting service is explained"
+inst_k() {  # as inst, with the key exported as MODEL_KEY (the unattended way: --api-key-env MODEL_KEY)
+  local h="$1" k="$2"; shift 2
+  env -i HOME="$h" SHELL=/bin/zsh PATH="$TB" LANG=C.UTF-8 TMPDIR="$T" SEEDLING_OPENCODE_LOCK="$T/oc.lock" MODEL_KEY="$KEY" \
+    SEEDLING_TOOLS_LOCK="$T/tools.lock" SEEDLING_TOOLS_PLATFORM=test-plat SEEDLING_IGNORE_SYSTEM_PYTHON=1 \
+    SEEDLING_IGNORE_SYSTEM_JQ=1 ${EMU:+ORGANISM_PROC_BACKEND=$EMU} INSTALL_TOOLCHECK_TIMEOUT=20 \
+    "$TB/bash" "$k/install.sh" "$@" </dev/null 2>&1
+}
+out="$(inst_k "$T/hk" "$KIT" --yes --no-git --org "$KO" --endpoint "$KURL" --api-key-env MODEL_KEY)"
+ck "$out" "key stored in $KO/.env as MODEL_KEY (mode 600)" "re-run with the key: stored"
+ck "$out" "turtle: on" "re-run: turtle mode on the keyed server"
+ck "$out" "the turtle service is installed and loaded (to.organism.turtle.$kid, launchd)" "re-run: the same agent kept, no second one"
+ck_not "$out" "$KEY" "the key is never printed"
+[[ "$("$HOSTPY" -c 'import json,sys; print(json.load(open(sys.argv[1]))["id"])' "$KO/.organism/organism.json")" == "$kid" ]] \
+  && pass "organism id unchanged by turtle mode (agent label still matches)" || failt "organism id changed"
+[[ "$(ls "$T/hk/Library/LaunchAgents" | grep -c '\.plist$')" == 2 ]] && pass "still exactly two agents (loop + ensure)" || failt "agents: $(ls "$T/hk/Library/LaunchAgents")"
+ck "$out" "source $T/hk/.zshrc" "PATH: 'source ~/.zshrc' is the first next step"
+(cd "$KO" && "${kv[@]}" organism turtle ensure >/dev/null 2>&1)
+[[ -s "$KO/logs/host_watchdog.jsonl" ]] && pass "the launchd ensure check runs the host watchdog (no cron on a Mac)" || failt "no watchdog run from ensure"
+d="$(cd "$KO" && env -i HOME="$T/hk" PATH="$KIT/bin:$TB" LANG=C.UTF-8 ORGANISM_ROOT="$KO" ${EMU:+ORGANISM_PROC_BACKEND=$EMU} organism doctor 2>&1)"
+ck "$d" "host watchdog alive" "doctor: watchdog alive on a Mac"
+ck_not "$d" "organism cron install" "doctor never tells a Mac owner to install cron"
+ck "$d" "answers at $KURL (with its key, MODEL_KEY)" "doctor: the keyed model server answers"
+rm -f "$KO/logs/host_watchdog.jsonl"; (cd "$KO" && "${kv[@]}" organism turtle uninstall >/dev/null 2>&1)
+d="$(cd "$KO" && env -i HOME="$T/hk" PATH="$KIT/bin:$TB" LANG=C.UTF-8 ORGANISM_ROOT="$KO" ${EMU:+ORGANISM_PROC_BACKEND=$EMU} organism doctor 2>&1)"
+ck "$d" "host watchdog: on a Mac it runs with the turtle service" "doctor without the service: the Mac way, as information (no WARN)"
 
 echo "process backend"
 out="$(env ${EMU:+ORGANISM_PROC_BACKEND=$EMU} "$HOSTPY" -B "$KIT/lib/organism_proc.py" selftest 2>&1)"; rc=$?

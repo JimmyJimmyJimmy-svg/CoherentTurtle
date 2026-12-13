@@ -2,8 +2,11 @@
 """fake_openai_server.py PORT MODE [KIND] — a tiny OpenAI-compatible server for the installer tests.
 MODE: tools-ok (answers with a tool call) | tools-text (puts the call in the text, like llama-server without --jinja)
       | tools-400 (refuses requests that offer tools) | needs-key (401 everywhere)
+      | keyed (tools-ok, but only with "Authorization: Bearer $FAKE_MODEL_KEY"; else 401 {"detail": ...} like
+        Unsloth Studio / FastAPI). Every request's key verdict is appended to $FAKE_KEY_LOG when set (never the key).
 KIND: llama.cpp (serves /props with n_ctx 32768) | ollama (serves /api/version) | plain (only /v1/*)"""
 import json
+import os
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -24,7 +27,20 @@ class H(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(b)
 
+    def keyed_refused(self):
+        if MODE != "keyed":
+            return False
+        good = self.headers.get("Authorization", "") == "Bearer " + os.environ.get("FAKE_MODEL_KEY", "")
+        if os.environ.get("FAKE_KEY_LOG"):
+            with open(os.environ["FAKE_KEY_LOG"], "a") as fh:
+                fh.write(f"{self.command} {self.path} {'good' if good else 'bad'}\n")
+        if not good:
+            self.send(401, {"detail": "Invalid or missing API key"})
+        return not good
+
     def do_GET(self):
+        if self.keyed_refused():
+            return
         if MODE == "needs-key":
             return self.send(401, {"error": "unauthorized"})
         if self.path in ("/v1/models",):
@@ -41,6 +57,8 @@ class H(BaseHTTPRequestHandler):
     def do_POST(self):
         n = int(self.headers.get("Content-Length") or 0)
         req = json.loads(self.rfile.read(n) or b"{}")
+        if self.keyed_refused():
+            return
         if MODE == "needs-key":
             return self.send(401, {"error": "unauthorized"})
         if self.path != "/v1/chat/completions":

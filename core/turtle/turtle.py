@@ -53,6 +53,7 @@ import progress  # noqa: E402
 import watch  # noqa: E402
 import cost  # noqa: E402
 import machine  # noqa: E402
+import model_probe  # noqa: E402
 
 DEFAULTS = {
     "turn_minutes": 45, "turn_minutes_local": 90, "turn_steps": 120, "turn_steps_local": 80,
@@ -537,18 +538,24 @@ def ensure_model(root: Path, pipe: str, env: dict, cfg: dict, tick=None) -> str 
         return None
     name, ep = cost.endpoint(root, pipe, env)
     url = ep.get("base_url") or env.get(ep.get("base_url_env") or "", "")
-    if not url or not re.match(r"https?://(127\.0\.0\.1|localhost|\[::1\])[:/]", url):
+    if not url or not model_probe.LOCAL_RE.match(url):
         return None
-    import urllib.request
+    kenv = ep.get("key_env") or ""
+    key = model_probe.endpoint_key(ep, env)
+    if kenv and not key:
+        return (f"the local model server for '{name}' needs its key, and {kenv} is not set in .env (run ./install.sh "
+                f"--org {root} again; it asks for the key)")
+    last = {"st": 0}
 
-    def up() -> bool:
-        try:
-            with urllib.request.urlopen(url.rstrip("/") + "/models", timeout=3) as r:
-                return r.status == 200
-        except Exception:
-            return False
+    def up() -> bool:      # with the endpoint's key: a keyed server answers 401 without it (first real Mac run)
+        last["st"] = model_probe.models(url, key or None)[0]
+        return last["st"] == 200
     if up():
         return None
+    if model_probe.state(last["st"]) == "refused the key":     # it is running: starting it again would not help
+        return (f"the local model server for '{name}' at {url} refused the key"
+                + (f" in .env ({kenv})" if key else " (it wants one: run ./install.sh --org " + str(root) + " again)")
+                + ("; put its current key there (./install.sh --org " + str(root) + " asks for it)" if key else ""))
     # review C14: the command that starts the model server comes only from the owner's setting (loop-private state)
     # or the toolkit's own endpoint list, never from files members can write (.env, .organism/open_endpoints.json)
     start = (cfg.get("model_start") or {}).get(name) if isinstance(cfg.get("model_start"), dict) else None
@@ -572,8 +579,63 @@ def ensure_model(root: Path, pipe: str, env: dict, cfg: dict, tick=None) -> str 
             tick()          # waiting on a slow model load is progress: keep the watchdog fed
         if up():
             return None
+        if model_probe.state(last["st"]) == "refused the key":
+            return f"the local model server for '{name}' started but refused the key ({kenv or 'none set'})"
         time.sleep(3)
     return f"the local model server for '{name}' did not start within {cfg['model_start_timeout']:.0f} s"
+
+
+PIPE_BINS = {"claude": ("CLAUDE_BIN", "claude"), "codex": ("CODEX_BIN", "codex"), "gemini": ("GEMINI_BIN", "gemini"),
+             "antigravity": ("AGY_BIN", "agy"), "open": ("OPENCODE_BIN", "opencode")}
+
+
+def pipe_missing(pipe: str, env: dict) -> str | None:
+    """The agent program a pipe runs, when it is not installed: no session is started on it (a session that cannot
+    start is not a turn). None when it is there, or the pipe is unknown here (water.sh reports that)."""
+    var, name = PIPE_BINS.get((pipe or "claude").split(":", 1)[0], ("", ""))
+    if not name:
+        return None
+    b = env.get(var) or name
+    if shutil.which(b) or (os.path.isabs(b) and os.access(b, os.X_OK)):
+        return None
+    return b
+
+
+def under_service() -> bool:
+    """Started by the turtle's launchd agent or systemd unit (not by a person in a terminal)."""
+    return (os.environ.get("ORGANISM_TURTLE_SERVICE") == "1"
+            or os.environ.get("XPC_SERVICE_NAME", "").startswith("to.organism.turtle.")
+            or bool(os.environ.get("INVOCATION_ID") and os.environ.get("NOTIFY_SOCKET")))
+
+
+def idle_until_turtle(root: Path) -> int:
+    """The service runs, but the organism is not in turtle mode (say the installer could not reach the model server).
+    Start nothing: no AI session on any pipe. Wait quietly (one log line, not a restart every 10 s), tell systemd we
+    are alive, and become the real loop as soon as turtle mode is switched on (re-running ./install.sh does that)."""
+    print(f"turtle: {oc.utc_now()} this organism is not in turtle mode, so the service starts nothing and waits. "
+          f"To finish setting it up: ./install.sh --org {root}  (or remove the service: organism turtle uninstall)",
+          flush=True)
+    sock = os.environ.get("NOTIFY_SOCKET")
+    stop = threading.Event()
+    for sg in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(sg, lambda *_: stop.set())
+    first = True
+    while not stop.is_set():
+        if sock:
+            try:
+                sk = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+                sk.connect("\0" + sock[1:] if sock.startswith("@") else sock)
+                sk.sendall(b"WATCHDOG=1" + (b"\nREADY=1\nSTATUS=waiting: not in turtle mode" if first else b""))
+                sk.close()
+                first = False
+            except OSError:
+                pass
+        if is_turtle(root):
+            print(f"turtle: {oc.utc_now()} turtle mode is on: starting the loop", flush=True)
+            os.environ["ORGANISM_ROOT"] = str(root)
+            os.execv(str(KIT / "bin" / "organism"), [str(KIT / "bin" / "organism"), "turtle", "run"])
+        stop.wait(float(os.environ.get("ORGANISM_TURTLE_IDLE_SEC", "20")))
+    return 0
 
 
 # ------------------------------------------------------------------ the loop
@@ -632,6 +694,9 @@ class Loop:
             print(f"turtle: already running (pid {hb.get('pid', '?')})", file=sys.stderr)
             return 3
         if not is_turtle(self.root):
+            if under_service():
+                lk.close()
+                return idle_until_turtle(self.root)
             print("turtle: this organism is not in turtle mode (organism turtle on)", file=sys.stderr)
             return 2
         for sg in (signal.SIGTERM, signal.SIGINT):
@@ -857,6 +922,16 @@ class Loop:
         c["_phase"] = ph
         limits = self.limits(c, cfg, ph)
 
+        miss = pipe_missing(c.get("pipe") or "", env_values(root))
+        if miss:
+            why = (f"{c['member']} runs on the {c.get('pipe')} pipe, and its program ({miss}) is not installed on this "
+                   "machine: no session started (install it, or put the swarm on your local model: organism turtle on --local)")
+            st.setdefault("holds", {})[c["credential"]] = {"until": time.time() + 600, "kind": "not_installed",
+                                                           "since": oc.utc_now(), "why": why + "; trying again in 10 min"}
+            self.save_stats(st)
+            notice(root, why, "provider")
+            self.set_state(status="waiting", member=c["member"], phase=ph, why=why)
+            return False
         if c.get("local"):
             self.set_state(status="preparing", member=c["member"], phase=ph,
                            why="checking the local model server (starting it if needed; it then stays warm)")
@@ -1524,9 +1599,12 @@ def _owner_only(what: str) -> None:
 
 
 def _ensure_id(root: Path) -> None:
+    """Record the id the organism already goes by (slot.org_id: until now derived from its path), never a new one:
+    the service label, the loop's private state and turn markers all carry it. A service installed before turtle mode
+    was switched on (first real Mac run) keeps its name, so it is not orphaned by a second one."""
     meta = org_meta(root)
     if not meta.get("id"):
-        meta["id"] = secrets.token_hex(6)
+        meta["id"] = slotmod.org_id(root)
         oc.atomic_write(root / ".organism" / "organism.json", json.dumps(meta, indent=2) + "\n")
 
 
@@ -1535,7 +1613,21 @@ def _loop_lock_held(root: Path) -> bool:
 
 
 def ensure(root: Path) -> int:
-    """Cron backstop (F18): start a loop if none runs; replace one whose heartbeat is stale > 3 min (hung)."""
+    """Cron backstop (F18): start a loop if none runs; replace one whose heartbeat is stale > 3 min (hung). On macOS
+    (no cron) this 5-minute launchd check also runs the host watchdog about every 10 minutes, as cron does on Linux."""
+    if proc.backend() != "linux":
+        wd = root / "logs" / "host_watchdog.jsonl"
+        try:
+            stale = time.time() - wd.stat().st_mtime > 540
+        except OSError:
+            stale = True
+        if stale:
+            try:
+                subprocess.run(["bash", str(KIT / "core" / "sensors" / "host_watchdog.sh")], cwd=str(root),
+                               env={**os.environ, "ORGANISM_ROOT": str(root)}, stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL, timeout=120)
+            except (OSError, subprocess.SubprocessError):
+                pass
     if not is_turtle(root):
         return 0
     hb = rj(sdir(root) / "heartbeat.json", {})
@@ -1823,6 +1915,8 @@ def main(argv: list[str]) -> int:
         return 0
     if cmd in ("install", "uninstall"):
         _owner_only(f"turtle {cmd}")
+        if cmd == "install":
+            _ensure_id(root)        # the service is named by it: fix it before the name is used
         import service
         return service.main(root, cmd, a)
     oc.die(f"unknown turtle command '{cmd}' (organism turtle --help)", 2)

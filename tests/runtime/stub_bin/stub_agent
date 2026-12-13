@@ -53,6 +53,23 @@ fi
 if [[ -n "${STUB_ESCAPE:-}" ]]; then "${SETSID[@]}" nohup sleep "${STUB_ESCAPE_SEC:-30}" >/dev/null 2>&1 </dev/null & fi
 if [[ -n "${STUB_ARGV_LOG:-}" ]]; then printf '%s\n' "${STUB_NAME:-$(basename "$0")}" "$@" > "$STUB_ARGV_LOG"; fi
 [[ -n "${STUB_SLEEP:-}" ]] && sleep "$STUB_SLEEP"
+# STUB_CALL_SERVER=1 (opencode): ask the model server in OPENCODE_CONFIG_CONTENT for its models with the key the config
+# names ({env:VAR}), as OpenCode would; a refusal ends the session the way a provider error does
+if [[ -n "${STUB_CALL_SERVER:-}" && -n "${OPENCODE_CONFIG_CONTENT:-}" ]]; then
+  python3 -B -c '
+import json, os, re, sys, urllib.request
+c = json.loads(os.environ["OPENCODE_CONFIG_CONTENT"])
+o = next(iter(c["provider"].values()))["options"]
+m = re.fullmatch(r"\{env:([A-Za-z_][A-Za-z0-9_]*)\}", o.get("apiKey", ""))
+key = os.environ.get(m[1], "") if m else ""
+rq = urllib.request.Request(o["baseURL"].rstrip("/") + "/models", headers={"Authorization": "Bearer " + key} if key else {})
+try:
+    urllib.request.urlopen(rq, timeout=5)
+except Exception as e:
+    print(json.dumps({"type": "error", "error": "provider error: %s" % e}))
+    sys.exit(1)
+' || exit 1
+fi
 printf '{"type":"system","stub":"%s","member":"%s","cwd":"%s"}\n' "${STUB_NAME:-$(basename "$0")}" "${ORGANISM_MEMBER:-}" "$PWD"
 if [[ -n "${STUB_NOOP:-}" ]]; then
   printf '{"type":"result","result":"nothing"}\n'; exit 0

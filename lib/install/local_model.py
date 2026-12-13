@@ -1,21 +1,27 @@
 #!/usr/bin/env python3
 """local_model.py — find a model server on this machine, check it can use tools, and point an organism at it.
-Used by install.sh; stdlib only; never asks for, reads or prints a key.
+Used by install.sh; stdlib only; never prints a key. A model server's access key, when it has one, comes only from
+the environment variable SEEDLING_MODEL_KEY (install.sh sets it for these calls; never on a command line).
 
   scan [--url URL ...]                  JSON list of servers that answer GET <base>/models like OpenAI:
-                                        [{base_url, kind, needs_key, models: [{id, context, context_note}]}]
+                                        [{base_url, kind, needs_key, key_refused, models: [{id, context, context_note}]}]
+                                        needs_key: it answered 401/403 (key_refused: even with SEEDLING_MODEL_KEY)
                                         Looks at the usual ports (llama.cpp 8080, Ollama 11434, vLLM 8000, LM Studio 1234,
                                         SGLang 30000, ...) and at every TCP port listening on this machine.
   toolcheck BASE_URL MODEL [KIND]       one small chat request offering one tool; JSON {ok, detail, fix}
-  check ROOT NAME BASE_URL MODEL CONTEXT
+  check ROOT NAME BASE_URL MODEL CONTEXT [KEY_ENV]
                                         exit 0: already the default with these values; 3: would change; 2: the file
                                         cannot be read (message on stderr; nothing should be changed)
   getenv ROOT KEY / setenv ROOT KEY VALUE
                                         read / set one KEY=value line in ROOT/.env (also `export KEY=`); setenv keeps
                                         every other line byte for byte, saves .env.before-install once, mode 600
-  write ROOT NAME BASE_URL MODEL CONTEXT
+  setkey ROOT KEY                       store SEEDLING_MODEL_KEY's value as KEY=value in ROOT/.env (as setenv); refuses
+                                        a value .env cannot hold byte for byte
+  write ROOT NAME BASE_URL MODEL CONTEXT [KEY_ENV]
                                         add/replace endpoint NAME in ROOT/.organism/open_endpoints.json (starting from the
-                                        toolkit's list when the organism has none) and make it the default
+                                        toolkit's list when the organism has none) and make it the default; KEY_ENV names
+                                        the .env variable holding the server's key
+  keyfor ROOT BASE_URL                  the key_env name the organism already uses for BASE_URL, if its .env has a value
 """
 from __future__ import annotations
 
@@ -31,6 +37,7 @@ from pathlib import Path
 KIT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(KIT / "lib"))
 import organism_proc as proc  # noqa: E402
+import model_probe  # noqa: E402
 COMMON_PORTS = [8080, 11434, 8000, 1234, 30000, 8888, 5000, 5001, 7860, 8001, 8081, 8082, 4000, 9000]
 FIX = {
     "llama.cpp": "restart llama-server with --jinja (it then uses the model's own tool-calling template)",
@@ -46,20 +53,13 @@ FIX_DEFAULT = ("turn tool calling on in your model server. If it is built on lla
                "for MLX (mlx_lm.server) update mlx-lm and use a Qwen3 model")
 
 
+def key() -> str:
+    return os.environ.get("SEEDLING_MODEL_KEY", "")
+
+
 def get(url: str, timeout: float = 2.0):
-    """(status, headers, parsed JSON or None)."""
-    try:
-        with urllib.request.urlopen(urllib.request.Request(url, headers={"Accept": "application/json"}),
-                                    timeout=timeout) as r:
-            body = r.read(2_000_000)
-            try:
-                return r.status, dict(r.headers), json.loads(body)
-            except ValueError:
-                return r.status, dict(r.headers), None
-    except urllib.error.HTTPError as e:
-        return e.code, dict(e.headers or {}), None
-    except Exception:
-        return 0, {}, None
+    """(status, headers, parsed JSON or None), sending the server's key when one was given."""
+    return model_probe.get(url, key() or None, timeout)
 
 
 def listening_ports() -> list[int]:
@@ -132,8 +132,9 @@ def scan(extra: list[str]) -> list[dict]:
     for u in extra:
         u = u.rstrip("/")
         groups.append([u] if u.endswith("/v1") else [u + "/v1", u])
-    for p in COMMON_PORTS + [p for p in listening_ports() if p not in COMMON_PORTS][:64]:
-        groups.append([f"http://127.0.0.1:{p}/v1"])
+    if not key():        # with a key, look only at the servers named: the key goes to no other program
+        for p in COMMON_PORTS + [p for p in listening_ports() if p not in COMMON_PORTS][:64]:
+            groups.append([f"http://127.0.0.1:{p}/v1"])
     seen, found = set(), []
     for gi, g in enumerate(groups):
         explicit = gi < len(extra)
@@ -143,14 +144,17 @@ def scan(extra: list[str]) -> list[dict]:
             seen.add(b)
             st, headers, j = get(b + "/models", 1.5)
             if st in (401, 403):
-                if explicit:     # on a random port a 401 is usually some other web app, not a model server
-                    found.append({"base_url": b, "kind": "server", "needs_key": True, "models": []})
+                # a server you named, or an API-style refusal on a usual model-server port (Unsloth Studio on 8888,
+                # llama-server --api-key on 8080, ...). On other listening ports a 401 is usually some other web app.
+                if explicit or (gi < len(extra) + len(COMMON_PORTS) and model_probe.looks_like_api_refusal(j)):
+                    found.append({"base_url": b, "kind": "server", "needs_key": True, "key_refused": bool(key()),
+                                  "models": []})
                 break
             if st != 200 or not isinstance(j, dict) or not isinstance(j.get("data"), list):
                 continue
             k = kind_of(b, headers, j)
             ctx = contexts(b, k, j)
-            found.append({"base_url": b, "kind": k, "needs_key": False,
+            found.append({"base_url": b, "kind": k, "needs_key": False, "key_refused": False,
                           "models": [{"id": mid, "context": c, "context_note": n} for mid, (c, n) in ctx.items()]})
             break
     return sorted(found, key=lambda s: (s["needs_key"], not s["models"]))
@@ -167,13 +171,19 @@ def toolcheck(base: str, model: str, kind: str = "server") -> dict:
         "tool_choice": "auto",
     }
     fix = FIX.get(kind, FIX_DEFAULT)
+    hd = {"Content-Type": "application/json"}
+    if key():
+        hd["Authorization"] = f"Bearer {key()}"
     req = urllib.request.Request(base.rstrip("/") + "/chat/completions", data=json.dumps(body).encode(),
-                                 headers={"Content-Type": "application/json"}, method="POST")
+                                 headers=hd, method="POST")
     t0 = time.time()
     try:
         with urllib.request.urlopen(req, timeout=float(os.environ.get("INSTALL_TOOLCHECK_TIMEOUT", "300"))) as r:
             j = json.loads(r.read(4_000_000))
     except urllib.error.HTTPError as e:
+        if e.code in (401, 403):
+            return {"ok": False, "detail": f"the model server refused the key (HTTP {e.code})",
+                    "fix": "give the server's current key (run ./install.sh again; it asks)"}
         txt = ""
         try:
             txt = e.read(400).decode("utf-8", "replace")
@@ -222,7 +232,7 @@ def _load(root: Path):
     return p, reg
 
 
-def check(root: Path, name: str, base: str, model: str, context: int) -> int:
+def check(root: Path, name: str, base: str, model: str, context: int, key_env: str | None = None) -> int:
     try:
         _, reg = _load(root)
     except SystemExit as e:
@@ -231,7 +241,8 @@ def check(root: Path, name: str, base: str, model: str, context: int) -> int:
     if not reg or reg.get("default") != name:
         return 3
     ep = (reg.get("endpoints") or {}).get(name) or {}
-    same = ep.get("base_url") == base.rstrip("/") and ep.get("model") == model and ep.get("context") == int(context)
+    same = (ep.get("base_url") == base.rstrip("/") and ep.get("model") == model and ep.get("context") == int(context)
+            and (ep.get("key_env") or None) == (key_env or None))
     return 0 if same else 3
 
 
@@ -274,7 +285,32 @@ def setenv(root: Path, key: str, value: str) -> None:
     os.chmod(f, 0o600)
 
 
-def write(root: Path, name: str, base: str, model: str, context: int) -> str:
+def setkey(root: Path, name: str) -> None:
+    v = key()
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
+        raise SystemExit(f"'{name}' cannot be a variable name in .env")
+    if not model_probe.key_ok(v):
+        raise SystemExit("this key cannot be stored in .env as it is (it is empty, or has spaces, control characters "
+                         "or quotes at either end); nothing was written")
+    setenv(root, name, v)
+    if getenv(root, name) != v:          # read it back the way the loaders do
+        raise SystemExit("the key did not read back the same from .env; check that file by hand")
+
+
+def keyfor(root: Path, base: str) -> str:
+    """The key_env name the organism already uses for this server, when its .env holds a value (re-runs ask no more)."""
+    try:
+        _, reg = _load(root)
+    except SystemExit:
+        return ""
+    for ep in ((reg or {}).get("endpoints") or {}).values():
+        k = ep.get("key_env") or ""
+        if k and (ep.get("base_url") or "").rstrip("/") == base.rstrip("/") and getenv(root, k):
+            return k
+    return ""
+
+
+def write(root: Path, name: str, base: str, model: str, context: int, key_env: str | None = None) -> str:
     p, reg = _load(root)
     if reg is not None:
         bak = p.parent / "open_endpoints.json.before-install"      # the original, kept once
@@ -284,7 +320,7 @@ def write(root: Path, name: str, base: str, model: str, context: int) -> str:
         reg = json.loads((KIT / "lib" / "pipes" / "open_endpoints.json").read_text())
     reg.setdefault("endpoints", {})
     reg["endpoints"][name] = {
-        "base_url": base.rstrip("/"), "key_env": None, "model": model,
+        "base_url": base.rstrip("/"), "key_env": key_env or None, "model": model,
         "context": int(context), "output": max(1024, min(16384, int(context) // 4)),
         "where": "your model server, found by install.sh on " + time.strftime("%Y-%m-%d")
                  + ". The turtle does not start it: keep it running (or: organism turtle set model_start "
@@ -309,9 +345,9 @@ def main(a: list[str]) -> int:
     if a[0] == "toolcheck" and len(a) >= 3:
         print(json.dumps(toolcheck(a[1], a[2], a[3] if len(a) > 3 else "server")))
         return 0
-    if a[0] == "check" and len(a) == 6:
+    if a[0] == "check" and len(a) in (6, 7):
         try:
-            return check(Path(a[1]), a[2], a[3], a[4], int(a[5]))
+            return check(Path(a[1]), a[2], a[3], a[4], int(a[5]), a[6] if len(a) == 7 else None)
         except Exception as e:      # anything unexpected counts as "cannot be read": change nothing
             print(f"the organism's model server list cannot be read ({type(e).__name__}: {e})", file=sys.stderr)
             return 2
@@ -321,9 +357,15 @@ def main(a: list[str]) -> int:
     if a[0] == "setenv" and len(a) == 4:
         setenv(Path(a[1]), a[2], a[3])
         return 0
-    if a[0] == "write" and len(a) == 6:
+    if a[0] == "setkey" and len(a) == 3:
+        setkey(Path(a[1]), a[2])
+        return 0
+    if a[0] == "keyfor" and len(a) == 3:
+        print(keyfor(Path(a[1]), a[2]))
+        return 0
+    if a[0] == "write" and len(a) in (6, 7):
         try:
-            print(write(Path(a[1]), a[2], a[3], a[4], int(a[5])))
+            print(write(Path(a[1]), a[2], a[3], a[4], int(a[5]), a[6] if len(a) == 7 and a[6] else None))
         except SystemExit:
             raise
         except Exception as e:

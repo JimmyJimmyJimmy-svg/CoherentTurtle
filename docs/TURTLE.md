@@ -57,7 +57,23 @@ organism turtle urgent "Build a price list page for the shop and keep it up to d
 Run it again whenever you like: it repairs what is broken, upgrades OpenCode when the toolkit pins a new version,
 and changes nothing that is already right. Useful options: `--dry-run` (show the plan, change nothing), `--yes`
 (agree to every install in advance), `--org DIR --name N --purpose "..."`, `--endpoint URL --model ID --context N`
-(skip the search), `--service`. It asks for no keys and sends nothing anywhere except the downloads it lists first.
+(skip the search), `--api-key-env NAME`, `--service`. It sends nothing anywhere except the downloads it lists first.
+
+**A model server that wants a key** (Unsloth Studio, `llama-server --api-key`, `vllm serve --api-key`): the installer
+asks for the key on the terminal, with typing hidden. It sends the key only to that server, checks the server accepts
+it, and stores it only in the organism's `.env` (mode 600, as `<ENDPOINT>_API_KEY`, for example `LLAMACPP_API_KEY`). The
+endpoint names that variable in `.organism/open_endpoints.json` (`key_env`), never the key itself. It never prints the
+key. The turtle, `organism doctor` and OpenCode send it with every request to that server. For an unattended install,
+put the key in an exported variable and name it: `read -rs MODEL_KEY && export MODEL_KEY`, then
+`./install.sh --yes --org ~/my-org --api-key-env MODEL_KEY`; the key is stored under that name. Running the installer
+again reuses the stored key. If the server's key changes, run `./install.sh --org ~/my-org` again: it says the old key
+was refused and asks for the new one.
+
+**The background service is offered only when it has something to run**: the organism in turtle mode, and its model
+server answering. A service installed earlier for an organism that is not in turtle mode yet starts no AI sessions.
+It waits, writes one line to `logs/turtle.log` saying why, and becomes the running turtle as soon as turtle mode is
+switched on (re-running `./install.sh --org ~/my-org` does that). The turtle never starts a session on an agent
+program that is not installed (for example `claude` on a machine that only has OpenCode); it says so instead.
 
 **If tool calling does not work**, the installer says so and how to fix it: for llama.cpp-based servers (llama-server,
 Unsloth) start the server with `--jinja`; for vLLM add `--enable-auto-tool-choice --tool-call-parser hermes`; on
@@ -100,8 +116,9 @@ What the installer does differently on a Mac:
   minutes that the loop is not stuck. macOS shows a "Background Items Added" notice; leave the item switched on in
   System Settings > General > Login Items, or the turtle does not start. When the Mac sleeps, the turtle sleeps with
   it; a turn that was running may be stopped right after the Mac wakes, as over its time limit. `organism turtle
-  uninstall` removes both agents. The scheduled sensors that Linux runs from cron (dashboard refresh, host watchdog,
-  drift check, pruning old walls) are not set up on a Mac; `organism doctor` may warn that they have not run.
+  uninstall` removes both agents. The 5-minute check also runs the host watchdog (free memory and disk) about every
+  10 minutes, as cron does on Linux. The other scheduled jobs that Linux runs from cron (dashboard refresh, drift
+  check, pruning old walls) are not set up on a Mac; `organism doctor` may warn that the dashboards are old.
 - **One session at a time**: the same check every two seconds, reading the same facts about each process (program,
   folder, environment, parent) through macOS's own interfaces; `organism doctor` checks that this Mac shows them.
   Differences from Linux:

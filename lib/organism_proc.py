@@ -938,28 +938,36 @@ def _agent_binary() -> str | None:
 def _agent_environ(env: dict, d: str):
     """Can this toolkit read the environment of the real agent program (a signed, hardened binary on macOS)? True /
     False; None when no agent is installed, or it exited before the first look in three tries (no answer: doctor
-    warns). An empty environment counts as not readable: the agent is always started with one."""
+    warns). An empty environment counts as not readable: the agent is always started with one. A program that exits
+    within 0.3 s on every try counts as not readable when every look at it in all three tries was refused or empty
+    (review R3-1); a look that reads an environment without the variable (the moment before the program starts) is
+    not counted either way."""
     b = _agent_binary()
     if not b:
         return None
+    hidden_every_try = True
     for _ in range(3):
         try:
             p = subprocess.Popen([b, "--help"], env=env, cwd=d, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         except OSError:
             return None
-        seen, refused, t0 = None, 0, time.time()
+        seen, refused, hidden, t0 = None, 0, 0, time.time()
         while seen is None:
             e = environ(p.pid)
             if e and PROBE in e.split(b"\0"):
                 seen = True
             elif p.poll() is not None:
-                break                    # gone: no answer from this try, unless it was refused all along (below)
+                break                    # gone: no answer from this try (see hidden_every_try below)
             else:
                 refused += 1             # running, environment refused, empty or without the variable
+                if not e:
+                    hidden += 1          # refused or empty (not the start-up moment)
                 if refused >= 20 and time.time() - t0 >= 0.3:
                     seen = False         # not a moment of start-up: it stays unreadable
             if seen is None:
                 time.sleep(0.005)
+        if seen is None and hidden == 0:
+            hidden_every_try = False
         try:
             p.kill()
         except OSError:
@@ -967,7 +975,7 @@ def _agent_environ(env: dict, d: str):
         p.wait()
         if seen is not None:
             return seen
-    return None
+    return False if hidden_every_try else None
 
 
 PROBE = b"ORGANISM_PROC_PROBE=1"

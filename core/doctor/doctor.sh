@@ -23,7 +23,11 @@ for c in $need; do
   have_real "$c" && ok "$c" || fail "$c not found$( ((DARWIN)) && [[ $c == jq || $c == python3 ]] && printf ' (./install.sh fetches it into the toolkit)')"
 done
 have_real python3 && python3 -c 'import sys; sys.exit(sys.version_info < (3, 8))' 2>/dev/null && ok "python3 >= 3.8" || fail "python3 >= 3.8 needed"
-if ((DARWIN)) && have_real python3; then     # macOS: can the toolkit see what the one-session check needs?
+if ((DARWIN)) && [[ -n "${ORGANISM_TURN:-}${ORGANISM_MEMBER:-}" ]]; then
+  # review R3-2: inside a turn the probe's test program would be a process of the turn, and the turtle could take it
+  # for a second AI session. Run doctor outside a turn for this check.
+  printf '  --    process facts: not checked inside a turn (run organism doctor in your own terminal)\n'
+elif ((DARWIN)) && have_real python3; then     # macOS: can the toolkit see what the one-session check needs?
   st="$(python3 -B "$KIT/lib/organism_proc.py" selftest 2>/dev/null)"
   if grep -q '"all_ok": true' <<<"$st" && grep -q '"environ_agent": null' <<<"$st" && ls "$HOME"/.local/share/seedling/opencode/*/*/opencode >/dev/null 2>&1; then
     warn "process facts readable, but whether macOS shows OpenCode's environment could not be checked (python3 $KIT/lib/organism_proc.py selftest)"
@@ -88,7 +92,19 @@ else
   done
   wd="$ROOT/logs/host_watchdog.jsonl"
   if [[ -f "$wd" && $(( $(date +%s) - $(stat -c %Y "$wd" 2>/dev/null || stat -f %m "$wd") )) -lt 3600 ]]; then ok "host watchdog alive"
+  elif ((DARWIN)); then
+    # macOS has no cron here (a user crontab makes macOS ask for permission): the turtle service's 5-minute check
+    # (launchd agent <label>.ensure) runs the watchdog
+    oid="$($PY -c 'import sys; sys.path.insert(0, sys.argv[1]); import slot; from pathlib import Path
+print(slot.org_id(Path(sys.argv[2])))' "$KIT/core/turtle" "$ROOT" 2>/dev/null)"
+    if [[ -f "$HOME/Library/LaunchAgents/to.organism.turtle.$oid.ensure.plist" ]]; then
+      warn "host watchdog has not run in the last hour, though the turtle service is installed (organism sensors host runs it now; organism turtle install repairs the service)"
+    else printf '  --    host watchdog: on a Mac it runs with the turtle service (organism turtle install, once turtle mode is on)\n'; fi
   else warn "host watchdog has not run in the last hour (organism cron install --yes)"; fi
+  # the local model server, asked the way the turtle asks (with its key when it has one; GET /models costs nothing)
+  while IFS= read -r l; do
+    case "$l" in "ok "*) ok "${l#ok }" ;; "warn "*) warn "${l#warn }" ;; "fail "*) fail "${l#fail }" ;; "-- "*) printf '  --    %s\n' "${l#-- }" ;; esac
+  done < <($PY "$KIT/lib/model_probe.py" doctor "$ROOT" 2>/dev/null)
   crit="$(jq -r '.open_by_urgency.critical // 0' "$ROOT/surprises/state.json" 2>/dev/null || echo 0)"
   [[ "$crit" == 0 ]] && ok "no open critical surprises" || warn "$crit open critical surprise(s): organism surprise list"
 fi
