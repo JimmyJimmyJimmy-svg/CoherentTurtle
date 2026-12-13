@@ -25,7 +25,9 @@ MARK = str(KIT / "core" / "hooks") + "/"
 
 
 def wanted(root: Path) -> list[dict]:
-    env = "ORGANISM_ROOT=" + shlex.quote(str(root))
+    # the resolved path: the same organism reached through a symlink (macOS /var -> /private/var, a linked home
+    # folder) must give the same hooks, or doctor reports them stale (GitHub macOS runners, D9)
+    env = "ORGANISM_ROOT=" + shlex.quote(str(Path(root).resolve()))
     cmd = lambda h: f"{env} bash {shlex.quote(MARK + h)}"
     return [
         {"matcher": "*", "hooks": [{"type": "command", "command": cmd("urgency_hook.sh")}]},
@@ -42,6 +44,18 @@ def merged(settings: dict, root: Path) -> dict:
     s = json.loads(json.dumps(settings))
     pre = [e for e in s.setdefault("hooks", {}).get("PreToolUse", []) if not _ours(e)]
     s["hooks"]["PreToolUse"] = wanted(root) + pre
+    return s
+
+
+def _merged_as_written(settings: dict, root: Path) -> dict:
+    """Hooks written before paths were resolved carry the organism path as it was given: still current."""
+    s = json.loads(json.dumps(settings))
+    env = "ORGANISM_ROOT=" + shlex.quote(str(root))
+    cmd = lambda h: f"{env} bash {shlex.quote(MARK + h)}"
+    pre = [e for e in s.setdefault("hooks", {}).get("PreToolUse", []) if not _ours(e)]
+    s["hooks"]["PreToolUse"] = [
+        {"matcher": "*", "hooks": [{"type": "command", "command": cmd("urgency_hook.sh")}]},
+        {"matcher": "Bash|Write|Edit", "hooks": [{"type": "command", "command": cmd("refocus_hook.sh")}]}] + pre
     return s
 
 
@@ -82,7 +96,7 @@ def check(root: Path) -> list[str]:
         except (OSError, ValueError):
             bad.append(f"{p}: missing or unreadable")
             continue
-        if merged(cur, root) != cur:
+        if merged(cur, root) != cur and _merged_as_written(cur, root) != cur:
             bad.append(f"{p}: hooks missing or stale")
     return bad
 

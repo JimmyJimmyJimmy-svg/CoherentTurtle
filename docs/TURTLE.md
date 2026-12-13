@@ -116,16 +116,18 @@ What the installer does differently on a Mac:
   minutes that the loop is not stuck. macOS shows a "Background Items Added" notice; leave the item switched on in
   System Settings > General > Login Items, or the turtle does not start. When the Mac sleeps, the turtle sleeps with
   it; a turn that was running may be stopped right after the Mac wakes, as over its time limit. `organism turtle
-  uninstall` removes both agents. The 5-minute check also runs the host watchdog (free memory and disk) about every
-  10 minutes, as cron does on Linux. The other scheduled jobs that Linux runs from cron (dashboard refresh, drift
-  check, pruning old walls) are not set up on a Mac; `organism doctor` may warn that the dashboards are old.
+  uninstall` removes both agents. The 5-minute check also runs the jobs Linux runs from cron, on the same spacing:
+  host watchdog (free memory and disk, about every 10 minutes), dashboard refresh (15 minutes), archive (hourly),
+  pruning old walls (daily); their output goes to `logs/cron.log`. Not run on a Mac: the hourly rules and wall checks
+  and the drift sensor (run them by hand: `organism rules check`, `organism wall check`, `organism sensors drift`).
 - **One session at a time**: the same check every two seconds, reading the same facts about each process (program,
   folder, environment, parent) through macOS's own interfaces; `organism doctor` checks that this Mac shows them.
   Differences from Linux:
   - Linux hands the turtle every process a turn leaves behind. macOS has nothing like that; the turtle follows each
-    turn's processes as they start instead. So an AI session started from inside a turn through a short-lived
-    in-between process, with its environment cleared and its folder outside the organism, is usually caught on
-    Linux and usually not seen on a Mac. A session started any other way is found as on Linux.
+    turn's processes as they start, and every process in the turn's process group, instead. So an AI session started
+    from inside a turn through a short-lived in-between process that also leaves the process group (setsid), with
+    its environment cleared and its folder outside the organism, is usually caught on Linux and usually not seen on a
+    Mac. A session started any other way is found as on Linux.
   - If the console crashes while it is talking to a model, its session ends with it on Linux; on a Mac it runs to its
     end, and no new turn starts meanwhile.
   - The turtle sees only your own user's processes on a Mac (on Linux it can also see other users').

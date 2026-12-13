@@ -37,7 +37,7 @@ for c in "$KIT/.tools/bin/python3" /opt/homebrew/bin/python3 /usr/local/bin/pyth
   if [ -x "$c" ] && "$c" -c 'import sys; sys.exit(sys.version_info < (3, 8))' 2>/dev/null; then PY="$c"; break; fi
 done
 if [ -z "$PY" ] && /usr/bin/xcode-select -p >/dev/null 2>&1; then PY=/usr/bin/python3; fi
-say "python3: ${PY:-NONE FOUND (run ./install.sh first; it downloads one into the toolkit)}${PY:+ ($("$PY" -V 2>&1))}"
+say "python3: ${PY:-NONE FOUND (run ./install.sh first; it downloads one into the toolkit)}${PY:+ -> $("$PY" -B "$KIT/lib/install/local_model.py" pyinfo "$KIT" 2>/dev/null || "$PY" -V 2>&1)}"
 say "toolkit .tools/: $(ls "$KIT/.tools/bin" 2>/dev/null | tr '\n' ' ')"
 for c in jq curl tar codesign launchctl lsof netstat vm_stat; do
   p="$(PATH="$KIT/.tools/bin:/usr/bin:/bin:/usr/sbin:/sbin" command -v "$c" 2>/dev/null)"; say "$c: ${p:-missing}"
@@ -48,18 +48,33 @@ if [ -n "$OC" ]; then
   say "  signature: $(codesign --verify --verbose=1 "$OC" 2>&1 | tail -1)"
   say "  quarantine flag: $(xattr -p com.apple.quarantine "$OC" 2>/dev/null || echo none)"
 else say "OpenCode: not installed yet"; fi
-say "toolkit files carry a quarantine flag: $(xattr -p com.apple.quarantine "$KIT/install.sh" 2>/dev/null && echo yes || echo no)"
+say "toolkit files carry a quarantine flag: $(xattr -p com.apple.quarantine "$KIT/install.sh" >/dev/null 2>&1 && echo "yes (./install.sh clears it on the toolkit folder)" || echo no)"
+say "programs in the toolkit that are not scripts (macOS checks only these): $(find "$KIT" -path "$KIT/.tools" -prune -o -type f -perm -u+x -print 2>/dev/null | while IFS= read -r f; do file -b "$f" 2>/dev/null | grep -q Mach-O && printf '%s ' "${f#$KIT/}"; done; echo "(end of list)")"
+[ -d "$KIT/.tools/python" ] && say "  .tools/python quarantine flag: $(xattr -p com.apple.quarantine "$KIT/.tools/python/bin/python3" >/dev/null 2>&1 && echo yes || echo no)"
 [ -z "$PY" ] && { say ""; say "No Python: the remaining checks need it. Run ./install.sh --no-git, then this again."; exec 1>&3; echo "Wrote $OUT"; exit 1; }
 export PATH="$KIT/.tools/bin:$(dirname "$PY"):$KIT/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 
 sec "process facts (what the one-session guard reads)"
 "$PY" -B "$KIT/lib/organism_proc.py" selftest
-say "lineage on a parent that exits at once (kqueue): see lineage_fast above (true = caught)"
+say "lineage on a parent that exits at once (followed by its process group): see lineage_fast above (true = caught)"
+
+sec "memory (the turtle reads free + inactive + speculative pages, and macOS's own pressure level)"
+vm_stat 2>/dev/null | grep -E 'page size|Pages (free|active|inactive|speculative|wired down|purgeable|occupied by compressor)|File-backed|Anonymous' | sed 's/^/  /'
+say "  $(memory_pressure -Q 2>/dev/null | grep -i 'free percentage' || echo 'memory_pressure: not available')"
+say "  pressure level (1 normal, 2 warn, 4 critical): $(sysctl -n kern.memorystatus_vm_pressure_level 2>/dev/null); swap: $(sysctl -n vm.swapusage 2>/dev/null)"
+say "  largest programs by memory: $(ps -axo rss=,comm= 2>/dev/null | "$PY" -c 'import os, sys
+rows = sorted((int(l.split(None, 1)[0]), os.path.basename(l.split(None, 1)[1].strip())) for l in sys.stdin if l.strip()[:1].isdigit())
+print("; ".join("%d MB %s" % (k // 1024, n) for k, n in rows[::-1][:3]))')"
+
+ORG="${ORGANISM_ROOT:-}"
+[ -z "$ORG" ] && for d in "$HOME/my-org" "$HOME"/*; do [ -f "$d/.organism/organism.json" ] && { ORG="$d"; break; }; done
 
 sec "model servers on this Mac"
 "$PY" -B "$KIT/lib/install/local_model.py" scan > "${TMPDIR:-/tmp}/seedling-scan.$$" 2>/dev/null
-"$PY" - "${TMPDIR:-/tmp}/seedling-scan.$$" <<'PY'
+"$PY" - "${TMPDIR:-/tmp}/seedling-scan.$$" "$KIT/lib" "$ORG" <<'PY'
 import json, sys
+sys.path.insert(0, sys.argv[2])
+import model_probe
 try:
     servers = json.load(open(sys.argv[1]))
 except ValueError:
@@ -67,7 +82,12 @@ except ValueError:
     print("scan failed")
 for s in servers or []:
     models = ", ".join(m["id"] + (" (context %s)" % m["context"] if m.get("context") else "") for m in s["models"])
-    print("%s at %s: %s%s" % (s["kind"], s["base_url"], models or "no models listed", " [wants a key]" if s.get("needs_key") else ""))
+    note = ""
+    if s.get("needs_key"):
+        # asked without a key by the scan; ask again with the key the organism keeps for it (never printed)
+        k = model_probe.keyed_line(sys.argv[3], s["base_url"]) if sys.argv[3] else ""
+        note = " [wants a key; %s]" % k if k else " [wants a key; no organism here keeps one for it]"
+    print("%s at %s: %s%s" % (s["kind"], s["base_url"], models or ("no models listed without the key" if s.get("needs_key") else "no models listed"), note))
 if servers == []:
     print("no model server answered")
 PY
@@ -75,8 +95,6 @@ rm -f "${TMPDIR:-/tmp}/seedling-scan.$$"
 say "listening ports seen: $("$PY" -B -c "import sys; sys.path.insert(0, '$KIT/lib'); import organism_proc as p; print(p.listening_ports())")"
 
 sec "your organism"
-ORG="${ORGANISM_ROOT:-}"
-[ -z "$ORG" ] && for d in "$HOME/my-org" "$HOME"/*; do [ -f "$d/.organism/organism.json" ] && { ORG="$d"; break; }; done
 if [ -n "$ORG" ]; then
   say "organism: $ORG"
   (cd "$ORG" && ORGANISM_ROOT="$ORG" "$KIT/bin/organism" doctor 2>&1 | grep -v '^  ok ' | head -40)

@@ -49,6 +49,8 @@
 #   --kit-dir DIR       where the curl|bash form clones the toolkit (default ~/seedling)
 #   --no-rc             do not touch shell rc files (print the PATH line instead)
 #   --no-git            do not offer git (it is optional; --yes alone installs it); remembered for later runs
+#   --pinned-python     macOS: use the toolkit's pinned Python (tools.lock; downloaded, asks first) instead of a Python
+#                       already installed on the Mac that the toolkit found and linked
 #   -h, --help
 set -uo pipefail
 
@@ -61,7 +63,7 @@ REPO_REF="${SEEDLING_REF:-}"
 IS_MAC=0 TOOLS_DIR=""
 API_KEY_ENV="" EP_KEY="" EP_KEY_ENV="" KEYED_S=""
 YES=0 DRY=0 ORG="" ORG_ASKED=0 NO_ORG=0 NAME="" BINDER="" EP_URL="" EP_MODEL="" EP_CTX="" NO_MODEL=0 SERVICE=""
-KIT_DIR="$HOME/seedling" NO_RC=0 NO_GIT=0 ARGS=("$@") EP_URLS=() ORG_FROM_CWD=0
+KIT_DIR="$HOME/seedling" NO_RC=0 NO_GIT=0 PINNED_PY=0 ARGS=("$@") EP_URLS=() ORG_FROM_CWD=0
 INSTALLED=() PRESENT=() MISSING=() NOTES=()
 say()  { printf '%s\n' "$*"; }
 head1() { printf '\n== %s\n' "$*"; }
@@ -127,6 +129,7 @@ parse_args() {
       --kit-dir) KIT_DIR="${2:?}"; shift ;;
       --no-rc) NO_RC=1 ;;
       --no-git) NO_GIT=1 ;;
+      --pinned-python) PINNED_PY=1 ;;
       -h|--help) usage; exit 0 ;;
       *) say "install.sh: unknown option '$1' (see --help)"; exit 2 ;;
     esac
@@ -300,7 +303,8 @@ fetch_python() {
   line="$(lock_line python "$plat")"; sha="${line%% *}"; url="${line#* }"
   [[ -n "$line" ]] || { MISSING+=("python3: $plat not in tools.lock"); return 1; }
   ver="$(lock_version python)"
-  say "  no Python 3.8+ found (the /usr/bin/python3 on a Mac without developer tools is only an installer prompt)"
+  if ((PINNED_PY)); then say "  --pinned-python: the toolkit's own Python instead of the one it linked"
+  else say "  no Python 3.8+ found (the /usr/bin/python3 on a Mac without developer tools is only an installer prompt)"; fi
   say "  will download Python $ver (about 25 MB; 80 MB unpacked) into $TOOLS_DIR/python, checked against its pinned sha256"
   if ! ask "  Download it?" y; then MISSING+=("python3 3.8+: run ./install.sh again and say yes to the Python download"); return 1; fi
   if ((DRY)); then say "  would download $url and unpack it to $TOOLS_DIR/python"; return 0; fi
@@ -334,9 +338,21 @@ mac_tools() {
   head1 "1. Tools (macOS: nothing from Apple's developer tools or Homebrew is needed)"
   TOOLS_DIR="$KIT/.tools"
   say "  bash, curl, tar: part of macOS"; PRESENT+=(bash curl tar)
+  # A browser marks a downloaded toolkit "from the internet" (com.apple.quarantine). The toolkit holds only scripts,
+  # run through bash and python3, and the launchd agent starts bin/organism; clear the mark on the toolkit folder only
+  # so that macOS never stops a script the service starts. Nothing outside the toolkit is touched.
+  if xattr -p com.apple.quarantine "$KIT/install.sh" >/dev/null 2>&1 || xattr -p com.apple.quarantine "$KIT/bin/organism" >/dev/null 2>&1; then
+    if ((DRY)); then say "  would clear the download mark (com.apple.quarantine) on $KIT"
+    elif xattr -dr com.apple.quarantine "$KIT" 2>/dev/null; then say "  cleared the download mark (com.apple.quarantine) on the toolkit folder $KIT (only there)"
+    else say "  could not clear the download mark on $KIT (xattr -dr com.apple.quarantine $KIT does it by hand)"; fi
+  fi
   local py=""
-  if py_ok "$TOOLS_DIR/bin/python3" && [[ -z "${SEEDLING_IGNORE_SYSTEM_PYTHON:-}" || -d "$TOOLS_DIR/python" ]]; then
-    say "  python3: $(readlink "$TOOLS_DIR/bin/python3" 2>/dev/null || echo "$TOOLS_DIR/bin/python3") ($("$TOOLS_DIR/bin/python3" -V 2>&1))"; PRESENT+=(python3)
+  if ((PINNED_PY)) && [[ "$(readlink "$TOOLS_DIR/bin/python3" 2>/dev/null)" != ../python/bin/python3 ]]; then
+    fetch_python || say "  python3: kept $(readlink "$TOOLS_DIR/bin/python3" 2>/dev/null || echo none)"
+    py_ok "$TOOLS_DIR/bin/python3" && PRESENT+=(python3)
+  elif py_ok "$TOOLS_DIR/bin/python3" && [[ -z "${SEEDLING_IGNORE_SYSTEM_PYTHON:-}" || -d "$TOOLS_DIR/python" ]]; then
+    local pl; pl="$(readlink "$TOOLS_DIR/bin/python3" 2>/dev/null)"
+    say "  python3: ${pl:-$TOOLS_DIR/bin/python3} ($("$TOOLS_DIR/bin/python3" -V 2>&1)$([[ "$pl" == ../python/bin/python3 ]] && echo ", the toolkit's pinned one" || echo "; yours, linked; --pinned-python switches to the toolkit's own"))"; PRESENT+=(python3)
   elif py="$(find_python)"; then
     say "  python3: using $py ($("$py" -V 2>&1)); the toolkit links it as $TOOLS_DIR/bin/python3"
     if ((DRY)); then say "  would link $TOOLS_DIR/bin/python3 -> $py"
@@ -358,7 +374,11 @@ mac_tools() {
 # macOS keeps apps and launchd agents out of Desktop, Documents, Downloads and iCloud Drive unless they are granted
 # access in System Settings; the turtle's background service could not read a toolkit or organism kept there.
 mac_protected() {
-  case "$1/" in "$HOME/Desktop/"*|"$HOME/Documents/"*|"$HOME/Downloads/"*|"$HOME/Library/Mobile Documents/"*) return 0 ;; esac
+  # both the home folder as written and as resolved (a home reached through a symlink, e.g. /var -> /private/var)
+  local h hp; hp="$(cd "$HOME" 2>/dev/null && pwd -P)"
+  for h in "$HOME" ${hp:+"$hp"}; do
+    case "$1/" in "$h/Desktop/"*|"$h/Documents/"*|"$h/Downloads/"*|"$h/Library/Mobile Documents/"*) return 0 ;; esac
+  done
   return 1
 }
 mac_move_kit() {
@@ -1074,7 +1094,12 @@ main() {
   detect_os
   if ((IS_MAC)); then mac_move_kit; mac_tools; else system_tools; fi
   git_offer
-  local m; for m in jq python3; do have_real "$m" || { summary; say "Cannot continue without $m."; return 1; }; done
+  # a dry run plans the jq / Python download but does not do it: say so instead of "cannot continue" (D9)
+  local m; for m in jq python3; do
+    have_real "$m" && continue
+    if ((DRY)); then summary; say "(dry run stops here: the next steps need $m, which a real run downloads first)"; return 0; fi
+    summary; say "Cannot continue without $m."; return 1
+  done
   opencode_step
   path_step
   model_step

@@ -22,6 +22,7 @@ the environment variable SEEDLING_MODEL_KEY (install.sh sets it for these calls;
                                         toolkit's list when the organism has none) and make it the default; KEY_ENV names
                                         the .env variable holding the server's key
   keyfor ROOT BASE_URL                  the key_env name the organism already uses for BASE_URL, if its .env has a value
+  pyinfo KIT                            this Python: version, path, where it came from, the pinned one or not
 """
 from __future__ import annotations
 
@@ -336,9 +337,40 @@ def write(root: Path, name: str, base: str, model: str, context: int, key_env: s
     return str(p)
 
 
+def pyinfo(kit: Path) -> str:
+    """Which Python runs the toolkit here, where it came from, and whether it is the toolkit's pinned one (tools.lock).
+    The installer links an installed Python 3.8+ when it finds one, and downloads the pinned one only when it does not."""
+    exe = os.path.realpath(sys.executable)
+    ver = "%d.%d.%d" % sys.version_info[:3]
+    pinned = ""
+    try:
+        for ln in (kit / "lib" / "install" / "tools.lock").read_text().splitlines():
+            f = ln.split()
+            if f[:2] == ["version", "python"] and len(f) > 2:
+                pinned = f[2]
+    except OSError:
+        pass
+    if sys.platform != "darwin" and not (kit / ".tools").exists():
+        return f"{ver} at {exe}"           # Linux: the system's Python (the pinned one is for Macs without one)
+    tools = os.path.realpath(kit / ".tools" / "python")
+    if exe.startswith(tools + os.sep):
+        return f"{ver} at {exe} (the toolkit's pinned Python{', ' + pinned if pinned else ''})"
+    where = ("uv" if "/uv/python/" in exe else "python.org" if "/Library/Frameworks/Python.framework/" in exe
+             else "Homebrew" if exe.startswith(("/opt/homebrew/", "/usr/local/Cellar/")) or "/homebrew/" in exe
+             else "conda" if re.search(r"/(mini|ana)conda|/miniforge|/mambaforge", exe)
+             else "pyenv" if "/.pyenv/" in exe else "the system" if exe.startswith("/usr/") else "")
+    link = kit / ".tools" / "bin" / "python3"
+    via = f"; linked as {link}" if os.path.islink(link) and os.path.realpath(link) == exe else ""
+    return (f"{ver} at {exe} (your own Python{', from ' + where if where else ''}{via}; not the toolkit's pinned "
+            f"{pinned or 'one'}, which the installer downloads only when it finds no Python 3.8+)")
+
+
 def main(a: list[str]) -> int:
     if not a or a[0] in ("-h", "--help"):
         print(__doc__)
+        return 0
+    if a[0] == "pyinfo" and len(a) == 2:
+        print(pyinfo(Path(a[1])))
         return 0
     if a[0] == "scan":
         extra = [a[i + 1] for i, x in enumerate(a) if x == "--url" and i + 1 < len(a)]

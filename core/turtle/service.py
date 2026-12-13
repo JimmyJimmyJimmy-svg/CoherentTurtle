@@ -233,14 +233,14 @@ def _launchd(root: Path, cmd: str) -> int:
         print(f"turtle: wrote {main_p} but launchd did not load it (log in to the Mac's desktop session, then run "
               "organism turtle install again; or run it in a terminal: organism turtle run)", file=sys.stderr)
         return 1
-    # the ensure agent first runs 5 minutes from now and runs the host watchdog then (no cron on a Mac); run it once
-    # here so a doctor right after installing does not report a watchdog that has never run
-    try:
-        subprocess.run(["bash", str(KIT / "core" / "sensors" / "host_watchdog.sh")], cwd=str(root),
-                       env={**os.environ, "ORGANISM_ROOT": str(root)}, stdout=subprocess.DEVNULL,
-                       stderr=subprocess.DEVNULL, timeout=120)
-    except (OSError, subprocess.SubprocessError):
-        pass
+    # the ensure agent first runs 5 minutes from now and runs the host watchdog and the dashboard refresh then (no
+    # cron on a Mac); run them once here so a doctor right after installing does not report them as never run
+    for cmd in (["bash", str(KIT / "core" / "sensors" / "host_watchdog.sh")], [str(KIT / "bin" / "organism"), "refresh"]):
+        try:
+            subprocess.run(cmd, cwd=str(root), env={**os.environ, "ORGANISM_ROOT": str(root)}, stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, timeout=120)
+        except (OSError, subprocess.SubprocessError):
+            pass
     print(f"turtle: launchd agent {lbl} loaded: it restarts after a crash and starts when you log in "
           f"(and {lbl}.ensure checks every 5 minutes that the loop is not stuck)")
     return 0

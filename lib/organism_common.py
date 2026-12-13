@@ -61,8 +61,41 @@ def org_root() -> Path:
         if (cand / ".organism" / "organism.json").is_file():
             os.environ["ORGANISM_ROOT"] = str(cand)
             return cand
-    die("not inside an organism (run 'organism init <dir>' or set ORGANISM_ROOT)")
+    die("not inside an organism (run 'organism init <dir>', cd into one, or set ORGANISM_ROOT; turtle status|install|uninstall, urgent and doctor also take --org DIR)")
     raise SystemExit(1)
+
+
+def known_organisms() -> list[Path]:
+    """Organisms registered on this machine for this user: the ones whose turtle service is installed (launchd agents
+    ~/Library/LaunchAgents/to.organism.turtle.<id>.plist, systemd user units organism-turtle-<id>.service). Used by
+    commands run outside any organism (organism turtle uninstall from the home folder)."""
+    import glob
+    import plistlib
+    found: list[Path] = []
+    for f in sorted(glob.glob(str(Path.home() / "Library" / "LaunchAgents" / "to.organism.turtle.*.plist"))):
+        if f.endswith(".ensure.plist"):
+            continue
+        try:
+            with open(f, "rb") as fh:
+                d = plistlib.load(fh)
+            r = (d.get("EnvironmentVariables") or {}).get("ORGANISM_ROOT") or d.get("WorkingDirectory")
+        except Exception:
+            continue
+        if r:
+            found.append(Path(r))
+    cfg = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "systemd" / "user"
+    for f in sorted(glob.glob(str(cfg / "organism-turtle-*.service"))):
+        try:
+            for line in Path(f).read_text(errors="replace").splitlines():
+                if line.startswith("Environment=ORGANISM_ROOT="):
+                    found.append(Path(line.split("=", 2)[2].strip()))
+        except OSError:
+            continue
+    out: list[Path] = []
+    for r in found:
+        if (r / ".organism" / "organism.json").is_file() and r not in out:
+            out.append(r)
+    return out
 
 
 def registry_path() -> Path:
@@ -173,3 +206,8 @@ def refuse_in_member_session(what: str) -> None:
         why = next((f"${k} is set" for k in SESSION_MARKERS if os.environ.get(k)), "its session runner is an ancestor")
         die(f"{what} is owner-only: this shell is member '{m}'s agent session ({why}). A member can explain and recommend, "
             "never decide (F-CT-6). Run it from your own shell or the console.", 3)
+
+
+if __name__ == "__main__" and sys.argv[1:] == ["known"]:
+    for _r in known_organisms():
+        print(_r)

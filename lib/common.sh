@@ -39,7 +39,7 @@ org_root() {
     if [[ -f "$d/.organism/organism.json" ]]; then ORGANISM_ROOT="$d"; export ORGANISM_ROOT; printf '%s\n' "$d"; return 0; fi
     d="$(dirname "$d")"
   done
-  die "not inside an organism (run 'organism init <dir>' or set ORGANISM_ROOT)"
+  die "not inside an organism (run 'organism init <dir>', cd into one, or set ORGANISM_ROOT; turtle status|install|uninstall, urgent and doctor also take --org DIR)"
 }
 
 registry_path() { printf '%s/.organism/registry.json\n' "$(org_root)"; }

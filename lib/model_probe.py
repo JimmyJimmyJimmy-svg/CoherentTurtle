@@ -10,6 +10,8 @@ One place for this so the installer, the turtle and doctor tell the same story. 
 CLI (doctor):  model_probe.py doctor ROOT
   one line per check for the organism's default open endpoint when it is on this machine:
   "ok <text>" | "warn <text>" | "fail <text>" | "-- <text>" (nothing to check)
+CLI:  model_probe.py endpoint ROOT      the open pipe's endpoint (name, address, whether the turtle uses it)
+      model_probe.py keyed ROOT BASE    a local server that wants a key, asked with the key ROOT/.env keeps for it
 """
 from __future__ import annotations
 
@@ -163,6 +165,48 @@ def _endpoints(root: Path) -> dict:
     return {}
 
 
+def endpoint_line(root: Path) -> str:
+    """One line for doctor's open-pipe entry: the endpoint the organism's open pipe uses, and whether it is the
+    turtle's (turtle mode with open as the default pipe). Never the key."""
+    root = Path(root)
+    try:
+        meta = json.loads((root / ".organism" / "organism.json").read_text())
+        reg = json.loads((root / ".organism" / "registry.json").read_text())
+    except (OSError, ValueError):
+        return ""
+    env = {**env_file(root), **{k: v for k, v in os.environ.items() if v}}
+    eps = _endpoints(root)
+    name = env.get("OPEN_PIPE_ENDPOINT") or eps.get("default") or "local"
+    ep = (eps.get("endpoints") or {}).get(name) or {}
+    base = ep.get("base_url") or env.get(ep.get("base_url_env") or "", "") or "(no address set)"
+    turtle = meta.get("run_mode") == "turtle" and str(reg.get("default_pipe", "claude")).split(":", 1)[0] == "open"
+    return f"endpoint '{name}' at {base}" + (", the one the turtle uses" if turtle else "")
+
+
+def keyed_line(root: Path, base: str) -> str:
+    """For a server on this machine that wants a key (owner_check's scan): ask it once more with the key the organism
+    keeps for it. Never prints the key. "" when the organism has no endpoint at that address."""
+    root = Path(root)
+    if not is_local(base):
+        return ""
+    env = {**env_file(root), **{k: v for k, v in os.environ.items() if v}}
+    for name, ep in ((_endpoints(root).get("endpoints") or {}).items()):
+        eb = ep.get("base_url") or env.get(ep.get("base_url_env") or "", "")
+        if not eb or eb.rstrip("/") != base.rstrip("/"):
+            continue
+        kenv = ep.get("key_env") or ""
+        key = endpoint_key(ep, env)
+        if not key:
+            return f"wants a key; {root}/.env holds none for endpoint '{name}'" + (f" ({kenv} is empty)" if kenv else "")
+        s = state(models(base, key)[0])
+        if s == "answering":
+            return f"answers with the key in {root}/.env ({kenv})"
+        if s == "refused the key":
+            return f"refused the key in {root}/.env ({kenv})"
+        return f"did not answer when asked with the key in {root}/.env ({kenv})"
+    return ""
+
+
 def doctor(root: Path) -> list[str]:
     root = Path(root)
     try:
@@ -201,6 +245,12 @@ def doctor(root: Path) -> list[str]:
 
 
 def main(a: list[str]) -> int:
+    if len(a) == 3 and a[0] == "keyed":
+        print(keyed_line(Path(a[1]), a[2]))
+        return 0
+    if len(a) == 2 and a[0] == "endpoint":
+        print(endpoint_line(Path(a[1])))
+        return 0
     if len(a) == 2 and a[0] == "doctor":
         for line in doctor(Path(a[1])):
             print(line)

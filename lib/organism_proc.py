@@ -13,7 +13,7 @@ ORGANISM_PROC_BACKEND=linux|darwin|darwin-emu|ps forces one (default: picked fro
                            all_users still lists only this user's processes (the kernel answers nothing else)
   argv / environ / cwd / ppid / pgid / state / start_token / alive (pid)
                            environ is NUL-separated bytes like /proc/<pid>/environ; None when it cannot be read
-  cpu_seconds(pids)  rss_kb(pid)  memory() -> {total_mb, available_mb}  boot_id()
+  cpu_seconds(pids)  rss_kb(pid)  memory() -> {total_mb, available_mb[, pressure, free_pct on macOS]}  boot_id()
   listening_ports()  port_pids(port)  fd_holders(path)  has_lock_table()
   set_subreaper() / pdeathsig: Linux only (False / None elsewhere; Lineage covers what the subreaper did)
   Lineage(roots)           every process started below the given processes, followed even after it detaches: the
@@ -568,7 +568,22 @@ class _Darwin:
         if tot:
             total = (struct.unpack("<Q", tot[:8])[0] if len(tot) >= 8 and not tot.strip().isdigit()
                      else int(tot.strip())) // (1024 * 1024)
-        return {"total_mb": total, "available_mb": parse_vm_stat(self._vm_stat())}
+        out = {"total_mb": total, "available_mb": parse_vm_stat(self._vm_stat())}
+        # macOS's own view (what `memory_pressure` prints): the pressure level the system acts on, and its "memory
+        # free percentage". available_mb above counts free + inactive + speculative pages only, so it reads low next
+        # to a large model while macOS can still compress or reclaim (first real Mac run: 1787 of 32768 MB).
+        lvl = self._sysctl_int("kern.memorystatus_vm_pressure_level")
+        out["pressure"] = {1: "normal", 2: "warn", 4: "critical"}.get(lvl) if lvl is not None else None
+        out["free_pct"] = self._sysctl_int("kern.memorystatus_level")
+        return out
+
+    def _sysctl_int(self, name: str) -> int | None:
+        b = self._sysctl_bytes(name)
+        if not b:
+            return None
+        if b.strip().isdigit():
+            return int(b.strip())
+        return struct.unpack("<i", b[:4])[0] if len(b) >= 4 else None
 
     def boot_id(self) -> str:
         b = self._sysctl_bytes("kern.bootsessionuuid")
@@ -829,12 +844,18 @@ class Lineage:
     """Follows every process started below `roots` (and below whatever it already follows), so a process that
     detaches (its parent exits, it re-parents to launchd) stays known by (pid, start). On macOS a kqueue thread wakes on
     each fork of a followed process and looks at once; elsewhere, and as a backstop, refresh() polls (period s).
-    What it cannot see: a process that forks and whose parent exits before the next look (on macOS, the time between
-    the fork event and the scan, milliseconds; polling: up to `period`)."""
+    A followed process that leads its own process group (an AI session: the turtle starts each one in a new session)
+    lends its group: every process in that group is followed too, even one whose parent exited before any look, since
+    the group number outlives the parent (first real Mac run: lineage_fast false without this).
+    What it cannot see: a process that leaves the group itself (setsid / setpgid) and whose parent exits before the
+    next look (on macOS, the time between the fork event and the scan, milliseconds; polling: up to `period`)."""
 
     def __init__(self, roots: list[int], period: float = 0.25, exclude=None):
         self.known: dict[int, str | None] = {}
         self.roots = set(roots)
+        self.groups: set[int] = set()   # process groups led by a followed process (not by a root), or added
+        self.pinned: dict[int, float] = {}   # groups added by add_group (-> when added)
+        self.empty: dict[int, int] = {}      # group -> consecutive looks that found none of its processes
         self.exclude = exclude          # callable(procs table) -> pids never followed (the model server kept warm)
         self.period = period
         self.lock = threading.Lock()
@@ -850,6 +871,13 @@ class Lineage:
                 self.kq = None
         self.th = threading.Thread(target=self._run, daemon=True)
         self.th.start()
+
+    def add_group(self, pgid_: int) -> None:
+        """Follow every process in this process group (the group of a session just started with a new session)."""
+        with self.lock:
+            self.groups.add(pgid_)
+            self.pinned[pgid_] = time.monotonic()
+        self.refresh()
 
     def add_root(self, pid: int) -> None:
         with self.lock:
@@ -869,18 +897,37 @@ class Lineage:
                 pass
 
     def refresh(self) -> None:
+        t0 = time.monotonic()
         ps = procs()
         skip = self.exclude(ps) if self.exclude else set()
         with self.lock:
             for p in [p for p, tok in self.known.items() if p not in ps or start_token(p) != tok]:
                 del self.known[p]          # gone, or the pid was reused by someone else
             follow = set(self.roots) | set(self.known)
+            live_groups = {q["pgid"] for q in ps.values()}      # a zombie still holds its group number
+            # a group with no process left: its number may be reused, forget it. A look is not one instant (the
+            # table is read process by process), so only two looks in a row, both begun after the group was added,
+            # that find it empty count
+            for g in list(self.groups):
+                if g in live_groups or self.pinned.get(g, 0) >= t0:
+                    self.empty.pop(g, None)
+                    continue
+                self.empty[g] = self.empty.get(g, 0) + 1
+                if self.empty[g] >= 2:
+                    self.groups.discard(g)
+                    self.pinned.pop(g, None)
+                    self.empty.pop(g, None)
             new = []
             changed = True
             while changed:
                 changed = False
+                for p in follow - self.roots:
+                    q = ps.get(p)
+                    if q and q["pgid"] == p and p not in skip:
+                        self.groups.add(p)
                 for p, q in ps.items():
-                    if p not in self.known and p not in skip and q["ppid"] in follow and q["state"] != "Z":
+                    if p not in self.known and p not in skip and q["state"] != "Z" \
+                            and (q["ppid"] in follow or q["pgid"] in self.groups):
                         self.known[p] = start_token(p)
                         follow.add(p)
                         new.append(p)
@@ -984,11 +1031,17 @@ PROBE = b"ORGANISM_PROC_PROBE=1"
 def _lineage_probe(script: str) -> bool:
     """Does Lineage still follow a `sleep` whose parent shell exited (so it re-parented away from us)?"""
     lg = Lineage([os.getpid()], period=0.1)
-    q = subprocess.Popen(["/bin/sh", "-c", script])
+    q = subprocess.Popen(["/bin/sh", "-c", script], start_new_session=True,      # as the turtle starts a session
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    lg.add_group(q.pid)                                                          # ... and follows its group
     q.wait()
     time.sleep(0.5)
     found = [x for x in lg.members() if x != q.pid and (argv(x) or [""])[0].endswith("sleep")]
     lg.close()
+    try:
+        os.killpg(q.pid, 9)          # the probe's sleep, found or not
+    except OSError:
+        pass
     for x in found:
         try:
             os.kill(x, 9)
@@ -1035,7 +1088,7 @@ def _selftest() -> dict:
         if out["environ_agent"] is False:
             out["environ_agent_ok"] = False      # the turtle could not tell its own agent: doctor fails on this
         out["lineage_ok"] = _lineage_probe("sleep 30 & sleep 0.6; exit 0")    # parent lives a moment, then exits
-        out["lineage_fast"] = _lineage_probe("sleep 30 & exit 0")    # parent exits at once (info: kqueue on macOS)
+        out["lineage_fast"] = _lineage_probe("sleep 30 & exit 0")    # parent exits at once (followed by its group)
     finally:
         p.kill()
         p.wait()
@@ -1050,9 +1103,10 @@ def _selftest() -> dict:
 def main(a: list[str]) -> int:
     import json
     cmd = a[0] if a else "backend"
-    if cmd == "mem":           # for shell scripts: available MB (or -1)
-        m = memory().get("available_mb")
-        print(-1 if m is None else m)
+    if cmd == "mem":           # for shell scripts: available MB (or -1), then macOS's pressure level (or "-")
+        mm = memory()
+        m = mm.get("available_mb")
+        print(-1 if m is None else m, *(["%s" % (mm.get("pressure") or "-")] if a[1:2] == ["--pressure"] else []))
         return 0
     if cmd == "backend":
         print(backend())

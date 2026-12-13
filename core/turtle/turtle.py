@@ -242,7 +242,12 @@ def spent(root: Path, cfg: dict) -> float:
 
 
 def _free_mb() -> int | None:
-    return proc.memory().get("available_mb")
+    """Available memory for the min_free_mb gate. On a Mac whose own memory pressure is normal, a low free + inactive
+    count (a large local model loaded) is not shortage: macOS compresses and reclaims before pressure rises."""
+    m = proc.memory()
+    if m.get("pressure") == "normal":
+        return None
+    return m.get("available_mb")
 
 
 def phase(root: Path, cfg: dict, ctl: dict) -> tuple[str, str]:
@@ -1060,6 +1065,8 @@ class Loop:
             self.lineage = proc.Lineage([os.getpid()], exclude=_helpers_in)
         p = subprocess.Popen(spfx + cmd, env=env, pass_fds=(s.fd,), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                              stdin=subprocess.DEVNULL, start_new_session=True, cwd=str(root))
+        if self.lineage:
+            self.lineage.add_group(p.pid)       # macOS: also what the session starts and leaves at once (D8)
         cur["water_pid"] = p.pid
         wj(self.o / "current.json", cur)
         out_buf: list[str] = []
@@ -1634,22 +1641,45 @@ def _loop_lock_held(root: Path) -> bool:
     return slotmod.loop_running(root)      # /proc/locks on Linux; elsewhere a probe, which take_nb() retries around (C20)
 
 
+# macOS has no cron here (a user crontab makes macOS ask for permission): the 5-minute launchd check runs the
+# organism's cheap scheduled jobs instead, on the cron schedule's spacing (core/cron/cron.sh). (file it marks, seconds
+# between runs, command). None of them starts an AI session.
+MAC_JOBS = (("logs/host_watchdog.jsonl", 540, ["bash", str(KIT / "core" / "sensors" / "host_watchdog.sh")]),
+            ("logs/.mac_refresh", 840, [str(KIT / "bin" / "organism"), "refresh"]),
+            ("logs/.mac_archive", 3540, [str(KIT / "bin" / "organism"), "archive"]),
+            ("logs/.mac_prune", 86000, [str(KIT / "bin" / "organism"), "prune"]))
+
+
+def mac_jobs(root: Path) -> list[str]:
+    """Run each job whose mark is older than its spacing; returns the ones run. The mark is touched before the run so
+    a failing job is retried on its schedule, not every 5 minutes."""
+    ran = []
+    (root / "logs").mkdir(exist_ok=True)
+    for mark, every, cmd in MAC_JOBS:
+        f = root / mark
+        try:
+            if time.time() - f.stat().st_mtime <= every:
+                continue
+        except OSError:
+            pass
+        if f.name.startswith(".mac_"):
+            f.touch()
+        try:
+            with open(root / "logs" / "cron.log", "a") as lf:
+                subprocess.run(cmd, cwd=str(root), env={**os.environ, "ORGANISM_ROOT": str(root)}, stdout=lf,
+                               stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, timeout=120)
+            ran.append(cmd[-1].rsplit("/", 1)[-1])
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return ran
+
+
 def ensure(root: Path) -> int:
     """Cron backstop (F18): start a loop if none runs; replace one whose heartbeat is stale > 3 min (hung). On macOS
-    (no cron) this 5-minute launchd check also runs the host watchdog about every 10 minutes, as cron does on Linux."""
+    (no cron) this 5-minute launchd check also runs the host watchdog, the dashboard refresh, the archive and pruning
+    on the cron schedule's spacing (mac_jobs)."""
     if proc.backend() != "linux":
-        wd = root / "logs" / "host_watchdog.jsonl"
-        try:
-            stale = time.time() - wd.stat().st_mtime > 540
-        except OSError:
-            stale = True
-        if stale:
-            try:
-                subprocess.run(["bash", str(KIT / "core" / "sensors" / "host_watchdog.sh")], cwd=str(root),
-                               env={**os.environ, "ORGANISM_ROOT": str(root)}, stdout=subprocess.DEVNULL,
-                               stderr=subprocess.DEVNULL, timeout=120)
-            except (OSError, subprocess.SubprocessError):
-                pass
+        mac_jobs(root)
     if not is_turtle(root):
         return 0
     hb = rj(sdir(root) / "heartbeat.json", {})

@@ -8,12 +8,17 @@
 # zsh rc, model server, organism, doctor), refusals (bad checksum, macOS < 13), moving a toolkit out of Downloads,
 # a stub turtle turn with no flock/setsid, the launchd agents (plists, load/unload, ensure via kickstart, refusal in
 # Documents), the owner's first real run replayed (keyed model server, agent installed early, one re-run), and the
-# process backend's self-test and record parsers.
+# process backend's self-test and record parsers; run-1 follow-ups D1-D8 (doctor reads .env *_BIN, keyed probe with
+# the organism's key, which Python, dashboards refreshed by the launchd check, commands from outside the organism,
+# macOS memory pressure, download mark cleared, a fast-exiting parent's child still followed).
 # MAC_TEST_BASH=/path/to/bash-3.2 runs every toolkit script with that bash (macOS ships bash 3.2 as /bin/bash).
 # test-timeout: 600
 set -uo pipefail
 SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-T="$(mktemp -d "${TMPDIR:-/tmp}/seedling-mac-test.XXXXXX")"
+# the resolved path: GitHub's Mac runners have TMPDIR=/var/folders/.../T/ (a trailing slash, and /var is a symlink to
+# /private/var); the toolkit resolves its own path, so string checks below compare resolved paths (D9). Homes reached
+# through a symlink are tested on purpose further down.
+T="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/seedling-mac-test.XXXXXX")" && pwd -P)"
 trap 'for p in $(cat "$T/pids" 2>/dev/null); do kill "$p" 2>/dev/null; done; rm -rf "$T"' EXIT
 P=0; F=0
 pass() { P=$((P+1)); printf '  ok   %s\n' "$*"; }
@@ -59,6 +64,12 @@ echo "launchctl \$*" >> "$T/launchctl.log"
 exit 0
 EOF
 chmod +x "$TB/launchctl"
+cat > "$TB/xattr" <<EOF
+#!/bin/sh
+echo "xattr \$*" >> "$T/xattr.log"
+case "\$1" in -p) [ -f "$T/quarantine.on" ] ;; -dr) rm -f "$T/quarantine.on" ;; *) exit 0 ;; esac
+EOF
+chmod +x "$TB/xattr"
 "$TB/bash" -c 'echo "toolkit scripts run with bash $BASH_VERSION"'
 
 # --- what the installer downloads, as local files with their own lock
@@ -77,14 +88,16 @@ SRI="sha512-$("$HOSTPY" -c 'import base64,hashlib,sys; print(base64.b64encode(ha
 inst() {  # inst HOME KIT args...   (clean environment like a new Terminal window, zsh, no terminal to ask on)
   local h="$1" k="$2"; shift 2; mkdir -p "$h"
   env -i HOME="$h" SHELL=/bin/zsh PATH="$TB" LANG=C.UTF-8 TMPDIR="$T" SEEDLING_OPENCODE_LOCK="$T/oc.lock" \
-    SEEDLING_TOOLS_LOCK="${TLOCK:-$T/tools.lock}" SEEDLING_TOOLS_PLATFORM=test-plat SEEDLING_IGNORE_SYSTEM_PYTHON=1 \
+    SEEDLING_TOOLS_LOCK="${TLOCK:-$T/tools.lock}" SEEDLING_TOOLS_PLATFORM=test-plat SEEDLING_IGNORE_SYSTEM_PYTHON="${IGNPY-1}" \
     SEEDLING_IGNORE_SYSTEM_JQ=1 ${EMU:+ORGANISM_PROC_BACKEND=$EMU} INSTALL_TOOLCHECK_TIMEOUT=20 \
     "$TB/bash" "$k/install.sh" "$@" </dev/null 2>&1
 }
 
 echo "dry run on a Mac: the plan, nothing written"
 out="$(inst "$T/hd" "$KIT" --dry-run --no-git --no-org --no-model)"
-ck "$out" "system: macOS 14.5" "macOS recognised"
+if ((REAL_MAC)); then ck "$out" "system: macOS $(sw_vers -productVersion)" "macOS recognised"
+else ck "$out" "system: macOS 14.5" "macOS recognised"; fi
+ck_not "$out" "Cannot continue" "dry run: no 'cannot continue' for a tool the real run would download"
 ck "$out" "nothing from Apple's developer tools or Homebrew is needed" "no developer tools needed"
 ck "$out" "would download file://$T/py.tgz" "Python download planned"
 ck "$out" "would download file://$T/jq.bin" "jq download planned"
@@ -98,7 +111,9 @@ out="$(inst "$T/h1" "$KIT" --yes --no-git --org "$T/h1/my-org" --name mac --bind
 ck "$out" "sha256 matches the pinned value" "downloads checked by sha256"
 [[ -x "$KIT/.tools/python/bin/python3" && -L "$KIT/.tools/bin/python3" ]] && pass "Python unpacked into the toolkit (.tools/python)" || failt "no .tools python"
 [[ -x "$KIT/.tools/bin/jq" ]] && pass "jq in .tools/bin" || failt "no .tools jq"
-[[ -x "$T/h1/.local/share/seedling/opencode/1.19.6/darwin-arm64/opencode" ]] && pass "OpenCode: the darwin-arm64 build" || failt "OpenCode darwin build missing"
+OCB="$(ls -d "$T"/h1/.local/share/seedling/opencode/1.19.6/darwin-*/opencode 2>/dev/null | head -1)"
+if ((REAL_MAC)) && [[ "$(uname -m)" != arm64 ]]; then OCW=darwin-x64; else OCW=darwin-arm64; fi
+[[ -x "$OCB" && "$OCB" == */$OCW*/opencode ]] && pass "OpenCode: the $OCW build" || failt "OpenCode darwin build missing (found: ${OCB:-none})"
 grep -qF "$KIT/bin" "$T/h1/.zshrc" 2>/dev/null && pass "PATH block in ~/.zshrc (macOS default shell)" || failt "no .zshrc block"
 ck "$out" "not needed on macOS: flock, setsid" "flock/setsid explained as not needed"
 ck "$out" "git: not installed (your choice" "git stays optional"
@@ -112,6 +127,39 @@ echo "running it again downloads nothing"
 out="$(inst "$T/h1" "$KIT" --yes --no-git --no-org --no-model)"
 ck_not "$out" "will download" "nothing downloaded on the second run"
 ck "$out" "jq: in the toolkit" "jq recognised"
+
+echo "a toolkit downloaded with a browser: the download mark is cleared on the toolkit folder only (D7)"
+touch "$T/quarantine.on"; : > "$T/xattr.log"
+out="$(inst "$T/h1" "$KIT" --yes --no-git --no-org --no-model)"
+ck "$out" "cleared the download mark (com.apple.quarantine) on the toolkit folder $KIT (only there)" "mark cleared, and said so"
+ck "$(cat "$T/xattr.log")" "xattr -dr com.apple.quarantine $KIT" "xattr run on the toolkit folder"
+[[ "$(grep -c -- '-dr' "$T/xattr.log")" == 1 ]] && pass "nothing else cleared" || failt "xattr -dr ran $(grep -c -- '-dr' "$T/xattr.log") times"
+out="$(inst "$T/h1" "$KIT" --yes --no-git --no-org --no-model)"
+ck_not "$out" "download mark" "no mark: nothing said, nothing run"
+
+echo "--pinned-python: a Python the toolkit linked is replaced by the pinned one only when asked (D3)"
+copy_kit "$T/kit-own"; mkdir -p "$T/kit-own/.tools/bin"; ln -s "$HOSTPY" "$T/kit-own/.tools/bin/python3"
+out="$(IGNPY= inst "$T/hp" "$T/kit-own" --yes --no-git --no-org --no-model)"
+ck "$out" "yours, linked; --pinned-python switches to the toolkit's own" "the linked Python is named as the owner's"
+ck_not "$out" "will download Python" "without --pinned-python the linked Python is kept"
+out="$(IGNPY= inst "$T/hp" "$T/kit-own" --yes --no-git --no-org --no-model --pinned-python)"
+ck "$out" "--pinned-python: the toolkit's own Python instead of the one it linked" "--pinned-python says what it does"
+[[ "$(readlink "$T/kit-own/.tools/bin/python3")" == ../python/bin/python3 ]] && pass "now linked to the pinned Python" || failt "link: $(readlink "$T/kit-own/.tools/bin/python3")"
+mkdir -p "$T/pk/.tools/bin" "$T/pk/lib/install"; cp "$KIT/lib/install/tools.lock" "$T/pk/lib/install/"
+ln -s "$(dirname "$(dirname "$("$HOSTPY" -c 'import os,sys; print(os.path.realpath(sys.executable))')")")" "$T/pk/.tools/python"
+ck "$("$HOSTPY" -B "$KIT/lib/install/local_model.py" pyinfo "$T/pk")" "(the toolkit's pinned Python, 3.12.16" "pyinfo: the pinned one named as such"
+rm "$T/pk/.tools/python"; ln -s "$HOSTPY" "$T/pk/.tools/bin/python3"
+ck "$("$HOSTPY" -B "$KIT/lib/install/local_model.py" pyinfo "$T/pk")" "your own Python" "pyinfo: an installed Python named as not the pinned one"
+
+echo "a home folder reached through a symlink (GitHub's runners: /var -> /private/var; D9)"
+mkdir -p "$T/real-home/Downloads"; ln -s "$T/real-home" "$T/link-home"
+copy_kit "$T/real-home/Downloads/seedling"
+out="$(inst "$T/link-home" "$T/link-home/Downloads/seedling" --yes --no-git --no-org --no-model)"
+ck "$out" "macOS does not let background services read that folder" "kit in Downloads under a linked home: recognised"
+[[ -f "$T/real-home/seedling/install.sh" && ! -e "$T/real-home/Downloads/seedling" ]] && pass "moved out of Downloads" || failt "not moved (linked home)"
+(cd "$T/link-home" && env -i HOME="$T/link-home" PATH="$KIT/bin:$TB" LANG=C.UTF-8 organism init "$T/link-home/lorg" >/dev/null 2>&1)
+d="$(cd "$T/real-home/lorg" && env -i HOME="$T/link-home" PATH="$KIT/bin:$TB" LANG=C.UTF-8 ${EMU:+ORGANISM_PROC_BACKEND=$EMU} organism doctor 2>&1)"
+ck "$d" "hooks installed" "organism made through a linked path: doctor from the resolved path finds its hooks current"
 
 echo "a download that does not match its pinned sha256 is refused"
 copy_kit "$T/kit-bad"
@@ -241,7 +289,34 @@ d="$(cd "$KO" && env -i HOME="$T/hk" PATH="$KIT/bin:$TB" LANG=C.UTF-8 ORGANISM_R
 ck "$d" "host watchdog alive" "doctor: watchdog alive on a Mac"
 ck_not "$d" "organism cron install" "doctor never tells a Mac owner to install cron"
 ck "$d" "answers at $KURL (with its key, MODEL_KEY)" "doctor: the keyed model server answers"
-rm -f "$KO/logs/host_watchdog.jsonl"; (cd "$KO" && "${kv[@]}" organism turtle uninstall >/dev/null 2>&1)
+# D1: the open pipe's program is the pinned OpenCode named by OPENCODE_BIN in the organism's .env, not the shell's PATH
+ck "$d" "open: $(ls -d "$T"/hk/.local/share/seedling/opencode/1.19.6/darwin-*/opencode | head -1) found (OPENCODE_BIN in $KO/.env)" "doctor: open pipe found through .env OPENCODE_BIN"
+ck "$d" "the one the turtle uses" "doctor: the open endpoint is named as the turtle's"
+ck_not "$d" "opencode not installed" "doctor: no 'opencode not installed'"
+ck "$d" "python3 >= 3.8: " "doctor: says which Python runs the toolkit"
+# D2: owner_check's second look at a server that wants a key, with the organism's key (never printed)
+kl="$(env -i HOME="$T/hk" PATH="$TB" "$HOSTPY" -B "$KIT/lib/model_probe.py" keyed "$KO" "$KURL")"
+ck "$kl" "answers with the key in $KO/.env (MODEL_KEY)" "keyed probe: answers with the organism's key"
+ck_not "$kl" "$KEY" "keyed probe: key not printed"
+# D4: the 5-minute launchd check refreshes the dashboards (cron's job on Linux); doctor gives Mac advice only
+old() { "$HOSTPY" -c 'import os,sys,time; t=time.time()-7200; [os.utime(f,(t,t)) for f in sys.argv[1:]]' "$@"; }
+old "$KO"/{walls,patches,surprises,archive}/state.json "$T/hk/Library/LaunchAgents/to.organism.turtle.$kid.ensure.plist"
+rm -f "$KO/logs/.mac_refresh"
+d="$(cd "$KO" && env -i HOME="$T/hk" PATH="$KIT/bin:$TB" LANG=C.UTF-8 ORGANISM_ROOT="$KO" ${EMU:+ORGANISM_PROC_BACKEND=$EMU} organism doctor 2>&1)"
+ck "$d" "walls/state.json older than 1 h, though the turtle service is installed (organism refresh now" "doctor on a Mac: stale dashboards point at refresh, not cron"
+ck_not "$d" "cron" "doctor on a Mac never mentions cron"
+(cd "$KO" && "${kv[@]}" organism turtle ensure >/dev/null 2>&1)
+[[ -f "$KO/logs/.mac_refresh" ]] && pass "ensure ran the dashboard refresh" || failt "no refresh from ensure"
+d="$(cd "$KO" && env -i HOME="$T/hk" PATH="$KIT/bin:$TB" LANG=C.UTF-8 ORGANISM_ROOT="$KO" ${EMU:+ORGANISM_PROC_BACKEND=$EMU} organism doctor 2>&1)"
+ck "$d" "walls/state.json fresh" "dashboards fresh after the launchd check"
+# D5: from the home folder (outside any organism) the one organism with a turtle service is used, and named
+out="$(cd "$T/hk" && env -i HOME="$T/hk" PATH="$KIT/bin:$TB" LANG=C.UTF-8 ${EMU:+ORGANISM_PROC_BACKEND=$EMU} organism turtle status 2>&1)"
+ck "$out" "organism: using $KO (not inside an organism" "turtle status from ~: the registered organism, named"
+ck "$out" "mode turtle" "turtle status from ~: shows it"
+rm -f "$KO/logs/host_watchdog.jsonl"
+out="$(cd "$T/hk" && env -i HOME="$T/hk" PATH="$KIT/bin:$TB" LANG=C.UTF-8 ORGANISM_SERVICE_PLATFORM=darwin ${EMU:+ORGANISM_PROC_BACKEND=$EMU} organism turtle uninstall 2>&1)"
+ck "$out" "organism: using $KO" "turtle uninstall from ~: the registered organism"
+ck "$out" "launchd agent removed (to.organism.turtle.$kid)" "turtle uninstall from ~: agents removed"
 d="$(cd "$KO" && env -i HOME="$T/hk" PATH="$KIT/bin:$TB" LANG=C.UTF-8 ORGANISM_ROOT="$KO" ${EMU:+ORGANISM_PROC_BACKEND=$EMU} organism doctor 2>&1)"
 ck "$d" "host watchdog: on a Mac it runs with the turtle service" "doctor without the service: the Mac way, as information (no WARN)"
 
@@ -249,6 +324,25 @@ echo "process backend"
 out="$(env ${EMU:+ORGANISM_PROC_BACKEND=$EMU} "$HOSTPY" -B "$KIT/lib/organism_proc.py" selftest 2>&1)"; rc=$?
 [[ $rc == 0 ]] && pass "selftest ($( ((REAL_MAC)) && echo darwin || echo darwin-emu)): argv, environment, cwd, parent, start, cpu, memory, lineage" \
   || { failt "selftest"; printf '%s\n' "$out" | sed 's/^/      | /'; }
+ck "$out" '"lineage_fast": true' "lineage: a process whose parent exits at once is still followed (its process group, D8)"
+out="$("$HOSTPY" -B - "$KIT/lib" "$KIT/core/turtle" <<'PY'
+import sys; sys.path[:0] = sys.argv[1:3]
+import organism_proc as p
+import turtle as tt
+p.memory = lambda: {"total_mb": 32768, "available_mb": 300, "pressure": "normal"}
+assert tt._free_mb() is None                 # macOS says normal: a loaded model is not a shortage
+p.memory = lambda: {"total_mb": 32768, "available_mb": 300, "pressure": "warn"}
+assert tt._free_mb() == 300
+p.memory = lambda: {"total_mb": 32768, "available_mb": 300}
+assert tt._free_mb() == 300                  # Linux: unchanged
+class D(p._Darwin):
+    def __init__(self): self.ps_only = True
+p._run = lambda c, **k: {"kern.memorystatus_vm_pressure_level": "1\n", "kern.memorystatus_level": "41\n"}.get(c[-1])
+assert D()._sysctl_int("kern.memorystatus_vm_pressure_level") == 1 and D()._sysctl_int("kern.memorystatus_level") == 41
+print("MEM_OK")
+PY
+)"
+ck "$out" "MEM_OK" "memory: macOS pressure 'normal' lifts the free-memory gate; warn/critical and Linux keep it (D6)"
 out="$("$HOSTPY" -B - "$KIT/lib" <<'PY'
 import sys; sys.path.insert(0, sys.argv[1]); import organism_proc as p, struct
 vm = """Mach Virtual Memory Statistics: (page size of 16384 bytes)

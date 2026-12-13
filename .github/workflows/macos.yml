@@ -15,7 +15,8 @@ jobs:
       matrix:
         include:
           - os: macos-15          # Apple Silicon
-          - os: macos-14          # Apple Silicon
+          - os: macos-26          # Apple Silicon, the owner's macOS (best effort until GitHub serves the label to this
+            best_effort: true     # repo; macos-14 jobs were cancelled at assignment, before any runner took them)
           - os: macos-15-intel    # Intel (best effort)
             best_effort: true
     runs-on: ${{ matrix.os }}

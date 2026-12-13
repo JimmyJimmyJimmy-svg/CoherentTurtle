@@ -48,6 +48,36 @@ EOF
 }
 
 cmd="${1:-help}"; [[ $# -gt 0 ]] && shift
+
+# Commands an owner runs from anywhere (organism turtle uninstall from the home folder): --org DIR names the organism;
+# outside any organism without it, the one organism whose turtle service is installed on this machine is used, and
+# named; with several, they are listed.
+case "$cmd ${1:-}" in
+  "turtle status"|"turtle uninstall"|"turtle install"|"urgent "*|"doctor "*)
+    rest=(); want=""
+    while [[ $# -gt 0 ]]; do
+      if [[ "$1" == --org ]]; then want="${2:?--org needs a directory}"; shift 2; continue; fi
+      rest+=("$1"); shift
+    done
+    set -- ${rest[@]+"${rest[@]}"}
+    if [[ -n "$want" ]]; then
+      want="$(cd "$want" 2>/dev/null && pwd -P)" && [[ -f "$want/.organism/organism.json" ]] \
+        || die "--org: not an organism (no .organism/organism.json)" 2
+      export ORGANISM_ROOT="$want"
+    elif [[ -z "${ORGANISM_ROOT:-}" ]] && ! (org_root >/dev/null 2>&1); then
+      known="$($PY "$KIT/lib/organism_common.py" known 2>/dev/null || true)"
+      n="$(printf '%s' "$known" | grep -c . || true)"
+      if [[ "$n" == 1 ]]; then
+        export ORGANISM_ROOT="$known"
+        echo "organism: using $known (not inside an organism; it is the one whose turtle service is installed here)" >&2
+      elif (( n > 1 )); then
+        { echo "organism: not inside an organism, and several have a turtle service here; name one with --org:"
+          printf '%s\n' "$known" | sed "s|^|  organism $cmd ${1:-} --org |"; } >&2
+        exit 2
+      fi
+    fi ;;
+esac
+
 case "$cmd" in
   help|-h|--help) usage ;;
   init)      exec $PY "$KIT/core/init/init.py" "$@" ;;
