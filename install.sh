@@ -306,7 +306,9 @@ fetch_python() {
   if ((PINNED_PY)); then say "  --pinned-python: the toolkit's own Python instead of the one it linked"
   else say "  no Python 3.8+ found (the /usr/bin/python3 on a Mac without developer tools is only an installer prompt)"; fi
   say "  will download Python $ver (about 25 MB; 80 MB unpacked) into $TOOLS_DIR/python, checked against its pinned sha256"
-  if ! ask "  Download it?" y; then MISSING+=("python3 3.8+: run ./install.sh again and say yes to the Python download"); return 1; fi
+  if ! ask "  Download it?" y; then
+    if ((PINNED_PY)) && [[ -x "$TOOLS_DIR/bin/python3" ]]; then NOTES+=("kept your Python ($("$TOOLS_DIR/bin/python3" -V 2>&1)); --pinned-python again switches when you say yes"); return 1; fi
+    MISSING+=("python3 3.8+: run ./install.sh again and say yes to the Python download"); return 1; fi
   if ((DRY)); then say "  would download $url and unpack it to $TOOLS_DIR/python"; return 0; fi
   tmp="$(mktemp -d "${TMPDIR:-/tmp}/seedling-python.XXXXXX")" || return 1
   if ! fetch_checked "$url" "$sha" "$tmp/py.tgz"; then rm -rf "$tmp"; MISSING+=("python3: download failed; run ./install.sh again"); return 1; fi
@@ -343,8 +345,8 @@ mac_tools() {
   # so that macOS never stops a script the service starts. Nothing outside the toolkit is touched.
   if xattr -p com.apple.quarantine "$KIT/install.sh" >/dev/null 2>&1 || xattr -p com.apple.quarantine "$KIT/bin/organism" >/dev/null 2>&1; then
     if ((DRY)); then say "  would clear the download mark (com.apple.quarantine) on $KIT"
-    elif xattr -dr com.apple.quarantine "$KIT" 2>/dev/null; then say "  cleared the download mark (com.apple.quarantine) on the toolkit folder $KIT (only there)"
-    else say "  could not clear the download mark on $KIT (xattr -dr com.apple.quarantine $KIT does it by hand)"; fi
+    elif xattr -drs com.apple.quarantine "$KIT" 2>/dev/null; then say "  cleared the download mark (com.apple.quarantine) on the toolkit folder $KIT (only there)"
+    else say "  could not clear the download mark on $KIT (xattr -drs com.apple.quarantine $KIT does it by hand)"; fi
   fi
   local py=""
   if ((PINNED_PY)) && [[ "$(readlink "$TOOLS_DIR/bin/python3" 2>/dev/null)" != ../python/bin/python3 ]]; then

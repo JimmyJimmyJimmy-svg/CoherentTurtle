@@ -308,7 +308,10 @@ def main():
     ok("turn running before the 'reboot'", o.wait(lambda: o.loop_state().get("member") == "sub-billing"
                                                   and o.loop_state().get("status") == "working", 30))
     for p in slot.marked(o.root):
-        os.kill(p, signal.SIGKILL)
+        try:
+            os.kill(p, signal.SIGKILL)
+        except ProcessLookupError:      # it ended between the listing and the kill
+            pass
     os.killpg(o.loop.pid, signal.SIGKILL)
     o.loop.wait()
     time.sleep(0.5)

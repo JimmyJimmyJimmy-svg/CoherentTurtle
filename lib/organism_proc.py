@@ -740,6 +740,21 @@ def argv(pid: int):
     return _IMPL.argv(pid)
 
 
+def exe(pid: int) -> str | None:
+    """The program a process really runs, as the kernel records it (not its argv, which it sets itself): Linux
+    /proc/<pid>/exe, macOS the executable path at the head of KERN_PROCARGS2. None when it cannot be read."""
+    try:
+        return os.readlink(f"/proc/{pid}/exe")
+    except OSError:
+        pass
+    pa = getattr(_IMPL, "_procargs", None)
+    b = pa(pid) if pa else None
+    if not b or len(b) < 5:
+        return None
+    i = b.find(b"\0", 4)
+    return b[4:i].decode("utf-8", "replace") if i > 4 else None
+
+
 def environ(pid: int):
     return _IMPL.environ(pid)
 
@@ -1028,12 +1043,14 @@ def _agent_environ(env: dict, d: str):
 PROBE = b"ORGANISM_PROC_PROBE=1"
 
 
-def _lineage_probe(script: str) -> bool:
-    """Does Lineage still follow a `sleep` whose parent shell exited (so it re-parented away from us)?"""
+def _lineage_probe(script: str, group: bool = True) -> bool:
+    """Does Lineage still follow a `sleep` whose parent shell exited (so it re-parented away from us)? group=False tests
+    following by parent alone (the only way to catch a process that leaves the turn's group: review M7)."""
     lg = Lineage([os.getpid()], period=0.1)
     q = subprocess.Popen(["/bin/sh", "-c", script], start_new_session=True,      # as the turtle starts a session
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    lg.add_group(q.pid)                                                          # ... and follows its group
+    if group:
+        lg.add_group(q.pid)                                                      # ... and follows its group
     q.wait()
     time.sleep(0.5)
     found = [x for x in lg.members() if x != q.pid and (argv(x) or [""])[0].endswith("sleep")]
@@ -1087,7 +1104,7 @@ def _selftest() -> dict:
         out["environ_agent"] = _agent_environ(env, d)
         if out["environ_agent"] is False:
             out["environ_agent_ok"] = False      # the turtle could not tell its own agent: doctor fails on this
-        out["lineage_ok"] = _lineage_probe("sleep 30 & sleep 0.6; exit 0")    # parent lives a moment, then exits
+        out["lineage_ok"] = _lineage_probe("sleep 30 & sleep 0.6; exit 0", group=False)    # parent lives a moment, then exits
         out["lineage_fast"] = _lineage_probe("sleep 30 & exit 0")    # parent exits at once (followed by its group)
     finally:
         p.kill()

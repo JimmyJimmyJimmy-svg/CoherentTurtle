@@ -183,6 +183,18 @@ def endpoint_line(root: Path) -> str:
     return f"endpoint '{name}' at {base}" + (", the one the turtle uses" if turtle else "")
 
 
+def same_server(a: str, b: str) -> bool:
+    """Two addresses of one server on this machine: localhost / 127.0.0.1 / ::1 alike, with or without /v1 and a
+    trailing slash (review M1: the scan reports 127.0.0.1:PORT/v1, an endpoint may say localhost:PORT)."""
+    try:
+        ua, ub = urllib.parse.urlsplit(a), urllib.parse.urlsplit(b)
+        pa = (ua.port or (443 if ua.scheme == "https" else 80)); pb = (ub.port or (443 if ub.scheme == "https" else 80))
+    except ValueError:
+        return False
+    norm = lambda p: re.sub(r"/v1$", "", p.rstrip("/"))    # noqa: E731
+    return (is_local(a) and is_local(b) and ua.scheme == ub.scheme and pa == pb and norm(ua.path) == norm(ub.path))
+
+
 def keyed_line(root: Path, base: str) -> str:
     """For a server on this machine that wants a key (owner_check's scan): ask it once more with the key the organism
     keeps for it. Never prints the key. "" when the organism has no endpoint at that address."""
@@ -192,7 +204,7 @@ def keyed_line(root: Path, base: str) -> str:
     env = {**env_file(root), **{k: v for k, v in os.environ.items() if v}}
     for name, ep in ((_endpoints(root).get("endpoints") or {}).items()):
         eb = ep.get("base_url") or env.get(ep.get("base_url_env") or "", "")
-        if not eb or eb.rstrip("/") != base.rstrip("/"):
+        if not eb or not same_server(eb, base):
             continue
         kenv = ep.get("key_env") or ""
         key = endpoint_key(ep, env)

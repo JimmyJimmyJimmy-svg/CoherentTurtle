@@ -38,6 +38,8 @@ usage: organism <command> [args]   (every command takes --help)
   agents-md [--report]              repair AGENTS.md -> CLAUDE.md mirrors
   wake [--apply]                    wake idle members that have old pending walls (dry run by default)
   turtle on|off|run|status|queue... Coherent Turtle: one session at a time, most valuable work first
+  model recommend|list|get|import|use|start|stop|status|bench
+                                    the turtle's own model engine (llama.cpp / mlx-lm): no model server app needed
   sensors drift|host                discipline-drift sensor / host watchdog (file surprises)
   cron print|install [--yes]        the generic crontab for this organism
   backup|restore                    archive the organism / restore it into an empty directory
@@ -53,10 +55,10 @@ cmd="${1:-help}"; [[ $# -gt 0 ]] && shift
 # outside any organism without it, the one organism whose turtle service is installed on this machine is used, and
 # named; with several, they are listed.
 case "$cmd ${1:-}" in
-  "turtle status"|"turtle uninstall"|"turtle install"|"urgent "*|"doctor "*)
+  "turtle status"*|"turtle uninstall"*|"turtle install"*|"turtle urgent"*|"turtle --org"*|"urgent "*|"doctor "*|"model "*)
     rest=(); want=""
     while [[ $# -gt 0 ]]; do
-      if [[ "$1" == --org ]]; then want="${2:?--org needs a directory}"; shift 2; continue; fi
+      if [[ "$1" == --org ]]; then [[ $# -ge 2 && -n "$2" ]] || die "--org needs a directory" 2; want="$2"; shift 2; continue; fi
       rest+=("$1"); shift
     done
     set -- ${rest[@]+"${rest[@]}"}
@@ -74,6 +76,13 @@ case "$cmd ${1:-}" in
         { echo "organism: not inside an organism, and several have a turtle service here; name one with --org:"
           printf '%s\n' "$known" | sed "s|^|  organism $cmd ${1:-} --org |"; } >&2
         exit 2
+      else
+        stale="$($PY "$KIT/lib/organism_common.py" stale 2>/dev/null || true)"
+        if [[ -n "$stale" ]]; then
+          { echo "organism: not inside an organism. A turtle service is still installed for an organism folder that no"
+            echo "longer exists; remove it with:"; printf '%s\n' "$stale" | sed 's/^/  /'; } >&2
+          exit 2
+        fi
       fi
     fi ;;
 esac
@@ -108,6 +117,7 @@ case "$cmd" in
   agents-md) exec $PY "$KIT/core/speciate/agents_md.py" "$@" ;;
   wake)      exec $PY "$KIT/core/wake/wake.py" "$@" ;;
   turtle)    exec $PY "$KIT/core/turtle/turtle.py" "$@" ;;
+  model)     exec $PY "$KIT/core/model/model.py" "$@" ;;
   sensors)
     sub="${1:-}"; [[ $# -gt 0 ]] && shift
     case "$sub" in

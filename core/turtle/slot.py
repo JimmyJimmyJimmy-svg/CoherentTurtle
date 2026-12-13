@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import fcntl
 import json
+import re
 import os
 import signal
 import sys
@@ -32,7 +33,9 @@ def org_id(root: Path) -> str:
     """Stable id of this organism for markers (two organisms on one machine have independent slots)."""
     try:
         o = json.loads((root / ".organism" / "organism.json").read_text())
-        if isinstance(o, dict) and isinstance(o.get("id"), str) and o["id"]:
+        # the id names a folder of the turtle's private state: only a plain name is accepted, so a file in the organism
+        # tree cannot point the turtle at a folder of the writer's choosing (P1 review M1); anything else -> path hash
+        if isinstance(o, dict) and isinstance(o.get("id"), str) and re.fullmatch(r"[A-Za-z0-9_-]{1,64}", o["id"]):
             return o["id"]
     except (OSError, ValueError):
         pass

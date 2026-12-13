@@ -67,7 +67,7 @@ chmod +x "$TB/launchctl"
 cat > "$TB/xattr" <<EOF
 #!/bin/sh
 echo "xattr \$*" >> "$T/xattr.log"
-case "\$1" in -p) [ -f "$T/quarantine.on" ] ;; -dr) rm -f "$T/quarantine.on" ;; *) exit 0 ;; esac
+case "\$1" in -p) [ -f "$T/quarantine.on" ] ;; -dr|-drs) rm -f "$T/quarantine.on" ;; *) exit 0 ;; esac
 EOF
 chmod +x "$TB/xattr"
 "$TB/bash" -c 'echo "toolkit scripts run with bash $BASH_VERSION"'
@@ -132,7 +132,7 @@ echo "a toolkit downloaded with a browser: the download mark is cleared on the t
 touch "$T/quarantine.on"; : > "$T/xattr.log"
 out="$(inst "$T/h1" "$KIT" --yes --no-git --no-org --no-model)"
 ck "$out" "cleared the download mark (com.apple.quarantine) on the toolkit folder $KIT (only there)" "mark cleared, and said so"
-ck "$(cat "$T/xattr.log")" "xattr -dr com.apple.quarantine $KIT" "xattr run on the toolkit folder"
+ck "$(cat "$T/xattr.log")" "xattr -drs com.apple.quarantine $KIT" "xattr run on the toolkit folder (never following links)"
 [[ "$(grep -c -- '-dr' "$T/xattr.log")" == 1 ]] && pass "nothing else cleared" || failt "xattr -dr ran $(grep -c -- '-dr' "$T/xattr.log") times"
 out="$(inst "$T/h1" "$KIT" --yes --no-git --no-org --no-model)"
 ck_not "$out" "download mark" "no mark: nothing said, nothing run"

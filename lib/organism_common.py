@@ -208,6 +208,42 @@ def refuse_in_member_session(what: str) -> None:
             "never decide (F-CT-6). Run it from your own shell or the console.", 3)
 
 
+def stale_registrations() -> list[str]:
+    """Turtle services whose organism folder is gone (review M2): one line each with the commands that remove them,
+    since organism commands need the organism itself."""
+    import glob
+    import plistlib
+    out: list[str] = []
+    for f in sorted(glob.glob(str(Path.home() / "Library" / "LaunchAgents" / "to.organism.turtle.*.plist"))):
+        if f.endswith(".ensure.plist"):
+            continue
+        try:
+            with open(f, "rb") as fh:
+                d = plistlib.load(fh)
+        except Exception:
+            continue
+        r = (d.get("EnvironmentVariables") or {}).get("ORGANISM_ROOT") or d.get("WorkingDirectory") or ""
+        if r and not (Path(r) / ".organism" / "organism.json").is_file():
+            lab = d.get("Label") or Path(f).stem
+            ens = f[:-len(".plist")] + ".ensure.plist"
+            out.append(f"{r} (gone): launchctl bootout gui/$(id -u)/{lab}; launchctl bootout gui/$(id -u)/{lab}.ensure; "
+                       f"rm -f '{f}' '{ens}'")
+    cfg = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "systemd" / "user"
+    for f in sorted(glob.glob(str(cfg / "organism-turtle-*.service"))):
+        try:
+            r = next((ln.split("=", 2)[2].strip() for ln in Path(f).read_text(errors="replace").splitlines()
+                      if ln.startswith("Environment=ORGANISM_ROOT=")), "")
+        except OSError:
+            continue
+        if r and not (Path(r) / ".organism" / "organism.json").is_file():
+            u = Path(f).name
+            out.append(f"{r} (gone): systemctl --user disable --now {u}; rm -f '{f}'; systemctl --user daemon-reload")
+    return out
+
+
 if __name__ == "__main__" and sys.argv[1:] == ["known"]:
     for _r in known_organisms():
+        print(_r)
+if __name__ == "__main__" and sys.argv[1:] == ["stale"]:
+    for _r in stale_registrations():
         print(_r)

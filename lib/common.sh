@@ -17,7 +17,7 @@ fi
 ORGANISM_RESERVED_IDS=" root owner kit organism walls patches surprises archive logs stewards sub-roots templates all none "
 
 log() { printf '[organism] %s\n' "$*" >&2; }
-die() { printf '[organism] error: %s\n' "$*" >&2; exit "${2:-1}"; }
+die() { printf '[organism] error: %s\n' "$1" >&2; exit "${2:-1}"; }
 
 utc_now()   { date -u +%Y-%m-%dT%H:%M:%SZ; }
 utc_stamp() { date -u +%Y-%m-%dT%H-%M-%SZ; }

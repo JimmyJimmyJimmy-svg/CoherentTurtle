@@ -1,0 +1,20 @@
+{
+  "_doc": "Models organism model get can download (one file each, checked against its sha256 before use, resumable). min_total_mb: the machine memory (Apple silicon: unified memory) at which the model is recommended; context: what the engine is started with. Licences are the model authors'; files are downloaded by the person running the command, not shipped with the toolkit.",
+  "models": [
+    {"id": "qwen3.5-4b", "name": "Qwen3.5 4B (Q4_K_M)", "format": "gguf", "licence": "Apache-2.0",
+     "file": "Qwen3.5-4B-Q4_K_M.gguf", "size": 2740937888,
+     "sha256": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
+     "url": "https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/e87f176479d0855a907a41277aca2f8ee7a09523/Qwen3.5-4B-Q4_K_M.gguf",
+     "min_total_mb": 0, "context": 32768, "for": "8-15 GB machines: proves the loop, small jobs"},
+    {"id": "qwen3.5-9b", "name": "Qwen3.5 9B (Q4_K_M)", "format": "gguf", "licence": "Apache-2.0",
+     "file": "Qwen3.5-9B-Q4_K_M.gguf", "size": 5680522464,
+     "sha256": "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8",
+     "url": "https://huggingface.co/unsloth/Qwen3.5-9B-GGUF/resolve/3885219b6810b007914f3a7950a8d1b469d598a5/Qwen3.5-9B-Q4_K_M.gguf",
+     "min_total_mb": 14500, "context": 65536, "for": "16-47 GB machines: real work, leaves room for your apps"},
+    {"id": "qwen3.5-35b-a3b", "name": "Qwen3.5 35B-A3B (Q4_K_M)", "format": "gguf", "licence": "Apache-2.0",
+     "file": "Qwen3.5-35B-A3B-Q4_K_M.gguf", "size": 22016023168,
+     "sha256": "3b46d1066bc91cc2d613e3bc22ce691dd77e6f0d33c9060690d24ce6de494375",
+     "url": "https://huggingface.co/unsloth/Qwen3.5-35B-A3B-GGUF/resolve/bc014a17be43adabd7066b7a86075ff935c6a4e2/Qwen3.5-35B-A3B-Q4_K_M.gguf",
+     "min_total_mb": 45000, "context": 65536, "for": "48 GB and more: the strongest that runs fast (mixture of experts)"}
+  ]
+}

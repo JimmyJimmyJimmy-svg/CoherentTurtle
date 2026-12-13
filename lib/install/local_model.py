@@ -313,7 +313,8 @@ def keyfor(root: Path, base: str) -> str:
     return ""
 
 
-def write(root: Path, name: str, base: str, model: str, context: int, key_env: str | None = None) -> str:
+def write(root: Path, name: str, base: str, model: str, context: int, key_env: str | None = None,
+          where: str | None = None) -> str:
     p, reg = _load(root)
     if reg is not None:
         bak = p.parent / "open_endpoints.json.before-install"      # the original, kept once
@@ -325,9 +326,9 @@ def write(root: Path, name: str, base: str, model: str, context: int, key_env: s
     reg["endpoints"][name] = {
         "base_url": base.rstrip("/"), "key_env": key_env or None, "model": model,
         "context": int(context), "output": max(1024, min(16384, int(context) // 4)),
-        "where": "your model server, found by install.sh on " + time.strftime("%Y-%m-%d")
-                 + ". The turtle does not start it: keep it running (or: organism turtle set model_start "
-                 + f"'{name}=<command that starts it>').",
+        "where": where or ("your model server, found by install.sh on " + time.strftime("%Y-%m-%d")
+                           + ". The turtle does not start it: keep it running (or: organism turtle set model_start "
+                           + f"'{name}=<command that starts it>')."),
     }
     reg["default"] = name
     p.parent.mkdir(parents=True, exist_ok=True)

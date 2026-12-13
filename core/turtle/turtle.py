@@ -554,6 +554,18 @@ def ensure_model(root: Path, pipe: str, env: dict, cfg: dict, tick=None) -> str 
         return (f"the local model server for '{name}' needs its key, and {kenv} is not set in .env (run ./install.sh "
                 f"--org {root} again; it asks for the key)")
     last = {"st": 0}
+    loading = False
+    if name == "engine":   # the toolkit's own engine (organism model use): never use a server that is not it (P1 M2)
+        try:
+            sys.path.insert(0, str(KIT / "core" / "model"))
+            import model as modelmod
+            fh = modelmod.foreign_holder(root)
+            ch = modelmod.choice(root)
+            loading = bool(ch and modelmod.engine_pids(root, ch))    # ours, still loading: wait, do not start again
+        except Exception as e:      # noqa: BLE001
+            fh = f"cannot check the model engine's port ({type(e).__name__})"
+        if fh:
+            return fh
 
     def up() -> bool:      # with the endpoint's key: a keyed server answers 401 without it (first real Mac run)
         last["st"] = model_probe.models(url, key or None)[0]
@@ -577,18 +589,30 @@ def ensure_model(root: Path, pipe: str, env: dict, cfg: dict, tick=None) -> str 
         return (f"the local model server for '{name}' is not answering at {url} (start it, or let the turtle start "
                 f"it: organism turtle set model_start '{name}=<command>')")
     (root / "logs").mkdir(exist_ok=True)
-    with open(root / "logs" / f"model-{name}.log", "a") as lf:
-        pp = subprocess.Popen(["bash", "-c", start], cwd=str(root), stdout=lf, stderr=subprocess.STDOUT,
-                              stdin=subprocess.DEVNULL, start_new_session=True)
-    MODEL_PIDS.add(pp.pid)
+    pp = None
+    if not loading:
+        with open(root / "logs" / f"model-{name}.log", "a") as lf:
+            pp = subprocess.Popen(["bash", "-c", start], cwd=str(root), stdout=lf, stderr=subprocess.STDOUT,
+                                  stdin=subprocess.DEVNULL, start_new_session=True)
+        MODEL_PIDS.add(pp.pid)
     end = time.time() + float(cfg["model_start_timeout"])
     while time.time() < end:
         if tick:
             tick()          # waiting on a slow model load is progress: keep the watchdog fed
         if up():
+            if pp is not None:
+                MODEL_ARGV[pp.pid] = proc.argv(pp.pid) or []
             return None
         if model_probe.state(last["st"]) == "refused the key":
             return f"the local model server for '{name}' started but refused the key ({kenv or 'none set'})"
+        if pp is not None and pp.poll() is not None:      # the start command ended: waiting the full timeout would not help (P1 m8)
+            MODEL_PIDS.discard(pp.pid)
+            try:
+                tail = (root / "logs" / f"model-{name}.log").read_text(errors="replace").strip().splitlines()[-1:]
+            except OSError:
+                tail = []
+            return (f"the local model server for '{name}' stopped while starting (exit {pp.returncode})"
+                    + (f": {tail[0][:200]}" if tail else "") + f"; see logs/model-{name}.log")
         time.sleep(3)
     return f"the local model server for '{name}' did not start within {cfg['model_start_timeout']:.0f} s"
 
@@ -902,6 +926,7 @@ class Loop:
         self._stuck(q["stuck"], st)
         ph = q["phase"]
         if ph == "PARKED":
+            release_model_on_pressure(root)
             self.set_state(status="parked", why=q["phase_why"], phase=ph)
             return False
         oid = slotmod.org_id(root)
@@ -926,6 +951,7 @@ class Loop:
             self.set_state(status="waiting", why=f"cannot start: {busy}", phase=ph)
             return False
         if not q["ready"]:
+            release_model_on_pressure(root)
             self.set_state(status="resting", why=_rest_reason(q), phase=ph, blocked=len(q["blocked"]))
             return False
         if time.time() < self.__dict__.get("refused_until", 0):    # review C3: no tight retry after a refusal
@@ -1502,6 +1528,49 @@ class Loop:
 
 MODEL_SERVERS = {"llama-server", "llama-cpp-server", "ollama", "vllm", "sglang"}
 MODEL_PIDS: set[int] = set()
+MODEL_ARGV: dict[int, list] = {}     # what each started server ran, to recognise it later (not a reused pid)
+_PRESSURE: dict = {"warn_since": None}
+PRESSURE_WARN_SEC = float(os.environ.get("ORGANISM_TEST_PRESSURE_WARN_SEC") or 120)
+
+
+def release_model_on_pressure(root: Path) -> list[int]:
+    """Between turns, when macOS reports memory pressure (warn or critical), stop the model server the turtle itself
+    started (never one you run yourself): its memory goes back to your apps, and ensure_model starts it again before
+    the next turn on it. Linux reports no pressure level here: nothing changes there."""
+    pr = proc.memory().get("pressure")
+    # the engine's own memory can hold macOS at 'warn': only critical, or warn lasting 2 minutes while the turtle holds
+    # a server, stops it, so it is not reloaded around every turn (P1 review m5, recheck N9: wall time, not checks)
+    if pr != "warn" or not MODEL_PIDS:
+        _PRESSURE["warn_since"] = None
+    elif not _PRESSURE.get("warn_since"):
+        _PRESSURE["warn_since"] = time.time()
+    if not (pr == "critical" and MODEL_PIDS or
+            _PRESSURE.get("warn_since") and time.time() - _PRESSURE["warn_since"] >= PRESSURE_WARN_SEC):
+        return []
+    _PRESSURE["warn_since"] = None
+    alive = []
+    for p in list(MODEL_PIDS):
+        av = proc.argv(p)
+        # still the server the turtle started: alive, and still the group leader it was started as (a reused pid is
+        # not; P1 review m4: never signal a process that only got the same number)
+        if av is not None and (os.path.basename(av[0]) in MODEL_SERVERS or MODEL_ARGV.get(p) == av):
+            try:
+                if os.getpgid(p) == p:
+                    alive.append(p)
+            except OSError:
+                pass
+        if p not in alive:
+            MODEL_PIDS.discard(p)
+    for p in alive:
+        try:
+            os.killpg(p, signal.SIGTERM)       # started with start_new_session: the server is its group leader
+        except (ProcessLookupError, PermissionError):
+            pass
+        MODEL_PIDS.discard(p)
+    if alive:
+        notice(root, f"stopped the model server to give memory back (macOS memory pressure {pr}); it starts again "
+                     "before the next turn that needs it", "memory")
+    return alive
 
 
 def _helpers_in(ps: dict) -> set[int]:
@@ -1666,8 +1735,16 @@ def mac_jobs(root: Path) -> list[str]:
             f.touch()
         try:
             with open(root / "logs" / "cron.log", "a") as lf:
-                subprocess.run(cmd, cwd=str(root), env={**os.environ, "ORGANISM_ROOT": str(root)}, stdout=lf,
-                               stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, timeout=120)
+                jp = subprocess.Popen(cmd, cwd=str(root), env={**os.environ, "ORGANISM_ROOT": str(root)}, stdout=lf,
+                                      stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
+                try:
+                    jp.wait(timeout=120)
+                except subprocess.TimeoutExpired:      # the job and everything it started (review M4)
+                    try:
+                        os.killpg(jp.pid, signal.SIGKILL)
+                    except OSError:
+                        pass
+                    jp.wait()
             ran.append(cmd[-1].rsplit("/", 1)[-1])
         except (OSError, subprocess.SubprocessError):
             pass
@@ -1677,9 +1754,14 @@ def mac_jobs(root: Path) -> list[str]:
 def ensure(root: Path) -> int:
     """Cron backstop (F18): start a loop if none runs; replace one whose heartbeat is stale > 3 min (hung). On macOS
     (no cron) this 5-minute launchd check also runs the host watchdog, the dashboard refresh, the archive and pruning
-    on the cron schedule's spacing (mac_jobs)."""
+    on the cron schedule's spacing (mac_jobs), after the loop check so a slow job never delays replacing a hung loop."""
+    rc = _ensure_loop(root)
     if proc.backend() != "linux":
         mac_jobs(root)
+    return rc
+
+
+def _ensure_loop(root: Path) -> int:
     if not is_turtle(root):
         return 0
     hb = rj(sdir(root) / "heartbeat.json", {})

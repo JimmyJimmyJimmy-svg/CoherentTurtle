@@ -1,0 +1,12 @@
+# Model engines the turtle can start itself (organism model ...), so no model server app has to be installed.
+# Each download is refused unless its sha256 matches this list; engines never update themselves.
+# llama.cpp (MIT, https://github.com/ggml-org/llama.cpp): llama-server for GGUF files; Metal on Apple silicon.
+# mlx-lm (MIT, https://github.com/ml-explore/mlx-lm): server for safetensors (MLX) models on Apple silicon; installed
+#   into its own Python (the toolkit's pinned standalone CPython from tools.lock) with pip --require-hashes from
+#   lib/install/mlx.lock; licences of those packages are listed in THIRD_PARTY.md.
+# Columns: engine  platform  sha256  url
+version llama.cpp b12815
+version mlx-lm 0.32.2
+llama.cpp darwin-arm64 423fb47bdb2146469bf1bdaa7d9e8341777f06f57615bd050d280454a86c1bfa https://github.com/ggml-org/llama.cpp/releases/download/b12815/llama-b12815-bin-macos-arm64.tar.gz
+llama.cpp darwin-x64 f3dc9cc4a4f4d679026c57ed0e6937cbac851d037ab63c8da89c0d016eacde6a https://github.com/ggml-org/llama.cpp/releases/download/b12815/llama-b12815-bin-macos-x64.tar.gz
+llama.cpp linux-x64 026ecc42e2b8ba93c5d0508a9715f0921aea89a88df6d75eb17831af0ef250e1 https://github.com/ggml-org/llama.cpp/releases/download/b12815/llama-b12815-bin-ubuntu-x64.tar.gz

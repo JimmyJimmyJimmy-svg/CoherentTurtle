@@ -1,0 +1,973 @@
+#!/usr/bin/env python3
+"""model.py — the turtle's own model engines and models, so no model server app has to be installed.
+
+  organism model recommend [--json]        the model that suits this machine (Apple silicon: by its whole memory)
+  organism model list [--json]             models you can get, models on this machine, the one this organism uses
+  organism model get <id>                  download a model (checked against its sha256; an interrupted download resumes)
+  organism model import <path> [--name N]  use a model you already have (GGUF file, or a safetensors folder); never copied
+  organism model forget <id>               remove an imported model from the list (the file stays)
+  organism model use <id> [--context N] [--port N]
+                                           this organism's open pipe runs on that model: installs the engine it needs,
+                                           records the endpoint 'engine' (made the default) and lets the turtle start it
+  organism model start | stop | status     start the engine now (waits until it answers) / stop it / what runs
+  organism model serve                     run the engine in the foreground (what the turtle starts; replaces itself)
+  organism model engines [install llama.cpp|mlx-lm]
+                                           installed engines; install one now
+  organism model bench [--url URL] [--key-env VAR] [--model ID] [--runs N] [--json]
+                                           tokens per second of a server (default: this organism's engine)
+
+Engines (lib/install/engines.lock, sha256-pinned, never self-updating): llama.cpp llama-server for GGUF (Metal on
+Apple silicon), mlx-lm for safetensors on Apple silicon (own Python from tools.lock, pip --require-hashes mlx.lock).
+Files: engines and downloaded models under $SEEDLING_DATA_HOME (default ~/.local/share/seedling); the organism's choice
+in the turtle's private state (members cannot change what the turtle starts: review C14); the engine's access key in
+the organism's .env as ORGANISM_ENGINE_KEY (never printed, never on a command line). Stdlib only.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import platform
+import re
+import secrets
+import shlex
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+KIT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(KIT / "lib"))
+sys.path.insert(0, str(KIT / "lib" / "install"))
+sys.path.insert(0, str(KIT / "core" / "turtle"))
+import organism_common as oc  # noqa: E402
+import organism_proc as proc  # noqa: E402
+import model_probe  # noqa: E402
+import local_model  # noqa: E402
+import machine  # noqa: E402
+import slot as slotmod  # noqa: E402
+
+EP = "engine"                      # the endpoint name in the organism's open_endpoints.json
+KEY_ENV = "ORGANISM_ENGINE_KEY"
+PORT0 = 8481                       # first port tried for an organism's engine (a free one is picked from here)
+UA = "organism-model"
+GGUF_MAGIC = b"GGUF"
+
+
+# ------------------------------------------------------------------ places
+def data_home() -> Path:
+    d = os.environ.get("SEEDLING_DATA_HOME") or str(
+        Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share") / "seedling")
+    p = Path(d)
+    p.mkdir(parents=True, exist_ok=True)
+    return p
+
+
+def models_dir() -> Path:
+    d = data_home() / "models"
+    d.mkdir(exist_ok=True)
+    return d
+
+
+def engines_dir() -> Path:
+    d = data_home() / "engines"
+    d.mkdir(exist_ok=True)
+    return d
+
+
+def plat() -> str:
+    if os.environ.get("SEEDLING_ENGINE_PLATFORM"):          # tests
+        return os.environ["SEEDLING_ENGINE_PLATFORM"]
+    s = "darwin" if sys.platform == "darwin" else "linux" if sys.platform.startswith("linux") else sys.platform
+    m = platform.machine().lower()
+    return f"{s}-{'arm64' if m in ('arm64', 'aarch64') else 'x64' if m in ('x86_64', 'amd64') else m}"
+
+
+def lock(name: str) -> tuple[dict, dict]:
+    """(versions, {(tool, platform): (sha256, url)}) from a lock file (engines.lock, tools.lock)."""
+    env = {"engines.lock": "SEEDLING_ENGINES_LOCK", "tools.lock": "SEEDLING_TOOLS_LOCK"}.get(name, "")
+    f = Path(os.environ.get(env) or KIT / "lib" / "install" / name)
+    vers, rows = {}, {}
+    for ln in f.read_text().splitlines():
+        p = ln.split()
+        if not p or p[0].startswith("#"):
+            continue
+        if p[0] == "version" and len(p) >= 3:
+            vers[p[1]] = p[2]
+        elif len(p) >= 4:
+            rows[(p[0], p[1])] = (p[2], p[3])
+    return vers, rows
+
+
+def catalog() -> list[dict]:
+    f = Path(os.environ.get("SEEDLING_MODELS_CATALOG") or KIT / "lib" / "install" / "models.json")
+    return json.loads(f.read_text())["models"]
+
+
+def index_path() -> Path:
+    return models_dir() / "index.json"
+
+
+def index() -> dict:
+    try:
+        j = json.loads(index_path().read_text())
+        return j if isinstance(j.get("models"), dict) else {"models": {}}
+    except (OSError, ValueError, AttributeError):
+        return {"models": {}}
+
+
+def save_index(ix: dict) -> None:
+    tmp = index_path().with_suffix(".tmp")
+    tmp.write_text(json.dumps(ix, indent=1) + "\n")
+    os.replace(tmp, index_path())
+
+
+def choice_path(root: Path) -> Path:
+    return slotmod.state_dir(root) / "engine.json"
+
+
+def choice(root: Path) -> dict | None:
+    try:
+        j = json.loads(choice_path(root).read_text())
+        return j if isinstance(j, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def root_or_none() -> Path | None:
+    r = os.environ.get("ORGANISM_ROOT")
+    if r and (Path(r) / ".organism" / "organism.json").is_file():
+        return Path(r)
+    d = Path.cwd().resolve()
+    for c in [d, *d.parents]:
+        if (c / ".organism" / "organism.json").is_file():
+            return c
+    return None
+
+
+# ------------------------------------------------------------------ downloads
+def _sha256(p: Path) -> str:
+    h = hashlib.sha256()
+    with open(p, "rb") as f:
+        for b in iter(lambda: f.read(1 << 20), b""):
+            h.update(b)
+    return h.hexdigest()
+
+
+def download(url: str, dest: Path, sha256: str, size: int | None = None, quiet: bool = False) -> None:
+    """Download url to dest through dest.part (resumed when it exists), refuse it unless its sha256 matches. A dropped
+    connection keeps the .part and says how far it got (run again to resume); only a complete file is hashed."""
+    part = dest.with_name(dest.name + ".part")
+    have = part.stat().st_size if part.exists() else 0
+    if size and have > size:
+        part.unlink()
+        have = 0
+
+    def finish() -> None:
+        if _sha256(part) != sha256:
+            part.unlink()
+            raise SystemExit(f"REFUSED: {dest.name} does not match its pinned sha256 (deleted; nothing used)")
+        os.replace(part, dest)
+    if size and have == size:
+        return finish()
+    req = urllib.request.Request(url, headers={"User-Agent": UA, **({"Range": f"bytes={have}-"} if have else {})})
+    try:
+        r = urllib.request.urlopen(req, timeout=60)
+    except urllib.error.HTTPError as e:
+        if e.code == 416 and have and not size:      # the server says nothing is left: check what we have
+            return finish()
+        if e.code == 416 and have:                   # the file there is not the one we started (recheck N10)
+            part.unlink()
+            raise SystemExit("download failed: the file on the server changed; the partial download was removed, "
+                             "run the same command again")
+        raise SystemExit(f"download failed: HTTP {e.code} from {url}" + (
+            f" ({have >> 20} MB kept; run again to resume)" if have else ""))
+    except (urllib.error.URLError, OSError) as e:
+        raise SystemExit(f"download failed: {getattr(e, 'reason', e)} ({url})" + (
+            f" ({have >> 20} MB kept; run again to resume)" if have else ""))
+    resumed = have and getattr(r, "status", 200) == 206
+    if not resumed:
+        have = 0
+    total = size or (have + int(r.headers.get("Content-Length") or 0)) or None
+    last = 0.0
+    cut = None
+    with r, open(part, "ab" if resumed else "wb") as f:
+        while True:
+            try:
+                b = r.read(1 << 20)
+            except Exception as e:        # noqa: BLE001  (timeout, reset, IncompleteRead: keep what arrived)
+                cut = e
+                break
+            if not b:
+                break
+            f.write(b)
+            have += len(b)
+            if not quiet and time.time() - last > 2 and sys.stderr.isatty():
+                last = time.time()
+                pct = f" {100 * have / total:.0f}%" if total else ""
+                print(f"\r  {have // (1 << 20)} MB{pct}   ", end="", file=sys.stderr, flush=True)
+    if not quiet and sys.stderr.isatty():
+        print(file=sys.stderr)
+    if cut is not None or (total and have < total):
+        raise SystemExit(f"download interrupted at {have / 1048576:.1f} of {(total or 0) / 1048576:.1f} MB"
+                         f"{' (' + type(cut).__name__ + ')' if cut else ''}; run the same command again to resume")
+    finish()
+
+
+# ------------------------------------------------------------------ engines
+def engine_for(fmt: str) -> str:
+    return "llama.cpp" if fmt == "gguf" else "mlx-lm"
+
+
+def engine_home(engine: str) -> Path:
+    vers, _ = lock("engines.lock")
+    return engines_dir() / engine / vers.get(engine, "unknown")
+
+
+def engine_bin(engine: str) -> Path:
+    h = engine_home(engine)
+    return h / "llama-server" if engine == "llama.cpp" else h / "python" / "bin" / "python3"
+
+
+def engine_ok(engine: str) -> bool:
+    b = engine_bin(engine)
+    return b.is_file() and os.access(b, os.X_OK) and (engine_home(engine) / ".complete").is_file()
+
+
+def _untar(tgz: Path, into: Path, strip: int = 1) -> None:
+    """Unpack below `into` only: no absolute or '..' names, no links pointing out, no devices or hard links (checked
+    here too, since Pythons without tarfile's data filter, e.g. 3.9-3.11, would follow them: P1 review m1)."""
+    top = into.resolve()
+    links: list[str] = []
+    with tarfile.open(tgz) as t:
+        members = []
+        for m in t.getmembers():
+            parts = Path(m.name).parts[strip:]
+            if not parts:
+                continue
+            if m.name.startswith("/") or ".." in parts or not (m.isfile() or m.isdir() or m.issym()):
+                raise SystemExit(f"REFUSED: the archive holds an unsafe entry ({m.name}); nothing installed")
+            m.name = str(Path(*parts))
+            if any(m.name == ln or m.name.startswith(ln + "/") for ln in links):
+                raise SystemExit(f"REFUSED: the archive writes through a link ({m.name}); nothing installed")
+            if m.issym():
+                if os.path.isabs(m.linkname) or ".." in Path(m.linkname).parts:
+                    raise SystemExit(f"REFUSED: the archive links out of its folder ({m.name}); nothing installed")
+                links.append(m.name)
+            members.append(m)
+        kw = {"filter": "data"} if hasattr(tarfile, "data_filter") else {}
+        t.extractall(into, members=members, **kw)
+
+
+def install_engine(engine: str) -> Path:
+    if engine_ok(engine):
+        return engine_bin(engine)
+    pl = plat()
+    home = engine_home(engine)
+    if engine == "mlx-lm" and pl != "darwin-arm64":
+        raise SystemExit("mlx-lm runs only on Apple silicon Macs. On this machine use a GGUF model "
+                         "(organism model list) with llama.cpp.")
+    vers, rows = lock("engines.lock")
+    tmpd = Path(tempfile.mkdtemp(prefix=".engine-", dir=engines_dir()))
+    try:
+        if engine == "llama.cpp":
+            if ("llama.cpp", pl) not in rows:
+                raise SystemExit(f"no pinned llama.cpp build for {pl}; see lib/install/engines.lock")
+            sha, url = rows[("llama.cpp", pl)]
+            print(f"model: installing llama.cpp {vers.get('llama.cpp')} ({pl}) into {home} (sha256 checked)")
+            tgz = tmpd / "engine.tgz"
+            download(url, tgz, sha)
+            stage = tmpd / "x"
+            stage.mkdir()
+            _untar(tgz, stage)
+            if not (stage / "llama-server").is_file():
+                raise SystemExit("the llama.cpp download has no llama-server; nothing installed")
+        else:
+            tv, trows = lock("tools.lock")
+            if ("python", pl) not in trows:
+                raise SystemExit(f"no pinned Python for {pl} in tools.lock")
+            sha, url = trows[("python", pl)]
+            print(f"model: installing mlx-lm {vers.get('mlx-lm')} into {home}: the toolkit's pinned Python "
+                  f"{tv.get('python')} (sha256 checked), then its packages from lib/install/mlx.lock (each hash checked)")
+            tgz = tmpd / "python.tgz"
+            download(url, tgz, sha)
+            stage = tmpd / "x"
+            (stage / "python").mkdir(parents=True)
+            _untar(tgz, stage / "python")
+            py = stage / "python" / "bin" / "python3"
+            r = subprocess.run([str(py), "-m", "pip", "install", "--disable-pip-version-check", "--no-input",
+                                "--require-hashes", "--only-binary=:all:", "-r",
+                                os.environ.get("SEEDLING_MLX_LOCK") or str(KIT / "lib" / "install" / "mlx.lock")])
+            if r.returncode != 0:
+                raise SystemExit("pip could not install mlx-lm from the pinned list; nothing installed")
+        (stage / ".complete").write_text(f"{engine} {vers.get(engine)} {pl}\n")
+        if home.exists():
+            shutil.rmtree(home)
+        home.parent.mkdir(parents=True, exist_ok=True)
+        os.replace(stage, home)        # (console scripts pip wrote under python/bin keep the staging path: unused)
+    finally:
+        shutil.rmtree(tmpd, ignore_errors=True)
+    if sys.platform == "darwin":    # files fetched here carry no browser mark; clear any a copied folder brought
+        subprocess.run(["xattr", "-dr", "com.apple.quarantine", str(home)], capture_output=True)
+    print(f"model: {engine} ready")
+    return engine_bin(engine)
+
+
+# ------------------------------------------------------------------ formats
+def detect(path: Path) -> dict:
+    """What a model file or folder is: {format: gguf|safetensors, path, note} or {format: None, why}."""
+    try:
+        return _detect(path)
+    except OSError as e:
+        return {"format": None, "why": f"cannot read {path} ({e.strerror or e})"}
+
+
+def _detect(path: Path) -> dict:
+    p = path.expanduser()
+    if not p.exists():
+        return {"format": None, "why": f"{p} does not exist"}
+    if p.is_file():
+        try:
+            with open(p, "rb") as f:
+                head = f.read(4)
+        except OSError as e:
+            return {"format": None, "why": f"cannot read {p} ({e.strerror})"}
+        if head == GGUF_MAGIC:
+            if "mmproj" in p.name.lower():
+                return {"format": None, "why": "this is a vision projector (mmproj), not a language model; import the "
+                                              "model file next to it"}
+            m = re.search(r"-(\d{5})-of-(\d{5})\.gguf$", p.name)
+            if m and m[1] != "00001":
+                first = p.with_name(p.name[:m.start()] + f"-00001-of-{m[2]}.gguf")
+                return {"format": None, "why": f"this is part {int(m[1])} of a split model; import {first.name}"}
+            return {"format": "gguf", "path": str(p.resolve())}
+        if p.suffix == ".safetensors":
+            return {"format": None, "why": "a single .safetensors file is only the weights; import the folder that "
+                                          "holds it with config.json and the tokenizer files"}
+        return {"format": None, "why": f"not a model file this toolkit can run yet (not GGUF; starts with {head!r}). "
+                                      "Supported: GGUF files, and safetensors folders on Apple silicon"}
+    st = sorted(p.glob("*.safetensors"))
+    if st and (p / "config.json").is_file():
+        return {"format": "safetensors", "path": str(p.resolve())}
+    def runnable(g: Path) -> bool:
+        m = re.search(r"-(\d{5})-of-\d{5}\.gguf$", g.name)
+        return "mmproj" not in g.name.lower() and (not m or m[1] == "00001")
+    gg = [g for g in sorted(p.glob("*.gguf")) if runnable(g)]
+    if len(gg) == 1:
+        return detect(gg[0])
+    if len(gg) > 1:
+        return {"format": None, "why": "this folder holds several GGUF models; import one file: "
+                                      + ", ".join(g.name for g in gg[:6])}
+    if st:
+        return {"format": None, "why": "safetensors weights without config.json: import the model's whole folder"}
+    seen = sorted({f.suffix or f.name for f in p.iterdir() if f.is_file()})[:8]
+    return {"format": None, "why": "no model this toolkit can run in this folder (found: " + (", ".join(seen) or
+                                   "no files") + "). Supported: GGUF files, and safetensors folders on Apple silicon"}
+
+
+def slug(s: str) -> str:
+    s = re.sub(r"\.gguf$", "", s, flags=re.I)
+    return re.sub(r"[^a-z0-9.]+", "-", s.lower()).strip("-")[:60] or "model"
+
+
+# ------------------------------------------------------------------ models on this machine
+def present() -> dict:
+    """id -> entry for every model on this machine (downloaded catalog models + imports), files that still exist."""
+    out = {}
+    for c in catalog():
+        f = models_dir() / c["file"]
+        if f.is_file():
+            out[c["id"]] = {"id": c["id"], "path": str(f), "format": c["format"], "source": "downloaded",
+                            "context": c["context"], "name": c["name"]}
+    for mid, e in index()["models"].items():
+        if Path(e.get("path", "")).exists():
+            out.setdefault(mid, dict(e, id=mid))
+    return out
+
+
+def recommend(m: dict | None = None) -> dict:
+    m = m or machine.detect()
+    total = m.get("ram_mb") or 0
+    apple = any(g.get("unified") for g in m.get("gpus") or [])
+    best = None
+    for c in catalog():
+        if c["min_total_mb"] <= total and (best is None or c["min_total_mb"] >= best["min_total_mb"]):
+            best = c
+    best = best or catalog()[0]
+    why = (f"this Mac has {total // 1024} GB of memory shared by its CPU and GPU" if apple else
+           f"this machine has {total // 1024} GB of memory" + ("" if m.get("gpus") else " and no GPU (slow)"))
+    return {"model": best, "why": why, "total_mb": total, "apple_silicon": apple}
+
+
+# ------------------------------------------------------------------ the organism's choice
+def free_port(start: int = PORT0) -> int:
+    busy = set(proc.listening_ports())
+    for p in range(start, start + 200):
+        if p in busy:
+            continue
+        with socket.socket() as s:
+            try:
+                s.bind(("127.0.0.1", p))
+                return p
+            except OSError:
+                continue
+    raise SystemExit("no free local port for the engine")
+
+
+def turtle_set_start(root: Path, command: str | None) -> None:
+    v = f"{EP}={command or ''}"
+    r = subprocess.run([sys.executable, str(KIT / "core" / "turtle" / "turtle.py"), "set", "model_start", v],
+                       env=dict(os.environ, ORGANISM_ROOT=str(root)), capture_output=True, text=True)
+    if r.returncode != 0:
+        raise SystemExit("could not record how the turtle starts the engine: " + (r.stderr or r.stdout).strip()[-300:])
+
+
+def serve_command(root: Path) -> str:
+    return f"exec {shlex.quote(str(KIT / 'bin' / 'organism'))} model serve --org {shlex.quote(str(root))}"
+
+
+def owner_only(what: str) -> None:
+    """What the turtle starts is the owner's choice, not a member session's (review C14; same rule as turtle set)."""
+    if os.environ.get("ORGANISM_TURN") or oc.member_session():
+        raise SystemExit(f"organism model {what} is the owner's (the console or the owner's own shell), "
+                         "not a member session's")
+
+
+def is_ours(pid: int, root: Path, ch: dict) -> bool:
+    """This organism's engine, by the program the kernel says it runs (not its argv): a toolkit engine of any installed
+    version (an upgrade must not orphan the running one: recheck N1), started with this organism's key file. A server
+    someone else runs on the same port is never ours (never stopped, never sent the key: review M2, N3)."""
+    av = proc.argv(pid) or []
+    flag = "--api-key-file" if "--api-key-file" in av else "--key-file" if "--key-file" in av else None
+    if not flag:
+        return False
+    i = av.index(flag)
+    if i + 1 >= len(av):
+        return False
+    kf = Path(av[i + 1])
+    if kf.name != "engine.key" or kf.parent.name != "turtle" or kf.parent.parent.name != slotmod.org_id(root):
+        return False
+    real = os.path.realpath(proc.exe(pid) or "")
+    test_py = os.environ.get("SEEDLING_TEST_ENGINE_INTERPRETER")      # tests: a stand-in engine is a Python script
+    if ch.get("engine") == "mlx-lm":
+        return bool(re.search(r"/engines/mlx-lm/[^/]+/python/bin/python3[.0-9]*$", real)) and \
+            any(x.endswith("/core/model/keyed_proxy.py") for x in av[1:3])
+    if re.search(r"/engines/llama\.cpp/[^/]+/llama-server$", real):
+        return True
+    return bool(test_py and real == os.path.realpath(test_py) and len(av) > 1
+                and re.search(r"/engines/llama\.cpp/[^/]+/llama-server$", av[1]))
+
+
+def holders(root: Path, ch: dict) -> tuple[list[int], list[int]]:
+    """(ours, others): processes listening on the choice's port."""
+    ours, others = [], []
+    for p in proc.port_pids(int(ch["port"])):
+        (ours if is_ours(p, root, ch) else others).append(p)
+    return ours, others
+
+
+def foreign_holder(root: Path) -> str | None:
+    """A sentence when the port of this organism's engine is held by a program that is not its engine (the turtle
+    then neither uses nor stops it), else None."""
+    ch = choice(root)
+    if not ch:
+        return None
+    ours, others = holders(root, ch)
+    if ours:
+        return None
+    if others or int(ch["port"]) in proc.listening_ports():     # another user's server shows no pid (recheck N2)
+        who = f" (pid {others[0]}: {os.path.basename((proc.argv(others[0]) or ['?'])[0])})" if others else ""
+        return (f"port {ch['port']} of this organism's model engine is held by another program{who}; it is not used "
+                f"and no key is sent to it. Stop that program, or pick another port: "
+                f"organism model use {ch['model']} --port <free port>")
+    return None
+
+
+def _signal(p: int, sig: int) -> None:
+    """The engine and what it started (the keyed proxy's mlx server): its group when it leads one."""
+    try:
+        if os.getpgid(p) == p:
+            os.killpg(p, sig)
+        else:
+            os.kill(p, sig)
+    except OSError:
+        pass
+
+
+def _stop_pids(pids: list[int], root: Path, ch: dict) -> None:
+    for p in pids:
+        _signal(p, signal.SIGTERM)
+    end = time.time() + 20
+    while time.time() < end and holders(root, ch)[0]:
+        time.sleep(0.5)
+    for p in holders(root, ch)[0]:
+        _signal(p, signal.SIGKILL)
+
+
+def cmd_use(root: Path, mid: str, context: int | None, port: int | None) -> int:
+    owner_only("use")
+    have = present()
+    cat = {c["id"]: c for c in catalog()}
+    if mid not in have:
+        if mid in cat:
+            cmd_get(mid)
+            have = present()
+        else:
+            raise SystemExit(f"no model '{mid}' here (organism model list; organism model import <path>)")
+    e = have[mid]
+    eng = engine_for(e["format"])
+    install_engine(eng)
+    old = choice(root) or {}
+    busy = set(proc.listening_ports())
+    if port and port in busy and not (old.get("port") == port and holders(root, old)[0]):
+        raise SystemExit(f"port {port} is in use by another program; pick a free one (or leave --port out)")
+    if old.get("port"):           # switching model or context: the engine this organism runs now is stopped first
+        ours, _ = holders(root, old)
+        if ours:
+            _stop_pids(ours, root, old)
+            print(f"model: stopped the previous engine ({old.get('model')}) on port {old['port']}")
+            busy = set(proc.listening_ports())
+    if port:
+        if port in busy:
+            raise SystemExit(f"port {port} is in use by another program; pick a free one (or leave --port out)")
+    else:
+        port = old.get("port") if old.get("port") and old["port"] not in busy else free_port()
+    ctx = int(context or e.get("context") or (cat.get(mid) or {}).get("context") or 32768)
+    if not model_probe.key_ok(local_model.getenv(root, KEY_ENV)):
+        local_model.setenv(root, KEY_ENV, secrets.token_urlsafe(32))
+    base = f"http://127.0.0.1:{port}/v1"
+    # the name requests carry: llama-server answers to its alias (-a); for mlx-lm the keyed proxy sets 'default_model'
+    api_model = mid if eng == "llama.cpp" else "default_model"
+    local_model.write(root, EP, base, api_model, ctx, KEY_ENV,
+                      where="the toolkit's own engine (" + eng + ") running " + mid + "; the turtle starts it when a "
+                      "turn needs it and keeps it warm (organism model status|stop|use)")
+    ch = {"model": mid, "api_model": api_model, "path": e["path"], "format": e["format"], "engine": eng, "port": port,
+          "context": ctx, "set_at": oc.utc_now()}
+    tmp = choice_path(root).with_suffix(".tmp")
+    tmp.write_text(json.dumps(ch, indent=1) + "\n")
+    os.replace(tmp, choice_path(root))
+    turtle_set_start(root, serve_command(root))
+    print(f"model: {root.name} now uses {mid} on {eng} at {base} (endpoint '{EP}', the default for the open pipe)")
+    print("  the turtle starts it before the next turn on the open pipe; to start it now: organism model start")
+    return 0
+
+
+def _key_file(root: Path) -> Path:
+    k = local_model.getenv(root, KEY_ENV)
+    if not model_probe.key_ok(k):
+        raise SystemExit(f"{KEY_ENV} is missing from .env: organism model use <id> sets it")
+    f = slotmod.state_dir(root) / "engine.key"
+    fd = os.open(f, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as fh:
+        fh.write(k + "\n")
+    os.chmod(f, 0o600)
+    return f
+
+
+def serve_argv(root: Path, ch: dict) -> list[str]:
+    eng = ch["engine"]
+    kf = _key_file(root)
+    extra = shlex.split(os.environ.get("SEEDLING_ENGINE_ARGS", ""))
+    if eng == "llama.cpp":
+        return [str(engine_bin(eng)), "-m", ch["path"], "--host", "127.0.0.1", "--port", str(ch["port"]),
+                "-c", str(ch["context"]), "-ngl", "99", "--jinja", "-a", ch["model"], "--no-webui",
+                "-ctk", "q8_0", "-ctv", "q8_0", "--api-key-file", str(kf)] + extra
+    # mlx_lm.server has no key: the toolkit's keyed proxy owns the public port and starts it on a private one
+    up = free_port(int(ch["port"]) + 1000)
+    py = str(engine_bin(eng))
+    return [py, str(KIT / "core" / "model" / "keyed_proxy.py"), "--listen", str(ch["port"]), "--key-file", str(kf),
+            "--upstream-port", str(up), "--", py, "-m", "mlx_lm.server", "--model", ch["path"], "--host", "127.0.0.1",
+            "--port", str(up), "--allowed-origins", "http://127.0.0.1:1"] + extra
+
+
+def _need_choice(root: Path) -> dict:
+    ch = choice(root)
+    if not ch:
+        raise SystemExit("this organism has no model of its own yet: organism model recommend, then organism model use <id>")
+    if not Path(ch["path"]).exists():
+        raise SystemExit(f"the model file is gone: {ch['path']} (organism model use <id> picks another)")
+    if not engine_ok(ch["engine"]):
+        install_engine(ch["engine"])
+    return ch
+
+
+def cmd_serve(root: Path) -> int:
+    ch = _need_choice(root)
+    if ch["port"] in proc.listening_ports():
+        raise SystemExit(foreign_holder(root) or f"port {ch['port']} is already in use (organism model status)")
+    a = serve_argv(root, ch)
+    env = dict(os.environ)
+    if ch["engine"] == "mlx-lm":
+        env.update({"HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1", "HF_HUB_DISABLE_TELEMETRY": "1"})
+    sys.stdout.flush()
+    os.execve(a[0], a, env)       # the turtle's start command becomes the engine itself (same pid: kept warm, stopped)
+    return 1
+
+
+def _key(root: Path, ch: dict) -> str | None:
+    return local_model.getenv(root, KEY_ENV) or None
+
+
+def engine_pids(root: Path, ch: dict) -> list[int]:
+    return holders(root, ch)[0]
+
+
+def cmd_start(root: Path, timeout: float) -> int:
+    ch = _need_choice(root)
+    base = f"http://127.0.0.1:{ch['port']}/v1"
+    fh = foreign_holder(root)
+    if fh:
+        print("model: " + fh, file=sys.stderr)
+        return 1
+    loading = bool(engine_pids(root, ch))
+    if loading and model_probe.models(base, _key(root, ch))[0] == 200:
+        print(f"model: {ch['model']} already answers at {base}")
+        return 0
+    (root / "logs").mkdir(exist_ok=True)
+    t0 = time.time()
+    sp = None
+    if loading:                    # still loading (recheck N7): wait for it, do not start a second one
+        print(f"model: {ch['model']} is loading; waiting ...", flush=True)
+    else:
+        with open(root / "logs" / f"model-{EP}.log", "a") as lf:
+            sp = subprocess.Popen(["bash", "-c", serve_command(root)], cwd=str(root), stdout=lf,
+                                  stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
+        print(f"model: starting {ch['model']} on {ch['engine']} (log: logs/model-{EP}.log) ...", flush=True)
+    while time.time() < t0 + timeout:
+        st = model_probe.models(base, _key(root, ch))[0]
+        if st == 200 and engine_pids(root, ch):
+            print(f"model: {ch['model']} answers at {base} ({time.time() - t0:.0f} s)")
+            return 0
+        if model_probe.state(st) == "refused the key":
+            print("model: the engine refused the key in .env (organism model use <id> again resets it)", file=sys.stderr)
+            return 1
+        if (sp is not None and sp.poll() is not None) or (sp is None and not engine_pids(root, ch)):
+            tail = (root / "logs" / f"model-{EP}.log").read_text(errors="replace").splitlines()[-8:]
+            print("model: the engine stopped while loading; last log lines:\n  " + "\n  ".join(tail), file=sys.stderr)
+            return 1
+        time.sleep(2)
+    print(f"model: not answering after {timeout:.0f} s (organism model status; logs/model-{EP}.log)", file=sys.stderr)
+    return 1
+
+
+def cmd_stop(root: Path | None, port: int | None) -> int:
+    owner_only("stop")
+    if not root:
+        raise SystemExit("not inside an organism (cd into it, or --org DIR)")
+    ch = choice(root) or {}
+    if port:
+        ch = dict(ch, port=port)
+    if not ch.get("port"):
+        raise SystemExit("no engine recorded for this organism (organism model status)")
+    ours, others = holders(root, ch)
+    if not ours:
+        print(f"model: no engine of this organism running on port {ch['port']}"
+              + (" (another program holds that port; it was left alone)" if others else ""))
+        return 0
+    _stop_pids(ours, root, ch)
+    print(f"model: stopped the engine on port {ch['port']} (the turtle starts it again when a turn needs it)")
+    return 0
+
+
+def cmd_status(root: Path | None, as_json: bool) -> int:
+    out: dict = {"engines": {e: engine_ok(e) for e in ("llama.cpp", "mlx-lm")}, "data_home": str(data_home())}
+    ch = choice(root) if root else None
+    if ch:
+        base = f"http://127.0.0.1:{ch['port']}/v1"
+        st = model_probe.models(base, _key(root, ch))[0] if engine_pids(root, ch) else 0
+        pids, others = holders(root, ch)
+        state = model_probe.state(st) if pids else ("port held by another program" if others else "not running")
+        out.update({"organism": str(root), "model": ch["model"], "engine": ch["engine"], "base_url": base,
+                    "state": state, "pids": pids, "rss_mb": machine.rss_mb(pids) if pids else 0,
+                    "model_path": ch["path"], "context": ch["context"]})
+    mem = proc.memory()
+    out["memory"] = {k: mem.get(k) for k in ("total_mb", "available_mb", "pressure")}
+    if as_json:
+        print(json.dumps(out, indent=1))
+        return 0
+    if not ch:
+        print("model: this organism has no model of its own (organism model recommend)" if root else
+              "model: not inside an organism (--org DIR)")
+    else:
+        print(f"model: {ch['model']} on {ch['engine']} at {out['base_url']}: {out['state']}"
+              + (f", {out['rss_mb']} MB in use (pid {', '.join(map(str, pids))})" if pids else ""))
+        print(f"  file: {ch['path']}  context: {ch['context']}")
+    print("  engines installed: " + (", ".join(e for e, ok in out["engines"].items() if ok) or "none"))
+    m = out["memory"]
+    if m.get("total_mb"):
+        print(f"  memory: {m.get('available_mb')} of {m['total_mb']} MB available"
+              + (f", macOS pressure {m['pressure']}" if m.get("pressure") else ""))
+    return 0
+
+
+# ------------------------------------------------------------------ catalog commands
+def cmd_get(mid: str) -> int:
+    owner_only("get")
+    cat = {c["id"]: c for c in catalog()}
+    if mid not in cat:
+        raise SystemExit(f"no model '{mid}' to get; choose one of: {', '.join(cat)}")
+    c = cat[mid]
+    dest = models_dir() / c["file"]
+    if dest.is_file():
+        print(f"model: {mid} is already here ({dest})")
+        return 0
+    need = c["size"] - ((dest.with_name(dest.name + ".part")).stat().st_size if dest.with_name(dest.name + ".part").exists() else 0)
+    free = shutil.disk_usage(models_dir()).free
+    if free < need + (2 << 30):
+        raise SystemExit(f"not enough disk: {mid} needs {need >> 30} GB more and {free >> 30} GB are free")
+    print(f"model: downloading {c['name']} ({c['size'] / (1 << 30):.1f} GB, licence {c['licence']}) to {dest}; "
+          "an interrupted download resumes when you run this again", flush=True)
+    download(c["url"], dest, c["sha256"], c["size"])
+    print(f"model: {mid} ready (sha256 matches)")
+    return 0
+
+
+def cmd_import(path: str, name: str | None) -> int:
+    owner_only("import")
+    d = detect(Path(path))
+    if not d.get("format"):
+        raise SystemExit(f"model: cannot use {path}: {d['why']}")
+    if d["format"] == "safetensors" and plat() != "darwin-arm64":
+        print("model: note: safetensors models run on Apple silicon Macs (mlx-lm); on this machine use a GGUF file")
+    mid = slug(name or Path(d["path"]).name)
+    if mid in {c["id"] for c in catalog()}:
+        mid = "my-" + mid
+    ix = index()
+    for oid, oe in ix["models"].items():
+        if oe.get("path") == d["path"] and oid != mid:
+            print(f"model: this file is already here as {oid}")
+            return 0
+    if mid in ix["models"] and ix["models"][mid].get("path") != d["path"]:
+        raise SystemExit(f"model: the name {mid} is taken by {ix['models'][mid]['path']}; give another: --name <name>")
+    ix["models"][mid] = {"path": d["path"], "format": d["format"], "source": "imported", "name": name or
+                         Path(d["path"]).name, "added": oc.utc_now()}
+    save_index(ix)
+    print(f"model: {mid} = {d['path']} ({d['format']}; linked, not copied). Use it: organism model use {mid}")
+    return 0
+
+
+def cmd_forget(mid: str) -> int:
+    owner_only("forget")
+    ix = index()
+    if mid not in ix["models"]:
+        raise SystemExit(f"no imported model '{mid}' (organism model list)")
+    ix["models"].pop(mid)
+    save_index(ix)
+    print(f"model: forgot {mid} (your file was not touched)")
+    return 0
+
+
+def cmd_list(root: Path | None, as_json: bool) -> int:
+    have = present()
+    ch = choice(root) if root else None
+    rec = recommend()["model"]["id"]
+    rows = []
+    for c in catalog():
+        rows.append({"id": c["id"], "name": c["name"], "format": c["format"], "size_gb": round(c["size"] / (1 << 30), 1),
+                     "here": c["id"] in have, "recommended": c["id"] == rec, "for": c["for"]})
+    for mid, e in have.items():
+        if e.get("source") == "imported":
+            rows.append({"id": mid, "name": e.get("name"), "format": e["format"], "here": True, "imported": True,
+                         "path": e["path"]})
+    for r in rows:
+        r["in_use"] = bool(ch and ch.get("model") == r["id"])
+    if as_json:
+        print(json.dumps(rows, indent=1))
+        return 0
+    for r in rows:
+        flags = [f for f, on in (("in use", r["in_use"]), ("recommended", r.get("recommended")),
+                                 ("here", r["here"] and not r.get("imported")), ("yours", r.get("imported"))) if on]
+        size = f"{r['size_gb']} GB, " if r.get("size_gb") else ""
+        print(f"  {r['id']:<22} {r['format']:<12} {size}{r.get('for') or r.get('path')}"
+              + (f"  [{', '.join(flags)}]" if flags else ""))
+    return 0
+
+
+def cmd_recommend(as_json: bool) -> int:
+    r = recommend()
+    if as_json:
+        print(json.dumps(r, indent=1))
+        return 0
+    c = r["model"]
+    print(f"model: {c['id']} ({c['name']}, {c['size'] / (1 << 30):.1f} GB download): {c['for']}; {r['why']}")
+    print(f"  get and use it: organism model use {c['id']}")
+    return 0
+
+
+# ------------------------------------------------------------------ bench
+def bench(base: str, key: str | None, model: str | None, runs: int = 3, max_tokens: int = 256) -> dict:
+    """Measured the same way for every server (P1 review M4): streamed, so time to first token = reading the prompt
+    and generating = tokens after the first / time after the first. Each run's prompt is new (no cache)."""
+    if not model:
+        st, j = model_probe.models(base, key)
+        if st != 200:
+            return {"ok": False, "detail": f"{base} is {model_probe.state(st)}"}
+        data = (j or {}).get("data") or []
+        model = data[0]["id"] if data else "local-model"
+    filler = " ".join(f"Item {i}: a short note about planning, testing and checking a change." for i in range(60))
+    res = []
+    for i in range(max(1, runs)):
+        prompt = (f"Run {i} {secrets.token_hex(4)}. Read these notes, then explain in about 200 words how a careful "
+                  f"engineer plans a small software change.\n{filler}")
+        body = {"model": model, "max_tokens": max_tokens, "temperature": 0, "stream": True, "cache_prompt": False,
+                "stream_options": {"include_usage": True}, "messages": [{"role": "user", "content": prompt}]}
+        req = urllib.request.Request(base.rstrip("/") + "/chat/completions", data=json.dumps(body).encode(),
+                                     headers={**model_probe.headers(key, ua=UA), "Content-Type": "application/json"},
+                                     method="POST")
+        t0 = time.time()
+        first = None
+        chunks = 0
+        usage = {}
+        try:
+            with model_probe.urlopen(req, timeout=900) as r:
+                for line in r:
+                    line = line.strip()
+                    if not line.startswith(b"data:") or line == b"data: [DONE]":
+                        continue
+                    try:
+                        j = json.loads(line[5:])
+                    except ValueError:
+                        continue
+                    usage = j.get("usage") or usage
+                    d = ((j.get("choices") or [{}])[0].get("delta") or {})
+                    if d.get("content") or d.get("reasoning_content") or d.get("tool_calls"):
+                        chunks += 1
+                        if first is None:
+                            first = time.time()
+        except urllib.error.HTTPError as e:
+            return {"ok": False, "detail": f"HTTP {e.code} from {base}"}
+        except Exception as e:      # noqa: BLE001
+            return {"ok": False, "detail": f"no answer from {base} ({type(e).__name__})"}
+        end = time.time()
+        toks = usage.get("completion_tokens") or chunks
+        ptoks = usage.get("prompt_tokens")
+        ttft = (first or end) - t0
+        res.append({"seconds": round(end - t0, 2), "first_token_s": round(ttft, 2), "completion_tokens": toks,
+                    "prompt_tokens": ptoks,
+                    "gen_tps": round((toks - 1) / (end - first), 2) if first and end > first and toks > 1 else None,
+                    "prompt_tps": round(ptoks / ttft, 1) if ptoks and ttft > 0 else None})
+    last = res[1:] or res          # the first run pays for loading / warm-up
+    avg = lambda k: round(sum(r[k] for r in last if r[k]) / max(1, sum(1 for r in last if r[k])), 2)  # noqa: E731
+    return {"ok": True, "base_url": base, "model": model, "runs": res, "gen_tps": avg("gen_tps"),
+            "prompt_tps": avg("prompt_tps"), "method": "streamed; first run excluded; fresh prompt each run"}
+
+
+def cmd_bench(root: Path | None, url: str | None, key_env: str | None, model: str | None, runs: int,
+              as_json: bool) -> int:
+    key = None
+    if url:
+        if not model_probe.is_local(url) and not os.environ.get("SEEDLING_BENCH_REMOTE"):
+            raise SystemExit("bench only measures servers on this machine")
+        if key_env:
+            key = os.environ.get(key_env) or (local_model.getenv(root, key_env) if root else "") or None
+            if not key:
+                raise SystemExit(f"{key_env} is not set (in the environment or the organism's .env)")
+        base = url.rstrip("/")
+    else:
+        if not root:
+            raise SystemExit("not inside an organism: give --url (and --key-env) or --org")
+        ch = _need_choice(root)
+        base = f"http://127.0.0.1:{ch['port']}/v1"
+        key = _key(root, ch)
+        model = model or ch.get("api_model") or ch["model"]
+    r = bench(base, key, model, runs)
+    if as_json:
+        print(json.dumps(r))
+    elif not r["ok"]:
+        print(f"bench: {r['detail']}")
+    else:
+        print(f"bench: {r['model']} at {r['base_url']}: {r['gen_tps']} tokens/s generating"
+              + (f", {r['prompt_tps']} tokens/s reading the prompt" if r.get("prompt_tps") else "")
+              + f" ({len(r['runs'])} runs, the first not counted; same method for every server)")
+    return 0 if r["ok"] else 1
+
+
+def cmd_engines(a: list[str]) -> int:
+    if a[:1] == ["install"]:
+        if len(a) != 2 or a[1] not in ("llama.cpp", "mlx-lm", "mlx"):
+            raise SystemExit("usage: organism model engines install llama.cpp|mlx-lm")
+        install_engine("mlx-lm" if a[1] == "mlx" else a[1])
+        return 0
+    vers, rows = lock("engines.lock")
+    for e in ("llama.cpp", "mlx-lm"):
+        ok = engine_ok(e)
+        avail = e == "llama.cpp" and (e, plat()) in rows or e == "mlx-lm" and plat() == "darwin-arm64"
+        print(f"  {e:<10} {vers.get(e, '?'):<8} {'installed at ' + str(engine_home(e)) if ok else 'not installed'}"
+              + ("" if ok or avail else f" (none for {plat()})"))
+    return 0
+
+
+# ------------------------------------------------------------------ main
+def main(argv: list[str]) -> int:
+    a = list(argv)
+    as_json = "--json" in a
+    a = [x for x in a if x != "--json"]
+
+    def opt(name: str, cast=str):
+        if name in a:
+            i = a.index(name)
+            if i + 1 >= len(a):
+                raise SystemExit(f"{name} needs a value")
+            v = a[i + 1]
+            del a[i:i + 2]
+            try:
+                return cast(v)
+            except ValueError:
+                raise SystemExit(f"{name}: '{v}' is not a {cast.__name__}")
+        return None
+    org = opt("--org")
+    if org:
+        os.environ["ORGANISM_ROOT"] = str(Path(org).expanduser().resolve())
+    ctx, port, url, kenv = opt("--context", int), opt("--port", int), opt("--url"), opt("--key-env")
+    model, runs, name, timeout = opt("--model"), opt("--runs", int), opt("--name"), opt("--timeout", float)
+    cmd = a[0] if a else "status"
+    rest = a[1:]
+    root = root_or_none()
+
+    def need_root() -> Path:
+        if not root:
+            raise SystemExit("not inside an organism (cd into it, or --org DIR)")
+        return root
+    if cmd in ("help", "-h", "--help"):
+        print(__doc__)
+        return 0
+    if cmd == "recommend":
+        return cmd_recommend(as_json)
+    if cmd == "list":
+        return cmd_list(root, as_json)
+    if cmd == "get" and len(rest) == 1:
+        return cmd_get(rest[0])
+    if cmd == "forget" and len(rest) == 1:
+        return cmd_forget(rest[0])
+    if cmd == "import" and len(rest) == 1:
+        return cmd_import(rest[0], name)
+    if cmd == "use" and len(rest) == 1:
+        return cmd_use(need_root(), rest[0], ctx, port)
+    if cmd == "serve":
+        return cmd_serve(need_root())
+    if cmd == "start":
+        return cmd_start(need_root(), timeout or 600)
+    if cmd == "stop":
+        return cmd_stop(root, port)
+    if cmd == "status":
+        return cmd_status(root, as_json)
+    if cmd == "engines":
+        return cmd_engines(rest)
+    if cmd == "bench":
+        return cmd_bench(root, url, kenv, model, runs or 3, as_json)
+    print(__doc__, file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except KeyboardInterrupt:
+        sys.exit(130)

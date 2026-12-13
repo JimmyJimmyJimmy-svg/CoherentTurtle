@@ -244,6 +244,28 @@ machine. `organism turtle machine` shows the memory and GPU it finds and the mod
 
 These are starting points; each turn records the memory it really used, so you can see what your machine achieved.
 
+## A model without a model server app
+
+The turtle can run models itself, so nothing like Ollama, LM Studio or Unsloth has to be installed or kept running:
+
+```
+organism model recommend            # the model that suits this machine (a Mac: by its whole memory)
+organism model use qwen3.5-9b       # download it (sha256 checked; resumes), install the engine, make it the default
+organism model import ~/models/my-model.gguf   # or use a model you already have (linked, not copied)
+organism model status               # what runs, memory used;   organism model stop | start | bench | forget <id>
+```
+
+Engines: llama.cpp `llama-server` for GGUF files (Metal on Apple silicon) and, on Apple silicon, mlx-lm for
+safetensors folders. Both are pinned (`lib/install/engines.lock`, `lib/install/mlx.lock`), checked before use and never
+update themselves; they live in `~/.local/share/seedling/engines`, models in `~/.local/share/seedling/models`. `model
+use` records an endpoint named `engine` (the default for the open pipe) with an access key kept in `.env`
+(`ORGANISM_ENGINE_KEY`, read by the engine from a private file, never on a command line; mlx-lm, which has no key of
+its own, runs behind the toolkit's keyed proxy, which also refuses requests from web pages); a server some other program
+runs on the engine's port is never used and never sent the key; the turtle starts the engine
+before a turn that needs it and keeps it warm. On a Mac, when macOS reports memory pressure between turns, the turtle
+stops the engine it started (never a server you run yourself) and starts it again for the next turn. Other formats are
+named plainly as not supported. `bash tests/mac/engine_check.sh` compares the engine with the server you use today.
+
 ## Turning it off
 
 `organism turtle uninstall` stops the service; `organism turtle off` returns the organism to normal (several sessions
