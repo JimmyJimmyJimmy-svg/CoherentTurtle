@@ -33,7 +33,8 @@ class H(BaseHTTPRequestHandler):
         good = self.headers.get("Authorization", "") == "Bearer " + os.environ.get("FAKE_MODEL_KEY", "")
         if os.environ.get("FAKE_KEY_LOG"):
             with open(os.environ["FAKE_KEY_LOG"], "a") as fh:
-                fh.write(f"{self.command} {self.path} {'good' if good else 'bad'}\n")
+                fh.write(f"{self.command} {self.path} {'good' if good else 'bad'} "
+                         f"{self.headers.get('User-Agent', '-').split('/')[0].replace(' ', '_')}\n")
         if not good:
             self.send(401, {"detail": "Invalid or missing API key"})
         return not good

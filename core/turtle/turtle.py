@@ -306,6 +306,9 @@ def member_facts(root: Path, mid: str, env: dict | None = None) -> dict:
     m = reg.must_get(r, mid)
     pipe = reg.effective_pipe(r, m)
     env = env if env is not None else env_values(root)
+    ov = os.environ.get("ORGANISM_PIPE_OVERRIDE") or ""   # the failover switch, resolved as water.sh does
+    if ov and ov != pipe and (not m.get("pipe_locked") or os.environ.get("ORGANISM_PIPE_FAILOVER_ACK") == "owner"):
+        pipe = ov
     billing = cost.billing_kind(root, pipe, env)
     return {"pipe": pipe, "billing": billing, "credential": cost.credential_key(root, pipe, env),
             "model": m.get("model"), "local": billing == "local"}
@@ -538,7 +541,7 @@ def ensure_model(root: Path, pipe: str, env: dict, cfg: dict, tick=None) -> str 
         return None
     name, ep = cost.endpoint(root, pipe, env)
     url = ep.get("base_url") or env.get(ep.get("base_url_env") or "", "")
-    if not url or not model_probe.LOCAL_RE.match(url):
+    if not url or not model_probe.is_local(url):
         return None
     kenv = ep.get("key_env") or ""
     key = model_probe.endpoint_key(ep, env)
@@ -612,9 +615,7 @@ def idle_until_turtle(root: Path) -> int:
     """The service runs, but the organism is not in turtle mode (say the installer could not reach the model server).
     Start nothing: no AI session on any pipe. Wait quietly (one log line, not a restart every 10 s), tell systemd we
     are alive, and become the real loop as soon as turtle mode is switched on (re-running ./install.sh does that)."""
-    print(f"turtle: {oc.utc_now()} this organism is not in turtle mode, so the service starts nothing and waits. "
-          f"To finish setting it up: ./install.sh --org {root}  (or remove the service: organism turtle uninstall)",
-          flush=True)
+    said = None
     sock = os.environ.get("NOTIFY_SOCKET")
     stop = threading.Event()
     for sg in (signal.SIGTERM, signal.SIGINT):
@@ -625,12 +626,23 @@ def idle_until_turtle(root: Path) -> int:
             try:
                 sk = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
                 sk.connect("\0" + sock[1:] if sock.startswith("@") else sock)
-                sk.sendall(b"WATCHDOG=1" + (b"\nREADY=1\nSTATUS=waiting: not in turtle mode" if first else b""))
+                sk.sendall(b"WATCHDOG=1" + (b"\nREADY=1\nSTATUS=waiting" if first else b""))
                 sk.close()
                 first = False
             except OSError:
                 pass
-        if is_turtle(root):
+        why = ("not_turtle" if not is_turtle(root) else "held" if _loop_lock_held(root) else None)
+        if why != said and why:
+            if why == "not_turtle":
+                print(f"turtle: {oc.utc_now()} this organism is not in turtle mode, so the service starts nothing and "
+                      f"waits. To finish setting it up: ./install.sh --org {root}  (or remove the service: organism "
+                      f"turtle uninstall)", flush=True)
+            else:
+                hb = rj(sdir(root) / "heartbeat.json", {})
+                print(f"turtle: {oc.utc_now()} a loop started outside the service is running (pid {hb.get('pid', '?')});"
+                      f" the service waits and takes over when it stops", flush=True)
+            said = why
+        if why is None:
             print(f"turtle: {oc.utc_now()} turtle mode is on: starting the loop", flush=True)
             os.environ["ORGANISM_ROOT"] = str(root)
             os.execv(str(KIT / "bin" / "organism"), [str(KIT / "bin" / "organism"), "turtle", "run"])
@@ -692,6 +704,9 @@ class Loop:
         if not slotmod.take_nb(lk):        # (one try on Linux; on macOS a status probe may hold it for microseconds)
             hb = rj(self.s / "heartbeat.json", {})
             print(f"turtle: already running (pid {hb.get('pid', '?')})", file=sys.stderr)
+            if under_service():          # a loop started outside the service holds the lock: wait for it, do not
+                lk.close()               # exit (the unit would restart us every 10 s for as long as it runs)
+                return idle_until_turtle(self.root)
             return 3
         if not is_turtle(self.root):
             if under_service():
@@ -1599,12 +1614,19 @@ def _owner_only(what: str) -> None:
 
 
 def _ensure_id(root: Path) -> None:
-    """Record the id the organism already goes by (slot.org_id: until now derived from its path), never a new one:
-    the service label, the loop's private state and turn markers all carry it. A service installed before turtle mode
-    was switched on (first real Mac run) keeps its name, so it is not orphaned by a second one."""
+    """Record the organism's id: the service label, the loop's private state and turn markers all carry it. A service
+    installed before turtle mode was switched on (first real Mac run) keeps its name, so it is not orphaned."""
     meta = org_meta(root)
     if not meta.get("id"):
-        meta["id"] = slotmod.org_id(root)
+        # an organism made before ids were recorded went by its path hash: keep it when something already carries it
+        # (a service file or the turtle's state); otherwise a random id, so an organism moved away and a new one at
+        # the old path never share a name (organism init records a random id from the start)
+        h = slotmod.org_id(root)
+        import service
+        used = (service.plist_path(service.label(root)).exists()
+                or (Path.home() / ".config" / "systemd" / "user" / service.unit_name(root)).exists()
+                or (slotmod.state_base() / h).is_dir())
+        meta["id"] = h if used else secrets.token_hex(6)
         oc.atomic_write(root / ".organism" / "organism.json", json.dumps(meta, indent=2) + "\n")
 
 
@@ -1648,8 +1670,8 @@ def ensure(root: Path) -> int:
             return 1
     (root / "logs").mkdir(exist_ok=True)
     import service
-    if service.managed_start(root):       # macOS: the launchd agent owns the loop; ask it to start it (no second copy)
-        print("turtle ensure: loop started (launchd)")
+    if service.managed_start(root):       # the launchd agent / systemd unit owns the loop: no second copy
+        print("turtle ensure: the service runs the loop")
         return 0
     subprocess.Popen([str(KIT / "bin" / "organism"), "turtle", "run"], cwd=str(root),
                      stdout=open(root / "logs" / "turtle.log", "a"), stderr=subprocess.STDOUT,

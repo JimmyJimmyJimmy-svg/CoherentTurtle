@@ -18,10 +18,66 @@ import os
 import re
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
-LOCAL_RE = re.compile(r"https?://(127\.0\.0\.1|localhost|\[::1\])[:/]")
+LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
+
+
+def is_local(url: str) -> bool:
+    """A server on this machine: http(s) to 127.0.0.1, localhost or [::1], with no user:password@ part (which would
+    let 'http://localhost:1@elsewhere/' pass a text match while the request goes elsewhere)."""
+    try:
+        u = urllib.parse.urlsplit(url or "")
+        return u.scheme in ("http", "https") and "@" not in u.netloc and (u.hostname or "") in LOCAL_HOSTS
+    except ValueError:
+        return False
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """A model server answers directly. A redirect (an auth proxy, a login page, another host) is not followed, so
+    the key in the Authorization header never travels to wherever it points: the 3xx is reported as is."""
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+_SAFE_ON_REDIRECT = {"accept", "user-agent", "content-type", "content-length"}
+
+
+class _SameOriginCredentials(urllib.request.HTTPRedirectHandler):
+    """Follow a redirect, but carry credentials (Authorization, x-api-key, cookies, any header but a few plain ones)
+    only to the same scheme, host and port. urllib on its own copies them to wherever the redirect points."""
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        new = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new is not None:
+            a, b = urllib.parse.urlsplit(req.full_url), urllib.parse.urlsplit(new.full_url)
+            if (a.scheme, a.hostname, a.port) != (b.scheme, b.hostname, b.port):
+                for hs in (new.headers, new.unredirected_hdrs):
+                    for k in [k for k in hs if k.lower() not in _SAFE_ON_REDIRECT]:
+                        del hs[k]
+        return new
+
+
+def safe_urlopen(req: urllib.request.Request, timeout: float):
+    """urlopen for calls that carry a key to a provider or service: redirects allowed, credentials not forwarded
+    to another origin."""
+    hs = [_SameOriginCredentials()]
+    if is_local(req.full_url):
+        hs.append(urllib.request.ProxyHandler({}))      # a proxy from the environment would see the key
+    return urllib.request.build_opener(*hs).open(req, timeout=timeout)
+
+
+def opener(url: str):
+    """No redirects; and for a server on this machine no proxy from the environment (a proxy would see the key)."""
+    hs = [_NoRedirect()]
+    if is_local(url):
+        hs.append(urllib.request.ProxyHandler({}))
+    return urllib.request.build_opener(*hs)
+
+
+def urlopen(req: urllib.request.Request, timeout: float):
+    return opener(req.full_url).open(req, timeout=timeout)
 _ENV_RE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$")
 
 
@@ -31,17 +87,17 @@ def key_ok(v: str) -> bool:
     return bool(re.fullmatch(r"[\x21-\x7e]+", v or "")) and v[0] not in "\"'" and v[-1] not in "\"'"
 
 
-def headers(key: str | None) -> dict:
-    h = {"Accept": "application/json"}
+def headers(key: str | None, ua: str = "organism-model-probe") -> dict:
+    h = {"Accept": "application/json", "User-Agent": ua}
     if key:
         h["Authorization"] = f"Bearer {key}"
     return h
 
 
-def get(url: str, key: str | None = None, timeout: float = 3.0):
+def get(url: str, key: str | None = None, timeout: float = 3.0, ua: str = "organism-model-probe"):
     """(status, headers, parsed JSON or None). Error statuses keep their JSON body (a keyed server says why)."""
     try:
-        with urllib.request.urlopen(urllib.request.Request(url, headers=headers(key)), timeout=timeout) as r:
+        with urlopen(urllib.request.Request(url, headers=headers(key, ua)), timeout=timeout) as r:
             body = r.read(2_000_000)
             try:
                 return r.status, dict(r.headers), json.loads(body)
@@ -121,7 +177,7 @@ def doctor(root: Path) -> list[str]:
     name = env.get("OPEN_PIPE_ENDPOINT") or eps.get("default") or "local"
     ep = (eps.get("endpoints") or {}).get(name) or {}
     base = ep.get("base_url") or env.get(ep.get("base_url_env") or "", "")
-    if not base or not LOCAL_RE.match(base):
+    if not base or not is_local(base):
         return [f"-- model server '{name}' is not on this machine: not checked"]
     kenv = ep.get("key_env") or ""
     key = endpoint_key(ep, env)

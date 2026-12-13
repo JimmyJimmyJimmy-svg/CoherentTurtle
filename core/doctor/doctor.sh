@@ -97,7 +97,10 @@ else
     # (launchd agent <label>.ensure) runs the watchdog
     oid="$($PY -c 'import sys; sys.path.insert(0, sys.argv[1]); import slot; from pathlib import Path
 print(slot.org_id(Path(sys.argv[2])))' "$KIT/core/turtle" "$ROOT" 2>/dev/null)"
-    if [[ -f "$HOME/Library/LaunchAgents/to.organism.turtle.$oid.ensure.plist" ]]; then
+    ep="$HOME/Library/LaunchAgents/to.organism.turtle.$oid.ensure.plist"
+    if [[ -f "$ep" && $(( $(date +%s) - $(stat -c %Y "$ep" 2>/dev/null || stat -f %m "$ep") )) -lt 900 ]]; then
+      printf '  --    host watchdog: the turtle service was just installed; its 5-minute check runs it soon\n'
+    elif [[ -f "$ep" ]]; then
       warn "host watchdog has not run in the last hour, though the turtle service is installed (organism sensors host runs it now; organism turtle install repairs the service)"
     else printf '  --    host watchdog: on a Mac it runs with the turtle service (organism turtle install, once turtle mode is on)\n'; fi
   else warn "host watchdog has not run in the last hour (organism cron install --yes)"; fi

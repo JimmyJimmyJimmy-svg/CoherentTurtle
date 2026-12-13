@@ -176,7 +176,23 @@ def managed_start(root: Path) -> bool:
     """macOS with the launchd agent installed: ask launchd to start the loop (never a second, unmanaged copy). False on
     Linux and when no agent is installed (the caller starts the loop itself)."""
     if not _darwin():
-        return False
+        # Linux: when the systemd unit is installed, it owns the loop. Active = it runs the loop or waits to become it
+        # (starting a second, unsupervised copy here would make the unit find the lock taken); otherwise start it.
+        u = Path.home() / ".config" / "systemd" / "user" / unit_name(root)
+        if not u.exists() or not shutil.which("systemctl"):
+            return False
+        env = dict(os.environ)       # cron has no XDG_RUNTIME_DIR: without it systemctl --user cannot reach the bus
+        rd = env.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+        env.setdefault("XDG_RUNTIME_DIR", rd)
+        env.setdefault("DBUS_SESSION_BUS_ADDRESS", f"unix:path={rd}/bus")
+        r = subprocess.run(["systemctl", "--user", "is-active", unit_name(root)], capture_output=True, text=True, env=env)
+        st = r.stdout.strip()
+        if st in ("active", "activating", "reloading"):
+            return True
+        if st in ("inactive", "failed", "deactivating"):
+            return subprocess.run(["systemctl", "--user", "restart", unit_name(root)], capture_output=True,
+                                  env=env).returncode == 0
+        return False         # the user's systemd cannot be reached: the caller starts the loop itself
     lbl = label(root)
     if not plist_path(lbl).exists():
         return False
@@ -217,6 +233,14 @@ def _launchd(root: Path, cmd: str) -> int:
         print(f"turtle: wrote {main_p} but launchd did not load it (log in to the Mac's desktop session, then run "
               "organism turtle install again; or run it in a terminal: organism turtle run)", file=sys.stderr)
         return 1
+    # the ensure agent first runs 5 minutes from now and runs the host watchdog then (no cron on a Mac); run it once
+    # here so a doctor right after installing does not report a watchdog that has never run
+    try:
+        subprocess.run(["bash", str(KIT / "core" / "sensors" / "host_watchdog.sh")], cwd=str(root),
+                       env={**os.environ, "ORGANISM_ROOT": str(root)}, stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL, timeout=120)
+    except (OSError, subprocess.SubprocessError):
+        pass
     print(f"turtle: launchd agent {lbl} loaded: it restarts after a crash and starts when you log in "
           f"(and {lbl}.ensure checks every 5 minutes that the loop is not stuck)")
     return 0

@@ -19,6 +19,7 @@ from pathlib import Path
 
 KIT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(KIT / "lib"))
+import model_probe  # noqa: E402
 try:
     import organism_common as oc  # type: ignore
 except Exception:  # pragma: no cover - kit layout broken
@@ -90,7 +91,7 @@ def request(method: str, url: str, *, headers: dict | None = None, params: dict 
         h.setdefault("Content-Type", "application/x-www-form-urlencoded")
     req = urllib.request.Request(url, data=data, method=method.upper(), headers=h)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
+        with model_probe.safe_urlopen(req, timeout=timeout) as r:
             return Response(r.status, dict(r.headers), r.read())
     except urllib.error.HTTPError as e:
         return Response(e.code, dict(e.headers or {}), e.read() or b"")

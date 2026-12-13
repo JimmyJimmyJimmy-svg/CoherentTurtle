@@ -33,6 +33,7 @@ from pathlib import Path
 import commands  # noqa: F401  (sys.path: core/serve, lib, core/registry)
 from commands import oc, events
 import reg
+import model_probe  # noqa: E402  (lib)
 
 _ENV_LINE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$")
 VALUE_RX = re.compile(r"^[\x21-\x7e]{8,400}$")      # printable, no spaces or quotes trouble; >= 8 so it is scrubbed
@@ -335,7 +336,7 @@ def _http(url: str, headers: dict, body: dict | None = None) -> tuple[int | None
                                                                          if data else {})),
                                 method="POST" if data else "GET")
     try:
-        with urllib.request.urlopen(rq, timeout=HTTP_TIMEOUT) as r:
+        with model_probe.safe_urlopen(rq, timeout=HTTP_TIMEOUT) as r:
             try:
                 return r.status, json.loads(r.read(2_000_000) or b"null")
             except ValueError:

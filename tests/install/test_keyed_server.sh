@@ -69,6 +69,48 @@ ck "$out" "not offered: the organism is not in turtle mode" "service not offered
 [[ ! -e "$H/.config/systemd/user" ]] && pass "no service file written" || failt "service written for a normal-mode organism"
 [[ "$(jq -r .run_mode "$ORG/.organism/organism.json")" != turtle ]] && pass "organism left in normal mode" || failt "turtle mode without a model"
 
+echo "a keyed server found by looking (not named): unattended, the key is not sent to it"
+: > "$T/keylog"
+out="$(IENV=(MODEL_KEY="$KEY" SEEDLING_SCAN_PORTS="$PORT"); inst "$T/h0" --yes --org "$T/h0/org" --name k0 --binder "Scan." --api-key-env MODEL_KEY)"
+ck "$out" "found by looking, not named, so no key is sent to it" "auto-found keyed server: no key sent unasked"
+ck "$out" "--endpoint $URL --api-key-env MODEL_KEY" "says how to name it"
+[[ "$(grep -c ' good ' "$T/keylog")" == 0 ]] && pass "the server never received the key" || failt "key sent: $(cat "$T/keylog")"
+
+echo "interactive, --api-key-env, a keyed server found by looking: asks before sending; Enter = no"
+: > "$T/keylog"
+out="$(python3 - "$T" "$KIT" "$TB" "$PORT" "$KEY" "$BASHX" <<'PY'
+import os, pty, sys, time, select
+T, KIT, TB, port, key, bashx = sys.argv[1:7]
+os.makedirs(f"{T}/h0b", exist_ok=True)
+env = {"HOME": f"{T}/h0b", "SHELL": "/bin/bash", "PATH": TB, "LANG": "C.UTF-8", "TERM": "dumb", "MODEL_KEY": key,
+       "SEEDLING_SCAN_PORTS": port, "SEEDLING_OPENCODE_LOCK": f"{T}/good.lock", "INSTALL_TOOLCHECK_TIMEOUT": "20"}
+pid, fd = pty.fork()
+if pid == 0:
+    os.chdir(f"{T}/h0b")
+    os.execve(bashx, ["bash", f"{KIT}/install.sh", "--org", f"{T}/h0b/org", "--name", "k0b", "--binder", "Ask.",
+                      "--api-key-env", "MODEL_KEY", "--no-service", "--no-rc"], env)
+out, buf, end = b"", b"", time.time() + 180
+while time.time() < end:
+    r, _, _ = select.select([fd], [], [], 0.3)
+    if not r:
+        if buf.rstrip(b" ").endswith((b"]", b":")):
+            os.write(fd, b"\n" if b"Send the key" in buf else b"y\n"); buf = b""
+        continue
+    try:
+        d = os.read(fd, 4096)
+    except OSError:
+        break
+    if not d:
+        break
+    out += d; buf += d
+os.waitpid(pid, 0)
+sys.stdout.write(out.decode("utf-8", "replace"))
+PY
+)"
+ck "$out" "Send the key in \$MODEL_KEY to $URL" "asks before sending an exported key to a server found by looking"
+[[ "$(grep -c ' good ' "$T/keylog")" == 0 ]] && pass "answered no: the server never received the key" || failt "key sent: $(cat "$T/keylog")"
+ck_not "$out" "$KEY" "the key is not shown"
+
 echo "--api-key-env with the wrong key: refused, nothing stored"
 out="$(IENV=(MODEL_KEY="$BAD"); inst "$H" --yes --org "$ORG" --endpoint "$URL" --api-key-env MODEL_KEY)"
 ck "$out" "refused the key from \$MODEL_KEY" "wrong key: the server refused it, said so"
@@ -199,8 +241,13 @@ SEEDLING_MODEL_KEY="$KEY" python3 -B "$KIT/lib/install/local_model.py" setkey "$
 (cd "$ORG" && timeout 90 "${tenv[@]}" organism turtle run > "$T/loop.log" 2>&1)
 if grep -q '"outcome": *"ok"' "$ORG/logs/turns.jsonl" 2>/dev/null; then pass "stub turn on the keyed server: ok"
 else failt "no ok turn"; tail -15 "$T/loop.log" | sed 's/^/      | /'; tail -2 "$ORG/logs/turns.jsonl" 2>/dev/null | cut -c1-400 | sed 's/^/      | /'; fi
-[[ "$(grep -c 'GET /v1/models good' "$T/keylog")" -ge 2 && "$(grep -c bad "$T/keylog")" == 0 ]] \
-  && pass "turtle probe and the agent both sent the key (server saw only good keys)" || failt "server log: $(sort "$T/keylog" | uniq -c | tr '\n' ';')"
+# only the toolkit's own clients count (another installer scanning ports on this box sends key-less requests too)
+[[ "$(grep -c 'GET /v1/models good organism-model-probe$' "$T/keylog")" -ge 1 ]] && pass "the turtle's probe sent the key" \
+  || failt "probe: $(sort "$T/keylog" | uniq -c | tr '\n' ';')"
+[[ "$(grep -c 'GET /v1/models good stub-agent$' "$T/keylog")" -ge 1 ]] && pass "the agent in the turn called the server with the key" \
+  || failt "agent never called the server: $(sort "$T/keylog" | uniq -c | tr '\n' ';')"
+[[ "$(grep -cE 'bad (organism-model-probe|stub-agent)$' "$T/keylog")" == 0 ]] && pass "no request from the toolkit without the key" \
+  || failt "server log: $(sort "$T/keylog" | uniq -c | tr '\n' ';')"
 ! grep -rqF "$KEY" "$ORG/logs" "$ORG/.organism" 2>/dev/null && pass "the key is in no log after a turn" || failt "key in logs after turn"
 
 echo "service started for a normal-mode organism: waits, starts nothing, becomes the loop once turtle mode is on"
@@ -242,6 +289,44 @@ penv=(env -i HOME="$H4" PATH="$KIT/bin:$TB" LANG=C.UTF-8 ORGANISM_ROOT="$ORG4" O
 (cd "$ORG4" && timeout 20 "${penv[@]}" organism turtle run > "$T/claude.log" 2>&1)
 [[ ! -s "$ORG4/logs/turns.jsonl" ]] && pass "turtle mode on the claude pipe without claude installed: no turn started" || failt "a turn started: $(tail -1 "$ORG4/logs/turns.jsonl" | cut -c1-300)"
 ck "$(cat "$ORG4/.organism/turtle/notices.jsonl" 2>/dev/null)" "is not installed on this machine: no session started" "notice says the program is missing"
+
+echo "the failover switch counts: ORGANISM_PIPE_OVERRIDE=open on a claude organism is not 'claude missing'"
+r="$(cd "$KIT/core/turtle" && env -i HOME="$H4" PATH="$TB" ORGANISM_PIPE_OVERRIDE=open python3 -B -c 'import sys, turtle
+from pathlib import Path; print(turtle.member_facts(Path(sys.argv[1]), "root")["pipe"])' "$ORG4")"
+[[ "$r" == open ]] && pass "member_facts resolves the override as water.sh does" || failt "pipe with override: $r"
+
+echo "the waiting service never fights a loop started outside it (no exit, no restart storm)"
+H5="$T/h5"; ORG5="$H5/org"; mkdir -p "$H5"
+(cd "$H5" && env -i HOME="$H5" PATH="$KIT/bin:$TB" LANG=C.UTF-8 "$KIT/bin/organism" init "$ORG5" --name k5 --binder "Race." >/dev/null 2>&1)
+python3 -B "$KIT/lib/install/local_model.py" write "$ORG5" llamacpp "$URL" qwen-test-4b 32768 MODEL_KEY >/dev/null
+SEEDLING_MODEL_KEY="$KEY" python3 -B "$KIT/lib/install/local_model.py" setkey "$ORG5" MODEL_KEY
+(cd "$ORG5" && env -i HOME="$H5" PATH="$KIT/bin:$TB" ORGANISM_ROOT="$ORG5" "$KIT/bin/organism" turtle on --local >/dev/null 2>&1)
+b5=(env -i HOME="$H5" PATH="$S:$KIT/bin:$TB" LANG=C.UTF-8 ORGANISM_ROOT="$ORG5" OPENCODE_BIN="$S/opencode"
+  ORGANISM_TURTLE_HARNESS_NAMES==stub_agent ORGANISM_TURTLE_TEST=1 ORGANISM_MIN_FREE_MB=1 ORGANISM_MACHINE_DIR="$H5/machine"
+  ORGANISM_TURTLE_SCOPE=0 ${ORGANISM_PROC_BACKEND:+ORGANISM_PROC_BACKEND=$ORGANISM_PROC_BACKEND})
+(cd "$ORG5" && exec "${b5[@]}" organism turtle run > "$T/outside.log" 2>&1) & OP=$!; echo $OP >> "$T/pids"
+for _ in $(seq 40); do [[ -f "$ORG5/.organism/turtle/status.json" ]] && break; sleep 0.25; done
+(cd "$ORG5" && exec "${b5[@]}" ORGANISM_TURTLE_SERVICE=1 ORGANISM_TURTLE_IDLE_SEC=0.5 organism turtle run > "$T/svc.log" 2>&1) & SP=$!
+echo $SP >> "$T/pids"; sleep 3
+kill -0 "$SP" 2>/dev/null && pass "service with the lock taken keeps waiting (does not exit 3)" || failt "service exited: $(cat "$T/svc.log")"
+ck "$(cat "$T/svc.log")" "a loop started outside the service is running" "it says what it waits for"
+kill -TERM "$OP" 2>/dev/null; wait "$OP" 2>/dev/null
+for _ in $(seq 40); do grep -q "starting the loop" "$T/svc.log" && break; sleep 0.25; done
+ck "$(cat "$T/svc.log")" "turtle mode is on: starting the loop" "the service takes over when the outside loop stops"
+kill -TERM "$SP" 2>/dev/null; wait "$SP" 2>/dev/null
+
+echo "organism ids: new organisms get their own id, even at the path of a moved one"
+H6="$T/h6"; mkdir -p "$H6"; i6=(env -i HOME="$H6" PATH="$KIT/bin:$TB" LANG=C.UTF-8)
+(cd "$H6" && "${i6[@]}" "$KIT/bin/organism" init "$H6/org" --name a --binder "A." >/dev/null 2>&1)
+id1="$(jq -r .id "$H6/org/.organism/organism.json")"; mv "$H6/org" "$H6/org-old"
+(cd "$H6" && "${i6[@]}" "$KIT/bin/organism" init "$H6/org" --name b --binder "B." >/dev/null 2>&1)
+id2="$(jq -r .id "$H6/org/.organism/organism.json")"
+[[ -n "$id1" && "$id1" != null && "$id1" != "$id2" ]] && pass "init records a random id; a new organism at the old path differs" || failt "ids $id1 / $id2"
+jq 'del(.id)' "$H6/org/.organism/organism.json" > "$H6/o.json" && mv "$H6/o.json" "$H6/org/.organism/organism.json"
+(cd "$H6/org" && "${i6[@]}" ORGANISM_ROOT="$H6/org" "$KIT/bin/organism" turtle on >/dev/null 2>&1)
+id3="$(jq -r .id "$H6/org/.organism/organism.json")"
+hash="$(python3 -c 'import hashlib,sys,os; print(hashlib.sha256(os.path.realpath(sys.argv[1]).encode()).hexdigest()[:12])' "$H6/org")"
+[[ -n "$id3" && "$id3" != null && "$id3" != "$hash" ]] && pass "an id-less organism with no service gets a random id, not its path hash" || failt "id3 $id3 (hash $hash)"
 
 echo "test_keyed_server: $P passed, $F failed"
 ((F == 0))

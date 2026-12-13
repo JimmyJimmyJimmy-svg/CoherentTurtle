@@ -13,8 +13,13 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 import time
 from pathlib import Path
+
+if str(Path(__file__).resolve().parents[2] / "lib") not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "lib"))
+import model_probe  # noqa: E402
 
 PRICES_DATE = "2026-12-11"
 PRICES = [  # (substring, $/Mtok in, $/Mtok out) — first match wins; conservative where unsure
@@ -161,7 +166,7 @@ def billing_kind(root: Path, pipe: str, env: dict) -> str:
         name = ep or reg.get("default", "local")
         e = (reg.get("endpoints") or {}).get(name, {})
         url = e.get("base_url") or env.get(e.get("base_url_env") or "", "")
-        return "local" if re.match(r"https?://(127\.0\.0\.1|localhost|\[::1\])[:/]", url or "") else "api"
+        return "local" if model_probe.is_local(url or "") else "api"
     if base == "claude":
         if env.get("CLAUDE_USE_SUBSCRIPTION") == "1" or not env.get("ANTHROPIC_API_KEY"):
             return "subscription"

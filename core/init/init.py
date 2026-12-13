@@ -61,7 +61,8 @@ def main(argv: list[str]) -> int:
         (root / d / ".keep").touch()
 
     oc.atomic_write(root / ".organism" / "organism.json",
-                    json.dumps({"name": name, "kit": str(KIT), "created_at": now, "schema": 1}, indent=2) + "\n")
+                    json.dumps({"name": name, "id": secrets.token_hex(6), "kit": str(KIT), "created_at": now, "schema": 1},
+                               indent=2) + "\n")
     rootm = {"id": "root", "kind": "root", "dir": ".", "parent": None, "level": 0, "pipe": "default",
              "binder": a.binder, "owns": ["**"], "created_at": now, "status": "ACTIVE", "certification": None}
     oc.atomic_write(root / ".organism" / "registry.json", json.dumps({"schema": 1, "default_pipe": a.pipe, "members": [rootm]}, indent=2) + "\n")

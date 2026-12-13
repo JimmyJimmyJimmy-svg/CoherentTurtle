@@ -127,6 +127,32 @@ ck "$out" "macOS does not let background services read that folder" "reason give
 [[ -f "$T/h2/seedling/install.sh" && ! -e "$T/h2/Downloads/seedling" ]] && pass "moved to ~/seedling" || failt "not moved"
 ck "$out" "toolkit at $T/h2/seedling" "continued from ~/seedling"
 
+echo "a newer toolkit downloaded later replaces the earlier one in ~/seedling (owner's upgrade, 2026-12-13)"
+copy_kit "$T/h2/Downloads/seedling"; echo newer > "$T/h2/Downloads/seedling/NEWER_MARK"
+tools_before="$(ls "$T/h2/seedling/.tools" 2>/dev/null)"
+out="$(inst "$T/h2" "$T/h2/Downloads/seedling" --yes --no-git --no-org --no-model)"
+ck "$out" "holds an earlier copy of the toolkit" "earlier toolkit recognised"
+prev="$(ls -d "$T/h2/seedling.previous-"* 2>/dev/null | head -1)"
+[[ -f "$T/h2/seedling/NEWER_MARK" && -n "$prev" && -f "$prev/install.sh" && ! -e "$T/h2/Downloads/seedling" ]] \
+  && pass "newer toolkit in ~/seedling, earlier kept aside" || failt "not replaced: $(ls "$T/h2")"
+[[ -n "$tools_before" && -x "$T/h2/seedling/.tools/bin/jq" ]] && ck_not "$out" "will download Python" "pinned Python and jq kept, not downloaded again" \
+  || failt "no .tools after replace"
+ck_not "$out" "background service cannot use it there" "no 'cannot use it there' note after the replace"
+mkdir -p "$T/h2/seedling/my-org/.organism"; echo '{}' > "$T/h2/seedling/my-org/.organism/organism.json"
+copy_kit "$T/h2/Downloads/seedling"
+out="$(inst "$T/h2" "$T/h2/Downloads/seedling" --yes --no-git --no-org --no-model)"
+ck "$out" "with an organism inside it ($T/h2/seedling/my-org)" "an organism inside the old toolkit: not replaced, says which"
+[[ -f "$T/h2/seedling/my-org/.organism/organism.json" && -d "$T/h2/Downloads/seedling" ]] && pass "organism and toolkit left in place" \
+  || failt "moved: $(ls "$T/h2")"
+rm -rf "$T/h2/seedling/my-org" "$T/h2/Downloads/seedling"
+mkdir -p "$T/h4/Downloads"; copy_kit "$T/h4/real-kit"; ln -s "$T/h4/real-kit" "$T/h4/seedling"; copy_kit "$T/h4/Downloads/seedling"
+out="$(inst "$T/h4" "$T/h4/Downloads/seedling" --yes --no-git --no-org --no-model)"
+[[ -L "$T/h4/seedling" && -d "$T/h4/Downloads/seedling" ]] && pass "a symlinked ~/seedling is never replaced" || failt "symlink replaced"
+mkdir -p "$T/h3/seedling" "$T/h3/Downloads"; echo mine > "$T/h3/seedling/notes.txt"; copy_kit "$T/h3/Downloads/seedling"
+out="$(inst "$T/h3" "$T/h3/Downloads/seedling" --yes --no-git --no-org --no-model)"
+ck "$out" "already exists and is not a copy of this toolkit" "a ~/seedling that is not a toolkit is left alone"
+[[ -f "$T/h3/seedling/notes.txt" && -d "$T/h3/Downloads/seedling" ]] && pass "nothing moved" || failt "moved over a user folder"
+
 echo "a stub turtle turn: no flock, no setsid, darwin process backend"
 S="$KIT/tests/runtime/stub_bin"; ORG="$T/h1/my-org"
 turn_env=(env -i HOME="$T/h1" PATH="$S:$KIT/bin:$TB" LANG=C.UTF-8 TMPDIR="$T" ORGANISM_ROOT="$ORG" OPENCODE_BIN="$S/opencode"
@@ -165,7 +191,7 @@ PY
 ck "$chk" "PLIST_OK" "both plists valid: loop (KeepAlive, RunAtLoad, toolkit tools first on PATH) and ensure (every 300 s)"
 ck "$(cat "$T/launchctl.log" 2>/dev/null)" "launchctl bootstrap gui/$(id -u) $MP" "loaded with launchctl bootstrap"
 out="$(cd "$ORG" && "${sv[@]}" organism turtle ensure 2>&1)"
-ck "$out" "loop started (launchd)" "ensure asks launchd (kickstart), never a second unmanaged loop"
+ck "$out" "the service runs the loop" "ensure asks launchd (kickstart), never a second unmanaged loop"
 ck "$(cat "$T/launchctl.log")" "launchctl kickstart gui/$(id -u)/to.organism.turtle.$id" "kickstart sent"
 out="$(cd "$ORG" && "${sv[@]}" organism turtle uninstall 2>&1)"
 [[ ! -e "$MP" && ! -e "$EP" ]] && pass "uninstall removes both agents" || failt "plists left"
@@ -190,6 +216,7 @@ kv=(env -i HOME="$T/hk" PATH="$KIT/bin:$TB" LANG=C.UTF-8 ORGANISM_ROOT="$KO" ORG
 (cd "$KO" && "${kv[@]}" organism turtle install >/dev/null 2>&1)
 kid="$("$HOSTPY" -c 'import json,sys; print(json.load(open(sys.argv[1]))["id"])' "$KO/.organism/organism.json")"
 [[ -f "$T/hk/Library/LaunchAgents/to.organism.turtle.$kid.plist" ]] && pass "owner state: agent installed, organism in normal mode" || failt "no agent"
+[[ -s "$KO/logs/host_watchdog.jsonl" ]] && pass "installing the launchd agents runs the host watchdog once" || failt "no watchdog run at install"
 out="$(inst "$T/hk" "$KIT" --yes --no-git --org "$KO" --name mine --endpoint "$KURL")"
 ck "$out" "installed (to.organism.turtle.$kid), but the organism is not in turtle mode" "re-run without a key: the waiting service is explained"
 inst_k() {  # as inst, with the key exported as MODEL_KEY (the unattended way: --api-key-env MODEL_KEY)

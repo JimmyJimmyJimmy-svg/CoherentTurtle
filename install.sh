@@ -367,15 +367,46 @@ mac_move_kit() {
   say ""
   say "The toolkit is in $(dirname "$KIT"). macOS does not let background services read that folder, so the turtle"
   say "could not run there as a service. The usual place is $dest."
+  local old=""
   if [[ -e "$dest" ]]; then
-    say "  $dest already exists: move this folder somewhere outside Desktop, Documents and Downloads, then run install.sh from there."
-    NOTES+=("the toolkit is in $(dirname "$KIT"): the background service cannot use it there (move it, then ./install.sh again)")
-    return 0
+    # an earlier toolkit there (the usual case when you download a newer one): replace it, keeping the old one aside
+    local inner=""
+    [[ -d "$dest" && ! -L "$dest" ]] && inner="$(find "$dest" -maxdepth 7 -path '*/.organism/organism.json' 2>/dev/null | head -1)"
+    if [[ -n "$inner" ]]; then
+      inner="${inner%/.organism/organism.json}"
+      say "  $dest holds an earlier copy of the toolkit with an organism inside it ($inner)."
+      say "  Move that organism out of $dest first (for example: mv $inner ~/), then run this install.sh again."
+      NOTES+=("organism inside the old toolkit folder ($inner): move it out of $dest, then ./install.sh again")
+      return 0
+    elif [[ ! -L "$dest" && -f "$dest/install.sh" && -x "$dest/bin/organism" && -d "$dest/core/turtle" ]]; then
+      old="$dest.previous-$(date -u +%Y%m%dT%H%M%SZ)"
+      say "  $dest holds an earlier copy of the toolkit. This copy replaces it there; the earlier one is kept as $old."
+      say "  No organism is inside it; yours are not touched. Anything else you keep in $dest moves with it to $old."
+    else
+      say "  $dest already exists and is not a copy of this toolkit: move this folder somewhere outside Desktop, Documents and Downloads, then run install.sh from there."
+      NOTES+=("the toolkit is in $(dirname "$KIT"): the background service cannot use it there (move it, then ./install.sh again)")
+      return 0
+    fi
   fi
-  if ask "  Move the toolkit to $dest and continue from there?" y; then
-    if ((DRY)); then say "  would move $KIT to $dest"; return 0; fi
-    mv "$KIT" "$dest" || { say "  could not move it; continuing here"; return 0; }
+  local q="Move the toolkit to $dest and continue from there?"; [[ -n "$old" ]] && q="Replace it and continue from $dest?"
+  if ask "  $q" y; then
+    if ((DRY)); then say "  would ${old:+move $dest to $old, then }move $KIT to $dest"; return 0; fi
+    if [[ -n "$old" ]]; then
+      mv "$dest" "$old" || { say "  could not move $dest aside; continuing here"; return 0; }
+      # the Python and jq it downloaded are the same pinned files: keep them instead of downloading again
+      if [[ -d "$old/.tools" && ! -e "$KIT/.tools" ]] && cmp -s "$old/lib/install/tools.lock" "$KIT/lib/install/tools.lock"; then
+        mv "$old/.tools" "$KIT/.tools" 2>/dev/null || true
+      fi
+    fi
+    if ! mv "$KIT" "$dest"; then
+      if [[ -n "$old" ]]; then
+        [[ -d "$KIT/.tools" && ! -e "$old/.tools" ]] && mv "$KIT/.tools" "$old/.tools" 2>/dev/null
+        mv "$old" "$dest" 2>/dev/null
+      fi
+      say "  could not move it; continuing here"; return 0
+    fi
     say "  moved; continuing from $dest/install.sh"
+    [[ -n "$old" ]] && export SEEDLING_REPLACED_KIT="$old"
     exec bash "$dest/install.sh" ${ARGS[@]+"${ARGS[@]}"}
   fi
   NOTES+=("the toolkit is in $(dirname "$KIT"): the background service cannot use it there (move it, then ./install.sh again)")
@@ -589,7 +620,7 @@ path_step() {
 }
 
 # ------------------------------------------------------------------ 4. local model server
-EP_NAME="" EP_BASE="" EP_TOOLS="" EP_KIND=""
+EP_NAME="" EP_BASE="" EP_TOOLS="" EP_KIND="" KEY_AUTO=0
 # The organism this run will use, when it already exists (to reuse the key it holds for a server).
 org_guess() {
   local o="$ORG"
@@ -622,6 +653,11 @@ model_key() {
       EP_KEY="$(python3 -B "$KIT/lib/install/local_model.py" getenv "$org" "$k" 2>/dev/null)"
       if r="$(key_try "$base")"; then EP_KEY_ENV="$k"; KEYED_S="$r"; say "  using the key already in $org/.env ($k)"; return 0; fi
       say "  the model server refused the key in $org/.env ($k)"; EP_KEY=""
+      if ((KEY_AUTO)) && [[ -n "$API_KEY_ENV" ]]; then     # found by looking: the exported key needs a yes too
+        if ((YES)) || ! tty_ok || ! ask "  Send the key in \$$API_KEY_ENV to $base (found by looking; make sure it is your model server)?" n; then
+          MISSING+=("model server at $base refused the stored key; name it with --endpoint $base to send \$$API_KEY_ENV"); return 1
+        fi
+      fi
     fi
   fi
   if [[ -n "$API_KEY_ENV" ]]; then
@@ -684,7 +720,12 @@ model_step() {
     else MISSING+=("model server: start yours (for example llama-server --jinja -m model.gguf --port 8080), then run ./install.sh again"); fi
     return 0
   fi
-  local i=0 pick=0
+  # servers that answer without a key first; a key is only ever sent to a server you named (--endpoint) or picked here
+  js="$(jq -c 'sort_by(.needs_key)' <<<"$js")"
+  local auto=1; ((${#EP_URLS[@]})) && auto=0
+  KEY_AUTO=$auto
+  local i=0 pick=0 def=1
+  [[ "$(jq -r '.[0].needs_key' <<<"$js")" == true ]] && def=""
   say "  found:"
   while ((i < n)); do
     say "    $((i+1)). $(jq -r ".[$i] | \"\(.kind) at \(.base_url)\" + (if .needs_key then \" (wants an access key)\" else \" — \" + ([.models[].id] | join(\", \")) end)" <<<"$js")"
@@ -693,7 +734,7 @@ model_step() {
   if ((n > 1)); then
     if tty_ok && ! ((YES)); then
       while :; do
-        pick="$(prompt "  Which one (number)" 1)"
+        pick="$(prompt "  Which one (number)" "$def")"
         [[ "$pick" =~ ^[0-9]+$ ]] && ((pick >= 1 && pick <= n)) && { pick=$((pick-1)); break; }
         say "  please type a number from 1 to $n"
       done
@@ -703,7 +744,26 @@ model_step() {
   EP_BASE="$(jq -r .base_url <<<"$s")"; EP_KIND="$(jq -r .kind <<<"$s")"
   if [[ "$(jq -r .needs_key <<<"$s")" == true ]]; then
     say "  $EP_BASE wants an access key (the server was started with one)."
+    if ((auto)); then
+      # found by the scan, not named: it could be any program on that port. A key goes to it only when the organism
+      # already keeps a key for exactly this address, when you type the key at its prompt, or when you say yes here.
+      local og stored=""
+      og="$(org_guess)" && stored="$(python3 -B "$KIT/lib/install/local_model.py" keyfor "$og" "$EP_BASE" 2>/dev/null)"
+      if [[ -z "$stored" ]]; then
+        if ((YES)) || ! tty_ok; then
+          say "  it was found by looking, not named, so no key is sent to it. If it is your model server:"
+          say "    ./install.sh --endpoint $EP_BASE --api-key-env MODEL_KEY   (or run ./install.sh in a terminal: it asks)"
+          MISSING+=("model server at $EP_BASE wants its key: name it with --endpoint $EP_BASE and $KEY_FIX")
+          EP_BASE=""; return 0
+        fi
+        if [[ -n "$API_KEY_ENV" ]] && ! ask "  Send the key in \$$API_KEY_ENV to $EP_BASE (found by looking; make sure it is your model server)?" n; then
+          MISSING+=("model server at $EP_BASE: key not sent; name it with --endpoint $EP_BASE if it is yours")
+          EP_BASE=""; return 0
+        fi
+      fi
+    fi
     model_key "$EP_BASE" || { EP_BASE=""; return 0; }
+    ((${#EP_KEY} < 8)) && NOTES+=("the model server's key is shorter than 8 characters: logs cannot reliably hide so short a key; a longer one is safer")
     s="$KEYED_S"; EP_KIND="$(jq -r .kind <<<"$s")"
   fi
   local nm; nm="$(jq '.models | length' <<<"$s")"
@@ -760,7 +820,7 @@ model_step() {
   if [[ -n "$EP_KEY" && -z "$EP_KEY_ENV" ]]; then     # e.g. MY_SERVER_API_KEY, LLAMACPP_API_KEY
     EP_KEY_ENV="$(printf '%s' "$EP_NAME" | tr 'abcdefghijklmnopqrstuvwxyz.-' 'ABCDEFGHIJKLMNOPQRSTUVWXYZ__' | tr -cd 'A-Z0-9_')_API_KEY"
   fi
-  [[ "$EP_BASE" =~ ^https?://(127\.0\.0\.1|localhost|\[::1\])[:/] ]] || \
+  python3 -B "$KIT/lib/install/local_model.py" islocal "$EP_BASE" || \
     NOTES+=("$EP_BASE is not on this machine: the turtle counts it as a paid provider for your spending limit")
 }
 
@@ -907,13 +967,15 @@ print(slot.org_id(Path(sys.argv[2])))' "$KIT/core/turtle" "$ORG" 2>/dev/null)"  
       return 0
     fi
     if ((kitok)); then
-      if ((IS_MAC)) && launchctl print "gui/$(id -u)/$unit" >/dev/null 2>&1; then
+      if [[ -n "${SEEDLING_REPLACED_KIT:-}" ]]; then
+        say "  the toolkit was replaced: restarting the turtle service ($unit) on the new copy"
+      elif ((IS_MAC)) && launchctl print "gui/$(id -u)/$unit" >/dev/null 2>&1; then
         say "  the turtle service is installed and loaded ($unit, launchd)"; PRESENT+=("turtle service"); SERVICE_STATE="running"; return 0
-      fi
-      if ((!IS_MAC)) && have systemctl && systemctl --user is-active --quiet "$unit" 2>/dev/null; then
+      elif ((!IS_MAC)) && have systemctl && systemctl --user is-active --quiet "$unit" 2>/dev/null; then
         say "  the turtle service is already running ($unit)"; PRESENT+=("turtle service"); SERVICE_STATE="running"; return 0
+      else
+        say "  the turtle service is installed ($unit) but not loaded: installing it again"
       fi
-      say "  the turtle service is installed ($unit) but not loaded: installing it again"
     else
       say "  the turtle service ($unit) runs another copy of the toolkit: installing it again for $KIT"
     fi

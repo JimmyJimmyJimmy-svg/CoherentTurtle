@@ -59,7 +59,7 @@ def key() -> str:
 
 def get(url: str, timeout: float = 2.0):
     """(status, headers, parsed JSON or None), sending the server's key when one was given."""
-    return model_probe.get(url, key() or None, timeout)
+    return model_probe.get(url, key() or None, timeout, ua="organism-installer-scan")
 
 
 def listening_ports() -> list[int]:
@@ -132,8 +132,10 @@ def scan(extra: list[str]) -> list[dict]:
     for u in extra:
         u = u.rstrip("/")
         groups.append([u] if u.endswith("/v1") else [u + "/v1", u])
+    only = [int(x) for x in os.environ.get("SEEDLING_SCAN_PORTS", "").split(",") if x.strip().isdigit()]
+    common = len(only) if only else len(COMMON_PORTS)    # SEEDLING_SCAN_PORTS: look only there (tests)
     if not key():        # with a key, look only at the servers named: the key goes to no other program
-        for p in COMMON_PORTS + [p for p in listening_ports() if p not in COMMON_PORTS][:64]:
+        for p in only or COMMON_PORTS + [p for p in listening_ports() if p not in COMMON_PORTS][:64]:
             groups.append([f"http://127.0.0.1:{p}/v1"])
     seen, found = set(), []
     for gi, g in enumerate(groups):
@@ -146,7 +148,7 @@ def scan(extra: list[str]) -> list[dict]:
             if st in (401, 403):
                 # a server you named, or an API-style refusal on a usual model-server port (Unsloth Studio on 8888,
                 # llama-server --api-key on 8080, ...). On other listening ports a 401 is usually some other web app.
-                if explicit or (gi < len(extra) + len(COMMON_PORTS) and model_probe.looks_like_api_refusal(j)):
+                if explicit or (gi < len(extra) + common and model_probe.looks_like_api_refusal(j)):
                     found.append({"base_url": b, "kind": "server", "needs_key": True, "key_refused": bool(key()),
                                   "models": []})
                 break
@@ -178,7 +180,7 @@ def toolcheck(base: str, model: str, kind: str = "server") -> dict:
                                  headers=hd, method="POST")
     t0 = time.time()
     try:
-        with urllib.request.urlopen(req, timeout=float(os.environ.get("INSTALL_TOOLCHECK_TIMEOUT", "300"))) as r:
+        with model_probe.urlopen(req, timeout=float(os.environ.get("INSTALL_TOOLCHECK_TIMEOUT", "300"))) as r:
             j = json.loads(r.read(4_000_000))
     except urllib.error.HTTPError as e:
         if e.code in (401, 403):
@@ -360,6 +362,8 @@ def main(a: list[str]) -> int:
     if a[0] == "setkey" and len(a) == 3:
         setkey(Path(a[1]), a[2])
         return 0
+    if a[0] == "islocal" and len(a) == 2:
+        sys.exit(0 if model_probe.is_local(a[1]) else 1)
     if a[0] == "keyfor" and len(a) == 3:
         print(keyfor(Path(a[1]), a[2]))
         return 0
