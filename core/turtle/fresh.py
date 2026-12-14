@@ -3,11 +3,12 @@ the same project with the default org folder and all of my failed requests from 
 
   organism turtle start-fresh --dry-run [--include-models] [--org DIR ...]   what would move (JSON), nothing changes
   organism turtle start-fresh --go      [--include-models] [--org DIR ...]   stop, unregister, move (JSON of the moves)
+      (both also take --keep-other-engines: leave running the engines of organisms that are not moved)
   organism turtle engines [--stop-orphans]                                   the toolkit engines running (JSON)
 
 --go stops each organism's turtle loop, its running turn and its model engine (and any toolkit engine whose organism
 is gone: an engine outlives the app, so a reset by hand left the old organism's engine running with the old organism's
-key file), removes the launchd agents / systemd unit the turtle registered, and MOVES, never deletes, into
+key file; and the engine of an organism that is not moved, unless --keep-other-engines), removes the launchd agents / systemd unit the turtle registered, and MOVES, never deletes, into
 ~/turtle-reset-<UTC>/: the organisms (the one in use, the one the Mac app points at, every one with a turtle service on
 this machine, and any --org), their private turtle state, the agents' files, the Mac app's support folder and, with
 --include-models, the downloaded models and engines. manifest.json there records every move (move each back to undo).
@@ -208,7 +209,7 @@ def _stop_running(root: Path) -> list[int]:
 
 
 # ------------------------------------------------------------------ plan and go
-def plan(extra: list[str], include_models: bool, stamp: str | None = None) -> dict:
+def plan(extra: list[str], include_models: bool, stamp: str | None = None, keep_other_engines: bool = False) -> dict:
     stamp = stamp or time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
     base = Path.home() / f"turtle-reset-{stamp}"
     moves, refused, orgs = [], [], []
@@ -242,7 +243,21 @@ def plan(extra: list[str], include_models: bool, stamp: str | None = None) -> di
     if include_models and data_home().is_dir():
         add(data_home(), "models/seedling", "downloaded models and engines")
     ids = {o["id"] for o in orgs}
-    eng = [e for e in engines() if e["organism_id"] in ids or e["orphan"]]
+    # every toolkit engine stops (check m3): also one whose organism still exists but has no service (moved off the
+    # service by hand, or made by an older build), which would otherwise keep its model in memory and its port. Stopping
+    # loses nothing: an engine starts again when its organism next needs it. --keep-other-engines leaves those running.
+    eng = []
+    for e in engines():
+        if e["organism_id"] in ids:
+            e["why"] = "its organism is part of this reset"
+        elif e["orphan"]:
+            e["why"] = "its organism folder is gone"
+        elif keep_other_engines:
+            continue
+        else:
+            e["why"] = "its organism is not part of this reset; it starts again when that organism needs it"
+            e["other"] = True
+        eng.append(e)
     return {"backup": str(base), "organisms": orgs, "moves": moves, "refused": refused,
             "engines_to_stop": eng, "include_models": include_models,
             "kept": [] if include_models else [str(data_home())],
@@ -342,9 +357,10 @@ def main(a: list[str]) -> int:
         extra.append(rest[i + 1])
         del rest[i:i + 2]
     dry, doit = "--dry-run" in rest, "--go" in rest
-    if dry == doit or any(x not in ("--dry-run", "--go", "--include-models") for x in rest):
-        oc.die("usage: organism turtle start-fresh --dry-run|--go [--include-models] [--org DIR ...]", 2)
-    p = plan(extra, "--include-models" in rest)
+    if dry == doit or any(x not in ("--dry-run", "--go", "--include-models", "--keep-other-engines") for x in rest):
+        oc.die("usage: organism turtle start-fresh --dry-run|--go [--include-models] [--keep-other-engines] "
+               "[--org DIR ...]", 2)
+    p = plan(extra, "--include-models" in rest, keep_other_engines="--keep-other-engines" in rest)
     if dry:
         print(json.dumps({"dry_run": True, **p}, indent=1))
         return 0

@@ -96,7 +96,7 @@ enum Checks {
 
     // MARK: --render-states DIR
 
-    static func renderStates(into dir: URL) async {
+    static func renderStates(into dir: URL, picture: URL? = nil) async {
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let home = URL(fileURLWithPath: NSHomeDirectory())
         var shots: [(String, AppModel, Int)] = [      // name, model, 0 = panel 1 = setup 2 = settings
@@ -154,17 +154,26 @@ enum Checks {
         gm.imageModels = [ImageModels.Row(id: "qwen-image-2.1-turbo", name: "Qwen-Image 2.1 Turbo (Q4_K_M)",
                                           ready: false, missingMb: 5554)]
         shots.append(("settings-picture-missing-parts", gm, 2))
-        let pic = dir.appendingPathComponent("sample-picture.png")
-        Checks.writeSamplePicture(to: pic)
+        // a real picture when one is given (--picture: one Turtle's image pipeline made, mac/build/render-picture/),
+        // copied next to the PNGs so the states point at a file that exists; else the drawn stand-in
+        // (the Files state keeps the stand-in: there it plays a chart, not this picture's prompt)
+        let standIn = dir.appendingPathComponent("sample-picture.png")
+        Checks.writeSamplePicture(to: standIn)
+        var pic = standIn
+        if let given = picture, FileManager.default.fileExists(atPath: given.path) {
+            pic = dir.appendingPathComponent("picture-" + given.lastPathComponent)
+            try? FileManager.default.removeItem(at: pic)
+            try? FileManager.default.copyItem(at: given, to: pic)
+        }
         do {
             var ps = state(now: true, feed: true)
             var pr = AppState.TurnResult(turnId: "img_1", endedAt: iso(-2), seconds: 64,
                                          asked: "a picture: a red boat at dawn, film photo",
-                                         title: "Picture: Make a poster picture for the bake sale", changed: [pic.path],
+                                         title: "Picture: Make a picture for the sailing club newsletter", changed: [pic.path],
                                          open: pic.path, kind: "image", image: pic.path)
             pr.prompt = "a red boat at dawn, film photo"
             ps.results = [pr] + (ps.results ?? [])
-            ps.requests = [AppState.Request(id: "r9", asked: "Make a poster picture for the bake sale", at: iso(-6),
+            ps.requests = [AppState.Request(id: "r9", asked: "Make a picture for the sailing club newsletter", at: iso(-6),
                                             state: "done", turnId: "img_1", endedAt: iso(-2), image: pic.path)]
                 + (ps.requests ?? [])
             shots.append(("panel-picture", model(ps), 0))
@@ -172,7 +181,7 @@ enum Checks {
         let lp = model(state(now: true))
         lp.live = try? JSONDecoder().decode(LiveState.self, from: Data("""
         {"running": true, "kind": "image", "asked": "a picture: a red boat at dawn, film photo", "minutes": 0.8,
-         "request": "Make a poster picture for the bake sale", "progress": {"step": 5, "steps": 8},
+         "request": "Make a picture for the sailing club newsletter", "progress": {"step": 5, "steps": 8},
          "last_activity_sec": 2, "stall_after_sec": 720,
          "events": [{"kind": "action", "text": "Making the picture"}]}
         """.utf8))
@@ -200,7 +209,7 @@ enum Checks {
                        download: DownloadProgress(progress: 2_390_000_000, total: 5_690_000_000, secondsLeft: 4000))
         dm.downloadFor = "model"
         shots.append(("settings-downloading", dm, 2))
-        shots += p26States(picture: pic)
+        shots += p26States(picture: standIn)
         shots += engineFit2States()
         var index: [[String: Any]] = []
         for (name, m, kind) in shots {

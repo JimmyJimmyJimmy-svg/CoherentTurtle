@@ -80,6 +80,8 @@ final class Windows {
 /// Draws a view into a PNG without the screen (CI screenshots of every window state; no screen-recording grant).
 @MainActor
 enum Snapshot {
+    /// pixels per point of the PNGs (1 = what a CI runner's screen gives; 2 = Retina, set by --scale 2)
+    static var scale: CGFloat = 1
     /// PNG bytes and how many distinct colours a coarse sample of the image has (a blank drawing has one or two).
     static func png<V: View>(_ view: V, model: AppModel, dark: Bool, size: CGSize? = nil) async -> (Data?, Int) {
         let host = NSHostingView(rootView: view.environmentObject(model))
@@ -96,12 +98,20 @@ enum Snapshot {
         host.layoutSubtreeIfNeeded()
         try? await Task.sleep(nanoseconds: 400_000_000)       // one layout and draw pass
         host.layoutSubtreeIfNeeded()
-        guard let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { w.orderOut(nil); return (nil, 0) }
+        // the bitmap is sized in pixels (points x scale) and told its size in points, so the view draws at that scale
+        // whatever the runner's screen is
+        guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int((host.bounds.width * scale).rounded()),
+                                         pixelsHigh: Int((host.bounds.height * scale).rounded()), bitsPerSample: 8,
+                                         samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+                                         bytesPerRow: 0, bitsPerPixel: 0)
+        else { w.orderOut(nil); return (nil, 0) }
+        rep.size = host.bounds.size
         host.cacheDisplay(in: host.bounds, to: rep)
         w.orderOut(nil)
         var colours = Set<UInt32>()
-        for y in stride(from: 0, to: rep.pixelsHigh, by: 6) {
-            for x in stride(from: 0, to: rep.pixelsWide, by: 6) {
+        let stepPx = max(1, Int(6 * scale))
+        for y in stride(from: 0, to: rep.pixelsHigh, by: stepPx) {
+            for x in stride(from: 0, to: rep.pixelsWide, by: stepPx) {
                 guard let c = rep.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { continue }
                 let r = UInt32(c.redComponent * 255), g = UInt32(c.greenComponent * 255)
                 let b = UInt32(c.blueComponent * 255)

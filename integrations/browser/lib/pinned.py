@@ -146,7 +146,8 @@ def _row(rows: dict, tool: str, pl: str) -> tuple[str, str]:
 
 
 def mac_too_old() -> str:
-    """Node.js 24 supports macOS 13.5 and later; the app runs on 13.0 (D-m10). '' = fine."""
+    """Node.js 24 supports macOS 13.5 and later (D-m10); the app and installer now need 14.0 (mac/build/MIN_MACOS), so
+    this only fires for a toolkit copied onto an older Mac by hand. '' = fine."""
     if sys.platform != "darwin":
         return ""
     try:

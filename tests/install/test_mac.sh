@@ -5,7 +5,7 @@
 # Mac it is written to run the same steps against the real system (real uname, real darwin backend, launchctl still a
 # recorder): .github/workflows/macos.yml and tests/mac/owner_check.sh run it there.
 # Covers: install.sh --no-git end to end (tools fetched into .tools/ and checked by sha256, OpenCode darwin build,
-# zsh rc, model server, organism, doctor), refusals (bad checksum, macOS < 13), moving a toolkit out of Downloads,
+# zsh rc, model server, organism, doctor), refusals (bad checksum, macOS < 14), moving a toolkit out of Downloads,
 # a stub turtle turn with no flock/setsid, the launchd agents (plists, load/unload, ensure via kickstart, refusal in
 # Documents), the owner's first real run replayed (keyed model server, agent installed early, one re-run), and the
 # process backend's self-test and record parsers; run-1 follow-ups D1-D8 (doctor reads .env *_BIN, keyed probe with

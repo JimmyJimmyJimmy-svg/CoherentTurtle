@@ -836,6 +836,18 @@ def engine_log_line(root: Path, since: float) -> str | None:
     return None
 
 
+def local_endpoint(root: Path, pipe: str) -> bool:
+    """False only when the open pipe's endpoint has an address and it is not on this machine (a hosted provider, check
+    m6); an endpoint whose address cannot be read is taken as the turtle's own engine, as before."""
+    try:
+        env = env_values(root)
+        _n, ep = cost.endpoint(root, pipe, env)
+        url = ep.get("base_url") or env.get(ep.get("base_url_env") or "", "") or ""
+    except Exception:      # noqa: BLE001
+        return True
+    return not url or model_probe.is_local(url)
+
+
 def engine_failure(root: Path, cur: dict, outcome: str, log: str | None, t0: float) -> str | None:
     """The engine's line when this local-model turn failed because the engine / its model is broken, else None.
     C1 present -> its line; the session's own API error from the engine -> the engine log's line when it has one
@@ -844,6 +856,8 @@ def engine_failure(root: Path, cur: dict, outcome: str, log: str | None, t0: flo
         return None
     if outcome not in ("crash", "unknown"):
         return None
+    if not local_endpoint(root, str(cur.get("pipe"))):
+        return None      # check m6: a hosted open provider's 404/500 is that provider's error, not a broken local engine
     c1 = engine_problem(root)
     if c1:
         return _clip(c1.get("line"))
@@ -886,7 +900,8 @@ def ended_why(root: Path, cur: dict, outcome: str, rc, log: str | None, t0: floa
                 out["model_log_tail"] = _tail_lines(mlogs[-1], 10, root=root)
         except OSError:
             pass
-    if not stop and not eline and pipe.startswith("open"):    # a local model: when its engine fell over, say so
+    if not stop and not eline and pipe.startswith("open") and local_endpoint(root, pipe):   # a local model (m6): when
+        # its engine fell over, say so
         try:
             for mlog in sorted((root / "logs").glob("model-*.log")):
                 if mlog.stat().st_mtime >= t0 - 2:

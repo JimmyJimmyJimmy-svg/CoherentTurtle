@@ -13,6 +13,7 @@ OUT="${1:-$MAC/.build/dist}"
 BUILD_NUMBER="${BUILD_NUMBER:-1}"
 SIGN_ID="${SIGN_ID:--}"
 ARCH=arm64
+MIN_MACOS="$(tr -d '[:space:]' < "$MAC/build/MIN_MACOS")"     # the one place the app's minimum macOS is set
 
 echo "== Swift build ($ARCH, release)"
 swift build -c release --arch "$ARCH" --package-path "$MAC"
@@ -31,14 +32,14 @@ ditto "$SPK" "$C/Frameworks/Sparkle.framework"
 
 echo "== Info.plist and the login-item agents"
 # written with plistlib: every value is data, nothing is parsed from a command line (the name has a space)
-APP_NAME="$APP_NAME" APP_EXEC="$APP_EXEC" BUNDLE_ID="$BUNDLE_ID" APP_VERSION="$APP_VERSION" BUILD_NUMBER="$BUILD_NUMBER" \
+MIN_MACOS="$MIN_MACOS" APP_NAME="$APP_NAME" APP_EXEC="$APP_EXEC" BUNDLE_ID="$BUNDLE_ID" APP_VERSION="$APP_VERSION" BUILD_NUMBER="$BUILD_NUMBER" \
 SPARKLE_FEED_URL="$SPARKLE_FEED_URL" SPARKLE_PUBLIC_KEY="$SPARKLE_PUBLIC_KEY" /usr/bin/python3 -I - "$C" <<'PY'
 import os, plistlib, sys
 C = sys.argv[1]; e = os.environ
 info = {"CFBundleName": e["APP_NAME"], "CFBundleDisplayName": e["APP_NAME"], "CFBundleIdentifier": e["BUNDLE_ID"],
         "CFBundleExecutable": e["APP_EXEC"], "CFBundleIconFile": "AppIcon", "CFBundlePackageType": "APPL",
         "CFBundleShortVersionString": e["APP_VERSION"], "CFBundleVersion": e["BUILD_NUMBER"],
-        "CFBundleInfoDictionaryVersion": "6.0", "LSMinimumSystemVersion": "13.0", "LSUIElement": True,
+        "CFBundleInfoDictionaryVersion": "6.0", "LSMinimumSystemVersion": e["MIN_MACOS"], "LSUIElement": True,
         "NSHighResolutionCapable": True, "LSApplicationCategoryType": "public.app-category.productivity",
         "LSArchitecturePriority": ["arm64"]}
 on = bool(e.get("SPARKLE_FEED_URL") and e.get("SPARKLE_PUBLIC_KEY"))
@@ -107,6 +108,8 @@ rsync -a --delete --exclude /mac/ --exclude /tests/ --exclude /integrations/brow
 test ! -e "$T/mac" && test ! -e "$T/tests" && test ! -e "$T/.github"     # (macOS 15.4+ rsync is openrsync)
 /usr/bin/python3 -I "$MAC/build/fetch_pinned.py" "$T" --cache "${FETCH_CACHE:-$HOME/.cache/coherent-turtle-build}"
 find "$T" -name '__pycache__' -type d -prune -exec rm -rf {} +
+# every program inside must run on the minimum macOS the app declares (jq 1.8.2 needs 14.0, llama.cpp 13.3)
+/usr/bin/python3 -I "$MAC/build/check_min_macos.py" "$APP" --min "$MIN_MACOS"
 xattr -cr "$APP" 2>/dev/null || true
 
 echo "== sign ($([[ "$SIGN_ID" == - ]] && echo ad-hoc || echo "$SIGN_ID"))"

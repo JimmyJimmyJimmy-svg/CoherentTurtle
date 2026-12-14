@@ -433,7 +433,12 @@ def _detect(path: Path) -> dict:
                                       "Supported: GGUF files, and safetensors folders on Apple silicon"}
     st = sorted(p.glob("*.safetensors"))
     if st and (p / "config.json").is_file():
-        why = mlx_cannot_run(p)
+        here = str(Path(__file__).resolve().parent)
+        if here not in sys.path:
+            sys.path.insert(0, here)
+        import found as foundmod
+        use = foundmod.st_use(p)
+        why = foundmod.USE_WHY[use] if use != "chat" else mlx_cannot_run(p)     # m5: an embedding model is refused
         if why:
             return {"format": None, "why": why}
         return {"format": "safetensors", "path": str(p.resolve())}
@@ -832,6 +837,8 @@ def present() -> dict:
                     continue    # imported before picture models were told apart: never offered as a text model
                 if use != "chat":
                     e = dict(e, kind=use)       # a draft head / embedding model imported earlier: shown, never used
+            elif e.get("format") == "safetensors" and pe.is_dir() and foundmod.st_use(pe) != "chat":
+                e = dict(e, kind="embedding")   # m5: an MLX embedding model imported earlier: shown, never used
             out.setdefault(mid, dict(e, id=mid))
     return out
 

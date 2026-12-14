@@ -242,7 +242,8 @@ def kind_of(p: Path) -> str | None:
 # helpers, e.g. MTP/dflash-<model>-Q8_0.gguf) and embedding models (bge, nomic-embed, ...) beside chat models. Only
 # 'chat' is offered for Main / Coding.
 EMBED_ARCH = {"bert", "nomic-bert", "nomic-bert-moe", "jina-bert-v2", "jina-bert-v3", "neo-bert", "modern-bert",
-              "eurobert", "t5encoder"}
+              "eurobert", "t5encoder", "gemma-embedding", "gemma-embedding2", "llama-embed"}   # (b13171's embedding archs;
+# 'pangu-embedded' is a chat model despite its name)
 DRAFT_WORD = re.compile(r"(^|[^a-z0-9])(mtp|dflash|draft|eagle3?|nextn|medusa)([^a-z0-9]|$)", re.I)
 DRAFT_ARCH = re.compile(r"(_mtp|-mtp|mtp$|dflash|eagle|nextn|medusa|draft)", re.I)
 SMALL_BYTES = 3 << 30         # draft heads and embedding models are small; a full chat model with MTP layers is not
@@ -456,6 +457,30 @@ def _hf_name(p: Path) -> str | None:
 CUDA_ONLY = ("bitsandbytes", "gptq", "awq", "aqlm", "exl2", "fbgemm_fp8")
 
 
+ST_MARKERS = ("modules.json", "config_sentence_transformers.json", "1_Pooling")   # sentence-transformers layout
+
+
+def st_use(d: Path, cfg: dict | None = None, name: str | None = None) -> str:
+    """'chat' | 'embedding' for a safetensors (MLX / Hugging Face) folder (check m5): embedding models are often built on
+    a causal LM and declare e.g. Qwen3ForCausalLM (Qwen3-Embedding), so the architecture alone does not tell. They are
+    told by the sentence-transformers files their makers ship (modules.json, config_sentence_transformers.json,
+    1_Pooling/) or by their name (Qwen3-Embedding-8B, bge-m3, gte-Qwen2-7B-instruct, ...-reranker)."""
+    if any((d / m).exists() for m in ST_MARKERS):
+        return "embedding"
+    if cfg is None:
+        try:
+            cfg = json.loads((d / "config.json").read_text(errors="replace"))
+        except (OSError, ValueError):
+            cfg = {}
+    arch = " ".join(a for a in ((cfg or {}).get("architectures") or []) if isinstance(a, str))
+    if re.search(r"(Embedding|ForSequenceClassification|Reranker)", arch):
+        return "embedding"
+    nm = name or _hf_name(d) or d.name
+    if EMBED_WORD.search(nm) and "chat" not in nm.lower():
+        return "embedding"
+    return "chat"
+
+
 def _st_entry(d: Path, label: str) -> dict | None:
     st = list(d.glob("*.safetensors"))
     if not st or not (d / "config.json").is_file() or (d / "model_index.json").is_file():
@@ -476,11 +501,13 @@ def _st_entry(d: Path, label: str) -> dict | None:
         return None
     name = _hf_name(d) or d.name
     e = {"path": str(d), "format": "safetensors", "source": label, "name": name, "size_bytes": size}
-    e["kind"] = "chat"
+    e["kind"] = st_use(d, cfg, name)      # m5: an embedding model on a causal-LM base is never offered for chat
     e["model_type"] = cfg.get("model_type") if isinstance(cfg.get("model_type"), str) else None
     tc = cfg.get("text_config") if isinstance(cfg.get("text_config"), dict) else {}
     e["text_model_type"] = tc.get("model_type") if isinstance(tc.get("model_type"), str) else None
-    if qm in CUDA_ONLY or (qm and qm != "mlx" and "bnb" in name.lower()):
+    if e["kind"] != "chat":
+        e["blocked_why"] = USE_WHY[e["kind"]]   # listed (the owner sees what it is), never offered for Main / Coding
+    elif qm in CUDA_ONLY or (qm and qm != "mlx" and "bnb" in name.lower()):
         e["blocked_why"] = "this model's compression only runs on NVIDIA graphics cards"
     elif is_tfq(d, cfg):
         e["blocked_why"] = TFQ_WHY

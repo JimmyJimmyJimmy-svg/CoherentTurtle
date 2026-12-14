@@ -1,7 +1,8 @@
 # mac-app: builds the Coherent Turtle Mac app and its disk image on GitHub's Apple silicon runner (nobody needs Xcode
 # at home), checks it, and uploads the DMG as a workflow artifact (no release while the repository is private).
 # Checks: the app's own tests, the toolkit's suites run from inside the built app, the bundled engine and tools
-# start, every window state drawn to PNGs (light and dark) for review, a real launch screenshot, and a launch check
+# start, every window state drawn to PNGs (light and dark) for review (and again at 2x with a real picture, plus the
+# measured DMG/app size and minimum macOS, as the site-renders artifact), a real launch screenshot, and a launch check
 # that walks the first-run code (folder, turtle on, background service, the loop answering, a task, pause).
 # Only the build and the disk image must succeed (owner 2026-12-14: what matters is that it runs on the owner's Mac);
 # every check after them is informational and never stops the DMG from being uploaded.
@@ -82,6 +83,27 @@ jobs:
           test "$(ls "$RUNNER_TEMP/checks/states"/*.png | wc -l)" -ge 30
           ! grep -q '"ok" : "no"' "$RUNNER_TEMP/checks/states/index.json"
 
+      - name: For the website - window states at 2x with a real picture, and the measured sizes
+        continue-on-error: true
+        run: |
+          W="$RUNNER_TEMP/site-renders"; mkdir -p "$W"
+          # --picture: a picture Turtle's own image pipeline made (mac/build/render-picture/, provenance in its .json)
+          PIC="$(ls mac/build/render-picture/*.png 2>/dev/null | head -1)"
+          "$RUNNER_TEMP/out/Coherent Turtle.app/Contents/MacOS/CoherentTurtle" --render-states "$W/states-2x" --scale 2 ${PIC:+--picture "$PIC"} &
+          P=$!; for i in $(seq 240); do kill -0 $P 2>/dev/null || break; sleep 1; done; kill $P 2>/dev/null || true
+          cp mac/build/render-picture/*.json "$W/" 2>/dev/null || true
+          A="$RUNNER_TEMP/out/Coherent Turtle.app"; D="$(ls "$RUNNER_TEMP"/out/*.dmg | head -1)"
+          T="$A/Contents/Resources/toolkit"
+          kb() { du -sk "$1" 2>/dev/null | awk '{print $1}'; }
+          printf '{"dmg_bytes": %s, "app_kb_on_disk": %s, "toolkit_kb": %s, "python_kb": %s, "opencode_kb": %s, "llama_cpp_kb": %s, "measured_on": "%s"}\n' \
+            "$(stat -f %z "$D")" "$(kb "$A")" "$(kb "$T")" "$(kb "$T/.tools/python")" "$(kb "$T/.tools/opencode")" \
+            "$(kb "$T/.engines")" "$(sw_vers -productVersion) ${{ github.sha }}" | tee "$W/sizes.json"
+          /usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$A/Contents/Info.plist" | tee "$W/min-macos.txt"
+          /usr/bin/python3 -I mac/build/check_min_macos.py "$A" --min "$(cat "$W/min-macos.txt")" | tee "$W/min-macos-check.txt"
+          { echo "### For the website"; echo; echo "- download (DMG): $(( $(stat -f %z "$D") / 1000000 )) MB"
+            echo "- installed app: $(( $(kb "$A") / 1024 )) MB"; echo "- minimum macOS: $(cat "$W/min-macos.txt")"; } >> "$GITHUB_STEP_SUMMARY"
+          ls "$W/states-2x" | head -5; test "$(ls "$W/states-2x"/*.png | wc -l)" -ge 30
+
       - name: The toolkit's suites, run from inside the built app (a path with a space, as installed)
         continue-on-error: true
         run: |
@@ -127,6 +149,14 @@ jobs:
       - name: macOS's own check of the app (expected to refuse, not notarized yet)
         continue-on-error: true
         run: spctl -a -vv -t exec "$RUNNER_TEMP/out/Coherent Turtle.app" 2>&1 | tee "$RUNNER_TEMP/checks/app-check.txt" || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: site-renders
+          path: ${{ runner.temp }}/site-renders/
+          if-no-files-found: ignore
+          retention-days: 30
 
       - uses: actions/upload-artifact@v4
         if: always()

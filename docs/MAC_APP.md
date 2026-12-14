@@ -3,8 +3,10 @@
 A menu-bar app for the turtle: tell it what to do, see what it is doing, open what it made. It runs the model on
 your Mac itself, so there is no model server to install and nothing to type in Terminal.
 
-Needs: a Mac with Apple silicon (M1 or newer), macOS 13 or newer, about 1 GB for the app plus the model you choose
-(the recommended one is 3 to 20 GB depending on your Mac's memory).
+Needs: a Mac with Apple silicon (M1 or newer), macOS 14 (Sonoma) or newer, about 300 MB for the app (a
+110 MB download) plus the model you choose (the recommended one is 3 to 20 GB depending on your Mac's memory). macOS 14
+is the newest minimum among the programs inside (jq 1.8.2 needs 14.0, llama.cpp 13.3, the browser checks' Node.js
+13.5); `mac/build/MIN_MACOS` sets it and `mac/build/check_min_macos.py` stops a build that ships anything needing more.
 
 ## Install
 

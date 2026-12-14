@@ -23,7 +23,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Task { @MainActor in
             // CI only: draw every window state to PNGs, or run the launch check, then quit
             if let i = args.firstIndex(of: "--render-states"), i + 1 < args.count {
-                await Checks.renderStates(into: URL(fileURLWithPath: args[i + 1]))
+                // --scale 2: Retina pixels (the site's screenshots); --picture FILE: a real picture for the
+                // picture states instead of the drawn stand-in
+                if let s = args.firstIndex(of: "--scale"), s + 1 < args.count, let v = Double(args[s + 1]), v >= 1, v <= 4 {
+                    Snapshot.scale = CGFloat(v)
+                }
+                var picture: URL? = nil
+                if let p = args.firstIndex(of: "--picture"), p + 1 < args.count { picture = URL(fileURLWithPath: args[p + 1]) }
+                await Checks.renderStates(into: URL(fileURLWithPath: args[i + 1]), picture: picture)
                 exit(0)
             }
             if let i = args.firstIndex(of: "--smoke"), i + 1 < args.count {

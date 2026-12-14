@@ -218,6 +218,16 @@ def main() -> int:
     tfq = safetensors_dir(H / "models" / "Qwen4-35B-A3B-TFQ-4.60",
                           {"model_type": "qwen4_moe", "architectures": ["Qwen4MoeForCausalLM"],
                            "quantization_config": {"quant_method": "tfq", "bits": 4.6}}, int(7.2 * GB))
+    # m5: embedding models on a causal-LM base (Qwen3-Embedding declares Qwen3ForCausalLM)
+    emb_st = safetensors_dir(hub / "models--Qwen--Qwen3-Embedding-0.6B" / "snapshots" / "r1",
+                             {"model_type": "qwen3", "architectures": ["Qwen3ForCausalLM"]}, 1 * GB)
+    (emb_st / "modules.json").write_text("[]")
+    emb_name = safetensors_dir(H / "models" / "Qwen3-Embedding-4B-4bit-DWQ",       # an MLX copy without the ST files
+                               {"model_type": "qwen3", "architectures": ["Qwen3ForCausalLM"]}, int(2.3 * GB))
+    gte = safetensors_dir(H / "models" / "gte-Qwen2-7B-instruct-mlx",
+                          {"model_type": "qwen2", "architectures": ["Qwen2ForCausalLM"]}, 4 * GB)
+    chat_st = safetensors_dir(H / "models" / "Qwen3-4B-Instruct-2507-MLX-4bit",
+                              {"model_type": "qwen3", "architectures": ["Qwen3ForCausalLM"]}, int(2.3 * GB))
     # sizing cases outside the usual places (found --in)
     sz = W / "sizes"
     moe29 = lm(sz / "Big-MoE-80B-A3B-Q2.gguf", "qwen3moe", 29 * GB, {"qwen3moe.expert_count": 128,
@@ -255,6 +265,12 @@ def main() -> int:
     nm = next((r for r in rows if r["path"] == str(nemo)), {})
     check("MLX: nemotron_h (in the pinned mlx-lm) runs", nm.get("runs_here") is True and nm.get("kind") == "chat", nm)
     check("C4: every row has a kind", all(r.get("kind") for r in rows), rows)
+    for d_, how in ((emb_st, "sentence-transformers files"), (emb_name, "its name"), (gte, "its name (gte, instruct)")):
+        x = next((r for r in rows if r["path"] == str(d_)), {})
+        check(f"m5: MLX embedding model told by {how}: kind 'embedding', never runnable",
+              x.get("kind") == "embedding" and x.get("runs_here") is False and "embedding" in x.get("why", ""), x)
+    x = next((r for r in rows if r["path"] == str(chat_st)), {})
+    check("m5: an MLX chat model on the same base stays 'chat'", x.get("kind") == "chat" and x.get("runs_here") is True, x)
 
     rows2 = {Path(r["path"]).name: r for r in F.found([str(sz)], 32 * 1024, True, ecr, M.mlx_cannot_run)}
     mo, de = rows2.get(moe29.name, {}), rows2.get(dense29.name, {})
@@ -270,7 +286,7 @@ def main() -> int:
 
     # ---- import refuses what cannot be a chat model here
     for p, word in ((snap / "MTP" / "dflash-Qwen4-35B-A3B-Q8_0.gguf", "draft"), (bge, "embedding"),
-                    (q_mlx, "qwen4_moe"), (tfq, "TensorFold")):
+                    (q_mlx, "qwen4_moe"), (tfq, "TensorFold"), (emb_st, "embedding"), (emb_name, "embedding")):
         r = run("import", str(p))
         check(f"import: {p.name} refused ({word})", r.returncode != 0 and word in r.stderr, r.stdout + r.stderr)
     r = run("import", str(q1))

@@ -85,11 +85,11 @@ without systemd the turtle runs in a terminal (`organism turtle run`) or from cr
 
 ## On a Mac
 
-**The Mac app** (Apple silicon, macOS 13+): a menu-bar app with the toolkit, Python, the model engine and OpenCode
+**The Mac app** (Apple silicon, macOS 14+): a menu-bar app with the toolkit, Python, the model engine and OpenCode
 inside; install from the disk image and choose a model, nothing to type. See [MAC_APP.md](MAC_APP.md). The steps
 below are the Terminal way, which also works on Intel Macs.
 
-macOS 13 or newer, Apple Silicon or Intel. You need no developer tools, no Homebrew, no git and no administrator
+macOS 14 or newer, Apple Silicon or Intel. You need no developer tools, no Homebrew, no git and no administrator
 password. Start your model server first (LM Studio's local server, Ollama, `mlx_lm.server`, `llama-server`, or the one
 you use with Unsloth), then in Terminal:
 

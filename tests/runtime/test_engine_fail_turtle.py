@@ -54,6 +54,9 @@ def engine_part(T, root: Path) -> None:
     import sense
     logs = root / "logs"
     logs.mkdir(exist_ok=True)
+    # the turtle's own engine is a local endpoint (as `organism model use` writes it); m6: only local ones count
+    (root / ".organism" / "open_endpoints.json").write_text(json.dumps(
+        {"default": "engine", "endpoints": {"engine": {"base_url": "http://127.0.0.1:1/v1"}}}))
     t0 = time.time() - 3
     slog = logs / "root-20261214T152000Z.jsonl"
     slog.write_text(json.dumps({"type": "step_start"}) + "\n" + json.dumps(
@@ -156,6 +159,23 @@ def engine_part(T, root: Path) -> None:
     check("a full-context API error is not an engine problem", not w3.get("engine_problem"), w3)
     w4 = T.ended_why(root, {"pipe": "claude"}, "crash", 1, str(slog), t0)
     check("a cloud pipe's failure is never an engine problem", not w4.get("engine_problem"), w4)
+    # check m6: a hosted open provider (not on this machine) answering 404/500 is not a broken local engine
+    eps.write_text(json.dumps({"default": "engine", "endpoints": {
+        "engine": {"base_url": "http://127.0.0.1:1/v1"},
+        "custom": {"base_url": "https://api.example.com/v1"},
+        "trick": {"base_url": "http://localhost:1@api.example.com/v1"}}}))
+    w5 = T.ended_why(root, {"pipe": "open:custom"}, "crash", 1, str(slog), t0)
+    check("a hosted open provider's 'Not Found' is not an engine problem (no model hold)",
+          not w5.get("engine_problem") and "could not run" not in (w5.get("reason") or ""), w5)
+    os.utime(logs / "model-engine.log", None)        # a fresh local engine log must not be blamed either
+    w5b = T.ended_why(root, {"pipe": "open:custom"}, "crash", 1, str(slog), t0)
+    check("a hosted provider's failure is not blamed on the local engine's log", not w5b.get("engine_problem")
+          and "engine stopped" not in (w5b.get("reason") or ""), w5b)
+    os.utime(logs / "model-engine.log", (t0 - 100, t0 - 100))
+    w6 = T.ended_why(root, {"pipe": "open:trick"}, "crash", 1, str(slog), t0)
+    check("an address that only looks local is not local either", not w6.get("engine_problem"), w6)
+    w7 = T.ended_why(root, {"pipe": "open:engine"}, "crash", 1, str(slog), t0)
+    check("the same error from the local engine still is", w7.get("engine_problem") is True, w7)
     # an ordinary crash still asks for recovery (unchanged)
     st = T.rj(T.sdir(root) / "stats.json", {})
     st.get("holds", {}).clear()
@@ -220,7 +240,15 @@ def fresh_part(env: dict) -> None:
     (stub / "launchctl").write_text(f"#!/bin/sh\necho \"$@\" >> {W / 'launchctl.log'}\nexit 0\n")
     (stub / "launchctl").chmod(0o755)
     sleeper = "import time; time.sleep(120)"
+    # check m3: an older organism that still exists, has no service (taken off by hand), and whose engine still runs
+    old = home / "my-org"
+    assert run("init", str(old), env=env).returncode == 0
+    old_id = SL.org_id(old)
+    (sb / old_id / "turtle").mkdir(parents=True, exist_ok=True)
+    (sb / old_id / "turtle" / "engine.key").write_text("k\n")
     procs = {
+        "old": subprocess.Popen([sys.executable, "-c", sleeper, "--api-key-file", str(sb / old_id / "turtle" / "engine.key")],
+                                start_new_session=True),
         "ours": subprocess.Popen([sys.executable, "-c", sleeper, "--api-key-file", str(sb / oid / "turtle" / "engine.key")],
                                  start_new_session=True),
         "orphan": subprocess.Popen([sys.executable, "-c", sleeper, "--api-key-file",
@@ -246,8 +274,17 @@ def fresh_part(env: dict) -> None:
               r.returncode == 0 and whats == sorted(["organism", "turtle private state", "service file", "service file",
                                                        "app support folder"])
               and str(models.parent) in d.get("kept", []), r.stdout + r.stderr)
-        check("dry-run: stops this organism's engine and the orphan, never Unsloth's",
-              {e["pid"] for e in d.get("engines_to_stop", [])} == {procs["ours"].pid, procs["orphan"].pid}, d)
+        check("dry-run: stops this organism's engine, the orphan and the unmoved old organism's (m3), never Unsloth's",
+              {e["pid"] for e in d.get("engines_to_stop", [])} == {procs["ours"].pid, procs["orphan"].pid, procs["old"].pid}, d)
+        eo = {e["pid"]: e for e in d.get("engines_to_stop", [])}
+        check("dry-run: each engine says why it stops; the old organism's is marked other and is not moved",
+              eo.get(procs["old"].pid, {}).get("other") is True and all(e.get("why") for e in eo.values())
+              and not any(m["from"] == str(old.resolve()) for m in d.get("moves", [])), d)
+        r2 = run("turtle", "start-fresh", "--dry-run", "--keep-other-engines", env=fenv, cwd=home)
+        d2 = json.loads(r2.stdout or "{}")
+        check("dry-run --keep-other-engines: the old organism's engine is left running",
+              r2.returncode == 0 and {e["pid"] for e in d2.get("engines_to_stop", [])} == {procs["ours"].pid, procs["orphan"].pid},
+              r2.stdout + r2.stderr)
         check("dry-run: nothing changed", root.is_dir() and sup.is_dir() and (sb / oid).is_dir()
               and procs["ours"].poll() is None and not list(home.glob("turtle-reset-*")))
         r = run("turtle", "start-fresh", "--go", "--include-models", env=fenv, cwd=home)
@@ -263,11 +300,13 @@ def fresh_part(env: dict) -> None:
               and (base / "models" / "seedling" / "models" / "m.gguf").is_file(), sorted(str(p) for p in base.rglob("*"))[:40])
         check("go: manifest.json records each move", len(json.loads((base / "manifest.json").read_text())["moved"]) == 6)
         for _ in range(50):
-            if procs["ours"].poll() is not None and procs["orphan"].poll() is not None:
+            if procs["ours"].poll() is not None and procs["orphan"].poll() is not None and procs["old"].poll() is not None:
                 break
             time.sleep(0.2)
-        check("go: this organism's engine and the orphan engine were stopped; Unsloth's server was not",
-              procs["ours"].poll() is not None and procs["orphan"].poll() is not None and procs["unsloth"].poll() is None)
+        check("go: this organism's, the orphan's and the old organism's engines were stopped; Unsloth's server was not",
+              procs["ours"].poll() is not None and procs["orphan"].poll() is not None and procs["old"].poll() is not None
+              and procs["unsloth"].poll() is None)
+        check("go: the old organism without a service stays where it is", (old / ".organism" / "organism.json").is_file())
         lc = (W / "launchctl.log").read_text() if (W / "launchctl.log").exists() else ""
         check("go: the launchd agents were booted out first", f"to.organism.turtle.{oid}.ensure" in lc
               and "bootout" in lc, lc)

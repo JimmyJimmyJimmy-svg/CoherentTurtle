@@ -154,13 +154,13 @@ rm -f "$TB/opencode"
 grep -q "^OPENCODE_BIN=$T/h9/.local/share/seedling/opencode/1.19.6/" "$T/h9/org/.env" && pass "OPENCODE_BIN set in .env" || failt "OPENCODE_BIN not set"
 [[ "$(stat -c %a "$T/h9/org/.env")" == 600 ]] && pass ".env stays mode 600" || failt ".env mode"
 
-echo "macOS older than 13 is refused with the reason (the macOS path itself: tests/install/test_mac.sh)"
+echo "macOS older than 14 is refused with the reason (the macOS path itself: tests/install/test_mac.sh)"
 printf '#!/bin/sh\n[ "$1" = -s ] && echo Darwin || echo arm64\n' > "$T/uname"
-printf '#!/bin/sh\necho 12.7.4\n' > "$TB/sw_vers"; chmod +x "$T/uname" "$TB/sw_vers"
+printf '#!/bin/sh\necho 13.6.9\n' > "$TB/sw_vers"; chmod +x "$T/uname" "$TB/sw_vers"
 cp -P "$TB/uname" "$T/uname.real"; ln -sf "$T/uname" "$TB/uname"
 out="$(inst h10 --yes)"; rc=$?
 rm -f "$TB/uname" "$TB/sw_vers"; cp -P "$T/uname.real" "$TB/uname"
-ck "$out" "macOS 13 (Ventura) or newer is needed" "old macOS explained"; [[ $rc == 3 ]] && pass "exit 3" || failt "rc $rc"
+ck "$out" "macOS 14 (Sonoma) or newer is needed" "old macOS explained"; [[ $rc == 3 ]] && pass "exit 3" || failt "rc $rc"
 
 echo "curl | bash form: clones the toolkit, then continues from the clone"
 mkdir -p "$T/src"; (cd "$KIT" && tar --exclude=.git --exclude=__pycache__ -cf - .) | (cd "$T/src" && tar -xf -)

@@ -8,7 +8,7 @@
 #                                download with curl), then continues from there
 #   tar -xzf seedling.tar.gz && cd seedling && ./install.sh
 #                                from a downloaded .tar.gz of the toolkit: no git needed
-# Linux (Debian/Ubuntu, Fedora, Arch, WSL) and macOS 13 or newer (Apple Silicon or Intel). On a Mac nothing from Apple's
+# Linux (Debian/Ubuntu, Fedora, Arch, WSL) and macOS 14 or newer (Apple Silicon or Intel). On a Mac nothing from Apple's
 # developer tools or Homebrew is needed: what is missing (Python, jq) is downloaded into the toolkit's own .tools/ folder.
 #
 # What it does, asking before each change (nothing is installed without your yes):
@@ -148,8 +148,8 @@ detect_os() {
     # Rosetta: a shell translated from Intel reports x86_64 on an Apple Silicon Mac; use the native builds
     [[ "$ARCH" == x86_64 && "$(sysctl -n sysctl.proc_translated 2>/dev/null)" == 1 ]] && ARCH=arm64
     say "system: $DISTRO ($ARCH)"
-    if [[ "${v%%.*}" =~ ^[0-9]+$ ]] && (( ${v%%.*} < 13 )); then
-      say "  macOS 13 (Ventura) or newer is needed; this Mac has $v."; exit 3
+    if [[ "${v%%.*}" =~ ^[0-9]+$ ]] && (( ${v%%.*} < 14 )); then   # the pinned jq 1.8.2 needs 14.0 (mac/build/MIN_MACOS)
+      say "  macOS 14 (Sonoma) or newer is needed; this Mac has $v."; exit 3
     fi
     return 0
   fi
