@@ -8,6 +8,9 @@ set -euo pipefail
 SELF="$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || printf %s "${BASH_SOURCE[0]}")"
 [[ "$SELF" == */* ]] || SELF="./$SELF"
 HERE="$(cd "${SELF%/*}" && pwd)"
+if [[ "${ORGANISM_CAP_BROWSER:-1}" == 0 ]]; then        # set by the turtle for its turns (owner's switch)
+  echo "organism browser: the owner turned the browser off for the turtle (Settings > What Turtle can do)" >&2; exit 5
+fi
 KIT="$(cd "$HERE/../.." && pwd)"
 LOCK="${SEEDLING_BROWSER_LOCK:-$KIT/lib/install/browser.lock}"; [[ "$LOCK" == /* ]] || LOCK="$PWD/$LOCK"   # as pinned.py (D-m7)
 PB="${SEEDLING_DATA_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/seedling}/browser"

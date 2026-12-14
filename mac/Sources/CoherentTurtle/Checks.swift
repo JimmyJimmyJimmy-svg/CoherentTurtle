@@ -200,6 +200,7 @@ enum Checks {
                        download: DownloadProgress(progress: 2_390_000_000, total: 5_690_000_000, secondsLeft: 4000))
         dm.downloadFor = "model"
         shots.append(("settings-downloading", dm, 2))
+        shots += p26States(picture: pic)
         var index: [[String: Any]] = []
         for (name, m, kind) in shots {
             for dark in [false, true] {
@@ -214,6 +215,8 @@ enum Checks {
                                                   model: m, dark: dark)
                 case 3: shot = await Snapshot.png(LiveView().background(Color(nsColor: .windowBackgroundColor)),
                                                   model: m, dark: dark, size: CGSize(width: 480, height: 460))
+                case 5: shot = await Snapshot.png(AccessSettings().background(Color(nsColor: .windowBackgroundColor)),
+                                                  model: m, dark: dark, size: CGSize(width: 480, height: 680))
                 default: shot = await Snapshot.png(PanelView().background(Color(nsColor: .windowBackgroundColor)),
                                                               model: m, dark: dark)
                 }
@@ -226,6 +229,118 @@ enum Checks {
         if let j = try? JSONSerialization.data(withJSONObject: index, options: [.prettyPrinted]) {
             try? j.write(to: dir.appendingPathComponent("index.json"))
         }
+    }
+
+    // MARK: P2.6 states: Loops, Files, the Repeat menu's form, a task stopped by a folder, Settings' new sections
+
+    static func p26States(picture: URL) -> [(String, AppModel, Int)] {
+        var out: [(String, AppModel, Int)] = []
+        let home = NSHomeDirectory()
+        let loops = (try? JSONDecoder().decode(LoopList.self, from: Data("""
+        {"loops": [
+          {"id": "l-a1b2c3", "name": "BTC check", "task": "Check the BTC price and tell me if it moved more than 3%",
+           "schedule": "Every 30 minutes", "every_min": 30, "on": true, "notify": true, "next_in_min": 12,
+           "next_run_at": "\(iso(12))", "last_run_at": "\(iso(-18))", "last_result": "done", "last_result_at": "\(iso(-16))"},
+          {"id": "l-d4e5f6", "name": "Notes summary", "task": "Read today's notes and write a short summary",
+           "schedule": "Weekdays at 08:00", "daily": "08:00", "days": "weekdays", "on": true, "notify": false,
+           "next_in_min": 1260, "next_run_at": "\(iso(1260))", "last_run_at": "\(iso(-180))", "last_result": "failed",
+           "last_result_at": "\(iso(-176))"},
+          {"id": "l-0a0b0c", "name": "Downloads tidy", "task": "Move old installers in Downloads to the Trash",
+           "schedule": "Every day at 18:30", "daily": "18:30", "days": "all", "on": false, "notify": true}]}
+        """.utf8)))?.loops ?? []
+        let lm = model(state())
+        lm.tab = .loops
+        lm.loops = loops
+        out.append(("panel-loops", lm, 0))
+        let le = model(state())
+        le.tab = .loops
+        le.loops = []
+        out.append(("panel-loops-empty", le, 0))
+        let ln = model(state())
+        ln.tab = .loops
+        ln.loops = loops
+        var d = LoopDraft()
+        d.task = "Read through my notes folder and write a summary of anything new"
+        d.choice = .weekdays
+        d.time = Calendar.current.date(bySettingHour: 8, minute: 0, second: 0, of: Date()) ?? Date()
+        ln.loopDraft = d
+        out.append(("panel-loop-new", ln, 0))
+        if let first = loops.first {
+            let lt = model(state())
+            lt.tab = .loops
+            lt.loops = loops
+            lt.loopDraft = LoopDraft(first)
+            out.append(("panel-loop-edit", lt, 0))
+        }
+        let files = (try? JSONDecoder().decode(ArtifactList.self, from: Data("""
+        {"groups": [
+          {"title": "Sort the receipts in Downloads into a spending table", "turn_id": "t5", "t": "\(iso(-8))",
+           "files": [{"path": "\(home)/Documents/Taxes/spending-2026.csv", "name": "spending-2026.csv", "action": "created",
+                      "kind": "text", "bytes": 18400, "exists": true, "t": "\(iso(-8))"},
+                     {"path": "\(picture.path)", "name": "spending-chart.png", "action": "created", "kind": "image",
+                      "bytes": 48200, "exists": true, "t": "\(iso(-9))"},
+                     {"path": "\(home)/Documents/Taxes/summary.pdf", "name": "summary.pdf", "action": "edited", "kind": "pdf",
+                      "bytes": 1120000, "exists": true, "t": "\(iso(-10))"}]},
+          {"title": "Draft a reply to the landlord", "turn_id": "t1", "t": "\(iso(-1600))",
+           "files": [{"path": "\(home)/Turtle/letters/landlord.md", "name": "landlord.md", "action": "created",
+                      "kind": "text", "bytes": 2300, "exists": false, "t": "\(iso(-1600))"}]}]}
+        """.utf8)))?.groups ?? []
+        let fm = model(state())
+        fm.tab = .files
+        fm.fileGroups = files
+        out.append(("panel-files", fm, 0))
+        let fe = model(state())
+        fe.tab = .files
+        fe.fileGroups = []
+        out.append(("panel-files-empty", fe, 0))
+        var bs = state()
+        bs.filesTotal = 17
+        let fb = model(bs)
+        fb.config.filesSeen = 12
+        out.append(("panel-files-new-badge", fb, 0))
+        // a task stopped because it needed a folder Turtle may not use: Allow <folder>
+        var fs = state()
+        let folderPath = home + "/Documents/Taxes"
+        var req = AppState.Request(id: "r7", asked: "Sort my tax receipts into a table", at: iso(-6), state: "failed",
+                                   reasonKind: "folder_not_granted", turnId: "t7", endedAt: iso(-4))
+        req.needsFolder = folderPath
+        req.reason = "Turtle may not use Taxes."
+        fs.requests = [req]
+        out.append(("panel-folder-not-granted", model(fs), 0))
+        let rm = model(state(), flash: "Loop made: Turtle will do this every hour. See Loops.")
+        out.append(("panel-repeat-made", rm, 0))
+        // Settings: Folders Turtle can use + What Turtle can do
+        let am = model(state())
+        am.folders = FolderList(folders: [
+            .init(path: folderPath, label: "Taxes", access: "ok"),
+            .init(path: home + "/Desktop/Screenshots", label: nil, access: "denied"),
+            .init(path: "/Volumes/Backup/Old projects", label: "Old projects", access: "missing")],
+            own: home + "/Turtle")
+        am.capabilities = (try? JSONDecoder().decode(CapabilityList.self, from: Data("""
+        {"capabilities": [
+          {"id": "files", "name": "Work on files in your folders", "on": true, "can_switch": false, "status": "works",
+           "detail": "Only in the folders above and its own folder."},
+          {"id": "commands", "name": "Run commands", "on": true, "can_switch": false, "status": "works",
+           "detail": "Kept inside the folders it may use."},
+          {"id": "web_search", "name": "Search the web", "on": true, "can_switch": true, "status": "works",
+           "detail": "Searches leave this Mac (they go to Exa, a search service)."},
+          {"id": "web_fetch", "name": "Read a web page", "on": true, "can_switch": true, "status": "works", "detail": ""},
+          {"id": "browser", "name": "Use a web browser", "on": true, "can_switch": true, "status": "needs_setup",
+           "detail": "The browser is downloaded the first time Turtle uses it."},
+          {"id": "pictures", "name": "Make pictures", "on": false, "can_switch": true, "status": "off",
+           "detail": "Choose a picture model in Settings first."},
+          {"id": "own_browser", "name": "Use your own Chrome", "on": false, "can_switch": false,
+           "status": "not_on_this_mac", "detail": "Not yet."},
+          {"id": "notifications", "name": "Read other apps' notifications", "on": false, "can_switch": false,
+           "status": "not_on_this_mac", "detail": "macOS doesn't allow this for other apps."}]}
+        """.utf8)))?.capabilities
+        out.append(("settings-folders-and-abilities", am, 5))
+        let an = model(state())
+        an.folders = FolderList(folders: [], own: home + "/Turtle")
+        an.capabilities = []
+        an.foldersNote = "Turtle can't be given your whole home folder. Pick a folder inside it."
+        out.append(("settings-folders-empty-refused", an, 5))
+        return out
     }
 
     static func failedSend() -> AppModel {
@@ -353,5 +468,17 @@ struct MenuBarIcons: View {
             }
         }
         .padding(16)
+    }
+}
+
+/// Settings' two P2.6 sections on their own, so the screenshot shows them whatever the length of the rest.
+struct AccessSettings: View {
+    var body: some View {
+        Form {
+            FoldersSection()
+            CapabilitiesSection()
+        }
+        .formStyle(.grouped)
+        .frame(width: 480, height: 680)
     }
 }

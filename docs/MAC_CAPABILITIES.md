@@ -22,6 +22,11 @@ unless it says so.
 | `organism model` (mlx-lm, safetensors models) | works after a first-use download | Python + mlx-lm packages, pinned by hash (tools.lock, mlx.lock) | Apple silicon only |
 | `organism image` | works after a first-use download | stable-diffusion.cpp `sd-cli` (engines.lock) plus the image model's parts | macOS 26 or later (the pinned build) |
 | `organism water` on the `open` pipe | works | the local engine or any OpenAI-compatible endpoint | OpenCode is inside the app |
+| web search (turtle turns, open pipe) | works | nothing (no key) | OpenCode's own `websearch` tool on Exa's hosted search (`OPENCODE_ENABLE_EXA=1`, set when the owner leaves it on); `EXA_API_KEY` in .env raises the limits. Checked here: a real OpenCode 1.19.6 turn searched and got live results without a key. Unsloth Studio uses the `ddgs` library for the same job; not needed here |
+| web pages (turtle turns, open pipe) | works | nothing | OpenCode's `webfetch`; checked here in a real turn |
+| folders (turtle turns) | works, not checked on a Mac | the owner adds folders (Settings, or `organism turtle folders add`) | OpenCode refuses other folders (checked here in a real turn); on a Mac each turn also runs under `sandbox-exec` with a generated profile (`.organism/.../sandbox.sb`). Not yet run on a real Mac: the sandbox profile, and whether macOS's privacy prompt for Documents/Desktop/Downloads, once answered for the app, also covers the background agent |
+| your own browser | not built | - | It would need Chrome started with remote debugging (or an extension) and macOS's Automation permission |
+| reading notifications | not possible | - | macOS has no way for an app to read other apps' notifications |
 | `organism water` on claude / codex / gemini / antigravity | needs your account | that company's CLI, installed and signed in by you | The gemini CLI is a Node.js program; the browser's pinned Node.js is not put on PATH for it |
 | `organism patch apply` | does not work until git is installed | `git` (`xcode-select --install`) | It runs `git apply --check`; walls, surprises, archive, refresh, prune, urgent and decide need nothing |
 | `organism serve`, `mcp`, `call`, `status`, `snapshot`, `doctor`, `backup`/`restore`, `wake`, `sensors drift` | works | nothing | Python stdlib |

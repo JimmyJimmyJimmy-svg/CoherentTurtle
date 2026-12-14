@@ -871,6 +871,8 @@ def main(argv: list[str]) -> int:
     if cmd == "ask":
         if not root:
             raise SystemExit("not inside an organism (cd into it, or --org DIR)")
+        if os.environ.get("ORGANISM_CAP_PICTURES") == "0":
+            raise SystemExit("image: the owner turned pictures off for the turtle (Settings > What Turtle can do)")
         f = ask(root, prompt or "", mid, given, name)
         print(f"image: asked ({f.stem}); the turtle makes it as its own step and gives you a turn with the file")
         return 0

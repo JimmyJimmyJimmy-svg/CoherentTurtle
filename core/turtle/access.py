@@ -1,0 +1,323 @@
+"""What the turtle may touch and do: folders the owner granted, and capabilities (web search, web pages, browser).
+
+folders.json and capabilities.json live in the turtle's private state (owner-only). The turtle always may use its
+own organism folder and temp folders; any other folder only when granted. Enforced twice:
+  1. the open pipe's OpenCode config: file tools outside the allowed folders are refused (permission
+     external_directory), see open_config.py;
+  2. on macOS, every turn runs under the system sandbox (sandbox-exec, the mechanism Codex CLI and Claude Code use
+     on macOS) with a profile written here: no writes outside allowed folders, no reads of the private folders
+     (Desktop, Documents, Downloads, iCloud Drive, Mail, Messages, Photos, ...) unless granted.
+"""
+from __future__ import annotations
+
+import contextlib
+import fcntl
+import json
+import os
+import shutil
+import sys
+from pathlib import Path
+
+HOME = Path.home()
+# folders macOS protects (privacy prompts) or that hold the person's private data: never readable unless granted
+PRIVATE = ["Desktop", "Documents", "Downloads", "Movies", "Music", "Pictures", "Public",
+           "Library/Mobile Documents", "Library/Mail", "Library/Messages", "Library/Calendars",
+           "Library/Application Support", "Library/Safari", "Library/Cookies", "Library/Keychains",
+           "Library/Containers", "Library/Group Containers", "Library/Photos", "Library/CloudStorage",
+           ".ssh", ".gnupg", ".aws", ".config", ".docker", ".kube", ".azure", ".netrc", ".git-credentials", ".npmrc",
+           ".pypirc", ".zsh_history", ".bash_history", ".python_history", ".psql_history", ".mysql_history"]
+# inside PRIVATE folders, what the turtle's own tools must still read (their settings), never the person's data
+PRIVATE_EXCEPT = [".config/opencode", "Library/Application Support/Coherent Turtle"]
+# folders the toolkit's own tools write their data, caches and logs to (never the person's). Not the toolkit's data
+# folder as a whole: it holds the model engines the turtle runs outside the sandbox (see sandbox_profile)
+TOOL_WRITABLE = [".local/share/opencode", ".local/state", ".cache", ".config/opencode", ".npm", "Library/Caches",
+                 "Library/Logs"]
+NEVER_GRANT = ["/", "/System", "/Library", "/Applications", "/usr", "/bin", "/sbin", "/etc", "/private", "/var",
+               "/dev", "/opt", "/Volumes"]
+CAPS = ("files", "commands", "web_search", "web_fetch", "browser", "pictures", "own_browser", "notifications")
+DEFAULT_ON = {"web_search": True, "web_fetch": True, "browser": True, "pictures": True}
+
+
+@contextlib.contextmanager
+def locked(state_dir: Path, name: str):
+    """One writer at a time for a read-modify-write of a state file (the app's command and the turtle's loop)."""
+    state_dir.mkdir(parents=True, exist_ok=True)
+    fd = os.open(state_dir / f".{name}.lock", os.O_WRONLY | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
+def _rj(p: Path, default):
+    try:
+        return json.loads(p.read_text())
+    except (OSError, ValueError):
+        return default
+
+
+def _wj(p: Path, obj) -> None:
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_suffix(".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(json.dumps(obj, indent=1) + "\n")
+    os.replace(tmp, p)
+
+
+# ------------------------------------------------------------------ folders
+def folders(state_dir: Path) -> list[dict]:
+    d = _rj(state_dir / "folders.json", {})
+    return [f for f in d.get("folders", []) if isinstance(f, dict) and isinstance(f.get("path"), str)]
+
+
+def check_grantable(raw: str, org_root: Path | None = None) -> Path:
+    """The folder as it will be granted (symlinks resolved), or ValueError with a plain sentence."""
+    p = Path(os.path.expanduser(raw or ""))
+    if not raw or not p.is_absolute():
+        raise ValueError("give the folder's full path (for example ~/Documents/Taxes)")
+    try:
+        r = p.resolve(strict=True)
+    except (OSError, RuntimeError):
+        raise ValueError(f"there is no folder at {raw}")
+    if not r.is_dir():
+        raise ValueError(f"{raw} is a file, not a folder; choose the folder that holds it")
+    home = HOME.resolve()
+    fold = (lambda x: str(x).casefold()) if sys.platform == "darwin" else str     # APFS: names match in any case
+    if r == home:
+        raise ValueError("your whole home folder is too much; choose the folder Turtle should work in")
+    if fold(home).startswith(fold(r).rstrip("/") + "/"):
+        raise ValueError(f"{r} holds your whole home folder; choose the folder Turtle should work in")
+    try:
+        rel = Path(fold(r)).relative_to(fold(home))
+    except ValueError:
+        rel = None
+    if rel is not None and rel.parts and rel.parts[0].startswith("."):
+        raise ValueError(f"{r} holds settings and keys of your apps; Turtle cannot be given it")
+    for n in NEVER_GRANT:
+        exact_only = n in ("/", "/Volumes")          # folders on another disk (/Volumes/<disk>/...) may be granted
+        if r == Path(n) or (not exact_only and str(r).startswith(n + "/")):
+            raise ValueError(f"{r} is a system folder; Turtle cannot be given it")
+    lib = fold(home / "Library")
+    if fold(r) == lib or (fold(r).startswith(lib + "/")
+                          and not fold(r).startswith(fold(home / "Library/Mobile Documents") + "/")):
+        raise ValueError(f"{r} is inside Library (app data); choose a folder of your own files")
+    return r
+
+
+def add_folder(state_dir: Path, raw: str, now: str) -> dict:
+    r = check_grantable(raw)
+    with locked(state_dir, "folders"):
+        return _add_folder(state_dir, r, now)
+
+
+def _add_folder(state_dir: Path, r: Path, now: str) -> dict:
+    fs = folders(state_dir)
+    if any(f["path"] == str(r) for f in fs):
+        return next(f for f in fs if f["path"] == str(r))
+    e = {"path": str(r), "label": r.name or str(r), "added_at": now, "access": "unknown"}
+    fs.append(e)
+    _wj(state_dir / "folders.json", {"v": 1, "folders": fs})
+    return e
+
+
+def remove_folder(state_dir: Path, raw: str) -> dict:
+    with locked(state_dir, "folders"):
+        return _remove_folder(state_dir, raw)
+
+
+def _remove_folder(state_dir: Path, raw: str) -> dict:
+    fs = folders(state_dir)
+    want = {raw, os.path.expanduser(raw)}
+    try:
+        want.add(str(Path(os.path.expanduser(raw)).resolve()))
+    except (OSError, RuntimeError):
+        pass
+    hit = [f for f in fs if f["path"] in want]
+    if not hit:
+        raise ValueError(f"{raw} is not one of the folders Turtle may use (organism turtle folders)")
+    _wj(state_dir / "folders.json", {"v": 1, "folders": [f for f in fs if f not in hit]})
+    return hit[0]
+
+
+def probe(path: str) -> str:
+    """'ok' when this process can list the folder, 'denied' when macOS refuses (privacy permission), 'missing'."""
+    try:
+        os.listdir(path)
+        return "ok"
+    except PermissionError:
+        return "denied"
+    except FileNotFoundError:
+        return "missing"
+    except OSError:
+        return "denied"
+
+
+def set_access(state_dir: Path, path: str, access: str) -> None:
+    with locked(state_dir, "folders"):
+        fs = folders(state_dir)
+        for f in fs:
+            if f["path"] == path:
+                f["access"] = access
+        _wj(state_dir / "folders.json", {"v": 1, "folders": fs})
+
+
+TEMP_DIRS = ["/tmp", "/private/tmp", "/var/tmp", "/private/var/tmp"]      # (tests replace this list)
+
+
+def allowed_roots(state_dir: Path, org_root: Path) -> list[Path]:
+    """Where the turtle may write: its organism folder, the granted folders, temp folders."""
+    out = [org_root.resolve()]
+    out += [Path(f["path"]) for f in folders(state_dir)]
+    for t in {os.environ.get("TMPDIR", ""), *TEMP_DIRS}:
+        if t and os.path.isdir(t):
+            out.append(Path(t).resolve())
+    return out
+
+
+def allowed_forms(state_dir: Path, org_root: Path) -> list[str]:
+    """allowed_roots as the paths a program may type: resolved and as given (macOS: /tmp is /private/tmp, TMPDIR is
+    /var/folders/... = /private/var/folders/...), without duplicates."""
+    out: list[str] = []
+    raw = [str(org_root.absolute()), *[f["path"] for f in folders(state_dir)], os.environ.get("TMPDIR", ""), *TEMP_DIRS]
+    for p in [str(x) for x in allowed_roots(state_dir, org_root)] + [x.rstrip("/") for x in raw if x]:
+        if p and p not in out and os.path.isdir(p):
+            out.append(p)
+    return out
+
+
+def which_folder(path: str, state_dir: Path, org_root: Path) -> str | None:
+    """The private/home folder a refused path belongs to (for 'Allow <folder>'), or None when it is already allowed."""
+    try:
+        p = Path(path).resolve()
+    except (OSError, RuntimeError):
+        p = Path(path)
+    for r in allowed_roots(state_dir, org_root):
+        if p == r or str(p).startswith(str(r) + "/"):
+            return None
+    home = HOME.resolve()
+    try:
+        rel = p.relative_to(home)
+    except ValueError:
+        if str(p).startswith("/Volumes/") and len(p.parts) > 3:
+            return str(Path(*p.parts[:4]))          # /Volumes/<disk>/<folder>
+        return None                                 # system paths are never offered
+    parts = rel.parts
+    if not parts:
+        return None
+    if len(parts) >= 2 and parts[0] in ("Desktop", "Documents", "Downloads") and (home / parts[0] / parts[1]).is_dir():
+        return str(home / parts[0] / parts[1])
+    return str(home / parts[0]) if (home / parts[0]).is_dir() else None       # (a file in the home folder: nothing)
+
+
+# ------------------------------------------------------------------ macOS sandbox profile
+def _q(s: str) -> str:
+    return '"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def sandbox_profile(state_dir: Path, org_root: Path, kit: Path) -> str:
+    """Seatbelt profile (SBPL) for a turn. Everything is allowed except: writing outside the allowed folders and the
+    tools' own data folders; reading private folders that were not granted."""
+    home = HOME.resolve()
+    granted = [Path(f["path"]) for f in folders(state_dir)]
+    writable = allowed_roots(state_dir, org_root) + [home / t for t in TOOL_WRITABLE] + [Path("/dev")]
+    writable.append(Path("/private/var/folders"))      # per-user temp (TMPDIR lives here on macOS)
+    w = " ".join(f"(subpath {_q(str(p))})" for p in writable)
+    priv = []
+    for rel in PRIVATE:
+        p = home / rel
+        keep = [g for g in granted if g == p or str(g).startswith(str(p) + "/") or str(p).startswith(str(g) + "/")]
+        if any(str(p).startswith(str(g) + "/") or g == p for g in keep):
+            continue                    # the whole private folder was granted
+        keep += [home / e for e in PRIVATE_EXCEPT if (e + "/").startswith(rel + "/") and e != rel]
+        if keep:
+            priv.append("(require-all (subpath %s) %s)" % (_q(str(p)), " ".join(
+                f"(require-not (subpath {_q(str(g))}))" for g in keep)))
+        else:
+            priv.append(f"(subpath {_q(str(p))})")
+    # the turtle's own private state (folders granted, capabilities, loops, this profile, spend ledger) lives under
+    # ~/.local/state/organism/<id>/turtle: a turn must never write it, or it could grant itself folders
+    own_state = state_dir.resolve().parent.parent
+    data = Path(os.environ.get("SEEDLING_DATA_HOME") or Path(os.environ.get("XDG_DATA_HOME") or home / ".local" /
+                                                                      "share") / "seedling")
+    lines = ["(version 1)", "(allow default)",
+             f"(deny file-write* (require-not (require-any {w} (subpath {_q(str(data / 'browser'))}))))",
+             f"(deny file-write* (subpath {_q(str(own_state))}))"]
+    if priv:
+        lines.append(f"(deny file-read* file-write* (require-any {' '.join(priv)}))")
+    return "\n".join(lines) + "\n"
+
+
+def sandbox_prefix(state_dir: Path, org_root: Path, kit: Path, enabled: bool) -> list[str]:
+    """['sandbox-exec', '-f', <profile>] on macOS when enabled and available, else []."""
+    if not enabled or sys.platform != "darwin" or not shutil.which("sandbox-exec"):
+        return []
+    p = state_dir / "sandbox.sb"
+    state_dir.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_suffix(".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(sandbox_profile(state_dir, org_root, kit))
+    os.replace(tmp, p)
+    return [shutil.which("sandbox-exec"), "-f", str(p)]
+
+
+# ------------------------------------------------------------------ capabilities
+def caps_on(state_dir: Path) -> dict:
+    d = _rj(state_dir / "capabilities.json", {})
+    on = dict(DEFAULT_ON)
+    on.update({k: bool(v) for k, v in (d.get("on") or {}).items() if k in CAPS})
+    return on
+
+
+def set_cap(state_dir: Path, cap: str, on: bool) -> None:
+    if cap not in ("web_search", "web_fetch", "browser", "pictures"):
+        raise ValueError(f"'{cap}' cannot be turned on or off (organism turtle capabilities)")
+    with locked(state_dir, "capabilities"):
+        d = _rj(state_dir / "capabilities.json", {})
+        d.setdefault("on", {})[cap] = bool(on)
+        d["v"] = 1
+        _wj(state_dir / "capabilities.json", d)
+
+
+def capabilities(state_dir: Path, env: dict, browser_status: str | None = None,
+                 image_status: str | None = None, sandbox_on: bool = True) -> list[dict]:
+    """Rows for Settings > What Turtle can do: {id, name, on, can_switch, status, detail}.
+    status: works | needs_setup | needs_key | not_on_this_mac | off."""
+    on = caps_on(state_dir)
+    mac = sys.platform == "darwin"
+    rows = [
+        {"id": "files", "name": "Read and change files", "on": True, "can_switch": False, "status": "works",
+         "detail": "In its own folder and the folders you add under Folders Turtle can use."},
+        {"id": "commands", "name": "Run commands", "on": True, "can_switch": False, "status": "works",
+         "detail": ("Kept to the same folders by the macOS sandbox." if mac and sandbox_on and shutil.which("sandbox-exec")
+                    else "The sandbox is off: commands can reach any folder you can." if mac else
+                    "No sandbox on this system: commands can reach any folder you can.")},
+        {"id": "web_search", "name": "Search the web", "on": on["web_search"], "can_switch": True,
+         "status": "works",
+         "detail": "No account or key needed. Searches go to Exa's search service; the page text comes back to "
+                   "your Mac." + (" Using your EXA_API_KEY." if env.get("EXA_API_KEY") else "") +
+                   " This switch is for models on your Mac; Claude, Codex and Gemini use their own search."},
+        {"id": "web_fetch", "name": "Read web pages", "on": on["web_fetch"], "can_switch": True, "status": "works",
+         "detail": "Opens a page address and reads its text (models on your Mac; other AI programs use their own)."},
+        {"id": "browser", "name": "Use a browser", "on": on["browser"], "can_switch": True,
+         "status": browser_status or "needs_setup",
+         "detail": "Its own headless Chromium (clicks, forms, screenshots); downloaded on first use (about 200 MB). "
+                   "Separate from your own browser: no logins or cookies of yours. On a Mac it runs inside Turtle's "
+                   "sandbox (instead of Chromium's own)."},
+        {"id": "pictures", "name": "Make pictures", "on": on["pictures"], "can_switch": True,
+         "status": image_status or "needs_setup", "detail": "With the picture model in Settings > Pictures."},
+        {"id": "own_browser", "name": "Use your own browser", "on": False, "can_switch": False,
+         "status": "not_on_this_mac",
+         "detail": "Not built yet. It would need your permission twice: you start Chrome for it (remote debugging) "
+                   "and macOS asks you to let Turtle control it (Automation)."},
+        {"id": "notifications", "name": "Read your notifications", "on": False, "can_switch": False,
+         "status": "not_on_this_mac",
+         "detail": "macOS does not let apps read other apps' notifications. Turtle can read what you give it "
+                   "access to instead: files in your folders, web pages, and its own results."},
+    ]
+    for r in rows:
+        if r["can_switch"] and not r["on"]:
+            r["status"] = "off"
+    return rows

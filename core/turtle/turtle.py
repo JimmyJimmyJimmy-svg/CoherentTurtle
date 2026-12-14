@@ -60,6 +60,9 @@ import watch  # noqa: E402
 import cost  # noqa: E402
 import machine  # noqa: E402
 import model_probe  # noqa: E402
+import access  # noqa: E402
+import turtle_files as artifacts  # noqa: E402  (core/registry/artifacts.py is another module)
+import loops as owner_loops  # noqa: E402
 
 DEFAULTS = {
     "turn_minutes": 45, "turn_minutes_local": 90, "turn_steps": 120, "turn_steps_local": 80,
@@ -75,6 +78,7 @@ DEFAULTS = {
     "model_start_timeout": 300, "orphan_grace_sec": 300, "model_profile": None, "model_start": {},
     "model_swap_penalty": 0.3, "image_max_wait_min": 10, "image_timeout_min": 30,
     "name": "Turtle",
+    "sandbox": "on",          # macOS: every turn inside the system sandbox (access.py); off = no sandbox
 }
 MINIMUM = {"turn_minutes": 1, "turn_minutes_local": 1, "turn_steps": 1, "turn_steps_local": 1, "stall_minutes": 1,
            "max_turns_per_hour": 1, "max_in_row": 1, "watch_sec": 0.2, "idle_max_sec": 0.5, "root_turns_per_day": 1,
@@ -88,7 +92,7 @@ SETTABLE = {"turn_minutes": float, "turn_minutes_local": float, "turn_steps": in
             "idle_max_sec": float, "slot_scope": str, "watch_sec": float, "max_gives": int,
             "stop_grace_sec": float, "hold_cooloff_h": float, "model_start_timeout": float,
             "orphan_grace_sec": float, "model_profile": str, "model_start": str, "model_swap_penalty": float,
-            "image_max_wait_min": float, "image_timeout_min": float, "name": str}
+            "image_max_wait_min": float, "image_timeout_min": float, "name": str, "sandbox": str}
 NAME_MAX = 24       # visible characters of the turtle's name (owner 2026-12: "Users should be able to name their turtle")
 PROVIDER_KINDS = {"rate_limit", "credit", "no_credential", "not_installed", "overloaded"}
 CRED_FILES = [Path.home() / ".claude.json", Path.home() / ".claude" / ".credentials.json",
@@ -544,6 +548,9 @@ def build_task(root: Path, c: dict, cfg: dict, stats: dict, limits: dict) -> str
                 parts.append("Notice from the turtle: " + q.get("why", ""))
             elif q.get("kind") == "owner_input":
                 parts.append("From the owner (urgent): " + q.get("why", ""))
+            elif q.get("kind") == "owner_loop":
+                parts.append(f"Scheduled task from the owner (their loop '{q.get('loop_name', '')}', it repeats; do "
+                             "this run's work and report briefly): " + q.get("why", ""))
         elif r.startswith("loop:"):
             parts.append(f"Your open loop '{r.split(':')[2]}' is due: check it and update active_loops.")
     if "root_plan" in c["kinds"]:
@@ -555,7 +562,7 @@ def build_task(root: Path, c: dict, cfg: dict, stats: dict, limits: dict) -> str
         pics = [m["id"] for m in _modelmod().roster(root)["models"] if m.get("role") == "image"]
     except (Exception, SystemExit):     # noqa: BLE001
         pics = []
-    if pics:
+    if pics and access.caps_on(sdir(root)).get("pictures"):
         parts.append("If the task needs a picture, describe it and ask for it (do not try to draw it yourself): "
                      "organism image ask --prompt \"<what, style, light, framing>\" [--width 1024 --height 1024] "
                      f"(models: {', '.join(pics)}). The turtle makes it as its own step and gives you a turn "
@@ -616,6 +623,9 @@ def ended_why(root: Path, cur: dict, outcome: str, rc, log: str | None, t0: floa
     stop = cur.get("stop_reason")
     by_you = stop in ("stopped by you", "you sent urgent input")      # m8: urgent input is your stop, not a failure
     out: dict = {"stopped_by_you": by_you, "log_tail": _tail_lines(log, root=root)}
+    nf = refused_folder(root, log)
+    if nf:
+        out["needs_folder"] = nf
     if outcome == "ok" and not stop:
         out["reason"] = None
         return out
@@ -644,6 +654,8 @@ def ended_why(root: Path, cur: dict, outcome: str, rc, log: str | None, t0: floa
                         break
         except Exception:      # noqa: BLE001
             pass
+    if not reason and nf:
+        reason = f"It needed {nf}, which {turtle_name(root)} may not use (Settings > Folders Turtle can use)"
     if not reason:
         if outcome == "refused":
             reason = "It could not start: " + (" ".join(cur.get("water_out") or [])[-240:] or f"exit {rc}")
@@ -658,6 +670,56 @@ def ended_why(root: Path, cur: dict, outcome: str, rc, log: str | None, t0: floa
                 reason += " (it wrote no log)"
     out["reason"] = (reason[0].upper() + reason[1:]) if reason else reason
     return out
+
+
+# only the two refusals Turtle itself causes: OpenCode's folder rule and the macOS sandbox ("Operation not permitted");
+# never a general "Permission denied" (git push, a server, a locked file)
+REFUSED = re.compile(r"(prevents you from using|Operation not permitted)")
+ABS_PATH = re.compile(r"(/(?:Users|Volumes|home)/[^\s'\"`:;,)]+)")
+FILE_TOOLS = {"read", "write", "edit", "multiedit", "patch", "glob", "grep", "list", "bash"}
+
+
+def refused_folder(root: Path, log: str | None) -> str | None:
+    """The folder a turn was refused, as one the owner can actually add ('Allow <folder>'): the deepest existing folder
+    of the refused path that may be granted; None when nothing was refused, or nothing grantable was."""
+    if not log:
+        return None
+    try:
+        p = Path(log)
+        if p.stat().st_size > 20 << 20:
+            return None
+        lines = p.read_text(errors="replace").splitlines()
+    except OSError:
+        return None
+    for line in lines:
+        if not REFUSED.search(line):
+            continue
+        try:
+            o = json.loads(line)
+        except ValueError:
+            continue
+        part = o.get("part") if isinstance(o, dict) and isinstance(o.get("part"), dict) else {}
+        st = part.get("state") if isinstance(part.get("state"), dict) else {}
+        if part.get("type") != "tool" or str(part.get("tool") or "").lower() not in FILE_TOOLS:
+            continue
+        msg = str(st.get("error") or st.get("output") or "")
+        if not REFUSED.search(msg):
+            continue
+        inp = st.get("input") if isinstance(st.get("input"), dict) else {}
+        cands = [inp.get(k) for k in ("filePath", "file_path", "path") if isinstance(inp.get(k), str)]
+        cands += ABS_PATH.findall(msg) + ABS_PATH.findall(str(inp.get("command") or ""))
+        for c in cands:
+            f = access.which_folder(c, sdir(root), root)
+            if not f:
+                continue
+            d = Path(f)
+            while d != d.parent and not d.is_dir():
+                d = d.parent
+            try:
+                return str(access.check_grantable(str(d)))
+            except ValueError:
+                continue
+    return None
 
 
 def _log_of(root: Path, mid: str, since: float) -> str | None:
@@ -1118,6 +1180,23 @@ class Loop:
         if y:
             self.set_state(status="yielding", why=y.get("why", "you are using the console"))
             return False
+        try:
+            run_due_loops(root)
+            self.loop_err = None
+        except Exception as e:      # noqa: BLE001 -- a damaged loops file must never stop the turtle
+            msg = f"loops: {type(e).__name__}: {e}"[:200]
+            if msg != getattr(self, "loop_err", None):        # once per change, not every tick
+                self.loop_err = msg
+                notice(root, msg, "info")
+        if time.time() - getattr(self, "last_probe", 0) > 300:
+            self.last_probe = time.time()
+            try:     # can the turtle's own (background) process open each granted folder? macOS may say no even
+                for f in access.folders(self.s):      # when the app could (privacy permission is per process)
+                    a = access.probe(f["path"])
+                    if a != f.get("access"):
+                        access.set_access(self.s, f["path"], a)
+            except Exception:      # noqa: BLE001
+                pass
         q = queue(root, cfg, st)
         self._stuck(q["stuck"], st)
         ph = q["phase"]
@@ -1388,6 +1467,14 @@ class Loop:
         self.save_stats(st)
         events.emit(root, "image_done", member=member, job=j["id"], ok=bool(res.get("ok")), by="turtle", via="turtle")
         if res.get("ok"):
+            try:           # the Files tab: a picture is a file the turtle made (for the request it was asked for)
+                reqs = list(j.get("for_requests") or [])
+                artifacts.record(self.s, [(str(res["path"]), "created")], access.allowed_roots(self.s, root),
+                                 {"turn_id": j.get("id"), "member": member, "request": reqs[0] if reqs else None,
+                                  "title": (next((w for w in map(lambda r: _request_words(root, r), reqs) if w), None)
+                                            or "Picture: " + _short(j.get("prompt"), 100))[:120]})
+            except Exception:      # noqa: BLE001
+                pass
             notice(root, f"picture made for {member}: {res['path']}", "result")
             enqueue(root, member, "again", by="turtle", why=f"the picture you asked for is ready: {res['path']} "
                     f"(prompt: {_short(j.get('prompt'), 200)}); use it and finish the task")
@@ -1463,6 +1550,10 @@ class Loop:
         os.write(fd, f"{ticket} {tid}\n".encode())
         os.close(fd)
         before = progress.snap(root, mid)
+        try:          # the Files tab: what commands write is not in the tool log; compare the folders before/after
+            self.files_before = artifacts.snapshot(access.allowed_roots(self.s, root)[:1 + len(access.folders(self.s))])
+        except Exception:      # noqa: BLE001
+            self.files_before = None
         env = dict(os.environ)
         for k in ("ORGANISM_MEMBER", "WATERING_DOMAIN", "ORGANISM_PIPE_USED", "ORGANISM_MAX_SESSIONS",
                   "ORGANISM_TURTLE_HARNESS_NAMES", "ORGANISM_TURTLE_TEST"):     # review S10: never into a session
@@ -1472,9 +1563,20 @@ class Loop:
                     "ORGANISM_ACTOR": "turtle", "ORGANISM_TURTLE_LIMITS": f"{limits['minutes']:.0f}m/{limits['steps']}",
                     "PATH": f"{KIT / 'core' / 'turtle' / 'shims'}:{env.get('PATH', '')}"})
         cmd = [str(KIT / "bin" / "organism"), "water", mid, "--task-file", str(tf), "--wait"]
+        sbx = access.sandbox_prefix(self.s, root, KIT, str(cfg.get("sandbox", "on")) != "off")
+        if sbx:                    # macOS: the turn only writes in its folders; Chromium runs inside this sandbox
+            cmd = sbx + cmd
+            env["BROWSER_NO_SANDBOX"] = "1"
+        cap = access.caps_on(self.s)
+        env["ORGANISM_WEB_SEARCH"] = "1" if cap.get("web_search") else "0"
+        env["ORGANISM_WEB_FETCH"] = "1" if cap.get("web_fetch") else "0"
+        env["ORGANISM_CAP_BROWSER"] = "1" if cap.get("browser") else "0"
+        env["ORGANISM_CAP_PICTURES"] = "1" if cap.get("pictures") else "0"
+        env["ORGANISM_ALLOWED_DIRS"] = json.dumps(access.allowed_forms(self.s, root))    # (a name may hold ':')
         spfx = scope_prefix(root)
         t_start = time.time()
-        cur.update(status="RUNNING", started_at=oc.utc_now(), scope="systemd" if spfx else "unavailable")
+        cur.update(status="RUNNING", started_at=oc.utc_now(), scope="systemd" if spfx else "unavailable",
+                   sandbox=bool(sbx))
         wj(self.o / "current.json", cur)
         st = self.stats()       # review S13: re-read; ensure_model may have taken minutes since step() read it
         for r in c["refs"]:     # remember what was offered: age counts from here; stuck after max_gives
@@ -1740,7 +1842,9 @@ class Loop:
             except OSError:
                 pass
         quarantined = prog.get("walls_unparseable", []) + quarantined
-        rec = {"turn_id": tid, "member": mid, "pipe": cur.get("pipe"), "credential": cur.get("credential"),
+        loop_ids = sorted({rj(root / r, {}).get("loop_id") for r in cur.get("refs", []) if isinstance(r, str)
+                           and r.startswith(".organism/turtle/requests/")} - {None})
+        rec = {"turn_id": tid, "member": mid, "loop_ids": loop_ids, "pipe": cur.get("pipe"), "credential": cur.get("credential"),
                "billing": cur.get("billing"), "kinds": cur.get("kinds"), "why": cur.get("why"),
                "score": cur.get("score"), "parts": cur.get("parts"), "alternatives": cur.get("alternatives"),
                "phase": cur.get("phase"), "limits": cur.get("limits"), "started_at": cur.get("started_at"),
@@ -1764,6 +1868,7 @@ class Loop:
                                                   "minutes": round((secs or 0) / 60, 2)})
         cur.update(status="DONE", ended_at=rec["ended_at"], record=rec)
         wj(self.o / "current.json", cur)
+        self.record_files(cur, log, prog.get("sample") or [])
         self.account(rec, cur)
         ctl = control(root)
         dirty = False
@@ -1780,6 +1885,29 @@ class Loop:
             save_control(root, ctl)
         events.emit(root, "turn_ended", member=mid, turn=tid, outcome=outcome, seconds=secs, cost_usd=usd,
                     progress=bool(prog.get("progress")), by="turtle", via="turtle")
+
+    def record_files(self, cur: dict, log: str | None, changed_sample: list) -> None:
+        """Artifacts: the files this turn created or edited, from its own tool calls (its log) and the organism's
+        change record; only inside the organism and the folders granted (access.allowed_roots)."""
+        root, mid = self.root, cur["member"]
+        try:
+            try:
+                base = reg.member_dir(root, reg.must_get(reg.load(root), mid)) if mid != "root" else root
+            except SystemExit:
+                base = root
+            items = artifacts.from_log(Path(log), Path(base)) if log else []
+            items += [(str(root / rel), "edited") for rel in changed_sample if isinstance(rel, str)]
+            fb = getattr(self, "files_before", None)
+            if fb is not None:
+                items += artifacts.changed_since(fb, access.allowed_roots(self.s, root)[:1 + len(access.folders(self.s))])
+                self.files_before = None
+            reqs = [Path(r).stem for r in cur.get("refs", []) if isinstance(r, str) and "requests" in r]
+            words = next((w for w in (_request_words(root, r) for r in reqs) if w), None)
+            artifacts.record(self.s, items, access.allowed_roots(self.s, root), before=set(fb) if fb else None, meta=
+                             {"turn_id": cur["turn_id"], "member": mid, "request": reqs[0] if reqs else None,
+                              "title": (words or _asked(cur.get("why")) or mid)[:120]})
+        except Exception as e:      # noqa: BLE001 -- a record of files must never fail a turn
+            notice(root, f"could not record this turn's files: {type(e).__name__}", "info")
 
     def account(self, rec: dict, cur: dict) -> None:
         root, mid, cfg = self.root, rec["member"], cfg_of(self.root)
@@ -2046,6 +2174,218 @@ def enqueue(root: Path, member: str, kind: str, task: str = "", why: str = "", b
     return p
 
 
+# ------------------------------------------------------------------ owner loops, folders, capabilities, files
+def _request_state(root: Path, name: str | None) -> tuple[str | None, str | None]:
+    """(queued | working | done | failed | stopped, when it ended) for an owner request file name (no .json)."""
+    if not name:
+        return None, None
+    d = sense.requests_dir(root)
+    cur = rj(odir(root) / "current.json", {})
+    if (d / f"{name}.json").is_file():
+        running = cur.get("status") == "RUNNING" and any(Path(r).stem == name for r in cur.get("refs", [])
+                                                           if isinstance(r, str))
+        return ("working" if running else "queued"), None
+    q = rj(d / "done" / f"{name}.json", {})
+    if not q:
+        return None, None
+    if q.get("outcome") in ("ok", None):
+        return "done", q.get("ended_at")
+    tr = next((t for t in turns(root, 200) if t.get("turn_id") == q.get("turn_id")), {})
+    by_you = bool(tr.get("stopped_by_you")) or (q.get("outcome") == "stopped" and "reason" not in tr)
+    return ("stopped" if by_you else "failed"), q.get("ended_at")
+
+
+def _loop_busy(root: Path, lp: dict) -> bool:
+    return _request_state(root, lp.get("last_request"))[0] in ("queued", "working")
+
+
+def _enqueue_loop(root: Path, lp: dict) -> str:
+    f = enqueue(root, "root", "owner_loop", why=lp["task"], by="owner",
+                extra={"loop_id": lp["id"], "loop_name": lp["name"], "loop_at": oc.utc_now()})
+    return f.stem
+
+
+def run_due_loops(root: Path, force: str | None = None) -> list[dict]:
+    return owner_loops.due(sdir(root), lambda lp: _loop_busy(root, lp), lambda lp: _enqueue_loop(root, lp),
+                           force=force)
+
+
+def loop_rows(root: Path) -> list[dict]:
+    out = []
+    for r in owner_loops.rows(sdir(root)):
+        r["last_result"], r["last_result_at"] = _request_state(root, r.get("last_request"))
+        if not r["last_result"] and r.get("last_skipped_at"):
+            r["last_result"] = "skipped_busy"
+        r.setdefault("every_min", None)
+        r.setdefault("daily", None)
+        r.setdefault("days", None)
+        out.append(r)
+    return out
+
+
+def _flag(a: list[str], name: str) -> str | None:
+    for x in a:                                        # --name=<N> form (safe for a value starting with '-')
+        if x.startswith(name + "="):
+            return x[len(name) + 1:]
+    if name in a:
+        i = a.index(name)
+        if i + 1 < len(a):
+            return a[i + 1]
+        oc.die(f"{name} needs a value", 2)
+    return None
+
+
+def _after_dashes(a: list[str]) -> str | None:
+    return " ".join(a[a.index("--") + 1:]).strip() if "--" in a else None
+
+
+def folders_json(root: Path) -> dict:
+    return {"folders": access.folders(sdir(root)), "own": str(root)}
+
+
+def p26_cli(root: Path, cmd: str, a: list[str]) -> int:
+    """organism turtle folders | capabilities | loops | artifacts (owner-only for every change)."""
+    s = sdir(root)
+    task_words = _after_dashes(a)
+    a = a[:a.index("--")] if "--" in a else a          # flags only before -- (a task may contain '--off')
+    sub = a[0] if a and not a[0].startswith("-") else ""
+    try:
+        if cmd == "folders":
+            if sub in ("add", "remove"):
+                _owner_only(f"turtle folders {sub}")
+                if len(a) < 2:
+                    oc.die(f"usage: organism turtle folders {sub} <folder>", 2)
+                if sub == "add":
+                    e = access.add_folder(s, a[1], oc.utc_now())
+                    access.set_access(s, e["path"], access.probe(e["path"]))
+                else:
+                    access.remove_folder(s, a[1])
+            elif sub == "check":
+                _owner_only("turtle folders check")
+                for f in access.folders(s):
+                    access.set_access(s, f["path"], access.probe(f["path"]))
+            elif sub:
+                oc.die("usage: organism turtle folders [add|remove <folder> | check] [--json]", 2)
+            out = folders_json(root)
+            if "--json" in a or sub:
+                print(json.dumps(out, indent=1))
+            else:
+                print(f"{turtle_name(root)} may use its own folder ({root}) and:")
+                for f in out["folders"]:
+                    print(f"  {f['path']}  ({f.get('access', 'unknown')})")
+                if not out["folders"]:
+                    print("  no other folders yet (organism turtle folders add <folder>)")
+            return 0
+        if cmd == "capabilities":
+            if sub in ("on", "off"):
+                _owner_only(f"turtle capabilities {sub}")
+                if len(a) < 2:
+                    oc.die(f"usage: organism turtle capabilities {sub} <id>", 2)
+                access.set_cap(s, a[1], sub == "on")
+            elif sub:
+                oc.die("usage: organism turtle capabilities [on|off <id>] [--json]", 2)
+            rows = access.capabilities(s, env_values(root), _browser_status(), _image_status(root),
+                                       str(cfg_of(root).get("sandbox", "on")) != "off")
+            if "--json" in a or sub:
+                print(json.dumps({"capabilities": rows}, indent=1))
+            else:
+                for r in rows:
+                    print(f"  {r['name']}: {r['status'].replace('_', ' ')}" + (" (off)" if not r["on"] else ""))
+            return 0
+        if cmd == "loops":
+            if sub:
+                _owner_only(f"turtle loops {sub}")
+            if sub == "add":
+                every = _flag(a, "--every") or oc.die("loops add --every 30m|2h|hourly|daily@08:00 -- <task>", 2)
+                task = task_words or oc.die("loops add: the task goes after -- (loops add --every 1h -- <task>)", 2)
+                nt = _flag(a, "--notify")
+                if nt not in (None, "on", "off"):
+                    oc.die("loops add --notify on|off", 2)
+                lp = owner_loops.add(s, _flag(a, "--name") or task[:40], every, task)
+                if nt == "off":
+                    lp = owner_loops.edit(s, lp["id"], notify=False)
+                kick(root)
+                print(json.dumps({"loop": next(r for r in loop_rows(root) if r["id"] == lp["id"])}, indent=1))
+                return 0
+            if sub in ("edit", "remove", "run-now", "on", "off"):
+                if len(a) < 2 or a[1].startswith("-"):
+                    oc.die(f"usage: organism turtle loops {sub} <id>", 2)
+                lid = a[1]
+                if sub == "remove":
+                    owner_loops.remove(s, lid)
+                    print(json.dumps({"removed": lid}))
+                    return 0
+                if sub == "run-now":
+                    owner_loops.find(owner_loops.load(s), lid)
+                    run_due_loops(root, force=lid)
+                elif sub in ("on", "off"):
+                    owner_loops.edit(s, lid, on=sub == "on")
+                else:
+                    nt = _flag(a, "--notify")
+                    owner_loops.edit(s, lid, name=_flag(a, "--name"), every=_flag(a, "--every"),
+                                     task=task_words,
+                                     on=True if "--on" in a else False if "--off" in a else None,
+                                     notify=None if nt is None else nt == "on")
+                kick(root)
+                print(json.dumps({"loop": next(r for r in loop_rows(root) if r["id"] == lid)}, indent=1))
+                return 0
+            if sub:
+                oc.die("usage: organism turtle loops [add|edit|on|off|run-now|remove ...] [--json]", 2)
+            rows = loop_rows(root)
+            if "--json" in a:
+                print(json.dumps({"loops": rows}, indent=1))
+            else:
+                for r in rows:
+                    print(f"  {r['id']}  {r['name']}: {r['schedule']}{'' if r['on'] else ' (off)'}; "
+                          f"last: {r.get('last_result') or 'not run yet'}; next in {r.get('next_in_min')} min")
+                if not rows:
+                    print('  no loops (organism turtle loops add --every 1h -- "<task>")')
+            return 0
+        if cmd == "artifacts":
+            try:
+                n = int(_flag(a, "--limit") or 100)
+            except ValueError:
+                oc.die("artifacts --limit N", 2)
+            groups = artifacts.listing(s, n)
+            if "--json" in a:
+                print(json.dumps({"groups": groups}, indent=1))
+            else:
+                for g in groups:
+                    print(f"{g['t']}  {g['title']}")
+                    for f in g["files"]:
+                        print(f"    {f['action']:8} {f['path']}" + ("" if f["exists"] else "  (no longer there)"))
+            return 0
+    except ValueError as e:
+        oc.die(str(e), 2)
+    except OSError as e:
+        oc.die(f"turtle {cmd}: could not change its settings ({e.strerror or e})", 2)
+    return 2
+
+
+def _browser_status() -> str:
+    """works when the browser is installed (pinned or npm), needs_setup otherwise (its first use downloads it). Never
+    `organism browser status`: that would start the download."""
+    lib = KIT / "integrations" / "browser" / "lib"
+    if (KIT / "integrations" / "browser" / "node_modules" / "playwright-core").is_dir():
+        return "works"
+    code = ("import sys; sys.path.insert(0, sys.argv[1]); import pinned as P; v, _ = P.M.lock(str(P.lock_file())); "
+            "print('yes' if all(P.installed(v, P.M.plat()).values()) else 'no')")
+    try:
+        r = subprocess.run([sys.executable, "-B", "-c", code, str(lib)], capture_output=True, text=True, timeout=20,
+                           stdin=subprocess.DEVNULL)
+        return "works" if r.stdout.strip() == "yes" else "needs_setup"
+    except (OSError, subprocess.SubprocessError):
+        return "needs_setup"
+
+
+def _image_status(root: Path) -> str:
+    try:
+        r = _modelmod().roster(root)
+        return "works" if any(m.get("role") == "image" for m in r.get("models", [])) else "needs_setup"
+    except (Exception, SystemExit):     # noqa: BLE001
+        return "needs_setup"
+
+
 # ------------------------------------------------------------------ status
 def status(root: Path) -> dict:
     cfg, ctl = cfg_of(root), control(root)
@@ -2150,9 +2490,16 @@ def results(root: Path, limit: int = 10) -> list[dict]:
     """Finished turns, newest first, as a person reads them: what was asked, how it ended, what it said, the files it
     changed (that still exist) and the one thing to open."""
     out = []
-    for t in reversed(turns(root, max(limit * 3, 30))):
+    notify = {lp["id"]: lp for lp in owner_loops.load(sdir(root))}
+    seen_loop: set = set()
+    for t in reversed(turns(root, max(limit * 10, 60))):
         if t.get("outcome") in RESULT_SKIP:
             continue
+        lids = t.get("loop_ids") or []
+        if lids and set(t.get("kinds") or []) <= {"scheduled"}:       # a turn that only ran a loop
+            if lids[0] in seen_loop or not (notify.get(lids[0]) or {}).get("notify", False):
+                continue
+            seen_loop.add(lids[0])
         if t.get("kind") == "image":
             img = t.get("image") if t.get("image") and Path(t["image"]).is_file() else None
             asked = _asked(t.get("why"))
@@ -2199,8 +2546,12 @@ def results(root: Path, limit: int = 10) -> list[dict]:
                     "reason": None if ok or legacy_stop and not t.get("stop_reason") else t.get("reason") or _old_reason(t),
                     "stopped_by_you": bool(t.get("stopped_by_you")) or legacy_stop,
                     "details": None if ok else (t.get("model_log_tail") or []) + (t.get("log_tail") or []),
+                    "needs_folder": t.get("needs_folder"),
+                    "reason_kind": "folder_not_granted" if t.get("needs_folder") else None,
                     "log": u.get("log") if isinstance(u.get("log"), str) else None,
-                    "changed": changed, "open": changed[0] if changed else str(mdir)})
+                    "changed": changed, "open": changed[0] if changed else str(mdir),
+                    "loop_id": lids[0] if lids else None,
+                    "loop_name": (notify.get(lids[0]) or {}).get("name") if lids else None})
         if len(out) >= limit:
             break
     return out
@@ -2294,7 +2645,7 @@ def _request_words(root: Path, rid: str) -> str | None:
     for f in (d / f"{rid}.json", d / "done" / f"{rid}.json"):
         q = rj(f, {})
         if q and q.get("by") == "owner":
-            w = q.get("why") if q.get("kind") == "owner_input" else _asked(q.get("why"))
+            w = q.get("why") if q.get("kind") in ("owner_input", "owner_loop") else _asked(q.get("why"))
             return (w or q.get("task") or "").strip() or None
     return None
 
@@ -2397,15 +2748,17 @@ def feed(root: Path, st: dict, wait: dict | None, limit: int = 10) -> list[dict]
     ended = {x.get("turn_id"): x for x in turns(root, 60)}
     for where, folder in (("open", d), ("done", d / "done")):
         try:
-            files = sorted(folder.glob("*.json"))[-limit * 3:]
+            files = sorted(folder.glob("*.json"))[-limit * 10:]      # (loop runs are thinned out below)
         except OSError:
             continue
         for f in files:
             q = rj(f, {})
             if q.get("by") != "owner":
                 continue
-            said = q.get("why") if q.get("kind") == "owner_input" else _asked(q.get("why"))   # the owner's words as typed
-            row = {"id": f.stem, "asked": said or q.get("task") or "", "at": q.get("created_at")}
+            said = q.get("why") if q.get("kind") in ("owner_input", "owner_loop") else _asked(q.get("why"))
+            row = {"id": f.stem, "asked": said or q.get("task") or "", "at": q.get("created_at")}   # (words as typed)
+            if q.get("loop_id"):
+                row.update(loop_id=q["loop_id"], loop_name=q.get("loop_name"))
             if where == "open":
                 if f.name in running:
                     row["state"] = "working"
@@ -2421,6 +2774,11 @@ def feed(root: Path, st: dict, wait: dict | None, limit: int = 10) -> list[dict]
                             "turn_id": q.get("turn_id"), "ended_at": q.get("ended_at")})
                 if not ok:
                     row["reason"] = tr.get("reason") or _old_reason(tr)
+                if tr.get("needs_folder"):      # it was refused a folder: the app offers "Allow <folder>"
+                    row["reason_kind"], row["needs_folder"] = "folder_not_granted", tr["needs_folder"]
+                    if ok:
+                        row["reason"] = (f"It wanted to use {tr['needs_folder']}, which {turtle_name(root)} may not "
+                                         "use yet.")
             pj = pics.get(f.stem)
             if pj:
                 if pj.get("status") in ("PENDING", "RUNNING"):
@@ -2434,7 +2792,18 @@ def feed(root: Path, st: dict, wait: dict | None, limit: int = 10) -> list[dict]
                                                      "outcome": "stopped" if res.get("stopped") else "failed"})
             rows.append(row)
     rows.sort(key=lambda x: x.get("at") or "", reverse=True)
-    return rows[:limit]
+    # a loop's runs: only its latest run, and only when its notifications are on (the Loops tab shows the rest)
+    notify = {lp["id"]: lp.get("notify", True) for lp in owner_loops.load(sdir(root))}
+    seen_loop: set = set()
+    kept = []
+    for x in rows:
+        lid = x.get("loop_id")
+        if lid:
+            if lid in seen_loop or not notify.get(lid, False):
+                continue
+            seen_loop.add(lid)
+        kept.append(x)
+    return kept[:limit]
 
 
 def app_state(root: Path) -> dict:
@@ -2489,6 +2858,8 @@ def app_state(root: Path) -> dict:
     r = reg.load(root)
     return {"v": 1, "at": oc.utc_now(), "organism": str(root), "name": org_meta(root).get("name"),
             "turtle_name": turtle_name(root),
+            "loops_on": sum(1 for x in owner_loops.load(sdir(root)) if x.get("on")),
+            "files_total": artifacts.count(sdir(root)),
             "roster": roster, "images_waiting": images_waiting,
             "waiting_on": (wait := waiting_on(root, st)), "requests": feed(root, st, wait),
             "mode": st["mode"], "loop_running": st["loop_running"], "paused": st["paused"],
@@ -2804,6 +3175,8 @@ def main(argv: list[str]) -> int:
         if out["spend_cap_usd"]:
             print(f"spent ${out['spent_usd']:.2f} of ${out['spend_cap_usd']:.2f} this {out['spend_period']}")
         return 0
+    if cmd in ("folders", "capabilities", "loops", "artifacts"):
+        return p26_cli(root, cmd, a)
     if cmd == "results":
         try:
             n = int(a[a.index("--limit") + 1]) if "--limit" in a else 10
@@ -2882,6 +3255,8 @@ def main(argv: list[str]) -> int:
                     print(f"  {k} = {cfg.get(k)}")
                 return 2 if a else 0
             k, v = a
+            if k == "sandbox" and v not in ("on", "off", "none"):
+                oc.die("sandbox: on or off", 2)
             if k == "model_start":     # endpoint=command (owner only; kept in the loop's private state)
                 if "=" not in v:
                     oc.die("model_start: <endpoint>=<shell command that starts the model server>", 2)

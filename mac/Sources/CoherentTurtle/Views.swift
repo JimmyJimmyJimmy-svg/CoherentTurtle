@@ -100,11 +100,19 @@ struct PanelView: View {
         VStack(alignment: .leading, spacing: 12) {
             header
             if m.config.firstRunDone || m.preview {
-                taskBox
-                current
-                ForEach(m.state.map(Presenter.openDecisions) ?? []) { d in DecisionCard(d: d) }
-                requests
-                results
+                tabSwitch
+                switch m.tab {
+                case .now:
+                    taskBox
+                    current
+                    ForEach(m.state.map(Presenter.openDecisions) ?? []) { d in DecisionCard(d: d) }
+                    requests
+                    results
+                case .loops:
+                    LoopsView()
+                case .files:
+                    FilesView()
+                }
                 Divider()
                 footer
             } else {
@@ -118,8 +126,28 @@ struct PanelView: View {
         }
         .padding(16)
         .frame(width: 380)
-        .onAppear { if m.focusTask { taskFocused = true; m.focusTask = false } }
-        .onChange(of: m.focusTask) { v in if v { taskFocused = true; m.focusTask = false } }
+        .onAppear {
+            m.panelAppeared()
+            if m.focusTask { m.tab = .now; taskFocused = true; m.focusTask = false }
+        }
+        .onDisappear { m.panelDisappeared() }
+        .onChange(of: m.focusTask) { v in if v { m.tab = .now; taskFocused = true; m.focusTask = false } }
+    }
+
+    /// Now · Loops · Files (P2.6). Files says how many are new since it was last opened.
+    var tabSwitch: some View {
+        Picker("Show", selection: $m.tab) {
+            ForEach(PanelTab.allCases) { t in
+                if t == .files, m.tab != .files, let n = m.filesNew {
+                    Text("Files (\(n))").tag(t)
+                } else {
+                    Text(t.rawValue).tag(t)
+                }
+            }
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .accessibilityLabel("Show")
     }
 
     var header: some View {
@@ -145,6 +173,21 @@ struct PanelView: View {
                     .padding(10)
                     .background(RoundedRectangle(cornerRadius: 9).fill(Color(nsColor: .textBackgroundColor)))
                     .overlay(RoundedRectangle(cornerRadius: 9).stroke(Color.primary.opacity(taskFocused ? 0.35 : 0.15)))
+                // the typed task becomes a loop instead of running once (P2.6)
+                Menu {
+                    ForEach(LoopSchedule.Choice.allCases) { c in
+                        Button(c.title) { Task { await m.repeatTask(c) } }
+                    }
+                } label: {
+                    Image(systemName: "repeat").font(.system(size: 17))
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .padding(.bottom, 5)
+                .disabled(m.taskText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || m.busy != nil)
+                .help("Repeat... Do this task again on a schedule")
+                .accessibilityLabel("Repeat...")
                 Button { Task { await m.send() } } label: {
                     Image(systemName: "arrow.up.circle.fill").font(.system(size: 26))
                 }
@@ -283,10 +326,14 @@ struct RequestRow: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(r.asked ?? "").font(.callout).lineLimit(2)
                 Text(Presenter.requestMeta(r, waitingOn: m.state?.waitingOn, name: m.turtleName)).font(.caption).foregroundColor(.secondary)
+                if let ln = r.loopName, !ln.isEmpty {
+                    Label("Loop: \(ln)", systemImage: "repeat").font(.caption).foregroundColor(.secondary)
+                }
                 if r.state == "failed" {
                     let res = m.state?.results?.first(where: { $0.turnId == r.turnId })
                     FailureDetails(reason: r.reason ?? res?.reason, details: res?.details, log: res?.log,
-                                   again: r.asked)
+                                   again: r.asked, reasonKind: r.reasonKind ?? res?.reasonKind,
+                                   needsFolder: r.needsFolder ?? res?.needsFolder)
                 }
             }
             Spacer(minLength: 4)
@@ -315,14 +362,23 @@ struct FailureDetails: View {
     let details: [String]?
     let log: String?
     let again: String?
+    /// folder_not_granted: the folder it wanted ("Allow <folder>" lets Turtle use it, then asks again; P2.6)
+    var reasonKind: String? = nil
+    var needsFolder: String? = nil
     @State private var open = false
 
     var body: some View {
+        let folder = Presenter.neededFolder(reasonKind: reasonKind, needsFolder: needsFolder)
         VStack(alignment: .leading, spacing: 4) {
-            Text(reason ?? "It ended without saying why.")
+            Text(folder.map { Presenter.folderRefused($0, name: m.turtleName) } ?? reason ?? "It ended without saying why.")
                 .font(.caption).foregroundColor(.primary).fixedSize(horizontal: false, vertical: true)
                 .textSelection(.enabled)
+                .help(folder ?? "")
             HStack(spacing: 10) {
+                if let f = folder {
+                    Button(Presenter.allowLabel(f)) { Task { await m.allowFolder(f, again: again) } }
+                        .help("Let \(m.turtleName) use \(Presenter.tilde(f)), then try the task again")
+                }
                 if !(details ?? []).isEmpty {
                     Button(open ? "Hide Details" : "Show Details") { open.toggle() }
                 }
@@ -369,7 +425,10 @@ struct ResultRow: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(r.title ?? r.asked ?? "").font(.callout).lineLimit(2)
                 Text(meta).font(.caption).foregroundColor(.secondary)
-                if r.failed { FailureDetails(reason: r.reason, details: r.details, log: r.log, again: r.asked) }
+                if r.failed {
+                    FailureDetails(reason: r.reason, details: r.details, log: r.log, again: r.asked,
+                                   reasonKind: r.reasonKind, needsFolder: r.needsFolder)
+                }
             }
             Spacer(minLength: 4)
             if let img = r.image {
@@ -853,6 +912,8 @@ struct SettingsView: View {
                     .font(.caption).foregroundColor(bad || m.nameError != nil ? .red : .secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            FoldersSection()
+            CapabilitiesSection()
             Section("Models \(m.turtleName) uses") {
                 RosterList()
                 FoundModelsList(useLabel: "Use as Main") { f in Task { _ = await m.useFound(f) } }
@@ -900,7 +961,7 @@ struct SettingsView: View {
         }
         .formStyle(.grouped)
         .frame(width: 480, height: 680)
-        .task { await m.loadName(reset: true); await m.loadModels() }
+        .task { await m.loadName(reset: true); await m.loadAccess(); await m.loadModels() }
         .confirmationDialog("Remove Coherent Turtle?", isPresented: $confirmRemove) {
             Button("Remove App, Keep Models and Folder") { Task { await m.remove(deleteModels: false, deleteOrganism: false) } }
             Button("Remove App and Move Models to Trash", role: .destructive) {

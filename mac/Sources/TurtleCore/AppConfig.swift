@@ -15,6 +15,9 @@ public struct AppConfig: Codable, Equatable {
     /// the earlier install this organism came from (kept, never moved)
     public var migratedFrom: String?
     public var seen = Seen()
+    /// files_total when the Files tab was last opened (what is new since is counted from it); optional so an older
+    /// app.json still loads
+    public var filesSeen: Int?
 
     public init() {}
 

@@ -65,6 +65,36 @@ stable-diffusion.cpp (Metal), downloaded the first time a picture is made (about
 The model's own licence applies to what you make (Qwen Research License for Qwen-Image 2.1 Turbo: read it before
 commercial use). From Terminal: `organism image models | get <id> | jobs | make --prompt "..."`.
 
+**Folders Turtle can use** (Settings). Turtle works in its own folder and in the folders you add here; nothing else.
+**Add Folder...** opens the Mac's folder picker. Folders it may never have: your whole home folder, Library, and system
+folders. Desktop, Documents and Downloads are private on a Mac: the first time Turtle opens a folder there, macOS asks
+whether Coherent Turtle may (answer Allow). Each folder shows whether Turtle's background part can open it; if macOS
+said no, open System Settings > Privacy & Security > Files and Folders and turn Coherent Turtle on. When a task needs a
+folder you have not added, the task says so with **Allow <folder>**, which adds it and runs the task again. How it is
+held to these folders: the AI program's file tools refuse other folders, and on a Mac every task runs inside the
+system's sandbox (the one Codex CLI and Claude Code use), so commands cannot write elsewhere or read your private
+folders either.
+
+**What Turtle can do** (Settings): read and change files, run commands, search the web, read web pages, use its own
+browser (a headless Chromium, downloaded on first use; separate from yours, with none of your logins), make pictures.
+Web search needs no account or key: searches go to Exa's search service (the search words leave your Mac; the results
+come back). Each of these can be turned off. Listed as not available: using your own browser (not built yet; it would
+need you to start Chrome for it and macOS's Automation permission), and reading your notifications (macOS does not let
+any app read other apps' notifications).
+
+**Loops** (the Loops tab, or **Repeat...** next to Send): a task Turtle repeats on a schedule, for example every
+30 minutes "check BTC price movements", or every day at 8:00 "summarise the new files in my Downloads folder". Each
+loop shows its schedule in words, whether it is on, when it runs next and how the last run went; **Run Now**, **Edit**
+and **Delete** are on each row. A loop's run waits its turn like any task (never two at once), and if the last run is
+still waiting or working the next one is skipped. Runs missed while the Mac slept are not all made up: one run on
+waking, then the schedule goes on. From Terminal: `organism turtle loops [add --every 30m -- "<task>" | edit | on |
+off | run-now | remove]`.
+
+**Files** (the Files tab): every file Turtle created or edited, newest first, grouped by the task that made it, taken
+from Turtle's own record of what it wrote (not a guess from looking through folders). Click a file for a preview
+(Quick Look), **Open** opens it in its app, **Show in Finder** shows where it is. A file moved or deleted since is
+shown as no longer there. From Terminal: `organism turtle artifacts`.
+
 The turtle icon shows the state: outline = resting, filled = working, orange = needs you, triangle = problem.
 
 Notifications: when a task finishes (Show result / New task), when a decision is needed (answer from the

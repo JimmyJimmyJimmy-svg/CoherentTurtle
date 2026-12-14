@@ -25,11 +25,16 @@ public struct AppState: Decodable, Equatable {
     public var requests: [Request]?
     public var roster: [RosterEntry]?
     public var imagesWaiting: Int?
+    /// How many loops are switched on (`organism turtle loops`).
+    public var loopsOn: Int?
+    /// How many files Turtle has recorded as made or changed (the Files tab; "new" is counted by the app).
+    public var filesTotal: Int?
 
     enum CodingKeys: String, CodingKey {
         case v, at, organism, name, mode, now, waiting, spend, results, decisions, notices, model, paused, roster
         case loopRunning = "loop_running", parkedReason = "parked_reason", defaultPipe = "default_pipe"
         case waitingOn = "waiting_on", requests, imagesWaiting = "images_waiting", turtleName = "turtle_name"
+        case loopsOn = "loops_on", filesTotal = "files_total"
     }
 
     /// A model Turtle may use (organism model roster), as app-state lists it.
@@ -55,9 +60,13 @@ public struct AppState: Decodable, Equatable {
         public var endedAt: String?
         public var image: String?          // a picture made for this request
         public var detail: String?         // e.g. "making the picture"
+        public var needsFolder: String?    // reason_kind folder_not_granted: the folder it wanted (Allow <folder>)
+        public var loopId: String?         // asked by a loop (not typed by the person)
+        public var loopName: String?
         enum CodingKeys: String, CodingKey {
             case id, asked, at, state, outcome, image, detail, reason
-            case reasonKind = "reason_kind", turnId = "turn_id", endedAt = "ended_at"
+            case reasonKind = "reason_kind", turnId = "turn_id", endedAt = "ended_at", needsFolder = "needs_folder"
+            case loopId = "loop_id", loopName = "loop_name"
         }
         public init(id: String, asked: String?, at: String? = nil, state: String?, reasonKind: String? = nil,
                     outcome: String? = nil, turnId: String? = nil, endedAt: String? = nil, image: String? = nil,
@@ -124,10 +133,15 @@ public struct AppState: Decodable, Equatable {
         public var stoppedByYou: Bool?
         public var details: [String]?      // the last log lines, for Show Details
         public var log: String?            // the session's log file
+        public var reasonKind: String?     // e.g. folder_not_granted
+        public var needsFolder: String?    // the folder it wanted, for reason_kind folder_not_granted
+        public var loopId: String?         // the loop that asked for it
+        public var loopName: String?
         public var id: String { turnId }
         enum CodingKeys: String, CodingKey {
             case member, outcome, seconds, asked, summary, title, changed, open, kind, image, prompt, reason, details, log
             case turnId = "turn_id", endedAt = "ended_at", costUsd = "cost_usd", stoppedByYou = "stopped_by_you"
+            case reasonKind = "reason_kind", needsFolder = "needs_folder", loopId = "loop_id", loopName = "loop_name"
         }
         /// Did not finish (and the owner did not stop it): show why, the details and Try Again.
         public var failed: Bool { reason != nil && stoppedByYou != true }

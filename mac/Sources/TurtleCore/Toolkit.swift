@@ -215,6 +215,106 @@ public final class Toolkit {
         }
         return await run(a, timeout: 30)
     }
+
+    // MARK: folders, capabilities, loops, files (DESIGN_P2_6 frozen contract; exit 2 = refused, one sentence on stderr)
+
+    /// A command that prints one JSON object: the decoded answer, or the sentence to show (the toolkit's own refusal
+    /// as it is). A change that worked but printed nothing readable is still ok: (nil, nil), and the caller lists again.
+    public func json<T: Decodable>(_ args: [String], as: T.Type, timeout: TimeInterval = 30) async -> (T?, String?) {
+        let r = await run(args, timeout: timeout)
+        return Toolkit.decodeReply(r, as: T.self)
+    }
+
+    public static func decodeReply<T: Decodable>(_ r: CommandResult, as: T.Type) -> (T?, String?) {
+        guard r.ok else {
+            if r.timedOut { return (nil, "Turtle took too long to answer. Try again in a moment.") }
+            let m = r.message
+            return (nil, m.isEmpty ? "Turtle didn't respond. Try again in a moment." : m)
+        }
+        // the JSON object is the last line that starts with "{" (a warning line before it is not the answer)
+        let line = r.out.split(separator: "\n").last { $0.trimmingCharacters(in: .whitespaces).hasPrefix("{") }
+        let text = line.map(String.init) ?? r.out
+        if let v = try? JSONDecoder().decode(T.self, from: Data(text.utf8)) { return (v, nil) }
+        if let v = try? JSONDecoder().decode(T.self, from: Data(r.out.utf8)) { return (v, nil) }
+        return (nil, nil)
+    }
+
+    public static func foldersArguments(_ verb: String? = nil, path: String? = nil) -> [String] {
+        switch verb {
+        case nil: return ["turtle", "folders", "--json"]
+        case "check": return ["turtle", "folders", "check", "--json"]
+        default: return ["turtle", "folders", verb!] + (path.map { [$0] } ?? [])
+        }
+    }
+
+    public func folders() async -> (FolderList?, String?) {
+        await json(Toolkit.foldersArguments(), as: FolderList.self)
+    }
+    public func addFolder(_ path: String) async -> (FolderList?, String?) {
+        await json(Toolkit.foldersArguments("add", path: path), as: FolderList.self)
+    }
+    public func removeFolder(_ path: String) async -> (FolderList?, String?) {
+        await json(Toolkit.foldersArguments("remove", path: path), as: FolderList.self)
+    }
+    /// Probes each granted folder from Turtle's own process (macOS may ask the person once per protected folder).
+    public func checkFolders() async -> (FolderList?, String?) {
+        await json(Toolkit.foldersArguments("check"), as: FolderList.self, timeout: 120)
+    }
+
+    public static func capabilitiesArguments(_ id: String? = nil, on: Bool = true) -> [String] {
+        guard let id = id else { return ["turtle", "capabilities", "--json"] }
+        return ["turtle", "capabilities", on ? "on" : "off", id]
+    }
+
+    public func capabilities() async -> (CapabilityList?, String?) {
+        await json(Toolkit.capabilitiesArguments(), as: CapabilityList.self, timeout: 60)
+    }
+    public func setCapability(_ id: String, on: Bool) async -> (CapabilityList?, String?) {
+        await json(Toolkit.capabilitiesArguments(id, on: on), as: CapabilityList.self, timeout: 60)
+    }
+
+    /// `loops add --every <S> [--name <N>] -- <task>`.
+    public static func loopAddArguments(every: String, name: String?, task: String) -> [String] {
+        var a = ["turtle", "loops", "add", "--every", every]
+        if let n = name?.trimmingCharacters(in: .whitespacesAndNewlines), !n.isEmpty { a += ["--name", n] }
+        return a + ["--", task]
+    }
+
+    /// `loops edit <id> [--name N] [--every S] [--on|--off] [--notify on|off] [-- <task>]`: only what changed.
+    public static func loopEditArguments(id: String, name: String? = nil, every: String? = nil, on: Bool? = nil,
+                                         notify: Bool? = nil, task: String? = nil) -> [String] {
+        var a = ["turtle", "loops", "edit", id]
+        if let n = name { a += ["--name", n] }
+        if let e = every { a += ["--every", e] }
+        if let o = on { a.append(o ? "--on" : "--off") }
+        if let n = notify { a += ["--notify", n ? "on" : "off"] }
+        if let t = task { a += ["--", t] }
+        return a
+    }
+
+    public func loops() async -> (LoopList?, String?) {
+        await json(["turtle", "loops", "--json"], as: LoopList.self)
+    }
+    public func addLoop(every: String, name: String?, task: String) async -> (LoopReply?, String?) {
+        await json(Toolkit.loopAddArguments(every: every, name: name, task: task), as: LoopReply.self)
+    }
+    public func editLoop(id: String, name: String? = nil, every: String? = nil, on: Bool? = nil, notify: Bool? = nil,
+                         task: String? = nil) async -> (LoopReply?, String?) {
+        await json(Toolkit.loopEditArguments(id: id, name: name, every: every, on: on, notify: notify, task: task),
+                   as: LoopReply.self)
+    }
+    public func removeLoop(_ id: String) async -> (LoopReply?, String?) {
+        await json(["turtle", "loops", "remove", id], as: LoopReply.self)
+    }
+    public func runLoopNow(_ id: String) async -> (LoopReply?, String?) {
+        await json(["turtle", "loops", "run-now", id], as: LoopReply.self)
+    }
+
+    public func artifacts(limit: Int? = nil) async -> (ArtifactList?, String?) {
+        var a = ["turtle", "artifacts", "--json"]
+        if let n = limit { a += ["--limit", String(n)] }
+        return await json(a, as: ArtifactList.self, timeout: 60)
+    }
 }
 
 /// Bytes collected by a reader thread and read once it is done.

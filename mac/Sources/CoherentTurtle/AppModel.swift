@@ -14,6 +14,46 @@ enum SetupStep: Equatable {
     case moveFirst                  // opened from the disk image or a temporary copy: move to Applications first
 }
 
+/// The panel's three views: today's panel, the loops, the files Turtle made or changed.
+enum PanelTab: String, CaseIterable, Identifiable {
+    case now = "Now", loops = "Loops", files = "Files"
+    var id: String { rawValue }
+}
+
+/// The New Loop / Edit Loop form (shown in the Loops view; editing nil = a new loop).
+struct LoopDraft: Equatable {
+    var editing: String?
+    var name = ""
+    var task = ""
+    var choice: LoopSchedule.Choice? = .hourly      // nil = keep the loop's own schedule (one the menu does not offer)
+    var keep: LoopSchedule?                         // that schedule
+    var time = Calendar.current.date(bySettingHour: 9, minute: 0, second: 0, of: Date()) ?? Date()
+    var notify = true
+
+    var schedule: LoopSchedule? {
+        guard let c = choice else { return keep }
+        let hm = Calendar.current.dateComponents([.hour, .minute], from: time)
+        return c.schedule(time: Presenter.clock(hour: hm.hour ?? 9, minute: hm.minute ?? 0))
+    }
+
+    init() {}
+
+    init(_ l: TurtleLoop) {
+        editing = l.id
+        name = l.name ?? ""
+        task = l.task ?? ""
+        notify = l.notify != false
+        let s = LoopSchedule(l)
+        choice = s?.choice
+        keep = s?.choice == nil ? s : nil
+        if s == nil { choice = .hourly }
+        if let t = s?.time, let hm = Presenter.parseClock(t),
+           let d = Calendar.current.date(bySettingHour: hm.hour, minute: hm.minute, second: 0, of: Date()) {
+            time = d
+        }
+    }
+}
+
 @MainActor
 final class AppModel: ObservableObject {
     static let shared = AppModel()
@@ -64,6 +104,25 @@ final class AppModel: ObservableObject {
     @Published var savedName: String?
     /// the name being typed (setup's last step, Settings)
     @Published var nameDraft = ""
+    // P2.6: loops, files, folders, what Turtle can do (DESIGN_P2_6 frozen contract)
+    @Published var tab: PanelTab = .now { didSet { if tab != oldValue { Task { await self.tabOpened() } } } }
+    @Published var loops: [TurtleLoop]?
+    @Published var loopsNote: String?       // why the loops could not be read or a change did not work
+    @Published var loopDraft: LoopDraft?    // the New Loop / Edit form, when open
+    @Published var fileGroups: [ArtifactList.Group]?
+    @Published var filesNote: String?
+    @Published var folders: FolderList?
+    @Published var foldersNote: String?
+    @Published var capabilities: [CapabilityList.Capability]?
+    @Published var capabilitiesNote: String?
+    @Published var checkingFolders = false
+    /// open panels (the menu-bar window and the panel window): the visible tab is read on the poll only then
+    private var panelsOpen = 0
+    private var tabBusy = false
+    private var tabAgain = false            // a read was asked for while one ran: read once more after it
+    private var tabReadAt = Date.distantPast
+    /// Loops and Files are read on the poll at most this often (a tab being opened reads at once)
+    static let tabPollSeconds: TimeInterval = 30
     /// why the name typed was not saved (shown under the name field)
     @Published var nameError: String?
 
@@ -214,6 +273,9 @@ final class AppModel: ObservableObject {
         }
         stateError = err ?? adoptProblem
         error = stateError
+        if panelsOpen > 0 && tab != .now && Date().timeIntervalSince(tabReadAt) >= Self.tabPollSeconds {
+            await refreshTab()
+        }
         var problems: [(cause: String, text: String)] = []
         if let s = s, s.mode == "turtle", s.loopRunning == false, s.paused != true, config.firstRunDone {
             problems.append(("loop", "\(turtleName) stopped. Click here, then choose Start \(turtleName)."))
@@ -389,6 +451,223 @@ final class AppModel: ObservableObject {
             _ = await service.kick(mode: config.serviceMode, toolkit: toolkit)
         }
         await poll()
+    }
+
+    // MARK: P2.6 loops, files, folders, capabilities (each one is a toolkit command of the frozen contract)
+
+    func panelAppeared() {
+        panelsOpen += 1
+        Task { await self.tabOpened() }
+    }
+
+    func panelDisappeared() { panelsOpen = max(0, panelsOpen - 1) }
+
+    /// Files new since the Files tab was last opened (nil = nothing to say).
+    var filesNew: Int? { Presenter.filesNew(total: state?.filesTotal, seen: config.filesSeen) }
+
+    /// A tab was opened: read what it shows now, and remember the files seen.
+    func tabOpened() async {
+        guard !preview else { return }
+        if tab == .files, let t = state?.filesTotal, config.filesSeen != t {
+            config.filesSeen = t
+            saveConfig(onlyIfChanged: true)
+        }
+        await refreshTab()
+    }
+
+    func refreshTab() async {
+        guard !preview, toolkit.organism != nil else { return }
+        guard !tabBusy else { tabAgain = true; return }      // not dropped: read again when this one ends
+        tabBusy = true
+        defer { tabBusy = false }
+        repeat {
+            tabAgain = false
+            tabReadAt = Date()
+            switch tab {
+            case .now: break
+            case .loops: await loadLoops()
+            case .files:
+                await loadFiles()
+                if let t = state?.filesTotal, config.filesSeen != t { config.filesSeen = t; saveConfig(onlyIfChanged: true) }
+            }
+        } while tabAgain
+    }
+
+    func loadLoops() async {
+        guard !preview else { return }
+        let (l, e) = await toolkit.loops()
+        if let l = l {
+            if loops != l.loops { loops = l.loops }      // assigned only when changed: no redraw every read
+            if loopsNote != nil { loopsNote = nil }
+        } else if let e = e {
+            loopsNote = "Loops couldn't be read: \(e)"
+        }
+    }
+
+    /// Show a loop change at once, then read the list again (next run times come from the toolkit).
+    private func applyLoop(_ reply: (LoopReply?, String?), ok: String?) async -> Bool {
+        if let e = reply.1 { loopsNote = "That didn't work: \(e)"; return false }
+        loopsNote = nil
+        if let l = reply.0?.loop, var all = loops {
+            if let i = all.firstIndex(where: { $0.id == l.id }) { all[i] = l } else { all.insert(l, at: 0) }
+            loops = all
+        }
+        if let id = reply.0?.removed { loops?.removeAll { $0.id == id } }
+        if let o = ok { flash = o; Task { try? await Task.sleep(nanoseconds: 5_000_000_000); if self.flash == o { self.flash = nil } } }
+        await loadLoops()
+        return true
+    }
+
+    /// Save the New Loop / Edit form.
+    func saveLoopDraft() async {
+        guard let d = loopDraft, !preview else { return }
+        let task = d.task.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !task.isEmpty, let sched = d.schedule else { return }
+        let name = d.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let id = d.editing, loops?.contains(where: { $0.id == id }) != true {
+            // the loop is no longer in the list (deleted elsewhere): send everything to it, never a new add
+            let r = await toolkit.editLoop(id: id, name: name, every: sched.every, notify: d.notify, task: task)
+            if await applyLoop(r, ok: "Loop saved.") { loopDraft = nil }
+        } else if let id = d.editing, let old = loops?.first(where: { $0.id == id }) {
+            let oldSched = LoopSchedule(old)
+            let r = await toolkit.editLoop(id: id,
+                                           name: name == (old.name ?? "") ? nil : name,
+                                           every: sched == oldSched ? nil : sched.every,
+                                           notify: d.notify == (old.notify != false) ? nil : d.notify,
+                                           task: task == (old.task ?? "") ? nil : task)
+            if await applyLoop(r, ok: "Loop saved.") { loopDraft = nil }
+        } else {
+            let r = await toolkit.addLoop(every: sched.every, name: name, task: task)
+            guard await applyLoop(r, ok: Presenter.loopMade(sched.words, name: turtleName)) else { return }
+            if !d.notify, let id = r.0?.loop?.id { _ = await applyLoop(await toolkit.editLoop(id: id, notify: false), ok: nil) }
+            loopDraft = nil
+        }
+    }
+
+    func setLoop(_ l: TurtleLoop, on: Bool) async {
+        guard !preview else { loops = loops?.map { var x = $0; if x.id == l.id { x.on = on }; return x }; return }
+        _ = await applyLoop(await toolkit.editLoop(id: l.id, on: on), ok: nil)
+    }
+
+    func runLoopNow(_ l: TurtleLoop) async {
+        guard !preview else { return }
+        let r = await toolkit.runLoopNow(l.id)
+        let busy = r.0?.loop?.lastResult == "skipped_busy"
+        _ = await applyLoop(r, ok: busy ? "The last run of this loop is still going, so it wasn't started again."
+                                         : "Started. \(turtleName) does it next.")
+        await poll()
+    }
+
+    func removeLoop(_ l: TurtleLoop) async {
+        guard !preview else { loops?.removeAll { $0.id == l.id }; return }
+        _ = await applyLoop(await toolkit.removeLoop(l.id), ok: "Loop deleted.")
+    }
+
+    /// "Repeat..." next to Send: the typed task becomes a loop instead of running once. A daily or weekday choice
+    /// opens the form in Loops so the time can be picked.
+    func repeatTask(_ choice: LoopSchedule.Choice) async {
+        let t = taskText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty else { return }
+        if choice.needsTime {
+            var d = LoopDraft()
+            d.task = t
+            d.choice = choice
+            loopDraft = d
+            taskText = ""
+            tab = .loops
+            return
+        }
+        guard !preview else { return }
+        busy = "Making the loop..."
+        let s = choice.schedule()
+        let r = await toolkit.addLoop(every: s.every, name: nil, task: t)
+        busy = nil
+        if let e = r.1 { error = "The loop wasn't made: \(e)"; return }
+        error = nil
+        taskText = ""
+        flash = Presenter.loopMade(s.words, name: turtleName)
+        Task { try? await Task.sleep(nanoseconds: 6_000_000_000); self.flash = nil }
+        await poll()
+    }
+
+    func loadFiles() async {
+        guard !preview else { return }
+        let (a, e) = await toolkit.artifacts(limit: 200)
+        if let a = a {
+            let g = a.newestFirst
+            if fileGroups != g { fileGroups = g }
+            if filesNote != nil { filesNote = nil }
+        } else if let e = e {
+            filesNote = "The files list couldn't be read: \(e)"
+        }
+    }
+
+    func loadAccess() async {
+        guard !preview else { return }
+        let (f, fe) = await toolkit.folders()
+        if let f = f { folders = f; foldersNote = nil } else if let e = fe { foldersNote = "Folders couldn't be read: \(e)" }
+        let (c, ce) = await toolkit.capabilities()
+        if let c = c { capabilities = c.capabilities; capabilitiesNote = nil } else if let e = ce {
+            capabilitiesNote = "This list couldn't be read: \(e)"
+        }
+    }
+
+    private func applyFolders(_ r: (FolderList?, String?)) async -> Bool {
+        if let e = r.1 { foldersNote = e; return false }
+        foldersNote = nil
+        if let f = r.0 { folders = f } else { await loadAccess() }
+        return true
+    }
+
+    /// The macOS folder picker (folders only); the person picking it is their consent for the app.
+    func chooseFolder(_ title: String) -> URL? {
+        let p = NSOpenPanel()
+        p.title = title
+        p.prompt = "Allow"
+        p.canChooseFiles = false
+        p.canChooseDirectories = true
+        p.canCreateDirectories = true
+        p.allowsMultipleSelection = false
+        NSApp.activate(ignoringOtherApps: true)
+        return p.runModal() == .OK ? p.url : nil
+    }
+
+    func addFolder() async {
+        guard !preview else { return }
+        guard let u = chooseFolder("Choose a folder \(turtleName) can use") else { return }
+        if await applyFolders(await toolkit.addFolder(u.path)) { await checkFolders() }
+    }
+
+    func removeFolder(_ path: String) async {
+        guard !preview else { return }
+        _ = await applyFolders(await toolkit.removeFolder(path))
+    }
+
+    /// Turtle opens each folder from its own process (macOS may ask once per protected folder).
+    func checkFolders() async {
+        guard !preview else { return }
+        checkingFolders = true
+        _ = await applyFolders(await toolkit.checkFolders())
+        checkingFolders = false
+    }
+
+    func setCapability(_ id: String, on: Bool) async {
+        guard !preview else { capabilities = capabilities?.map { var c = $0; if c.id == id { c.on = on }; return c }; return }
+        let (c, e) = await toolkit.setCapability(id, on: on)
+        if let e = e { capabilitiesNote = "That didn't work: \(e)" } else { capabilitiesNote = nil }
+        if let c = c { capabilities = c.capabilities } else { await loadAccess() }
+    }
+
+    /// A task stopped because it needed a folder Turtle may not use: let Turtle use it, then ask again.
+    func allowFolder(_ path: String, again: String?) async {
+        guard !preview else { return }
+        let (_, e) = await toolkit.addFolder(path)
+        if let e = e { error = "\(Presenter.folderName(path)) wasn't added: \(e)"; return }
+        await loadAccess()
+        if let a = again, !a.isEmpty { await tryAgain(a) } else {
+            flash = "\(turtleName) can now use \(Presenter.folderName(path))."
+            Task { try? await Task.sleep(nanoseconds: 5_000_000_000); self.flash = nil }
+        }
     }
 
     func open(path: String) {

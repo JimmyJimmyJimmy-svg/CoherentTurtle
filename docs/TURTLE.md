@@ -307,6 +307,27 @@ turn; a failed attempt that is tried once more is not recorded), and gives the m
 `image_runs`). The image engine is pinned in `lib/install/engines.lock` (macOS 26+ on Apple silicon; Linux x64 needs
 glibc 2.38+ and libgomp).
 
+## Folders, what it can do, loops and files
+
+```
+organism turtle folders add ~/Documents/Taxes     # a folder the turtle may use (owner only); folders | remove | check
+organism turtle capabilities                      # what it can do here; capabilities on|off web_search|web_fetch|browser|pictures
+organism turtle loops add --every 30m -- "check BTC price movements"   # 30m, 2h, hourly, daily@08:00, weekdays@08:00
+organism turtle loops                             # edit <id> | on|off <id> | run-now <id> | remove <id>
+organism turtle artifacts                         # files the turtle created or edited, by task
+```
+
+The turtle works in its organism folder and the folders added here. On the open pipe OpenCode's file tools refuse
+other folders; on a Mac each turn also runs under the system sandbox (`sandbox-exec`): no writes outside those
+folders, and Desktop, Documents, Downloads, iCloud Drive, Mail, Messages and other private folders unreadable unless
+added (`organism turtle set sandbox off` turns the sandbox off). A task refused a folder records it, so the app can
+offer to add it. Web search is OpenCode's own tool on Exa's hosted search (no key); web pages are OpenCode's
+`webfetch`; both are off for other pipes and when switched off. A loop's run is an ordinary owner request in the
+one-at-a-time queue; a loop whose last run is still waiting is skipped; missed runs give one catch-up. Files come from
+each turn's own tool calls (its log) and the organism's change record, inside the allowed folders only.
+
+Ideas not built yet: docs/ROADMAP.md.
+
 ## Turning it off
 
 `organism turtle uninstall` stops the service; `organism turtle off` returns the organism to normal (several sessions

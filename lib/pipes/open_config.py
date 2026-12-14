@@ -46,6 +46,28 @@ cfg = {"$schema": "https://opencode.ai/config.json", "autoupdate": False, "share
 # write, edit, bash, grep and glob; the rest is off (`question` would wait for a person who is not there).
 cfg["tools"] = {t: False for t in ("todowrite", "todoread", "webfetch", "websearch", "codesearch", "task", "skill",
                                    "question", "batch", "patch", "list", "multiedit")}
+# The turtle turns web search / web pages on when the owner allows them (Settings > What Turtle can do): websearch is
+# OpenCode's own tool on Exa's hosted search (no key; OPENCODE_ENABLE_EXA set by open.sh), webfetch reads one page.
+if os.environ.get("ORGANISM_WEB_SEARCH") == "1":
+    cfg["tools"]["websearch"] = True
+if os.environ.get("ORGANISM_WEB_FETCH") == "1":
+    cfg["tools"]["webfetch"] = True
+# Folders: when the turtle says which folders a turn may use, OpenCode's file tools refuse every other folder outside
+# the working folder (permission external_directory; the model is told plainly). Verified with OpenCode 1.19.6.
+try:              # a JSON list (folder names may contain ':'); a plain ':'-separated list is read too
+    allowed = json.loads(os.environ.get("ORGANISM_ALLOWED_DIRS") or "[]")
+    allowed = [d for d in allowed if isinstance(d, str) and d.startswith("/")]
+except ValueError:
+    allowed = [d for d in os.environ.get("ORGANISM_ALLOWED_DIRS", "").split(os.pathsep) if d.startswith("/")]
+allowed += [os.path.realpath(d) for d in allowed if os.path.realpath(d) not in allowed]   # both forms (/tmp, /private/tmp)
+if allowed:
+    kit = str(Path(__file__).resolve().parents[2])
+    ext = {"*": "deny"}
+    for d in allowed + [kit]:
+        d = d.rstrip("/") or "/"
+        ext[d] = "allow"
+        ext[d + "/*"] = "allow"
+    cfg["permission"] = {"external_directory": ext}
 if ep.get("context", 0) >= 65536 and (root / "CLAUDE.md").is_file():
     cfg["instructions"] = [str(root / "CLAUDE.md")]   # room for the root charter next to the member's AGENTS.md
 print(key_env)

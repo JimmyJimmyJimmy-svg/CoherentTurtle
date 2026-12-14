@@ -20,8 +20,8 @@ sys.path[:0] = [str(KIT / "lib"), str(KIT / "core" / "registry"), str(KIT / "cor
 import reg  # noqa: E402
 import pil  # noqa: E402
 
-BASE = {"owner": 100, "notice": 45, "inbox": 40, "recover": 35, "request": 30, "loop_due": 25, "reports": 20,
-        "root_plan": 50}
+BASE = {"owner": 100, "notice": 45, "inbox": 40, "scheduled": 38, "recover": 35, "request": 30, "loop_due": 25,
+        "reports": 20, "root_plan": 50}       # scheduled: a run of the owner's loop (below your own tasks and inbox)
 URG = {"critical": 60, "elevated": 25}
 REPORT_TYPES = ("REPORT", "ACK", "INFO", "HANDSHAKE", "STATUS", "PROGRESS", "HEARTBEAT")
 WORD = {"claude": "Claude", "codex": "Codex", "gemini": "Gemini", "antigravity": "Antigravity", "open": "OpenCode"}
@@ -149,7 +149,7 @@ def candidates(root: Path, cfg: dict, stats: dict) -> tuple[list[dict], list[str
             ids = {x for w in waiting[mid] for x in ((w.get("payload") or {}).get("blocked_requests") or [])}
             if not ids or f.stem in ids or rel in ids:
                 continue      # this branch waits for the owner; the member's other reasons still run
-        k = {"notice": "notice", "owner_input": "owner"}.get(kind, "request")
+        k = {"notice": "notice", "owner_input": "owner", "owner_loop": "scheduled"}.get(kind, "request")
         add(mid, k, _ts(q.get("created_at")), q.get("why") or ("asked to run" if kind == "water" else "asked for another turn"),
             q.get("urgency"), rel, pin=bool(q.get("pin")))
 
