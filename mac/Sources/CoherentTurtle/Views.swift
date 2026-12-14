@@ -865,6 +865,9 @@ struct LiveView: View {
                 CrawlingTurtle()
                 let act = Presenter.activity(l, name: m.turtleName)
                 Text(Presenter.liveMeta(l)).font(.caption).foregroundColor(.secondary)
+                if let c = Presenter.contextLine(l) {
+                    Text(c).font(.caption).foregroundColor(.secondary)
+                }
                 if act.stalled {
                     Label { Text(act.text).font(.callout).fixedSize(horizontal: false, vertical: true) } icon: {
                         Image(systemName: "exclamationmark.triangle.fill").foregroundColor(.orange)

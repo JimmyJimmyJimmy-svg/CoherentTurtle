@@ -29,6 +29,7 @@ usage: organism <command> [args]   (every command takes --help)
   artifact list|read <member-id>    a member's output files (never .env, keys or other members' files)
   events [--since ID] [--follow]    the event journal (.organism/events.jsonl)
   usage [--member ID]               time, tokens and reported cost per member (logs/usage.jsonl)
+  context [member] [--json]         a session's context budget: what the model holds (asked from the engine) - buffer
   serve [--port N]                  the console gateway: HTTP API + event stream + MCP on 127.0.0.1
   serve token create|list|revoke    bearer tokens for the gateway (owner | agent | read)
   mcp                               the agent tools over MCP stdio (no owner-only verbs)
@@ -120,6 +121,7 @@ case "$cmd" in
   turtle)    exec $PY "$KIT/core/turtle/turtle.py" "$@" ;;
   model)     exec $PY "$KIT/core/model/model.py" "$@" ;;
   image)     exec $PY "$KIT/core/model/image.py" "$@" ;;
+  context)   exec $PY "$KIT/lib/context_budget.py" "$@" ;;
   sensors)
     sub="${1:-}"; [[ $# -gt 0 ]] && shift
     case "$sub" in

@@ -356,8 +356,12 @@ def main() -> int:
         x.write_bytes(b"GGUF" + os.urandom(1000))
     run("model", "import", str(a1), "--name", "gen")
     run("model", "import", str(a2), "--name", "coder")
-    task = T.build_task(org, {"member": "root", "kinds": ["inbox"], "refs": []}, cfg, {}, {"minutes": 10, "steps": 5})
-    check("task: members are told how to ask for a picture", "organism image ask --prompt" in task)
+    # how to ask for a picture is in every session's prompt, the same in both run modes (audit parity, 2026-12-14)
+    sys.path.insert(0, str(KIT / "core" / "water"))
+    import prompt as promptmod
+    pl = promptmod.picture_lines(org)
+    check("prompt: members are told how to ask for a picture (both run modes)",
+          any("organism image ask --prompt" in x for x in pl), pl)
     r1 = run("model", "roster", "add", "gen", "general")
     r2 = run("model", "roster", "add", "coder", "coding")
     r3 = run("model", "roster", "add", "qwen-image-2.1-turbo", "image")

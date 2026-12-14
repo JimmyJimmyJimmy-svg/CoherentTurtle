@@ -116,8 +116,10 @@ public enum Presenter {
         case "stopped": parts.append("Stopped")                // only when you stopped it
         case "failed": parts.append("Did not finish")           // the reason is shown on its own line
         default:
-            if r.waitingOn == "continue" {        // the answer reached the model's length limit: it goes on (Snake)
-                parts.append("Continuing: the answer reached the model's length limit")
+            if r.waitingOn == "continue" {        // it goes on in the next session (Snake; context budget)
+                parts.append(r.continueKind == "context"
+                             ? "Continuing: the session used its context budget"
+                             : "Continuing: the answer reached the model's length limit")
                 break
             }
             let onEngine = r.waitingOn == "model" || (r.reasonKind ?? waitingOn?.kind) == "model"
@@ -154,6 +156,16 @@ public enum Presenter {
             parts.append("active " + (a < 60 ? "\(a) s ago" : duration(seconds: Double(a)) + " ago"))
         }
         return parts.joined(separator: " · ")
+    }
+
+    /// "Context: 12,300 of 54,000 tokens (23%)" for the running session; nil before its first step or with no budget.
+    public static func contextLine(_ l: LiveState) -> String? {
+        guard let c = l.context, let b = c.budget, b > 0, let u = c.used, u > 0 else { return nil }
+        let f = NumberFormatter()
+        f.numberStyle = .decimal
+        f.locale = Locale(identifier: "en_US")
+        let n = { (x: Int) in f.string(from: NSNumber(value: x)) ?? String(x) }
+        return "Context: \(n(u)) of \(n(b)) tokens (\(min(100, u * 100 / b))%)"
     }
 
     /// A name a person can tell apart: "Qwen3 8B" from "unsloth/Qwen3-8B-GGUF · Qwen3-8B-Q4_K_M",

@@ -8,7 +8,8 @@ Explicitly stops a member's live session:
 Either way the outcome is recorded: logs/water_audit.jsonl (`stopped`), .organism/events.jsonl (`stop_requested`,
 `stopped`), and an undelivered wind-down signal is withdrawn so the member's NEXT session does not start by winding
 down. A member with no live session: nothing is sent; the outcome `not_running` is recorded.
-Only the URGENT hook of the claude pipe delivers the wind-down; on other pipes the grace period simply runs out.
+The claude pipe's hook and the open pipe's OpenCode plugin deliver the wind-down; on other pipes the grace period
+simply runs out.
 """
 from __future__ import annotations
 
@@ -96,6 +97,10 @@ def stop(root: Path, member: str, grace: float, message: str, src: str) -> str:
     r = reg.load(root)
     reg.must_get(r, member)
     live = sessions.alive(root, member)
+    # a stopped member is not continued by its session runner after a full context budget (review B1); written even
+    # when nothing runs now, so a continuation about to start (between two sessions) sees it too (re-check N7)
+    oc.atomic_write(root / ".organism" / "run" / "stopped" / member,
+                    json.dumps({"t": time.time(), "by": src, "pids": [int(e["pid"]) for e in live]}) + "\n")
     if not live:
         _audit(root, member, "not_running", [])
         events.emit(root, "stopped", member=member, outcome="not_running")

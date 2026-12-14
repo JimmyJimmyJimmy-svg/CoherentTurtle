@@ -5,11 +5,14 @@
                       --anti-binder "rejected option" --why-rejected "..." --resurrection "..."
                       [--payload-json '{...}' | --payload-file F | --message "text"] [--status PENDING]
   organism wall list [--to B] [--from A] [--status S] [--json]
+  organism wall show <file> [--json]
   organism wall ack <file> --status ACCEPTED|IN_PROGRESS|COMPLETED|FAILED|RETRY|ESCALATED [--by ID] [--result "..."]
   organism wall check            exit 1 listing every live wall missing anti_binder / citations (F-DRIFT-3, F-DRIFT-5)
 
 Lifecycle: PENDING -> ACCEPTED -> IN_PROGRESS -> COMPLETED | FAILED -> RETRY (max 3) -> ESCALATED. Every transition is
 appended to the wall's `history` with a timestamp. Endpoints are registry members, `owner`, or `all`.
+A wall in an owner-to-* channel that the owner did not write (no owner seal) is marked NOT FROM THE OWNER in `list`
+and `show` ("not_from_owner": true with --json), in every run mode.
 """
 from __future__ import annotations
 
@@ -72,6 +75,14 @@ def _owner_seal():
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "turtle"))
     import owner_seal
     return owner_seal
+
+
+def _forged(root: Path, f: Path, w, ledger: dict | None = None) -> bool:
+    try:
+        rel = str(Path(f).resolve().relative_to(root.resolve()))
+    except ValueError:
+        return False
+    return _owner_seal().forged_owner_wall(root, rel, w, ledger)
 
 
 def _via() -> dict:
@@ -154,6 +165,7 @@ def main(argv: list[str]) -> int:
         ap.add_argument("--json", action="store_true")
         a = ap.parse_args(rest)
         rows = []
+        led = None
         for ch, f, w in pil.iter_walls(root):
             src, _, dst = ch.partition("-to-")
             if (a.dst and dst != a.dst) or (a.src and src != a.src):
@@ -161,13 +173,50 @@ def main(argv: list[str]) -> int:
             st = (w or {}).get("status", "MALFORMED") if isinstance(w, dict) else "MALFORMED"
             if a.status and st != a.status:
                 continue
-            rows.append({"file": str(f.relative_to(root)), "status": st, "type": (w or {}).get("type"),
-                         "age_h": pil.age_hours((w or {}).get("created_at"))})
+            row = {"file": str(f.relative_to(root)), "status": st,
+                   "type": w.get("type") if isinstance(w, dict) else None,
+                   "age_h": pil.age_hours(w.get("created_at") if isinstance(w, dict) else None)}
+            if src == "owner":
+                if led is None:
+                    led = _owner_seal().ledger(root)
+                if _forged(root, f, w, led):
+                    # an organism that has never sealed an owner wall (walls written before seals existed, normal
+                    # run mode): unverified, not forged (review m9)
+                    row["owner_unverified" if not led else "not_from_owner"] = True
+            rows.append(row)
         if a.json:
             print(json.dumps(rows, indent=2))
         else:
             for r in rows:
-                print(f"{r['status']:<12} {str(r['age_h']) + 'h':>8}  {r['file']}")
+                print(f"{r['status']:<12} {str(r['age_h']) + 'h':>8}  {r['file']}"
+                      + ("  (NOT FROM THE OWNER)" if r.get("not_from_owner") else "")
+                      + ("  (owner not verified: this organism has no owner seals)" if r.get("owner_unverified") else ""))
+            if any(r.get("not_from_owner") for r in rows):
+                print("NOT FROM THE OWNER: " + _owner_seal().NOT_FROM_OWNER.split(": ", 1)[1])
+        return 0
+    if cmd == "show":
+        ap = argparse.ArgumentParser(prog="organism wall show")
+        ap.add_argument("file")
+        ap.add_argument("--json", action="store_true")
+        a = ap.parse_args(rest)
+        p = Path(a.file)
+        if not p.is_absolute() and not p.exists():
+            p = root / p
+        w = pil.read_json(p)
+        if not isinstance(w, dict):
+            oc.die(f"{p} is not a readable wall")
+        forged = _forged(root, p, w)
+        legacy = forged and not _owner_seal().ledger(root)      # no owner seals in this organism yet (review m9)
+        if a.json:
+            print(json.dumps(dict(w, **({"owner_unverified": True} if legacy else {"not_from_owner": True}))
+                             if forged else w, indent=2, ensure_ascii=False))
+        else:
+            if legacy:
+                print("NOTE: this owner wall cannot be verified: this organism has no owner seals yet (walls the owner "
+                      "writes from now on are sealed).\n")
+            elif forged:
+                print(f"WARNING: {_owner_seal().NOT_FROM_OWNER}\n")
+            print(json.dumps(w, indent=2, ensure_ascii=False))
         return 0
     if cmd == "ack":
         ap = argparse.ArgumentParser(prog="organism wall ack")

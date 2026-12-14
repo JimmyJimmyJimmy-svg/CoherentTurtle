@@ -13,7 +13,8 @@ sys.path[:0] = [str(KIT / "lib"), str(KIT / "core" / "registry")]
 import organism_common as oc  # noqa: E402
 import organism_events as events  # noqa: E402,F401  (re-exported for the pillar scripts)
 
-ENDPOINTS_EXTRA = {"owner", "all"}          # valid wall endpoints that are not registry members
+ENDPOINTS_EXTRA = {"owner", "all", "image"}  # valid wall endpoints that are not registry members ("image":
+#                                              picture-ready walls from core/model/image.py's worker, normal run mode)
 TYPE_RX = re.compile(r"^[A-Z][A-Z0-9_]{1,47}$")
 DESC_RX = re.compile(r"^[a-z0-9][a-z0-9_-]{0,47}$")
 RULE_ID_RX = re.compile(r"\b(?:F-CT-\d+|F-DRIFT-\d+|SA-\d+b?|SW-\d+)\b")

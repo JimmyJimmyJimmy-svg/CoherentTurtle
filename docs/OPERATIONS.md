@@ -31,6 +31,40 @@ Claude Code session.
 `organism status` shows each member's live sessions and pending walls. To reach a running session, send an URGENT
 (below); to ask it to close cleanly, `organism urgent send <member> --message "..." --wind-down`.
 
+## Context budget: how much one session may hold
+
+A session can hold only as much as its model's context. The budget is that context minus a safety buffer, and it
+comes from the model, never from the run mode (with Turtle or without, the same):
+
+- **Where the number comes from.** A model server on this machine is asked what it actually loaded (llama.cpp and
+  Unsloth: `/props` `n_ctx`, the context after `--fit`; LM Studio: `loaded_context_length`; vLLM: `max_model_len`).
+  If it does not say, the context it is started with is used. A hosted open endpoint: its `context` setting. Claude,
+  Codex, Gemini, Antigravity: the harness's usual window (a Claude model named `...[1m]`: 1,000,000).
+  `ORGANISM_CONTEXT_WINDOW=<tokens>` (e.g. `131072` or `128K`) in `.env` sets it by hand, never above what a local
+  engine reports.
+- **Buffer.** `ORGANISM_CONTEXT_BUFFER` (default `0.10`; `15%` or `15` read as 15%; at most half).
+- **What it limits.** OpenCode is told the budget as the model's context, so prompt, reads, tool output and answers
+  fit; one answer may be half of it. Every prompt states the budget and, once measured, how much of it the harness's
+  own prompt and tools take (median of the last sessions on that pipe).
+- **Ending cleanly.** After every model step the session runner reads how much context is in use (Claude subagent
+  lines are not counted). Counting from the session's own start (its first request), at 60% of the room left it sends
+  an URGENT signal to write `.swarms/HANDOFF.md` and end (Claude through its hook, OpenCode through the plugin
+  `lib/pipes/opencode/urgent.js`; a signal already waiting is never overwritten, and an unread one is withdrawn when
+  the session ends). At 80% of the room (never past 93% of the budget) it ends the session at the next step boundary
+  (OpenCode: after the step's tools ran; Claude: after every tool result of the message): TERM to the agent and
+  every process it started (on Linux the runner is a subreaper, so tools in their own session are found too), KILL
+  after 20 s. The exit record says outcome `context_budget`, and the next session of the member continues from the
+  handoff: started by the runner, or queued by the turtle. At most 8 in a row. A member you stopped (`organism stop`)
+  is not continued. A model so small that the harness's start alone takes 70% of the budget is not split (event
+  `context_too_small`; `organism context` says so); choose a model with more context. Codex, Gemini and Antigravity
+  logs do not report context use, so their sessions are told the budget but not ended by it.
+- **Splitting work.** The prompt tells a session to size its work to the budget using the organism's canon: if a job
+  needs more than about half of the room, plan it, write the shared core first (SA-4), then give parts with disjoint
+  files and their own checks (SA-1) to members, `organism speciate subroot ... --owns ...` (at most 5 children,
+  depth 3), or to existing members by wall.
+
+`organism context [member] [--json]` prints the budget and where its number comes from.
+
 ## The four channels
 
 | Channel | Write | Read | Lifecycle |

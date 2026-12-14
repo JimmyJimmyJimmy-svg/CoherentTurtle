@@ -62,11 +62,14 @@ def answer_cap(root: Path, pipe: str | None) -> int | None:
     try:
         sys.path.insert(0, str(KIT / "core" / "turtle"))
         sys.path.insert(0, str(KIT / "lib" / "pipes"))
+        sys.path.insert(0, str(KIT / "lib"))
         import cost
         from open_limits import output_cap
+        import context_budget
         env = dict(os.environ)
         _n, ep = cost.endpoint(root, pipe, env)
-        return output_cap(ep, ep.get("base_url") or env.get(ep.get("base_url_env") or "", ""))
+        return output_cap(ep, ep.get("base_url") or env.get(ep.get("base_url_env") or "", ""),
+                          context_budget.budget(root, pipe)["budget"])
     except Exception:
         return None
 
@@ -77,6 +80,58 @@ def parts_line(cap: int | None) -> list[str]:
         return []
     return [f"- One answer of this model stops at about {cap} tokens. Write a long file in parts: create it with the "
             "first part, then add the rest with further edits, each part well under that."]
+
+
+def context_lines(root: Path, mid: str, pipe: str | None, lean: bool = False) -> list[str]:
+    """The session's context budget and how to size work to it (owner 2026-12-14). From the model that serves the
+    session (lib/context_budget.py), the same in both run modes. Splitting follows the organism's canon: SA-2 (ii)
+    context trigger, SA-4 shared core first, SA-1 disjoint units with their own check, the seeding bounds (N<=5
+    children, depth<=3, disjoint owns, walls between members), HANDOFF.md continuity."""
+    try:
+        sys.path.insert(0, str(KIT / "lib"))
+        import context_budget as cb
+        b = cb.budget(root, pipe or "claude")
+    except Exception:          # noqa: BLE001  a prompt is never lost over the budget reader
+        return []
+    start = cb.measured_start(root, pipe)    # what the harness itself takes, measured on earlier sessions
+    too_small = bool(start) and cb.session_marks(b, start)["too_small"]
+    room = max(0, b["budget"] - (start or 0))
+    kb = max(8, room * 2 // 1000)            # about half the room, in KB of text (~4 characters a token)
+    head = (f"- CONTEXT BUDGET for this session: {cb.line(b)}"
+            + (f"; the harness's own prompt and tools take about {start:,} of it (measured), so about {room:,} are "
+               "left for the work" if start else "") + ". Prompt, every file you read, every tool output and "
+            "every answer count. "
+            + ("When most of the room left after your start is used, you are told (URGENT) to write your handoff "
+               "and end; a little later the session is ended between two steps and the next session continues from "
+               ".swarms/HANDOFF.md. " if b.get("metered", True) and not too_small else "")
+            + "Keep HANDOFF.md current as you go (`organism context` shows the budget).")
+    if lean:
+        return [head, f"- Read files in parts; search before reading. A job that needs more than ~{kb} KB of reading "
+                      "and writing: split it by domain (e.g. logic / UI / tests), write the shared core first, then "
+                      f"one member per part: organism speciate subroot <name> --parent {mid} --binder \"...\" --owns "
+                      "\"<its files>\" --task \"...\" (at most 5 children), or a DIRECTIVE wall to a member."]
+    return [head,
+            "- SIZE THE WORK TO THE BUDGET (canon SA-2 (ii) context trigger): read files in parts and search before "
+            f"reading. If the job needs more than about half of the budget (more than ~{kb} KB of files to read and "
+            "write, or several parts of an app), do not do it all in one session. Plan it; write the shared core "
+            "yourself first (file layout, data shapes, interfaces between parts; SA-4) and record it in your "
+            "outputs; then split the rest by domain into units with disjoint files, each with its own check "
+            "(SA-1), e.g. game logic / user interface / tests. Give each unit to a member sized so its work fits one "
+            f"session of this budget: organism speciate subroot <name> --parent {mid} --binder \"one sentence\" "
+            "--owns \"<its folder>/**\" [--owns ...] --task \"what to build, the shared core's path, how to check it\" (at most 5 "
+            "children per member, depth 3, owns disjoint), or a DIRECTIVE wall to an existing member. Members "
+            "report back by wall; you join and check the result."]
+
+
+def picture_lines(root: Path) -> list[str]:
+    """How to ask for a picture (core/model/image.py ask_hint), the same in both run modes (audit: it was turtle-only)."""
+    try:
+        sys.path.insert(0, str(KIT / "core" / "model"))
+        import image
+        h = image.ask_hint(root)
+    except (Exception, SystemExit):      # noqa: BLE001
+        h = None
+    return [f"- {h}"] if h else []
 
 
 def build_lean(root: Path, mid: str, task: str, pipe: str | None = None) -> str:
@@ -109,7 +164,7 @@ def build_lean(root: Path, mid: str, task: str, pipe: str | None = None) -> str:
         "--payload-file F --cite \"...\" --anti-binder \"...\" --why-rejected \"...\" --resurrection \"...\" "
         "(schema: organism decide --help)",
         f"- URGENT signals for you arrive in {root}/walls/URGENT_{mid}.json; act on them first.",
-    ] + parts_line(answer_cap(root, pipe))
+    ] + parts_line(answer_cap(root, pipe)) + context_lines(root, mid, pipe, lean=True) + picture_lines(root)
     if name_turtle(root):
         lines += ["", "You are the only session running: never wait or poll for replies. Write the wall and END the "
                       "session. Another turn later: organism turtle again --why \"...\". `organism water` only queues. "
@@ -153,7 +208,7 @@ def build(root: Path, mid: str, task: str, rules: bool = True, pipe: str | None 
         f"- Deliverables others should see go in {d}/outputs/ (shown by `organism artifact list {mid}` and the console).",
         "- A decision only the owner can make: organism wall write --to owner --type OWNER_ADJUDICATION --payload-file F",
         "  (schema: organism decide --help). Only the owner answers; never write the answer yourself.",
-    ] + parts_line(answer_cap(root, pipe)) + [
+    ] + parts_line(answer_cap(root, pipe)) + context_lines(root, mid, pipe) + picture_lines(root) + [
         "",
         "CANON PRE-FLIGHT (F-CT-14): read CANON.md before any design or fix. If your action contradicts it, stop and",
         "check (F-DRIFT-1). Before you close: add new findings (with tier), decisions and deprecations to CANON.md,",

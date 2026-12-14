@@ -75,7 +75,9 @@ def _new_member(kind: str, mid: str, parent_id: str, binder: str, pipe: str, own
             (f"{pdir}/sub-roots/{mid}" if pdir != "." else f"sub-roots/{mid}")
         if (root / d).exists() and any((root / d).iterdir()):
             oc.die(f"directory {d} already exists and is not empty")
-        owns = owns or [f"{d}/**"]
+        # "a/**,b/**" or "a/** b/**" in one --owns is several globs (seen live 2026-12-14: a member's owns became the
+        # single glob 'games/snake/**,outputs/snake-qa/**', which matches nothing)
+        owns = [g for o in (owns or []) for g in re.split(r"[,\s]+", o) if g] or [f"{d}/**"]
         probs = reg.owns_conflicts(r, owns, parent_id)
         if probs:
             oc.die("ownership: " + "; ".join(probs))

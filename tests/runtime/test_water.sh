@@ -10,7 +10,11 @@ for p in claude codex gemini antigravity open; do
   check "dry-run $p exits 0" test $rc = 0
   check "dry-run $p names the pipe" contains "$out" "pipe=$p"
   check "dry-run $p carries the task" contains "$out" "write OK"
-  check "dry-run $p carries the standing rules" contains "$out" "STANDING RULES"
+  if [[ "$p" == open ]]; then   # a 32k endpoint gets the short prompt: rules come with the charter (AGENTS.md)
+    check "dry-run $p carries the standing rules" contains "$out" "(rules included)"
+  else
+    check "dry-run $p carries the standing rules" contains "$out" "STANDING RULES"
+  fi
   check_not "dry-run $p has no key value" contains "$out" "test-not-a-real-key-123"
 done
 out="$(organism water sub-billing --task t --pipe claude --model claude-x-test --dry-run)"

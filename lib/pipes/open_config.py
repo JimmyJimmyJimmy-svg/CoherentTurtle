@@ -43,22 +43,28 @@ key_env = ep.get("key_env") or ""
 if key_env and not get(key_env):
     sys.exit(f"[organism] error: open-pipe endpoint '{name}' needs {key_env} in .env")
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from open_limits import output_cap  # noqa: E402
-out_cap = output_cap(ep, base)       # a local model: as much as its context allows (open_limits.py)
+import context_budget  # noqa: E402
+# The session's context budget (owner 2026-12-14): the context the engine actually loaded (asked from the engine; the
+# launch setting when it does not say) minus a buffer (ORGANISM_CONTEXT_BUFFER, default 10%). OpenCode is told that
+# budget as the model's context, so prompt, reads, tool output and answers fit inside it in both run modes.
+bud = context_budget.budget(root, "open:" + name)
+out_cap = output_cap(ep, base, bud["budget"])   # a local model: as much as its budget allows (open_limits.py)
 pid = "organism-" + re.sub(r"[^a-z0-9-]", "-", name.lower())
 cfg = {"$schema": "https://opencode.ai/config.json", "autoupdate": False, "share": "disabled",
        "provider": {pid: {"npm": "@ai-sdk/openai-compatible", "name": f"organism {name}",
                           "options": {"baseURL": base, "apiKey": "{env:%s}" % key_env if key_env else "none"},
-                          "models": {model: {"name": model, "limit": {"context": ep.get("context", 32768),
+                          "models": {model: {"name": model, "limit": {"context": bud["budget"],
+                                                                      "input": bud["budget"],
                                                                       "output": out_cap}}}}},
        "model": f"{pid}/{model}", "small_model": f"{pid}/{model}"}
-own_out = int(ep.get("output") or 8192)
-if out_cap > own_out:
-    # A longer answer must not make OpenCode compact the conversation earlier: OpenCode 1.19.6 compacts at
-    # limit.input - compaction.reserved when limit.input is set (else at context - output). Keep the point where it
-    # compacted before (context - the endpoint's own output setting).
-    cfg["provider"][pid]["models"][model]["limit"]["input"] = int(ep.get("context", 32768))
-    cfg["compaction"] = {"reserved": min(own_out, 32000)}
+# OpenCode 1.19.6 compacts at limit.input - compaction.reserved. The session runner ends the session between two steps
+# at its end mark (at most 93% of the budget) and the next session continues from HANDOFF.md, so OpenCode's own
+# compaction (at compact_at, 95%) is only a fallback, and a longer answer never moves it earlier.
+cfg["compaction"] = {"reserved": max(1, bud["budget"] - bud["compact_at"])}
+# URGENT signals reach OpenCode sessions through a plugin that runs the same hook as the Claude pipe (both modes).
+cfg["plugin"] = ["file://" + str(Path(__file__).resolve().parent / "opencode" / "urgent.js")]
 # Small local models: every tool definition costs prompt tokens (and minutes of prefill on a CPU). Members need read,
 # write, edit, bash, grep and glob; the rest is off (`question` would wait for a person who is not there).
 cfg["tools"] = {t: False for t in ("todowrite", "todoread", "webfetch", "websearch", "codesearch", "task", "skill",
@@ -86,7 +92,7 @@ if allowed:
         ext[d] = "allow"
         ext[d + "/*"] = "allow"
     cfg["permission"] = {"external_directory": ext}
-if ep.get("context", 0) >= 65536 and (root / "CLAUDE.md").is_file():
+if bud["budget"] >= 58000 and (root / "CLAUDE.md").is_file():      # 64k model (minus the buffer) or more
     cfg["instructions"] = [str(root / "CLAUDE.md")]   # room for the root charter next to the member's AGENTS.md
 print(key_env)
 print(json.dumps(cfg, separators=(",", ":")))

@@ -66,11 +66,12 @@ public struct AppState: Decodable, Equatable {
         public var loopId: String?         // asked by a loop (not typed by the person)
         public var loopName: String?
         public var waitingOn: String?      // "model": waiting because the model engine could not run (reason = its line)
+        public var continueKind: String?   // waitingOn "continue": "length" (answer cut) or "context" (budget full)
         public var fix: String?            // choose_model | use_unsloth | free_memory
         enum CodingKeys: String, CodingKey {
             case id, asked, at, state, outcome, image, detail, reason, fix
             case reasonKind = "reason_kind", turnId = "turn_id", endedAt = "ended_at", needsFolder = "needs_folder"
-            case loopId = "loop_id", loopName = "loop_name", waitingOn = "waiting_on"
+            case loopId = "loop_id", loopName = "loop_name", waitingOn = "waiting_on", continueKind = "continue_kind"
         }
         public init(id: String, asked: String?, at: String? = nil, state: String?, reasonKind: String? = nil,
                     outcome: String? = nil, turnId: String? = nil, endedAt: String? = nil, image: String? = nil,
@@ -395,7 +396,19 @@ public struct LiveState: Decodable, Equatable {
     public var progress: Progress?    // a picture: step n of m
     public var preparing: Bool?       // the model is being made ready before the task (no session yet)
     public var model: ModelActivity?  // what the local model is doing (model_live.py); nil on a cloud model
+    public var context: ContextUse?   // the session's context use against its budget (run_session.py; any model)
     public var events: [Event]?
+    /// How much of its context budget the running session holds (owner 2026-12-14: the model's loaded context minus
+    /// a buffer is the hard ceiling of one session).
+    public struct ContextUse: Decodable, Equatable {
+        public var used: Int?
+        public var budget: Int?
+        public var window: Int?
+        public var source: String?        // engine | launch settings | endpoint setting | pipe default | set by hand
+        public init(used: Int?, budget: Int?, window: Int? = nil, source: String? = nil) {
+            self.used = used; self.budget = budget; self.window = window; self.source = source
+        }
+    }
     /// What the local model is doing right now (core/turtle/model_live.py; owner 2026-12-14: never a silent wait).
     public struct ModelActivity: Decodable, Equatable {
         public var phase: String?         // checking | loading | testing | reading | thinking | writing | idle
@@ -429,7 +442,7 @@ public struct LiveState: Decodable, Equatable {
         public init(step: Int, steps: Int) { self.step = step; self.steps = steps }
     }
     enum CodingKeys: String, CodingKey {
-        case running, asked, minutes, steps, events, kind, request, progress, preparing, model
+        case running, asked, minutes, steps, events, kind, request, progress, preparing, model, context
         case startedAt = "started_at", lastActivitySec = "last_activity_sec", stallAfterSec = "stall_after_sec"
     }
     public init() {}

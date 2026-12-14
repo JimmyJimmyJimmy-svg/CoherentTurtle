@@ -1,181 +1,158 @@
-# Coherent Turtle for Mac: owner test sheet
+# Coherent Turtle for Mac: owner test list
 
-About 45 minutes, most of it waiting for a picture. Tick each line; where something is not as described, write down
-what you saw (a screenshot is best) and go on. Your Mac is the test: GitHub's Mac runners cannot click notifications,
-open Login Items or run a model on a GPU.
+Twenty numbered tests, about 3 to 4 hours in all, most of it waiting while Turtle works. Your Mac is the acceptance
+test: GitHub's Mac runners cannot click notifications, open Login Items or run a model on a GPU.
 
-Before you start: note your macOS version (Apple menu > About This Mac) and your memory (same window).
+For each test: do what it says under **Do**, compare with **Expect**, and if it is different send what **If it fails**
+asks for (a screenshot is always welcome). Then go on to the next test; none depends on an earlier one passing,
+except where it says so.
 
-## 1. Install over the earlier version
+Before you start, write down your macOS version and memory (Apple menu > About This Mac).
 
-1. Open the new disk image. Expected: a Finder window with the turtle app, an arrow, the Applications folder and
-   "Read Me First".
-2. Drag **Coherent Turtle** onto **Applications** and choose **Replace**. (If the old one is still running, quit it
-   first from its menu: `...` > Quit.)
-3. Open it from Applications. If macOS stops it, follow "Read Me First" (Privacy & Security > **Open Anyway**).
-   - [ ] The steps in "Read Me First" match what your Mac shows (button names, where Open Anyway is).
-4. Expected: no setup again. Your tasks, results and settings are still there, and the turtle is in the menu bar.
-   - [ ] Nothing you had before is gone.
-5. Optional: open the app straight from the disk image instead. Expected: "Move Turtle to Applications" with a
-   **Move to Applications** button; it copies itself, opens the copy and closes.
+Terminal commands below use `T` for Turtle's command. Paste this line once into each new Terminal window first:
 
-## 1b. Start Fresh (only if you want a clean start; nothing is deleted)
+```
+T() { (cd ~/Turtle && "/Applications/Coherent Turtle.app/Contents/Resources/toolkit/bin/organism" "$@"); }
+```
 
-1. Settings > **Start Fresh...** (or, on a first-run screen that says "Turtle is already set up", **Start Fresh...**
-   next to **Keep This Folder**).
-   - [ ] The sheet lists what moves (your Turtle folder, Turtle's records, background start-up files, this app's
-     settings) and the backup folder `~/turtle-reset-<date>`. Downloaded models stay unless you tick **Also move
-     downloaded models and engines**; ticking it adds them to the list.
-   - [ ] **Also reset macOS permissions** says what it does (macOS asks again for folders such as Documents).
-2. Click **Start Fresh**. Expected: after up to a minute, first-run setup shows "Welcome" with a line saying where
-   everything was moved. Continue makes a new, empty `~/Turtle` (not the old one), with no old requests.
-   - [ ] In Finder, `~/turtle-reset-<date>` holds the old folder; System Settings > General > Login Items no longer
-     lists an old Turtle agent; Activity Monitor shows no `llama-server` or `mlx` process left from before.
+(If your Turtle folder is not `~/Turtle`, use the folder shown in Settings > Where things are.)
 
-## 2. Models found on your Mac
+---
 
-1. Click the turtle > `...` > **Settings**. Under **Models Turtle uses**:
-   - [ ] **Found on this Mac** lists the models you already have (from Unsloth, LM Studio, Ollama, ...), with
-     readable names ("Qwen3 8B", not a long file name), their size and where they came from. Hovering shows the full
-     name. Models too big for this Mac say so.
-   - [ ] More than three found: **Show All** shows the rest; no list scrolls inside the window.
-   - [ ] Your Qwen4 (Unsloth's Qwen4-35B-A3B, two parts in the Hugging Face cache) is listed once with the size of
-     both parts and can be used (Turtle's engine is now llama.cpp b13171, which knows it). If a model needs a newer
-     engine than Turtle's and Unsloth's own engine knows it, its row says "runs on Unsloth's engine <version>".
-   - [ ] **Show All** on the first-run model step: the step scrolls; the last model and the buttons under the list
-     are reachable (nothing cut off).
-   - [ ] Only chat models are listed (no MTP/draft or embedding files). A copy that cannot run here says why and, when
-     another copy of the same model can, names it with **Use the GGUF copy instead**. A big MoE model that fits by
-     reading parts from disk says "slower".
-   - [ ] If Unsloth Studio is running a model, it is listed first ("running now in Unsloth Studio") with **Use**.
-2. Click **Use as Main** on one. Expected: it becomes the first model in the list with a **Main** badge; nothing is
-   copied (the other app's folder is unchanged).
-3. If you download a model (the **Download ...** button): the bar shows "x of y GB · About n minutes left" and a
-   **Cancel** button.
-   - [ ] **Cancel** stops it at once with "Download stopped. What was downloaded is kept"; downloading again
-     continues from there (it does not start from zero).
+**1. Install over the earlier version** (5 min)
+- Do: quit the old Turtle (`...` > Quit). Open the new disk image, drag **Coherent Turtle** onto **Applications**,
+  choose **Replace**, open it from Applications (if macOS stops it: Privacy & Security > **Open Anyway**).
+- Expect: no setup again; your tasks, results and settings are still there; the turtle is in the menu bar.
+- If it fails: a screenshot of what you see, and the output of `T doctor`.
 
-## 2b. A model the engine cannot run (owner 2026-12-14: MLX Qwen4)
+**2. Start Fresh** (5 min; nothing is deleted)
+- Do: Settings > **Start Fresh...**, read the sheet, click **Start Fresh**.
+- Expect: the sheet lists what moves and the backup folder `~/turtle-reset-<date>`; downloaded models stay unless you
+  tick the box. After up to a minute, setup shows "Welcome"; Continue makes a new, empty `~/Turtle`. Activity
+  Monitor shows no `llama-server` left from before; Login Items has no old Turtle agent.
+- If it fails: screenshot of the sheet and of setup; `ls ~/turtle-reset-*`.
 
-1. Pick a model copy that Turtle's engine cannot run (for example the MLX copy of Qwen4, if the list still lets
-   you), or one too big for memory, and send a task.
-   - [ ] Within seconds the panel says your task is waiting because the AI model could not run, followed by the
-     engine's own words (for example "Model type qwen4_moe not supported"), not "The session ended with an error".
-   - [ ] No new "recover" tasks start by themselves; the request stays under "You asked" as waiting, with the same
-     line and **Choose Another Model...** (opens Settings). With Unsloth Studio running a model, **Use My Unsloth
-     Server** is there too and switches Turtle to it. For an out-of-memory line: a hint to quit large apps and
-     **Try Again Now**.
-2. Choose a model that runs. Expected: the waiting task starts on its own.
+**3. Setup with progress** (10-20 min, mostly the model loading)
+- Do: go through setup to the last step.
+- Expect: a ticked list, never a bare spinner: Turtle folder ready; Loading the model into memory (with %); First test
+  answer from the model; Starting Turtle in the background; Checking Turtle is running.
+- If it fails: screenshot of the step it stopped on and `T turtle loading --json`.
 
-## 3. Several models (the roster)
+**4. Model choice: Qwen4 IQ2_M from the Unsloth cache** (15 min)
+- Do: Settings > Models Turtle uses > **Found on this Mac**. Pick Unsloth's Qwen4-35B-A3B (IQ2_M GGUF) > **Use as
+  Main**. Send: *"Say hello and tell me which model you are."*
+- Expect: listed once, with the size of both parts; it loads ("parts of the model are read from the disk, so it is
+  slow"), and answers. In Terminal, `T context` prints "context budget ... (N the model holds, engine, minus 10%
+  buffer)": N is the context your Mac actually loaded for this model.
+- If it fails: screenshot of the task row and the Watch window, `T model status`, `T context`, and
+  `tail -50 ~/Turtle/logs/model-engine.log`.
 
-1. **Add a Model** > pick a second model (for example a coding model). Set its use to **Coding**.
-   - [ ] Both are listed; **Remove** appears once there are two; the note says Turtle picks one per step.
-2. Send a task that needs both, for example: *"Write a short Python script that renames my photos by date, then
-   write a plain-English note explaining how to use it."*
-   - [ ] The task finishes. After it, Settings may show "Switching models takes about n s on this Mac" (only shown
-     when over 10 s).
+**5. Use My Unsloth Server** (5 min; needs Unsloth Studio running a model)
+- Do: start a model in Unsloth Studio. Settings > Models: the running model is listed first ("running now in Unsloth
+  Studio") > **Use**. Send: *"Say hello."*
+- Expect: Turtle uses Unsloth's server (it does not start its own engine); the answer arrives. `T context` shows the
+  context Unsloth's server loaded.
+- If it fails: screenshot of the Models list and `T model status`.
 
-## 4. A picture with Qwen-Image from the Unsloth cache
+**6. Watch: loading %, live words, tokens a second** (10 min)
+- Do: right after switching models, send *"Write a 200-word story about a turtle."* and click **Watch** at once.
+- Expect, in order: "Loading <model> into memory · n% · time" with "x of y GB read"; "Reading your request and its
+  files · n%"; "Writing · n tokens a second", with the words appearing in a grey box. No orange "may be stuck"
+  while words or reading progress keep coming.
+- If it fails: screenshot of the Watch window at the moment it looked wrong, and `T turtle live --json`.
 
-1. Settings > **Pictures**. Expected: **Qwen-Image 2.1 Turbo** with "Found on this Mac" (its parts are in the Hugging
-   Face cache Unsloth uses) and a switch. If it says parts are missing, **Get Model (size)** downloads only those.
-   If it says it needs a newer macOS, write down your version: the picture engine needs macOS 26.
-2. Turn the switch on. **Make pictures faster (uses more memory)** appears; leave it off for this test.
-3. In the panel, send: *"Make a poster picture for a bake sale: a red boat at dawn, film photo."*
-4. While it works (step 5 below covers watching):
-   - [ ] "You asked" shows the request as working, then "Making the picture".
-   - [ ] When done: a thumbnail in the row; clicking it opens the picture; a notification shows the picture.
-   - [ ] The result is titled with your words, not the picture description (hover shows the description).
-5. Write down how long the picture took (the live window shows "Working for ..."). Then, for the numbers the app
-   measured, open Terminal and paste:
+**7. A small task** (5 min)
+- Do: send *"Make a text file called groceries.txt with five things for a pancake breakfast."*
+- Expect: done in a few minutes; **Files** tab shows groceries.txt under the task; **Open** works.
+- If it fails: screenshot of the task row (click it for the reason) and `T turtle turns`.
 
-   ```
-   cd ~/Turtle && "/Applications/Coherent Turtle.app/Contents/Resources/toolkit/bin/organism" turtle measured > ~/turtle-measured.txt
-   ```
+**8. Snake web game, end to end, tested in Chromium** (30-90 min)
+- Do: send *"Build a modern Snake web game (plain HTML/CSS/JS, no build step) in a folder called snake, and test it
+  in a real browser with organism browser: no script errors, arrow keys move the snake, eating food makes it longer
+  and raises the score, hitting a wall ends the game, restart works, and it works at phone width with on-screen
+  controls. Report to me with the browser report and screenshots."*
+- Expect: Turtle plans first (root), may make members for parts (e.g. game logic / screen / tests); you see them in
+  the feed one after another. The first browser use downloads the browser once (~150 MB). The result lists the
+  browser report and screenshots; `~/Turtle/snake/index.html` opens in Safari and plays. No answer is lost when it is
+  long: a cut answer shows "Continuing: the answer reached the model's length limit" and goes on.
+- If it fails: screenshot of the feed and the result; `T turtle turns`; zip `~/Turtle/snake` and
+  `~/Turtle/logs` (no keys are in them).
 
-   Send `~/turtle-measured.txt` (picture time, peak memory, model switch times; no keys, no task text).
-   (If your Turtle folder is not `~/Turtle`, use the folder shown in Settings > Where things are.)
+**9. A task big enough to be split by context** (60-120 min)
+- Do: send *"Build a small bakery website in a folder called bakery: home page, menu page from a menu.json file with
+  20 items, an order form that checks its fields, an about page, a shared header and footer, and browser tests for
+  every page at phone and desktop width. Report with screenshots."*
+- Expect: root's plan names parts sized to fit one session (it is told its context budget); members appear for the
+  parts (`T status` lists them); each finishes and reports; root checks the whole. If a session fills its budget, the
+  next session continues
+  from its handoff (the request row shows "Continuing: the session used its context budget"); the request never ends as
+  "Did not finish" for that reason. While a task runs, Watch shows "Context: x of y tokens (n%)".
+- To force splitting on a big model (optional, then remove the line afterwards): `echo
+  ORGANISM_CONTEXT_WINDOW=32768 >> ~/Turtle/.env`, send the task again with another folder name, then delete that line.
+- If it fails: `T turtle turns`, `T status`, `T events --limit 300 > ~/turtle-events.txt` and send the file.
 
-## 5. Watching a task, and a stall
+**10. Planning and new members visible** (during test 8 or 9)
+- Do: while 8 or 9 runs, open the feed and `T status`.
+- Expect: root's plan as a step in the feed; new members named after their part (at most 5 under one member);
+  walls between them shown as steps ("Wrote a report to root ...").
+- If it fails: screenshot of the feed and `T status`.
 
-1. Send a task when the model is not loaded yet (e.g. right after Start Fresh, or after choosing another model), and
-   click **Watch** at once (owner 2026-12-14: it was empty while the model loaded).
-   - [ ] From the first second: "Loading <model> into memory · n% · 0:12" with a bar, and "x of y GB read into
-     memory" under it; then "<model> is loaded; checking it answers...".
-   - [ ] Then "Reading your request and its files · n% · 0:20" (the engine's own progress), or "Waiting for the model
-     to read your request · 1:20" when the engine gives none.
-   - [ ] Then "Writing · n tokens a second · 0:33" (or "Thinking ..."), and the words appear in a grey box as the
-     model writes them; between answers the steps (Read CANON.md ...) appear as before.
-   - [ ] With your Qwen4 IQ2_M: a line saying parts of the model are read from the disk, so it is slow.
-   - [ ] No orange "may be stuck" warning while words or reading progress keep coming.
-   - [ ] Setup's last step (or after Start Fresh): a list, ticked as it goes: Turtle folder ready, Loading the model
-     into memory (with %), First test answer from the model, Starting Turtle in the background, Checking Turtle is
-     running. Never a bare spinner.
-   - [ ] Tasks behave as before (same steps, same results): the words box only watches.
-   - [ ] A long task (e.g. "Build a modern Snake web game in one file and test it"): if an answer reaches the model's
-     length limit, the request shows "Continuing: the answer reached the model's length limit" (not "Did not
-     finish"), and Turtle goes on in the next turn from what was written.
-2. While a task runs, click **Watch** (or the eye in "You asked").
-   - [ ] The window title is your own sentence; below it "Working for n min · n steps so far · active n s ago".
-   - [ ] A small turtle crawls slowly across (with Reduce Motion on in System Settings > Accessibility > Display, it
-     stands still).
-   - [ ] Steps read as plain words (Read ..., Wrote ..., what Turtle said). Commands it ran are only under **Show
-     Technical Steps**.
-   - [ ] For a picture: a progress bar "Making the picture..." instead of steps.
-3. Stall view (only if it happens): when a task does nothing for about 6 minutes (half of Turtle's 12-minute stall
-   limit), the window shows an orange warning "No activity for ... Turtle may be stuck"; **Stop Task** stops it, and
-   Turtle stops a stuck task by itself at 12 minutes.
-4. The menu-bar turtle: still turtle while resting, filled while working, a dot when it waits or needs you, "!" on a
-   problem, bars when paused. It never turns into a different symbol.
+**11. Folder access and Allow** (10 min)
+- Do: make a test folder in Documents with one text file. Settings > **Folders Turtle can use** > **Add Folder...**.
+  Send: *"Read the text file in <test folder> and write a one-line summary next to it as summary.txt."*
+- Expect: macOS asks once to allow Documents (Allow); the row says "Checking whether Turtle can open it..." then no
+  warning; summary.txt appears.
+- Then send *"List the files on my Desktop."* (Desktop not added). Expect: it says it needed Desktop, with
+  **Allow Desktop** (do not click unless you want to).
+- If it fails: screenshot of the folder row and of System Settings > Privacy & Security > Files and Folders.
 
-## 6. Notification buttons
+**12. Web search** (5 min)
+- Do: send *"Search the web for today's bitcoin price and tell me where you found it."* Then Settings > **What
+  Turtle can do** > turn web search off, and send it again.
+- Expect: first an answer with a source and no key asked; with search off it says it cannot search.
+- If it fails: screenshot of the result and of What Turtle can do.
 
-1. When a task finishes: the notification has **Show result** and **New task**.
-   - [ ] **Show result** opens what the task made (or the panel when it made no file); **New task** opens the panel
-     with the cursor in the task box.
-2. A decision (ask: *"Ask me which months the spending table should cover before you start."*): the notification has
-   the choices as buttons (the suggested one marked) and **Open**.
-   - [ ] Clicking a choice answers it; the panel shows the task going on.
-3. A problem (quit the model app, send a task): the panel shows "Your task is waiting for ..." with an orange
-   **Waiting** pill (not red) and **Choose a Model...**.
+**13. A Loop** (40 min, mostly waiting)
+- Do: **Loops** tab > **New Loop**: every 30 minutes, *"Write the current time and BTC price to btc.txt"*.
+- Expect: the row shows "Every 30 minutes", next run, after a run "Last: done"; **Run Now** runs once more; switching
+  it off stops it; **Delete** asks first.
+- If it fails: screenshot of the Loops row (Show Details).
 
-## 7. The browser, first use
+**14. Files tab** (5 min)
+- Do: open **Files**.
+- Expect: files from tests 7, 8 and 11 under their tasks; **Open** and **Show in Finder** work; Preview (Quick Look)
+  in the separate "Turtle" window.
+- If it fails: screenshot of the Files tab.
 
-1. Send: *"Check that example.com loads and tell me its page title."*
-   - [ ] The first time, Turtle downloads its browser once (about 152 MB; you may see it in the live view), then
-     answers "Example Domain".
-   - [ ] A second similar task does not download again.
-2. If it fails: in Terminal, `cd ~/Turtle && "/Applications/Coherent Turtle.app/Contents/Resources/toolkit/bin/organism" browser doctor`
-   and send the output.
+**15. A picture with Qwen-Image** (20-60 min)
+- Do: Settings > **Pictures** > **Qwen-Image 2.1 Turbo** ("Found on this Mac", or **Get Model**) > switch on.
+  Send: *"Make a poster picture for a bake sale: a red boat at dawn, film photo."*
+- Expect: "Making the picture" with a bar; when done a thumbnail in the row and a notification; then
+  `T turtle measured > ~/turtle-measured.txt`.
+- If it fails: screenshot; `T image jobs`; send `~/turtle-measured.txt`.
 
-## 8. Folders, loops, files, web search
+**16. Notifications** (during the tests above)
+- Expect: a finished task's notification has **Show result** and **New task**; ask *"Ask me which months the spending
+  table should cover before you start."*: the notification has the choices as buttons; clicking one answers it.
+- If it fails: screenshot of the notification and of the panel.
 
-1. Settings > **Folders Turtle can use** > **Add Folder...**: pick a folder inside Documents (make a test folder with
-   one text file in it).
-   - [ ] macOS asks whether Coherent Turtle may use files in Documents (Allow). Note whether it asked once or twice.
-   - [ ] The row says "Checking whether Turtle can open it..." until the background turtle has opened it (macOS may
-     ask while it shows), then shows no warning. If it says macOS did not let it: click **Open Privacy Settings**,
-     screenshot System Settings > Privacy & Security > Files and Folders, switch Coherent Turtle on, then
-     **Check Access**.
-2. Send: *"Read the text file in <your test folder> and write a one-line summary next to it as summary.txt."*
-   - [ ] It works; **Files** tab shows summary.txt under that task; **Open** and **Show in Finder** work. Preview (Quick
-     Look) is offered only in the separate "Turtle" window, not the menu-bar window: check it opens there.
-3. Send: *"List the files on my Desktop."* (Desktop not added)
-   - [ ] The task says it needed Desktop, with **Allow Desktop**. Do not click it unless you want to; note what it said.
-   - [ ] Make a loop fail on purpose (e.g. a loop that lists your Desktop): the Loops row says why, with Show Details
-     and **Allow Desktop**.
-4. Send: *"Search the web for today's bitcoin price and tell me where you found it."*
-   - [ ] An answer with a source, no key asked for.
-5. **Loops** tab > **New Loop**: every 30 minutes, *"Write the current time and BTC price to btc.txt"*.
-   - [ ] The row shows "Every 30 minutes", next run, and after a run "Last: done". **Run Now** runs it once more;
-     switching it off stops it; **Delete** asks first.
-   - [ ] Put the Mac to sleep for 70 minutes: on waking, one run, not three.
-6. Settings > **What Turtle can do**: each row's status reads sensibly; turn web search off and repeat step 4 (it should
-   say it cannot search).
+**17. Failure reason: Unsloth off** (5 min; after test 5)
+- Do: with Turtle on your Unsloth server, quit Unsloth Studio, send *"Say hello."*
+- Expect: within seconds "Your task is waiting for ..." with an orange **Waiting** pill and the reason in plain words,
+  plus **Choose Another Model...**; no new "recover" tasks. Start Unsloth again: the task starts on its own.
+- If it fails: screenshot of the panel and `T turtle turns`.
 
-## 9. Send back
+**18. Failure reason: unsupported model** (5 min)
+- Do: pick a copy Turtle's engine cannot run (e.g. the MLX copy of Qwen4, if listed), send a task.
+- Expect: "waiting because the AI model could not run" followed by the engine's own words; **Choose Another
+  Model...**; choosing a working model starts the task.
+- If it fails: screenshot and `tail -50 ~/Turtle/logs/model-engine.log`.
 
-- This sheet with the ticks and notes, your macOS version and memory.
-- `~/turtle-measured.txt` (section 4).
-- Screenshots of anything that looked wrong, unclear or unfinished.
+**19. Stopping a task** (5 min)
+- Do: send a long task, then in Watch click **Stop Task**.
+- Expect: it stops within a minute with "You stopped it."; the request can be sent again.
+- If it fails: screenshot and `T turtle turns`.
+
+**20. Send back**
+- This list with each test marked pass / fail / skipped, your macOS version and memory, `~/turtle-measured.txt`,
+  and the files the failed tests asked for.

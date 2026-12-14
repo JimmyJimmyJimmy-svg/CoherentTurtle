@@ -65,16 +65,24 @@ def main() -> int:
     r = subprocess.run([sys.executable, "-B", str(KIT / "lib" / "pipes" / "open_config.py"), "engine", "", str(root)],
                        capture_output=True, text=True, env=env)
     lim = json.loads(r.stdout.splitlines()[1])["provider"]["organism-engine"]["models"]["m"]["limit"]
-    check("open_config: OpenCode is given the larger cap", lim["output"] == 16384 and lim["context"] == 32768, lim)
+    # since the context budget (owner 2026-12-14, test_context_budget.py): OpenCode is told the budget (the engine's
+    # context minus 10%; here the engine is not running, so the 32768 it is started with), and one answer may be half
+    # of it; its compaction sits past the session runner's end point
+    sys.path.insert(0, str(KIT / "lib"))
+    import context_budget
+    bud = context_budget.budget(root, "open:engine", env)
+    check("open_config: OpenCode is given the larger cap (half the budget)",
+          lim["output"] == bud["budget"] // 2 > 8192 and lim["context"] == bud["budget"] == int(32768 * 0.9), lim)
     cfgj = json.loads(r.stdout.splitlines()[1])
-    check("open_config: OpenCode still compacts where it did before (limit.input = context, reserved = old output)",
-          lim.get("input") == 32768 and (cfgj.get("compaction") or {}).get("reserved") == 8192, (lim, cfgj.get("compaction")))
+    check("open_config: OpenCode compacts only past the runner's end (limit.input = budget)",
+          lim.get("input") == bud["budget"] and lim["input"] - (cfgj.get("compaction") or {}).get("reserved", 0)
+          == bud["compact_at"], (lim, cfgj.get("compaction")))
     r2 = subprocess.run([sys.executable, "-B", str(KIT / "lib" / "pipes" / "open_config.py"), "hosted", "", str(root)],
                         capture_output=True, text=True, env=dict(env, HOSTED_KEY="x"))
     c2 = json.loads(r2.stdout.splitlines()[1]) if r2.returncode == 0 else {}
-    check("open_config: a hosted endpoint is unchanged (no input limit, no compaction setting)",
-          "compaction" not in c2 and "input" not in c2.get("provider", {}).get("organism-hosted", {}).get("models", {})
-          .get("m", {}).get("limit", {}), r2.stdout[-300:] + r2.stderr[-300:])
+    l2 = c2.get("provider", {}).get("organism-hosted", {}).get("models", {}).get("m", {}).get("limit", {})
+    check("open_config: a hosted endpoint keeps its own answer limit; its context is its setting minus the buffer",
+          l2.get("output") == 8192 and l2.get("context") == int(131072 * 0.9), r2.stdout[-300:] + r2.stderr[-300:])
 
     # the prompt (both run modes, by the model)
     task = W / "t.txt"
@@ -89,7 +97,7 @@ def main() -> int:
                               "--pipe", "open:engine"], env=dict(env, ORGANISM_ROOT=str(root)), capture_output=True,
                              text=True, cwd=str(root)).stdout
         check(f"prompt ({mode}): long files are written in parts, with the model's limit",
-              "about 16384 tokens" in out and "Write a long file in parts" in out, out[-500:])
+              f"about {bud['budget'] // 2} tokens" in out and "Write a long file in parts" in out, out[-500:])
         check(f"prompt ({mode}): no promise only the turtle keeps", "started again to continue" not in out)
     out = subprocess.run([sys.executable, "-B", str(KIT / "core" / "water" / "prompt.py"), "root", str(task), "--pipe",
                           "claude"], env=dict(env, ORGANISM_ROOT=str(root)), capture_output=True, text=True,
@@ -125,7 +133,7 @@ def main() -> int:
 
     rec = turn(1)
     check("turn: the reason says the answer reached the length limit and will be continued",
-          rec.get("cut_off") is True and "length limit" in (rec.get("reason") or "") and "16384" in rec["reason"]
+          rec.get("cut_off") is True and "length limit" in (rec.get("reason") or "") and str(bud["budget"] // 2) in rec["reason"]
           and "continues it" in rec["reason"], rec)
     q = T.rj(p, {})
     check("request: still open, waiting to be continued, with the reason", p.is_file()

@@ -398,6 +398,23 @@ private state once.
 
 Ideas not built yet: docs/ROADMAP.md.
 
+### Same in both run modes
+
+The only difference between Turtle and the normal organism is that Turtle runs one session at a time. These work the
+same way with Turtle on or off:
+
+- A wall in an `owner-to-*` folder that you did not write (it has no owner seal, or it was changed after you wrote
+  it) is marked NOT FROM THE OWNER. Turtle says so in the task it gives a member. `organism wall list` and
+  `organism wall show` say so too (`"not_from_owner": true` with `--json`).
+- A session's context budget (what the model loaded, minus 10%) and how work is split to fit it: see "Context
+  budget" in OPERATIONS.md. With Turtle the next session after a full one is queued; without, it is started at once.
+- `organism image ask` gets a picture made in both modes. With Turtle on, Turtle makes it as its own step and gives
+  the member a turn with the file. With Turtle off, a background worker makes it, one at a time (same checks, same
+  Pictures switch, same `images/` folder), and sends the member a wall that says where the file is (from
+  `image`, type `IMAGE_READY` or `IMAGE_FAILED`). If memory is short, the worker first waits up to 10 minutes for
+  running sessions to end (`ORGANISM_IMAGE_WAIT_MIN`). `organism image work` runs the worker by hand.
+  `organism image make` is still yours only.
+
 ## Turning it off
 
 `organism turtle uninstall` stops the service; `organism turtle off` returns the organism to normal (several sessions

@@ -94,6 +94,10 @@ case "$BASE" in claude|codex|gemini|antigravity|open) ;; *) die "unknown pipe '$
 [[ -n "$RESUME" && "$BASE" != claude ]] && die "--resume works on the claude pipe only" 2
 MODEL="${MODEL_ARG:-$MMODEL}"
 
+# The session's context budget, read once (lib/context_budget.py: what the model holds, asked from the engine, minus
+# the buffer): the prompt, the OpenCode config and the session runner then use the same numbers.
+ORGANISM_CONTEXT_BUDGET="$(ORGANISM_CONTEXT_BUDGET= $PY "$KIT/lib/context_budget.py" --dispatch "$ROOT" "$PIPE" "${MODEL:-}" 2>/dev/null || true)"
+export ORGANISM_CONTEXT_BUDGET
 TMPD="$(mktemp -d)"; trap 'rm -rf "$TMPD"' EXIT
 if [[ -n "$TASK_FILE" ]]; then cp "$TASK_FILE" "$TMPD/task"; else printf '%s' "$TASK" > "$TMPD/task"; fi
 if [[ -n "$RESUME" ]]; then PROMPT="$(cat "$TMPD/task")"

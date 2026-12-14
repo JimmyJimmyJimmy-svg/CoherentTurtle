@@ -10,6 +10,8 @@
                                            (inside a turn) ask the turtle for a picture: it is made as its own step,
                                            with the text model unloaded, and the member that asked gets a turn with it
   organism image jobs [--json]             pictures asked for, being made, made
+  organism image work                      (normal mode) make the pictures waiting, one at a time; `ask` starts it
+                                           detached by itself, and the member gets a wall saying where the file is
   organism image make --prompt TEXT [same options] [--out FILE.png] [--json]
                                            make one now, in the foreground (the owner's shell; the turtle uses this)
 
@@ -817,11 +819,250 @@ def ask(root: Path, prompt: str, mid: str | None, given: dict, name: str | None)
          "attempts": 0}
     f = jobs_dir(root) / f"{j['id']}.json"
     save_job(f, j)
-    try:
-        (root / ".organism" / "turtle" / "kick").write_text(oc.utc_now() + "\n")
-    except OSError:
-        pass
+    if turtle_active(root):
+        try:
+            (root / ".organism" / "turtle" / "kick").write_text(oc.utc_now() + "\n")
+        except OSError:
+            pass
+    else:
+        spawn_worker(root)
     return f
+
+
+# ------------------------------------------------------------------ normal (parallel) mode: the organism's picture worker
+# Parity (owner principle 2026-12-14: the turtle differs from the organism only in running one session at a time):
+# in turtle mode the loop makes each asked-for picture as its own step and gives the member a turn with it. In normal
+# mode there is no loop, so `image ask` starts this worker, detached from the session (its own process group, no
+# session markers), owned by the organism: one at a time (flock), the same job checks, the same output place, the
+# member told by a wall where the file is (wake and the next session read walls). A text model a live session may be
+# using is not stopped (unlike between two turtle turns): the worker waits for those sessions first (see _work_one).
+WORKER_WAIT_MIN = 10.0          # CONVENTION (= turtle image_max_wait_min): wait for memory / the machine slot
+
+
+def turtle_active(root: Path) -> bool:
+    """The turtle makes pictures here: turtle mode, a running loop, or a turtle turn recorded as running (the mode
+    flag lives in the organism tree, so a running loop or turn counts whatever it says; same rule as slot.py S1)."""
+    try:
+        if json.loads((root / ".organism" / "organism.json").read_text()).get("run_mode") == "turtle":
+            return True
+    except (OSError, ValueError):
+        pass
+    try:
+        import slot as slotmod
+        if slotmod.loop_running(root):
+            return True
+    except Exception:      # noqa: BLE001
+        pass
+    try:
+        return json.loads(_cur_path(root).read_text()).get("status") == "RUNNING"
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
+def _worker_lock(root: Path) -> Path:
+    d = root / ".organism" / "run"
+    d.mkdir(parents=True, exist_ok=True)
+    return d / "image_worker.lock"
+
+
+def spawn_worker(root: Path) -> int | None:
+    """Start `image work` detached (outlives the asking session). Returns its pid, or None if it could not start
+    (the job stays PENDING; the next ask or `organism image work` picks it up)."""
+    env = {k: v for k, v in os.environ.items() if k not in (*oc.SESSION_MARKERS, "ORGANISM_TURN")}
+    env["ORGANISM_ROOT"] = str(root)
+    try:
+        (root / "logs").mkdir(exist_ok=True)
+        with oc.open_append(root / "logs" / "image-worker.log") as lf:
+            pp = subprocess.Popen([sys.executable, "-B", str(HERE / "image.py"), "work", "--org", str(root)],
+                                  stdin=subprocess.DEVNULL, stdout=lf, stderr=subprocess.STDOUT, env=env,
+                                  cwd=str(root), start_new_session=True, close_fds=True)
+        return pp.pid
+    except OSError:
+        return None
+
+
+def _caps_pictures(root: Path) -> bool:
+    """The owner's switch (Settings > What Turtle can do > Pictures), read from private state; on by default."""
+    try:
+        import access
+        import slot as slotmod
+        return bool(access.caps_on(slotmod.state_dir(root)).get("pictures"))
+    except Exception:      # noqa: BLE001
+        return True
+
+
+def _tell(root: Path, member: str, typ: str, message: str, extra: dict) -> Path | None:
+    """A wall to the member that asked (source 'image': the organism's picture worker, like 'by: turtle')."""
+    try:
+        sys.path.insert(0, str(KIT / "core" / "pillars"))
+        import pil
+        import organism_events as events
+        stamp, now = oc.utc_stamp(), oc.utc_now()
+        p = pil.unique_path(root / "walls" / f"image-to-{member}", f"{stamp}_{typ}")
+        w = {"id": f"image-to-{member}_{p.stem}", "source": "image", "target": member, "type": typ,
+             "status": "PENDING", "created_at": now,
+             "citations": ["F-CT-12: the picture file was checked on disk before this wall was written"],
+             "payload": {"message": message, **extra}, "result": None,
+             "anti_binder": {"statement": "leave the picture in the job queue until a turtle loop runs",
+                             "why_rejected": "in normal mode no turtle loop runs, so the member would never get it",
+                             "resurrection_condition": "the organism is switched to turtle mode (the turtle "
+                                                       "delivers pictures as a turn)"},
+             "history": [{"status": "PENDING", "at": now, "by": "image"}]}
+        pil.write_json(p, w)
+        events.emit(root, "wall_written", path=str(p.relative_to(root)), source="image", target=member, type=typ,
+                    status="PENDING", by="image")
+        return p
+    except Exception:      # noqa: BLE001   (the job file still says what happened)
+        return None
+
+
+def _wait_for(cond, minutes: float, poll: float = 5.0) -> bool:
+    t0 = time.time()
+    while not cond():
+        if time.time() - t0 > minutes * 60:
+            return False
+        time.sleep(poll)
+    return True
+
+
+def work(root: Path, wait_min: float | None = None) -> int:
+    """Make every PENDING picture, one at a time, then exit. Normal mode only (the turtle does it in turtle mode)."""
+    import fcntl
+    wait_min = float(os.environ.get("ORGANISM_IMAGE_WAIT_MIN") or (WORKER_WAIT_MIN if wait_min is None else wait_min))
+    made = 0
+    while True:
+        if turtle_active(root):
+            return made
+        fd = os.open(_worker_lock(root), os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                return made              # another worker runs; it rechecks the queue before it exits
+            while True:
+                if turtle_active(root):
+                    return made
+                pend = jobs(root, "PENDING")
+                if not pend:
+                    break
+                f, j = pend[0]
+                try:
+                    _work_one(root, f, j, wait_min)
+                except (Exception, SystemExit) as e:      # noqa: BLE001  (never leave a job RUNNING; never loop on it)
+                    try:
+                        j.update(status="FAILED", result={"ok": False, "error": f"{type(e).__name__}: {str(e)[:200]}"},
+                                 ended_at=oc.utc_now())
+                        save_job(f, j)
+                    except (Exception, SystemExit):      # noqa: BLE001
+                        try:
+                            f.unlink()
+                        except OSError:
+                            return made
+                made += 1
+        finally:
+            os.close(fd)                 # releases the lock
+        if not jobs(root, "PENDING"):    # a job asked while the lock was being released is not left behind
+            return made
+
+
+def _work_one(root: Path, f: Path, j: dict, wait_min: float) -> None:
+    member = j.get("member") if isinstance(j.get("member"), str) else "root"
+
+    def fail(why: str, tell: bool = True) -> None:
+        j.update(status="FAILED", result={"ok": False, "error": why}, ended_at=oc.utc_now())
+        save_job(f, j)
+        if tell and re.match(r"^[A-Za-z0-9_.-]{1,64}$", member or ""):
+            _tell(root, member, "IMAGE_FAILED", f"the picture you asked for could not be made ({why[:240]}); finish "
+                  "the task without it or say what is needed", {"job": j.get("id"), "prompt": str(j.get("prompt"))[:300]})
+    why = job_problem(j, root)
+    if why:
+        return fail(why, tell=False)      # a malformed job is never replayed (the turtle marks it FAILED too)
+    if os.environ.get("ORGANISM_CAP_PICTURES") == "0" or not _caps_pictures(root):
+        return fail("the owner turned pictures off")
+    try:
+        need = int(resolve(j["model"]).get("mem_mb") or 0)
+    except SystemExit as x:
+        return fail(str(x))
+    # memory, as the turtle does it: when free memory is short it stops this organism's text model and runs. A text
+    # model may be in use by a live session here (normal mode runs sessions side by side), so the worker first waits
+    # for those sessions to end or memory to free up, up to wait_min, then runs anyway (an engine that runs out of
+    # memory fails and the member is told, as in turtle mode).
+    import sessions
+
+    def free() -> int:
+        return int(proc.memory().get("available_mb") or 0)
+
+    def room() -> bool:
+        return free() >= need or not sessions.alive_readonly(root)
+    if free() < need:
+        if not _wait_for(room, wait_min):
+            j["memory_note"] = f"ran with {free()} MB free (estimate {need} MB): sessions were still running"
+        elif free() < need:
+            try:
+                if modelmod.stop_ours(root):
+                    j["memory_note"] = "stopped this organism's text model to make room (no session was using it)"
+            except (Exception, SystemExit):      # noqa: BLE001
+                pass
+    import slot as slotmod
+    holder: list = []
+
+    def take() -> bool:
+        s = slotmod.try_take(root, f"image {member}", j["id"])
+        if s is not None:
+            holder.append(s)
+        return s is not None
+    if not _wait_for(take, wait_min):
+        return fail(f"the machine was busy (another model session held it) for {wait_min:.0f} minutes")
+    try:
+        import reg
+        try:
+            mdir = reg.member_dir(root, reg.must_get(reg.load(root), member)) if member != "root" else root
+        except SystemExit:
+            mdir, member = root, "root"
+        attempt = int(j.get("attempts") or 0) + 1
+        out = mdir / "images" / f"{oc.utc_stamp()}-{slug(str(j.get('name') or j['prompt']))}.png"
+        log = root / "logs" / f"image-{j['id']}.log"
+        if mdir.resolve() not in out.resolve().parents or (root / "logs").resolve() != log.resolve().parent:
+            return fail("picture path outside the organism", tell=False)
+        j.update(status="RUNNING", attempts=attempt, started_at=oc.utc_now(), worker_pid=os.getpid())
+        save_job(f, j)
+        import organism_events as events
+        events.emit(root, "image_started", member=member, job=j["id"], by="image", via="organism")
+        try:
+            res = make(j["prompt"], j["model"], j.get("given") or {}, out, log,
+                       timeout=float(os.environ.get("ORGANISM_IMAGE_TIMEOUT_MIN") or 30) * 60)
+        except (Exception, SystemExit) as e:      # noqa: BLE001
+            res = {"ok": False, "error": f"{type(e).__name__}: {str(e)[:200]}"}
+        err = str(res.get("error") or "")
+        retry = not res.get("ok") and attempt < 2 and not res.get("missing") \
+            and not any(w in err for w in ("needs macOS", "needs glibc", "no image engine", "REFUSED"))
+        j.update(status="DONE" if res.get("ok") else "PENDING" if retry else "FAILED", result=res,
+                 ended_at=oc.utc_now())
+        save_job(f, j)
+        events.emit(root, "image_done", member=member, job=j["id"], ok=bool(res.get("ok")), by="image", via="organism")
+        if res.get("ok"):
+            _tell(root, member, "IMAGE_READY", f"the picture you asked for is ready: {res['path']} (prompt: "
+                  f"{str(j.get('prompt'))[:200]}); use it and finish the task",
+                  {"job": j["id"], "path": res["path"], "prompt": str(j.get("prompt"))[:300]})
+        elif not retry:
+            _tell(root, member, "IMAGE_FAILED", f"the picture you asked for could not be made ({err[:240]}); finish "
+                  "the task without it or say what is needed", {"job": j["id"], "prompt": str(j.get("prompt"))[:300]})
+    finally:
+        for s in holder:
+            s.release()
+
+
+def ask_hint(root: Path) -> str | None:
+    """The one paragraph a session is given about pictures, the same in both run modes; None when no picture model
+    is turned on or the owner turned pictures off."""
+    on = enabled(root)
+    if not on or not _caps_pictures(root):
+        return None
+    return ("If the task needs a picture, describe it and ask for it (do not try to draw it yourself): "
+            "organism image ask --prompt \"<what, style, light, framing>\" [--width 1024 --height 1024] "
+            f"(models: {', '.join(on)}). It is made on this machine as its own step, after you ask; when it is "
+            "ready you are told where the file is (a new turn, or a wall addressed to you). Do not wait for it: "
+            "finish what does not need the picture and end this session after asking.")
 
 
 def cmd_jobs(root: Path, as_json: bool) -> int:
@@ -884,7 +1125,18 @@ def main(argv: list[str]) -> int:
         if os.environ.get("ORGANISM_CAP_PICTURES") == "0":
             raise SystemExit("image: the owner turned pictures off for the turtle (Settings > What Turtle can do)")
         f = ask(root, prompt or "", mid, given, name)
-        print(f"image: asked ({f.stem}); the turtle makes it as its own step and gives you a turn with the file")
+        print(f"image: asked ({f.stem}); " + ("the turtle makes it as its own step and gives you a turn with the file"
+                                              if turtle_active(root) else "it is made on this machine as its own "
+                                              "step; a wall to you says where the file is when it is ready"))
+        return 0
+    if cmd == "work":
+        if not root:
+            raise SystemExit("not inside an organism (cd into it, or --org DIR)")
+        if turtle_active(root):
+            print("image: not used in turtle mode (the turtle makes pictures)")
+            return 0
+        n = work(root)
+        print(f"image: {n} picture job(s) handled")
         return 0
     if cmd == "make":
         modelmod.owner_only("image make")       # a member asks (organism image ask); the turtle makes it in turn
