@@ -51,7 +51,8 @@ final class TurtleCoreTests: XCTestCase {
         XCTAssertEqual(Presenter.mood(s, error: nil), .problem)            // turtle mode but no loop
         s.paused = true
         XCTAssertEqual(Presenter.mood(s, error: nil), .resting)
-        XCTAssertEqual(Presenter.mood(s, error: "x"), .problem)
+        XCTAssertEqual(Presenter.mood(s, error: "x"), .resting)            // a failed send is said under the box
+        XCTAssertEqual(Presenter.mood(nil, error: "x"), .problem)
         XCTAssertEqual(Presenter.mood(nil, error: nil), .resting)
         s.decisions = [AppState.Decision(path: nil, question: nil)]          // an error row is not a decision
         s.decisions![0].error = "boom"
@@ -68,15 +69,17 @@ final class TurtleCoreTests: XCTestCase {
         XCTAssertTrue(Presenter.headline(s, error: nil).contains("isn't running"))
         XCTAssertEqual(Presenter.headline(nil, error: "oops"), "oops")
         s.loopRunning = true
-        XCTAssertEqual(Presenter.headline(s, error: nil), "Waiting for your answer below.")   // sample has a decision open
+        XCTAssertFalse(Presenter.headline(s, error: nil).contains("Waiting for your answer"))   // the card itself asks
         var w = AppState()
         w.mode = "turtle"; w.loopRunning = true
         w.waitingOn = .init(kind: "model_down", why: "the local model server for 'unsloth' is not answering", retryInSec: 540)
-        XCTAssertEqual(Presenter.mood(w, error: nil), .problem)
+        XCTAssertEqual(Presenter.mood(w, error: nil), .waiting)            // waiting is not a problem (UX round 3 M6)
+        XCTAssertEqual(Presenter.pill(.waiting, paused: false), "Waiting")
         XCTAssertTrue(Presenter.headline(w, error: nil).contains("isn't answering"))
         var w2 = w; w2.waitingOn?.server = "unsloth"
-        XCTAssertTrue(Presenter.headline(w2, error: nil).contains("Your model server (Unsloth) isn't running"))
-        XCTAssertTrue(Presenter.headline(w, error: nil).hasSuffix("tries again in 9 min."))
+        XCTAssertEqual(Presenter.headline(w2, error: nil), "Your task is waiting for Unsloth, which Turtle uses to think. "
+                       + "Open Unsloth, or switch Turtle to a model on this Mac. Turtle checks again in 9 min.")
+        XCTAssertTrue(Presenter.headline(w, error: nil).hasSuffix("checks again in 9 min."))
         XCTAssertFalse(Presenter.headline(w, error: nil).contains("unsloth'"))
         XCTAssertTrue(Presenter.needsModel(w.waitingOn))
         let rq = AppState.Request(id: "r1", asked: "Summarise", state: "waiting", reasonKind: "model_down")
@@ -89,7 +92,7 @@ final class TurtleCoreTests: XCTestCase {
         let fm = try JSONDecoder().decode([FoundModel].self, from: Data(fjs.utf8))
         XCTAssertEqual(FoundModel.grouped(fm).map { $0.source }, ["Ollama", "Hugging Face"])
         XCTAssertEqual(FoundModel.grouped(fm)[0].models.count, 2)
-        XCTAssertEqual(fm[0].detail, "2.0 GB")
+        XCTAssertEqual(fm[0].detail, "2.0 GB · from Ollama")
         XCTAssertEqual(fm[1].detail, "too big")
         XCTAssertTrue(fm[2].inUse("c"))
         var lv = try JSONDecoder().decode(LiveState.self, from: Data(#"{"running": true, "last_activity_sec": 4, "stall_after_sec": 720, "events": [{"kind": "action", "text": "Read a.md", "at": null}]}"#.utf8))
@@ -362,7 +365,7 @@ final class AgentPlanTests: XCTestCase {
         XCTAssertEqual(st.now?.kind, "image")
         XCTAssertEqual(st.results?.first?.image, "/tmp/x.png")
         XCTAssertEqual(Presenter.requestMeta(st.requests![0], waitingOn: nil).hasPrefix("Making the picture"), true)
-        XCTAssertEqual(Presenter.requestMeta(st.requests![1], waitingOn: nil).hasPrefix("Done, with a picture"), true)
+        XCTAssertEqual(Presenter.requestMeta(st.requests![1], waitingOn: nil).hasPrefix("Picture ready"), true)
         XCTAssertEqual(NotificationPlanner.words(.finished(st.results![0])).title, "Turtle made a picture")
         let ro = try JSONDecoder().decode(Roster.self, from: Data("""
         {"models":[{"id":"gen","role":"general","present":true,"path":"/m/a.gguf","mem_mb":6200,"loaded":true},
@@ -383,5 +386,64 @@ final class AgentPlanTests: XCTestCase {
         """.utf8))
         XCTAssertEqual(im.models.first?.missing ?? [], ["llm", "vae"])
         XCTAssertEqual(im.models.first?.ready, false)
+    }
+
+    func testDownloadTimeLeftAndCancel() {
+        var c = DownloadClock()
+        let t0 = Date(timeIntervalSince1970: 1000)
+        let p0 = DownloadProgress(progress: 1_000, total: 101_000)
+        XCTAssertNil(c.secondsLeft(p0, now: t0))                         // first line: no guess
+        XCTAssertNil(c.secondsLeft(DownloadProgress(progress: 2_000, total: 101_000), now: t0 + 1))   // < 3 s
+        let left = c.secondsLeft(DownloadProgress(progress: 11_000, total: 101_000), now: t0 + 10) ?? -1
+        XCTAssertEqual(left, 90, accuracy: 0.01)                          // 1000 B/s, 90000 B to go
+        XCTAssertNil(c.secondsLeft(DownloadProgress(progress: 50, total: 100), now: t0 + 20))   // went back: restart
+        XCTAssertEqual(Presenter.timeLeft(30), "Less than a minute left")
+        XCTAssertEqual(Presenter.timeLeft(61), "About 2 minutes left")
+        XCTAssertEqual(Presenter.timeLeft(60), "About a minute left")
+        XCTAssertEqual(Presenter.timeLeft(3600), "About 1 hour left")
+        XCTAssertEqual(Presenter.timeLeft(2 * 3600 + 600), "About 2 hours 10 min left")
+        XCTAssertEqual(Presenter.downloadText(DownloadProgress(progress: 1_073_741_824, total: 2_147_483_648,
+                                                               secondsLeft: 200)),
+                       "1.0 of 2.0 GB · About 4 minutes left")
+        XCTAssertEqual(Presenter.downloadText(DownloadProgress(progress: 1_073_741_824, total: nil)), "1.0 GB")
+        let p = DownloadProgress.parse(line: #"{"progress": 5, "total": 10, "secondsLeft": 3}"#)
+        XCTAssertEqual(p?.secondsLeft, nil)                               // never read from the command's output
+        // Cancel stops a running command (a download keeps its partial file; the toolkit resumes it)
+        let tok = CancelToken()
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.5) { tok.cancel() }
+        let started = Date()
+        let r = Toolkit.execBlocking(URL(fileURLWithPath: "/bin/sleep"), ["30"], env: [:],
+                                     cwd: URL(fileURLWithPath: "/"), timeout: 60, cancel: tok)
+        XCTAssertTrue(tok.isCancelled)
+        XCTAssertFalse(r.ok)
+        XCTAssertLessThan(Date().timeIntervalSince(started), 10)
+    }
+
+    func testFriendlyNamesAndLive() {
+        XCTAssertEqual(Presenter.friendlyName("unsloth/Qwen3-8B-GGUF · Qwen3-8B-Q4_K_M"), "Qwen3 8B")
+        XCTAssertEqual(Presenter.friendlyName("mlx-community/Llama-3.2-3B-Instruct-4bit"), "Llama 3.2 3B")
+        XCTAssertEqual(Presenter.friendlyName("llama3.2:latest"), "Llama3.2")
+        XCTAssertEqual(Presenter.friendlyName("Qwen-Image 2.1 Turbo (Q4_K_M)"), "Qwen-Image 2.1 Turbo")
+        XCTAssertEqual(Presenter.friendlyName("Qwen3-Coder-30B-A3B-Instruct-UD-Q4_K_XL.gguf"), "Qwen3 Coder 30B A3B")
+        XCTAssertEqual(Presenter.friendlyName("gemma-3-4b-it-Q8_0.gguf"), "Gemma 3 4B")
+        XCTAssertEqual(Presenter.friendlyName("Qwen3.5 9B"), "Qwen3.5 9B")
+        XCTAssertEqual(Presenter.friendlyName("GGUF"), "GGUF")                       // nothing left: the raw name
+        let f = FoundModel(path: "/x/Qwen3-8B-Q4_K_M.gguf", source: "Hugging Face", name: "unsloth/Qwen3-8B-GGUF", sizeGb: 4.7)
+        XCTAssertEqual(f.displayName, "Qwen3 8B")
+        XCTAssertEqual(f.detail, "4.7 GB · from Hugging Face")
+        var l = LiveState()
+        l.asked = "a picture: a red boat"; l.request = "make a poster for the bake sale"
+        l.minutes = 12; l.steps = 9; l.lastActivitySec = 3; l.stallAfterSec = 600
+        XCTAssertEqual(Presenter.liveTitle(l), "Make a poster for the bake sale")
+        XCTAssertEqual(Presenter.liveMeta(l), "Working for 12 min · 9 steps so far · active 3 s ago")
+        l.lastActivitySec = 400
+        XCTAssertEqual(Presenter.liveMeta(l), "Working for 12 min · 9 steps so far")      // the stall line says it
+        XCTAssertTrue(Presenter.activity(l).stalled)
+        let lj = try? JSONDecoder().decode(LiveState.self, from: Data(#"{"running":true,"kind":"image","request":"x","progress":{"step":5,"steps":8},"events":[{"kind":"command","text":"Ran: ls"}]}"#.utf8))
+        XCTAssertEqual(lj?.progress?.step, 5)
+        XCTAssertEqual(lj?.events?.first?.kind, "command")
+        XCTAssertEqual(Presenter.setupProblem("Permission denied", folder: "~/Turtle"),
+                       "macOS didn't let Turtle write to its folder (~/Turtle). Check that your home folder isn't locked, "
+                       + "then click Try Again.")
     }
 }

@@ -19,8 +19,10 @@ Exit: 0 ok, 1 failed (nothing half-installed is left in place; an interrupted do
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import platform
 import shutil
 import stat
 import subprocess
@@ -42,7 +44,8 @@ SHELL_EXE = "chrome-headless-shell"
 
 
 def lock_file() -> Path:
-    return Path(os.environ.get("SEEDLING_BROWSER_LOCK") or KIT / "lib" / "install" / "browser.lock")
+    e = os.environ.get("SEEDLING_BROWSER_LOCK")      # relative = to the current folder, as in the wrapper (D-m7)
+    return Path(e).resolve() if e else KIT / "lib" / "install" / "browser.lock"
 
 
 def home() -> Path:
@@ -57,9 +60,28 @@ def places(vers: dict) -> dict:
             "chromium": h / "ms-playwright" / f"chromium_headless_shell-{vers['chromium-headless-shell']}"}
 
 
-def installed(vers: dict, pl: str) -> dict:
+def sha256_of(f: Path) -> str:
+    h = hashlib.sha256()
+    with open(f, "rb") as fh:
+        for b in iter(lambda: fh.read(1 << 20), b""):
+            h.update(b)
+    return h.hexdigest()
+
+
+def node_ok(p: Path) -> bool:
+    """The node binary is still the one setup unpacked: its sha256 is in the marker (review D-m3: a marker alone was
+    trusted, so a forged one next to any script passed). Hashing ~100 MB: setup and status only, not every command."""
+    try:
+        words = (p / ".complete").read_text().split()
+        return len(words) >= 5 and os.access(p / "bin" / "node", os.X_OK) and sha256_of(p / "bin" / "node") == words[4]
+    except OSError:
+        return False
+
+
+def installed(vers: dict, pl: str, deep: bool = False) -> dict:
     p = places(vers)
-    return {"node": (p["node"] / ".complete").is_file() and os.access(p["node"] / "bin" / "node", os.X_OK),
+    return {"node": node_ok(p["node"]) if deep else
+            (p["node"] / ".complete").is_file() and os.access(p["node"] / "bin" / "node", os.X_OK),
             "playwright-core": (p["playwright-core"] / ".complete").is_file(),
             "chromium": (p["chromium"] / "INSTALLATION_COMPLETE").is_file()
             and os.access(p["chromium"] / SHELL_DIR.get(pl, "?") / SHELL_EXE, os.X_OK)}
@@ -116,7 +138,31 @@ def _row(rows: dict, tool: str, pl: str) -> tuple[str, str]:
     if not r:
         raise SystemExit(f"browser setup: no pinned {tool} for {pl} in {lock_file()} "
                          f"(pinned: {', '.join(sorted(p for t, p in rows if t == tool))})")
-    return r
+    sha = r[0].lower()        # an uppercase hash is the same hash (D-m8); anything else is a broken lock, said so
+    if len(sha) != 64 or any(c not in "0123456789abcdef" for c in sha):
+        raise SystemExit(f"browser setup: the {tool} row for {pl} in {lock_file()} has no valid sha256 "
+                         "(64 hex characters); fix the lock file")
+    return sha, r[1]
+
+
+def mac_too_old() -> str:
+    """Node.js 24 supports macOS 13.5 and later; the app runs on 13.0 (D-m10). '' = fine."""
+    if sys.platform != "darwin":
+        return ""
+    try:
+        v = tuple(int(x) for x in (platform.mac_ver()[0] or "0").split(".")[:2])
+    except ValueError:
+        return ""
+    return "" if v >= (13, 5) or v == (0,) else f"macOS {platform.mac_ver()[0]}"
+
+
+def prune_old(vers: dict) -> None:
+    """Remove versions the lock no longer pins (they are never used again; D-m9)."""
+    keep = set(places(vers).values())
+    for d in [*home().glob("node-*"), *home().glob("playwright-core-*"),
+              *(home() / "ms-playwright").glob("chromium_headless_shell-*")]:
+        if d.is_dir() and d not in keep:
+            shutil.rmtree(d, ignore_errors=True)
 
 
 def _put(stage: Path, dest: Path) -> None:
@@ -133,14 +179,18 @@ def setup() -> int:
     pl = M.plat()
     if pl not in SHELL_DIR:
         raise SystemExit(f"browser setup: no pinned browser build for {pl} (pinned: {', '.join(SHELL_DIR)}). "
-                         "Install Node.js 18+ and run: organism browser setup --npm")
+                         "With Node.js 18+ and npm installed, run: organism browser setup --npm")   # D-m5
+    old = mac_too_old()
+    if old:
+        raise SystemExit(f"browser setup: the browser checks need macOS 13.5 or later (Node.js 24); this Mac has "
+                         f"{old}. Update macOS in System Settings > General > Software Update.")
     home().mkdir(parents=True, exist_ok=True)
     import fcntl
     lk = open(home() / ".setup.lock", "a")
     fcntl.flock(lk, fcntl.LOCK_EX)          # one setup at a time (review D-m1); a second waits, then finds it done
     for old in home().glob(".setup-*"):     # staging left by a killed run (D-m2)
         shutil.rmtree(old, ignore_errors=True)
-    p, have = places(vers), installed(vers, pl)
+    p, have = places(vers), installed(vers, pl, deep=True)
     tmp = Path(tempfile.mkdtemp(prefix=".setup-", dir=home()))
     dl = home() / ".downloads"          # kept between runs, so an interrupted download resumes (model.download's .part)
     dl.mkdir(exist_ok=True)
@@ -158,8 +208,9 @@ def setup() -> int:
             f = fetch(url, sha)
             stage = tmp / "node"
             untar_node(f, stage)
-            (stage / ".complete").write_text(f"node {vers['node']} {pl} {sha}\n")
+            (stage / ".complete").write_text(f"node {vers['node']} {pl} {sha} {sha256_of(stage / 'bin' / 'node')}\n")
             _put(stage, p["node"])
+            f.unlink(missing_ok=True)       # installed: the archive goes now, not at the end (peak disk; D-m9)
         if have["playwright-core"]:
             print(f"browser setup: playwright-core {vers['playwright-core']} already installed")
         else:
@@ -181,6 +232,7 @@ def setup() -> int:
                                  "update lib/install/browser.lock; nothing installed")
             (stage / ".complete").write_text(f"playwright-core {got} {sha}\n")
             _put(stage, p["playwright-core"])
+            f.unlink(missing_ok=True)
         if have["chromium"]:
             print(f"browser setup: Chrome Headless Shell {vers.get('chrome-for-testing', '')} already installed")
         else:
@@ -196,7 +248,9 @@ def setup() -> int:
                 raise SystemExit(f"the browser download has no {SHELL_DIR[pl]}/{SHELL_EXE}; nothing installed")
             (stage / "INSTALLATION_COMPLETE").write_text("")       # Playwright's own marker for a finished install
             _put(stage, p["chromium"])
+            f.unlink(missing_ok=True)
         shutil.rmtree(dl, ignore_errors=True)       # everything installed: the archives are not needed any more
+        prune_old(vers)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     print(f"browser setup: done ({home()}). Next: organism browser doctor")
@@ -206,7 +260,7 @@ def setup() -> int:
 def status(as_json: bool) -> int:
     vers, _ = M.lock(str(lock_file()))
     pl = M.plat()
-    have = installed(vers, pl)
+    have = installed(vers, pl, deep=True)
     p = places(vers)
     out = {"platform": pl, "home": str(home()), "versions": vers, "installed": have,
            "node": str(p["node"] / "bin" / "node"),

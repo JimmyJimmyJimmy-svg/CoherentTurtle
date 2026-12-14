@@ -11,7 +11,7 @@ struct CoherentTurtleApp: App {
         MenuBarExtra {
             PanelView().environmentObject(model)
         } label: {
-            MoodIcon(mood: model.mood)
+            MoodIcon(mood: model.mood, paused: model.state?.paused == true)
         }
         .menuBarExtraStyle(.window)
     }

@@ -253,6 +253,29 @@ def main() -> int:
           L.image_due({"ready": [far]}, dict(cfg, image_max_wait_min=600)) is None)
     check("loop: ...but runs when the member that asked is next",
           L.image_due({"ready": [dict(far, member="root")]}, dict(cfg, image_max_wait_min=600)) is not None)
+    check("loop: a picture never goes ahead of your own ready request, even after the wait (N-m3)",
+          L.image_due({"ready": [dict(far, kinds=["owner"])]}, dict(cfg, image_max_wait_min=0)) is None
+          and L.image_due({"ready": [dict(far, pin=True, local=False)]}, dict(cfg, image_max_wait_min=0)) is None)
+    check("loop: ...unless that request is the asking member's",
+          L.image_due({"ready": [dict(far, kinds=["owner"], member="root")]}, cfg) is not None)
+    # N-m2: an error after the picture was marked RUNNING must not leave the panel on "making a picture"
+    _orig_run = L._image_run
+
+    def _boom(f, j, cfg_, im, mm):
+        T.wj(L.o / "image_current.json", {"status": "RUNNING", "kind": "image", "turn_id": "img_x_1",
+                                          "job": str(f.relative_to(org))})
+        L.set_state(status="working", why="making a picture")
+        raise RuntimeError("engine vanished")
+    L._image_run = _boom
+    L.image_step(job, cfg)
+    L._image_run = _orig_run
+    icur = json.loads((L.o / "image_current.json").read_text())
+    check("loop: an error mid-picture clears 'making a picture' (N-m2)",
+          icur.get("status") == "FAILED" and L.state.get("status") == "resting", json.dumps([icur, L.state]))
+    jb = json.loads(job[0].read_text())
+    jb.update(status="PENDING", result=None, attempts=0)
+    job[0].write_text(json.dumps(jb))
+    job = (job[0], jb)
     L.image_step(job, cfg)
     j = json.loads(job[0].read_text())
     tr = [t for t in T.turns(org) if t.get("kind") == "image"]
@@ -266,6 +289,9 @@ def main() -> int:
     rs = T.results(org, 5)
     check("loop: results show the picture to open", rs and rs[0].get("image") == img and rs[0]["open"] == img
           and rs[0]["title"].startswith("Picture: "), json.dumps(rs[:1])[:500])
+    check("loop: a picture for your request is titled with your words, its description kept apart (UX m12)",
+          rs and rs[0]["title"] == "Picture: make me a picture of a boat"
+          and rs[0].get("prompt") == "a red boat at dawn, film photo", json.dumps(rs[:1])[:500])
     st = L.stats()
     check("loop: time and memory of the run kept (measured, not assumed)", (st.get("image_runs") or [{}])[-1].get("ok")
           and "peak_mb" in st["image_runs"][-1])

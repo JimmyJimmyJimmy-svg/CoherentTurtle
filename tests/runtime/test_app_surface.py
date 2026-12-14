@@ -257,6 +257,19 @@ def main() -> int:
     check("live: last activity is measured", isinstance(lv.get("last_activity_sec"), int)
           and lv["last_activity_sec"] < 60 and lv.get("stall_after_sec", 0) > 0, str(lv)[:300])
     check("live: tool output is never shown", "xxxx" not in r.stdout)
+    check("live: shell runs are marked as technical steps (kept behind a disclosure in the app)",
+          [e["kind"] for e in lv.get("events", [])] == ["action", "command", "said", "action"], str(lv)[:400])
+    # your own words as the title when the running step is for something you asked (UX round 3 M4)
+    rq = root / ".organism" / "turtle" / "requests"
+    rq.mkdir(parents=True, exist_ok=True)
+    rf = rq / "20261214T060000Z_request_root_live.json"
+    rf.write_text(json.dumps({"member": "root", "kind": "owner_input", "by": "owner",
+                              "why": "Sort the receipts in Downloads", "created_at": now_iso}))
+    curf.write_text(json.dumps({"status": "RUNNING", "turn_id": "t-live", "member": "root", "why": "Sort the receipts",
+                                "started_at": now_iso, "refs": [str(rf.relative_to(root))]}))
+    lv2 = json.loads(org("turtle", "live").stdout or "{}")
+    check("live: the request you made is the title", lv2.get("request") == "Sort the receipts in Downloads", str(lv2)[:300])
+    rf.unlink()
     curf.unlink()
     check("live: nothing running", json.loads(org("turtle", "live").stdout).get("running") is False)
 

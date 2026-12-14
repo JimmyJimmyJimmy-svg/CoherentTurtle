@@ -8,7 +8,7 @@ import { UsageError, NoBrowser, MODULE_DIR, EXIT, withBrowser, slotDir, memAvail
 const HELP = `usage: organism browser <command> [args]      (every command takes --help)
 
   setup [--pinned|--npm]       one-time install of Chromium for the checks. Mac (and Linux without Node.js): pinned
-                               Node.js + playwright-core + Chrome Headless Shell, sha256-checked (~160 MB), into the
+                               Node.js + playwright-core + Chrome Headless Shell, sha256-checked (~152 MB), into the
                                data folder. Linux with Node.js: npm ci (package-lock.json) + Playwright's installer
                                (--with-deps adds system libraries via sudo/apt). lib/install/browser.lock
   doctor                       show what is installed and whether Chromium starts

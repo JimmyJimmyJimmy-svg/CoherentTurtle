@@ -9,6 +9,7 @@
   organism turtle turns [--limit N]        finished turns (logs/turns.jsonl)
   organism turtle results [--limit N] [--json]   finished turns as a person reads them (asked, said, files, open)
   organism turtle app-state                 one JSON read of what the Mac app shows (status, results, decisions)
+  organism turtle measured                  what this machine measured: picture runs (time, peak memory), model switches
   organism turtle live                      the running task as it happens (JSON: last actions, last activity)
   organism turtle adopt [--if-moved]        run this organism from this toolkit (hooks, rules, engine start command)
   organism turtle pause|resume|stop-turn   owner controls (a running turn finishes / is wound down)
@@ -1135,6 +1136,8 @@ class Loop:
         if not q["ready"]:
             return f, j
         c0 = q["ready"][0]
+        if ("owner" in (c0.get("kinds") or ()) or c0.get("pin")) and c0["member"] != j.get("member"):
+            return None         # your own (or pinned) request is never made to wait for a picture (review N-m3)
         ca = j.get("created_at")
         age = time.time() - ((sense._ts(ca) if isinstance(ca, str) else None) or 0)   # malformed: old (runs, fails)
         wait = cfg.get("image_max_wait_min")
@@ -1184,6 +1187,18 @@ class Loop:
                     f.unlink()
                 except OSError:
                     pass
+            try:      # the panel must not keep showing "making a picture" until a restart (review N-m2)
+                cur = rj(self.o / "image_current.json", {})
+                if cur.get("status") == "RUNNING" and cur.get("job") == str(f.relative_to(root)):
+                    cur.update(status="FAILED", ended_at=oc.utc_now())
+                    wj(self.o / "image_current.json", cur)
+                    ctl = control(root)
+                    if ctl.get("stop_turn") in (cur.get("turn_id"), "current"):
+                        ctl.pop("stop_turn", None)
+                        save_control(root, ctl)
+                    self.set_state(status="resting")
+            except (Exception, SystemExit):    # noqa: BLE001
+                pass
             notice(root, f"a picture could not be made ({key})", "error")
         return True
 
@@ -1255,7 +1270,10 @@ class Loop:
                    "outcome": "ok" if res.get("ok") else "stopped" if res.get("stopped") else "failed",
                    "started_at": started, "ended_at": ended, "seconds": secs, "why": ic["why"],
                    "image": res.get("path"), "error": res.get("error"), "cost_usd": 0.0,
-                   "text_model_unloaded": bool(unloaded), "peak_mb": res.get("peak_mb"), "attempt": attempt}
+                   "text_model_unloaded": bool(unloaded), "peak_mb": res.get("peak_mb"), "attempt": attempt,
+                   "prompt": _short(j.get("prompt"), 300),
+                   "for": next((w for w in map(lambda r: _request_words(root, r), j.get("for_requests") or []) if w),
+                               None)}
             append_line(root / "logs" / "turns.jsonl", rec)
         ic.update(status="DONE", ended_at=ended)
         wj(self.o / "image_current.json", ic)
@@ -2015,10 +2033,12 @@ def results(root: Path, limit: int = 10) -> list[dict]:
         if t.get("kind") == "image":
             img = t.get("image") if t.get("image") and Path(t["image"]).is_file() else None
             asked = _asked(t.get("why"))
+            words = t.get("for") or asked.split(": ", 1)[-1]   # your request's words when it was for one (UX m12)
             out.append({"turn_id": t["turn_id"], "member": t.get("member") or "root", "outcome": t.get("outcome"),
                         "ended_at": t.get("ended_at"), "seconds": t.get("seconds"), "cost_usd": 0.0, "kind": "image",
                         "asked": asked, "summary": None if img else t.get("error"), "image": img,
-                        "title": ("Picture: " if img else "Picture not made: ") + asked.split(": ", 1)[-1][:100],
+                        "prompt": t.get("prompt") or asked.split(": ", 1)[-1],
+                        "title": ("Picture: " if img else "Picture not made: ") + words[:100],
                         "changed": [img] if img else [], "open": img or str(root)})
             if len(out) >= limit:
                 break
@@ -2091,6 +2111,19 @@ def _short(v, n: int = 160) -> str:
     return t if len(t) <= n else t[:n - 1] + "…"
 
 
+def _event_kind(tool) -> str:
+    """'command' for shell runs (the app keeps them behind "Show technical steps"), else 'action'."""
+    return "command" if (tool or "").lower() in ("bash", "shell", "exec", "run") else "action"
+
+
+def _working_request(root: Path, st: dict) -> str | None:
+    """Your words for the request being worked on now (the live view's title), when the step is for one."""
+    try:
+        return next((r["asked"] for r in feed(root, st, None) if r.get("state") == "working" and r.get("asked")), None)
+    except (Exception, SystemExit):     # noqa: BLE001
+        return None
+
+
 def _plain_tool(name: str, inp: dict, root: Path) -> str:
     """One line a person reads for a tool call: Read notes/a.md, Ran: ls -la, Searched for 'x', ..."""
     name = (name or "").lower()
@@ -2118,6 +2151,19 @@ def _plain_tool(name: str, inp: dict, root: Path) -> str:
     return f"Used {name}" + (f" on {path}" if path else "")
 
 
+def _request_words(root: Path, rid: str) -> str | None:
+    """The owner's words of a request (open or done), as typed; None when it is not the owner's or is gone."""
+    if not isinstance(rid, str) or "/" in rid or rid.startswith("."):
+        return None
+    d = sense.requests_dir(root)
+    for f in (d / f"{rid}.json", d / "done" / f"{rid}.json"):
+        q = rj(f, {})
+        if q and q.get("by") == "owner":
+            w = q.get("why") if q.get("kind") == "owner_input" else _asked(q.get("why"))
+            return (w or q.get("task") or "").strip() or None
+    return None
+
+
 def live(root: Path, max_events: int = 14) -> dict:
     """The running task as it happens (the app's live view): what was asked, for how long, the last things the agent
     did and said, and how long ago it last did anything (so a stall is visible). Reads the turn's own log."""
@@ -2134,9 +2180,10 @@ def live(root: Path, max_events: int = 14) -> dict:
             last_at = None
         pr = _imagemod().progress_of(lp) if last_at else None
         now = time.time()
-        text = (f"making the picture: step {pr['step']} of {pr['steps']}" if pr else
-                "loading the image model (the text model is unloaded first)")
-        return {"running": True, "kind": "image", "asked": _asked(cur.get("why")), "started_at": cur.get("started_at"),
+        text = "Making the picture" if pr else "Getting the picture model ready"
+        return {"running": True, "kind": "image", "asked": _asked(cur.get("why")), "request": _working_request(root, st),
+                "progress": {"step": pr["step"], "steps": pr["steps"]} if pr else None,
+                "started_at": cur.get("started_at"),
                 "minutes": round((now - started) / 60, 1), "steps": None,
                 "last_activity_sec": int(now - last_at) if last_at else None,
                 "stall_after_sec": int(float(cfg_of(root)["stall_minutes"]) * 60),
@@ -2169,7 +2216,8 @@ def live(root: Path, max_events: int = 14) -> dict:
             if part.get("type") == "tool":
                 stt = part.get("state") if isinstance(part.get("state"), dict) else {}
                 inp = stt.get("input") if isinstance(stt.get("input"), dict) else {}
-                events.append({"kind": "action", "text": _plain_tool(part.get("tool"), inp, root), "at": at})
+                events.append({"kind": _event_kind(part.get("tool")), "text": _plain_tool(part.get("tool"), inp, root),
+                               "at": at})
                 continue
             if part.get("type") == "text" and part.get("text"):
                 events.append({"kind": "said", "text": _short(part["text"], 240), "at": at})
@@ -2182,12 +2230,14 @@ def live(root: Path, max_events: int = 14) -> dict:
                         continue
                     if c.get("type") == "tool_use":
                         inp = c.get("input") if isinstance(c.get("input"), dict) else {}
-                        events.append({"kind": "action", "text": _plain_tool(c.get("name"), inp, root), "at": at})
+                        events.append({"kind": _event_kind(c.get("name")), "text": _plain_tool(c.get("name"), inp, root),
+                                       "at": at})
                     elif c.get("type") == "text" and c.get("text"):
                         events.append({"kind": "said", "text": _short(c["text"], 240), "at": at})
     lv = cur.get("live") or {}
     now = time.time()
-    return {"running": True, "asked": _asked(cur.get("why")), "started_at": cur.get("started_at"),
+    return {"running": True, "asked": _asked(cur.get("why")), "request": _working_request(root, st),
+            "started_at": cur.get("started_at"),
             "minutes": round((now - started) / 60, 1), "steps": lv.get("steps"),
             "last_activity_sec": int(now - last_at) if last_at else None,
             "stall_after_sec": int(float(cfg_of(root)["stall_minutes"]) * 60),
@@ -2621,6 +2671,12 @@ def main(argv: list[str]) -> int:
         return 0
     if cmd == "app-state":
         print(json.dumps(app_state(root), indent=1, default=str))
+        return 0
+    if cmd == "measured":     # what this machine measured: picture runs and model switches (owner test sheet)
+        st = rj(sdir(root) / "stats.json", {})
+        out = {"machine": {"platform": sys.platform, "memory": proc.memory()},
+               "image_runs": (st.get("image_runs") or [])[-10:], "model_swaps": (st.get("model_swaps") or [])[-10:]}
+        print(json.dumps(out, indent=1, default=str))
         return 0
     if cmd == "turns":
         try:

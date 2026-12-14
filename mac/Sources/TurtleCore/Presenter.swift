@@ -1,18 +1,18 @@
 import Foundation
 
-/// The menu-bar turtle's four looks.
+/// The menu-bar turtle's looks. Waiting (a task cannot start yet, e.g. the model app is closed) is not a problem.
 public enum Mood: String, Equatable {
-    case resting, working, needsYou, problem
+    case resting, working, waiting, needsYou, problem
 }
 
 /// Plain words for what the turtle is doing. Pure functions (tested on Linux): the views only lay them out.
 public enum Presenter {
     public static func mood(_ s: AppState?, error: String?) -> Mood {
+        // a failed send or button is said under the task box; the look shows the turtle's own state (UX round 3 M5)
         guard let s = s else { return error == nil ? .resting : .problem }
-        if error != nil { return .problem }
         if s.mode == "turtle" && s.loopRunning == false && s.paused != true { return .problem }
-        if s.now == nil && s.paused != true && s.waitingOn != nil { return .problem }
         if !openDecisions(s).isEmpty { return .needsYou }
+        if s.now == nil && s.paused != true && s.waitingOn != nil { return .waiting }
         if s.now != nil { return .working }
         return .resting
     }
@@ -34,7 +34,6 @@ public enum Presenter {
         }
         if s.paused == true { return "Paused. Turtle starts nothing new until you resume." }
         if let w = s.waitingOn { return waitingText(w) }
-        if !openDecisions(s).isEmpty { return "Waiting for your answer below." }
         if let r = s.parkedReason, !r.isEmpty { return "Resting: \(r)" }
         let w = s.waiting ?? 0
         return w > 0 ? "Getting ready for the next step." : "Resting. Tell Turtle what to do."
@@ -45,13 +44,17 @@ public enum Presenter {
         let n = w.requests ?? 1
         let head = n > 1 ? "Your \(n) tasks are waiting: " : "Your task is waiting: "
         var again = ""
-        if let sec = w.retryInSec, sec > 0 { again = " Turtle tries again in \(max(1, (sec + 59) / 60)) min." }
+        if let sec = w.retryInSec, sec > 0 { again = " Turtle checks again in \(max(1, (sec + 59) / 60)) min." }
         switch w.kind ?? "" {
         case "model_down":
             if let srv = w.server, srv != "engine" {
                 let app = Migration.appName(srv)
-                let named = app == "your model server" ? "Your model server" : "Your model server (\(app))"
-                return head + "\(named) isn't running. Open it, or use a model on this Mac instead." + again
+                if app == "your model server" {
+                    return head + "the app Turtle uses to think isn't open. Open it, or switch Turtle to a model on "
+                        + "this Mac." + again
+                }
+                let lead = n > 1 ? "Your \(n) tasks are waiting for \(app)" : "Your task is waiting for \(app)"
+                return lead + ", which Turtle uses to think. Open \(app), or switch Turtle to a model on this Mac." + again
             }
             return head + "Turtle's AI model isn't answering. Choose a model in Settings." + again
         case "not_installed":
@@ -72,7 +75,7 @@ public enum Presenter {
         var parts: [String] = []
         switch r.state ?? "" {
         case "working": parts.append(r.detail == "making the picture" ? "Making the picture" : "Working on it")
-        case "done": parts.append(r.image != nil ? "Done, with a picture" : "Done")
+        case "done": if r.image != nil { parts.append("Picture ready") }     // done is the tick; only extras are said
         case "stopped": parts.append(outcomeText(r.outcome) == "Stopped" ? "Stopped" : outcomeText(r.outcome))
         default:
             switch r.reasonKind ?? waitingOn?.kind ?? "" {
@@ -87,7 +90,64 @@ public enum Presenter {
         }
         let when = ago(r.state == "done" || r.state == "stopped" ? (r.endedAt ?? r.at) : r.at, now: now)
         if !when.isEmpty { parts.append(when) }
+        return parts.isEmpty && r.state == "done" ? "Done" : parts.joined(separator: " · ")
+    }
+
+    /// The live window's title: your words when the step is for something you asked, else what the step is.
+    public static func liveTitle(_ l: LiveState) -> String {
+        let t = (l.request ?? l.asked ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let f = t.first else { return "Working" }
+        return f.uppercased() + t.dropFirst()
+    }
+
+    /// "Working for 12 min · 9 steps so far · active 3 s ago" (one caption line; UX round 3 m10).
+    public static func liveMeta(_ l: LiveState) -> String {
+        var parts: [String] = []
+        if let s = since(l.minutes) { parts.append("Working " + s) }
+        if let n = l.steps, n > 0 { parts.append(n == 1 ? "1 step so far" : "\(n) steps so far") }
+        if let a = l.lastActivitySec, a < max(120, (l.stallAfterSec ?? 300) / 2) {
+            parts.append("active " + (a < 60 ? "\(a) s ago" : duration(seconds: Double(a)) + " ago"))
+        }
         return parts.joined(separator: " · ")
+    }
+
+    /// A name a person can tell apart: "Qwen3 8B" from "unsloth/Qwen3-8B-GGUF · Qwen3-8B-Q4_K_M",
+    /// "Llama 3.2 3B" from "mlx-community/Llama-3.2-3B-Instruct-4bit", "Qwen-Image 2.1 Turbo" from
+    /// "Qwen-Image 2.1 Turbo (Q4_K_M)". The raw name stays available as a tooltip.
+    public static func friendlyName(_ raw: String) -> String {
+        var s = raw.components(separatedBy: " · ").first ?? raw
+        if let r = s.range(of: #"\s*\([^)]*\)\s*$"#, options: .regularExpression) { s.removeSubrange(r) }
+        if s.contains("/") { s = (s as NSString).lastPathComponent }
+        for ext in [".gguf", ".safetensors"] where s.lowercased().hasSuffix(ext) { s = String(s.dropLast(ext.count)) }
+        if s.hasSuffix(":latest") { s = String(s.dropLast(7)) }
+        let junk = #"^(gguf|mlx|instruct|chat|it|ud|hf|bf16|f16|fp16|f32|\d+bit|i?q\d(_[a-z0-9]+)*|q\d_\d)$"#
+        let spaced = s.contains(" ")
+        let pieces = spaced ? s.split(separator: " ").map(String.init)
+                            : s.replacingOccurrences(of: ":", with: "-").split(whereSeparator: { $0 == "-" || $0 == "_" }).map(String.init)
+        var words: [String] = []
+        var i = 0
+        while i < pieces.count {
+            let p = pieces[i]
+            // quant tags come split: Q4 K M, UD Q4 K XL
+            if !spaced, p.range(of: #"^(i?q\d|ud)$"#, options: [.regularExpression, .caseInsensitive]) != nil {
+                i += 1
+                while i < pieces.count, pieces[i].count <= 2, pieces[i].range(of: #"^[a-z0-9]{1,2}$"#,
+                                                                              options: [.regularExpression, .caseInsensitive]) != nil,
+                      pieces[i].range(of: #"^\d+[bB]$"#, options: .regularExpression) == nil { i += 1 }
+                continue
+            }
+            i += 1
+            if p.range(of: junk, options: [.regularExpression, .caseInsensitive]) != nil { continue }
+            var w = p
+            if w.range(of: #"^[a-z]?\d+(\.\d+)?[bm]$"#, options: .regularExpression) != nil { w = w.uppercased() }
+            if let f = w.first, f.isLowercase { w = f.uppercased() + w.dropFirst() }
+            if words.last?.lowercased() != w.lowercased() { words.append(w) }
+        }
+        // a repeated name ("Qwen3 8B Qwen3 8B") once
+        let half = words.count / 2
+        if words.count >= 2, words.count % 2 == 0, Array(words[..<half]) == Array(words[half...]) { words = Array(words[..<half]) }
+        let out = words.joined(separator: " ")
+        return out.isEmpty ? raw : out
     }
 
     /// "Last activity 4 s ago", and whether that is long enough to look stuck (the loop's own stall limit, or 5 min).
@@ -150,6 +210,23 @@ public enum Presenter {
 
     public static func isGood(_ outcome: String?) -> Bool { outcome == "ok" }
 
+    /// "1.2 of 5.3 GB · About 4 minutes left" (the time part only once it can be estimated).
+    public static func downloadText(_ p: DownloadProgress) -> String {
+        let gb = { (b: Int64) in String(format: "%.1f", Double(b) / 1_073_741_824) }
+        var s = p.total.map { "\(gb(p.progress)) of \(gb($0)) GB" } ?? "\(gb(p.progress)) GB"
+        if let left = p.secondsLeft.map(timeLeft) { s += " · " + left }
+        return s
+    }
+
+    public static func timeLeft(_ seconds: Double) -> String {
+        if seconds < 60 { return "Less than a minute left" }
+        let min = Int((seconds / 60).rounded(.up))
+        if min < 60 { return min == 1 ? "About a minute left" : "About \(min) minutes left" }
+        let h = min / 60, m = min % 60
+        let hours = h == 1 ? "1 hour" : "\(h) hours"
+        return m == 0 ? "About \(hours) left" : "About \(hours) \(m) min left"
+    }
+
     static let isoFull: ISO8601DateFormatter = {
         let f = ISO8601DateFormatter()
         f.formatOptions = [.withInternetDateTime]
@@ -201,16 +278,18 @@ public enum Presenter {
         switch mood {
         case .resting: return paused ? "Paused" : "Resting"
         case .working: return "Working"
+        case .waiting: return "Waiting"
         case .needsYou: return "Needs you"
         case .problem: return "Problem"
         }
     }
 
     /// A failure during setup, in plain words; the raw message goes behind "Show Details".
-    public static func setupProblem(_ raw: String) -> String {
+    public static func setupProblem(_ raw: String, folder: String = "~/Turtle") -> String {
         let l = raw.lowercased()
         if l.contains("permission denied") || l.contains("operation not permitted") || l.contains("read-only") {
-            return "macOS didn't let Turtle write to this folder. Check that your home folder isn't locked, then try again."
+            return "macOS didn't let Turtle write to its folder (\(folder)). Check that your home folder isn't locked, "
+                + "then click Try Again."
         }
         if l.contains("no space") || l.contains("disk full") {
             return "Your disk is full. Free up some space, then try again."

@@ -5,12 +5,25 @@ public struct CommandResult: Equatable {
     public var out: String
     public var err: String
     public var timedOut: Bool
+    public init(code: Int32, out: String, err: String, timedOut: Bool) {
+        self.code = code; self.out = out; self.err = err; self.timedOut = timedOut
+    }
     public var ok: Bool { code == 0 && !timedOut }
     /// The last line a person can act on (the toolkit's messages end with what to do).
     public var message: String {
         let pick = err.isEmpty ? out : err
         return pick.split(separator: "\n").last.map { String($0).trimmingCharacters(in: .whitespaces) } ?? ""
     }
+}
+
+/// Stops a running command from another thread (the Cancel button of a download). The command gets SIGTERM; a
+/// download keeps its partial file and continues from there next time.
+public final class CancelToken {
+    private let lock = NSLock()
+    private var on = false
+    public init() {}
+    public func cancel() { lock.lock(); on = true; lock.unlock() }
+    public var isCancelled: Bool { lock.lock(); defer { lock.unlock() }; return on }
 }
 
 /// Runs the toolkit's own command (bin/organism) with a clean environment: the app never reimplements the turtle.
@@ -48,24 +61,27 @@ public final class Toolkit {
     /// Run `organism <args>`; onLine gets each stdout line as it arrives (download progress). Never throws: a
     /// program that cannot start is code 127 with the reason in err.
     public func run(_ args: [String], timeout: TimeInterval = 120, env extra: [String: String] = [:],
-                    cwd: URL? = nil, onLine: ((String) -> Void)? = nil) async -> CommandResult {
+                    cwd: URL? = nil, cancel: CancelToken? = nil,
+                    onLine: ((String) -> Void)? = nil) async -> CommandResult {
         await Toolkit.exec(organismCommand, args, env: environment(extra),
                            cwd: cwd ?? organism ?? URL(fileURLWithPath: NSHomeDirectory()),
-                           timeout: timeout, onLine: onLine)
+                           timeout: timeout, cancel: cancel, onLine: onLine)
     }
 
     public static func exec(_ program: URL, _ args: [String], env: [String: String], cwd: URL,
-                            timeout: TimeInterval, onLine: ((String) -> Void)? = nil) async -> CommandResult {
+                            timeout: TimeInterval, cancel: CancelToken? = nil,
+                            onLine: ((String) -> Void)? = nil) async -> CommandResult {
         await withCheckedContinuation { (cont: CheckedContinuation<CommandResult, Never>) in
             DispatchQueue.global(qos: .userInitiated).async {
                 cont.resume(returning: execBlocking(program, args, env: env, cwd: cwd, timeout: timeout,
-                                                    onLine: onLine))
+                                                    cancel: cancel, onLine: onLine))
             }
         }
     }
 
     public static func execBlocking(_ program: URL, _ args: [String], env: [String: String], cwd: URL,
-                                    timeout: TimeInterval, onLine: ((String) -> Void)? = nil) -> CommandResult {
+                                    timeout: TimeInterval, cancel: CancelToken? = nil,
+                                    onLine: ((String) -> Void)? = nil) -> CommandResult {
         let p = Process()
         p.executableURL = program
         p.arguments = args
@@ -118,7 +134,12 @@ public final class Toolkit {
         }
         // a child the command started may keep the pipes open after the command ends (or is stopped): wait for the
         // readers until the command's own deadline, then a little more, never for the child's whole life
+        var stopped = false
         while group.wait(timeout: .now() + 0.2) == .timedOut {
+            if let c = cancel, c.isCancelled, !stopped, p.isRunning {
+                stopped = true
+                p.terminate()
+            }
             if timedOut.value || !p.isRunning {
                 _ = group.wait(timeout: .now() + 2)
                 break

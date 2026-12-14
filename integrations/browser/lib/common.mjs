@@ -95,7 +95,8 @@ export async function launch() {
   } catch (e) {
     const msg = String(e.message || e).split("\n")[0];
     if (/Executable doesn't exist|browserType\.launch: .*(not found|ENOENT)|Host system is missing dependencies/i.test(String(e.message || e)))
-      throw new NoBrowser(`Chromium is not installed or cannot start (${msg}). Run: organism browser setup`);
+      throw new NoBrowser(`Chromium is not installed or cannot start (${msg}). Run: organism browser setup` +
+        (process.platform === "linux" ? "   (if it is installed, Linux may lack its system libraries: organism browser setup --npm --with-deps)" : ""));
     throw e;
   }
 }

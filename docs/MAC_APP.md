@@ -20,7 +20,7 @@ Needs: a Mac with Apple silicon (M1 or newer), macOS 13 or newer, about 1 GB for
 Click the turtle in the menu bar:
 
 - **What should Turtle do?** Type a task and press Return. It starts now, or next if something is running.
-- The line below says what it is doing and for how long. **Stop this task** winds the current task down. When a task
+- The line below says what it is doing and for how long. **Stop Task** winds the current task down; **Watch** shows it step by step. When a task
   cannot start, it says why in plain words (for example: your model server, such as Unsloth, is not running) with a
   button to use a model on this Mac instead.
 - **You asked**: every task you sent (from the app or `organism turtle urgent`), newest first, with its state: waiting
@@ -33,7 +33,7 @@ Click the turtle in the menu bar:
 
 **Models already on this Mac.** The model step and Settings list the models other apps keep: the Hugging Face cache
 (where Unsloth, TensorFold, mlx-lm and transformers download), LM Studio, Ollama, Jan, GPT4All and llama.cpp's cache,
-grouped by where they came from, with their size and whether this Mac can run them. **Use** runs one where it is:
+with a readable name, their size, where they came from and whether this Mac can run them. **Use** runs one where it is:
 nothing is copied and the other app's folder is not changed. **Look in a Folder...** searches a folder you choose;
 **Choose a File...** takes any GGUF file or MLX model folder. From Terminal: `organism model found`. Not yet checked
 on a real Mac: where TensorFold keeps models outside the Hugging Face cache (the app also looks in ~/.tensorfold and
@@ -76,7 +76,7 @@ its limit). Each problem is shown at most once an hour.
   (stable-diffusion.cpp) is downloaded into `~/.local/share/seedling/engines/` the first time a picture is made.
 - The browser checks (`organism browser`): not in the app. `organism browser setup` downloads Node.js, playwright-core
   and Chrome Headless Shell (about 150 MB, each sha256-checked) into `~/.local/share/seedling/browser` the first time;
-  no Homebrew or Node.js needed. What else works on a Mac: [MAC_CAPABILITIES.md](MAC_CAPABILITIES.md).
+  no Homebrew or Node.js needed. What else works on a Mac: [MAC_CAPABILITIES.md](MAC_CAPABILITIES.md). Testing a new build on your Mac: [MAC_OWNER_TEST.md](MAC_OWNER_TEST.md).
 
 ## Already using the turtle from Terminal?
 

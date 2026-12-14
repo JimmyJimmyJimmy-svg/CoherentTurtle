@@ -65,18 +65,36 @@ plutil -lint "$C/Info.plist" "$C"/Library/LaunchAgents/*.plist
 test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleName' "$C/Info.plist")" = "$APP_NAME"
 
 echo "== icon"
+# 16, 32 and 64 px come from hand-simplified masters (AppIcon-16/32/64.png next to the 1024, drawn by
+# build/make_icons.py); the larger sizes are scaled from the 1024. A missing master falls back to scaling.
 ICONSET="$(mktemp -d)/AppIcon.iconset"; mkdir -p "$ICONSET"
-for s in 16 32 128 256 512; do
+icon_px() {   # icon_px PIXELS OUT
+  local master="$MAC/${ICON_PNG%.png}-$1.png"
+  if [[ -f "$master" ]]; then cp "$master" "$2"; else sips -z "$1" "$1" "$MAC/$ICON_PNG" --out "$2" >/dev/null; fi
+}
+for s in 16 32; do
+  icon_px $s "$ICONSET/icon_${s}x${s}.png"
+  icon_px $((s * 2)) "$ICONSET/icon_${s}x${s}@2x.png"
+done
+for s in 128 256 512; do
   sips -z $s $s "$MAC/$ICON_PNG" --out "$ICONSET/icon_${s}x${s}.png" >/dev/null
   sips -z $((s * 2)) $((s * 2)) "$MAC/$ICON_PNG" --out "$ICONSET/icon_${s}x${s}@2x.png" >/dev/null
 done
 iconutil -c icns "$ICONSET" -o "$C/Resources/AppIcon.icns"
+# the menu-bar pictures (36x36 templates, loaded by name; the app falls back to a system symbol without them)
+MB="$MAC/${ICON_MENUBAR_DIR:-Resources/MenuBar}"
+if ls "$MB"/*.png >/dev/null 2>&1; then
+  mkdir -p "$C/Resources/MenuBar"
+  cp "$MB"/*.png "$C/Resources/MenuBar/"
+else
+  echo "no menu-bar pictures in $MB: the app will use the system turtle symbol"
+fi
 
 echo "== toolkit (+ pinned Python, jq, llama.cpp, OpenCode)"
 T="$C/Resources/toolkit"
 mkdir -p "$T"
 # the toolkit as released, without this app's sources, the tests and CI files
-rsync -a --delete --exclude /mac/ --exclude /tests/ --exclude /.github/ --exclude /.git/ --exclude '__pycache__/' \
+rsync -a --delete --exclude /mac/ --exclude /tests/ --exclude /integrations/browser/tests/ --exclude /.github/ --exclude /.git/ --exclude '__pycache__/' \
   --exclude '*.pyc' --exclude /.tools/ --exclude /.engines/ --exclude /browser-capture/ --exclude 'browser-capture/' --exclude 'node_modules/' "$KIT/" "$T/"
 test ! -e "$T/mac" && test ! -e "$T/tests" && test ! -e "$T/.github"     # (macOS 15.4+ rsync is openrsync)
 /usr/bin/python3 -I "$MAC/build/fetch_pinned.py" "$T" --cache "${FETCH_CACHE:-$HOME/.cache/coherent-turtle-build}"

@@ -42,9 +42,22 @@ final class AppModel: ObservableObject {
     @Published var lookingForModels = false
     @Published var serviceNote: String = ""
     @Published var needsApproval = false
-    @Published var taskText = ""
+    @Published var taskText = "" { didSet { if taskText.isEmpty { sendFailed = false } } }
+    /// Turtle's state could not be read (or the folder could not be taken over after a move): the look is Problem
+    @Published var stateError: String?
+    /// a stopped model download, shown under the models until the next download
+    @Published var modelsNote: String?
     @Published var focusTask = false
     var downloadGeneration = 0
+    /// the download running now can be stopped (Cancel); nil = none running
+    @Published var downloadCancel: CancelToken?
+    /// the last send failed: the task is still in the box (the card says so instead of the turtle's state)
+    @Published var sendFailed = false
+    private var downloadClock = DownloadClock()
+    /// what is downloading: "model" or "image" (the progress shows in that section)
+    @Published var downloadFor: String?
+    @Published var downloadItem: String?
+    @Published var picturesNote: String?    // e.g. a stopped picture-model download, shown in Pictures
 
     let places: Places
     let toolkit: Toolkit
@@ -55,7 +68,7 @@ final class AppModel: ObservableObject {
     private var console: Process?
     let preview: Bool
 
-    var mood: Mood { Presenter.mood(state, error: error) }
+    var mood: Mood { Presenter.mood(stateError == nil ? state : nil, error: stateError) }   // review M1
 
     init(preview: Bool = false, state: AppState? = nil) {
         self.preview = preview
@@ -186,7 +199,8 @@ final class AppModel: ObservableObject {
             state = s
             if let t = pendingTask, s.now != nil || (s.requests ?? []).contains(where: { $0.asked == t }) { pendingTask = nil }
         }
-        error = err ?? adoptProblem
+        stateError = err ?? adoptProblem
+        error = stateError
         var problems: [(cause: String, text: String)] = []
         if let s = s, s.mode == "turtle", s.loopRunning == false, s.paused != true, config.firstRunDone {
             problems.append(("loop", "Turtle stopped. Click here, then choose Start Turtle."))
@@ -234,9 +248,11 @@ final class AppModel: ObservableObject {
         let t = taskText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { return }
         busy = "Sending..."
+        sendFailed = false
         let r = await toolkit.ask(t)
         busy = nil
         if r.ok {
+            error = nil
             taskText = ""
             if state?.now == nil {
                 flash = "Sent."
@@ -249,6 +265,52 @@ final class AppModel: ObservableObject {
             await poll()
         } else {
             error = "Your task wasn't sent. \(r.message) Try again in a moment."
+            sendFailed = true
+        }
+    }
+
+    /// Opened from the disk image or a temporary copy: copy the app into /Applications (an older copy there goes to
+    /// the Trash, and a running older copy is asked to quit first), open the new copy, quit this one.
+    func moveToApplications() {
+        let src = Bundle.main.bundleURL
+        let dest = URL(fileURLWithPath: "/Applications").appendingPathComponent(src.lastPathComponent)
+        let fm = FileManager.default
+        error = nil
+        do {
+            if let id = Bundle.main.bundleIdentifier {
+                for a in NSRunningApplication.runningApplications(withBundleIdentifier: id)
+                where a.processIdentifier != ProcessInfo.processInfo.processIdentifier {
+                    a.terminate()
+                }
+            }
+            if fm.fileExists(atPath: dest.path) && dest.resolvingSymlinksInPath().path != src.resolvingSymlinksInPath().path {
+                var trashed: NSURL?
+                try fm.trashItem(at: dest, resultingItemURL: &trashed)
+            }
+            try fm.copyItem(at: src, to: dest)
+            // the copy keeps the download mark, so macOS would run it from a temporary place again and this screen
+            // would come back (review B2); the person already allowed this exact app
+            let x = Process()
+            x.executableURL = URL(fileURLWithPath: "/usr/bin/xattr")
+            x.arguments = ["-dr", "com.apple.quarantine", dest.path]
+            try? x.run()
+            x.waitUntilExit()
+        } catch {
+            self.error = "Turtle couldn't move itself (\(error.localizedDescription)). Drag \(Brand.name) into the "
+                + "Applications folder in the Finder window instead, then open it from there."
+            return
+        }
+        let cfg = NSWorkspace.OpenConfiguration()
+        cfg.createsNewApplicationInstance = true
+        NSWorkspace.shared.openApplication(at: dest, configuration: cfg) { _, err in
+            Task { @MainActor in
+                if let err = err {
+                    self.error = "Turtle is now in Applications but couldn't open from there (\(err.localizedDescription)). "
+                        + "Open it from the Applications folder."
+                } else {
+                    NSApp.terminate(nil)
+                }
+            }
         }
     }
 
@@ -439,18 +501,12 @@ final class AppModel: ObservableObject {
     func getImageModel(_ id: String) async {
         guard !preview else { return }
         error = nil
-        download = nil
-        downloadGeneration += 1
-        let gen = downloadGeneration
-        let r = await toolkit.run(["image", "get", id], timeout: 6 * 3600, env: ["SEEDLING_PROGRESS": "json"],
-                                  onLine: { line in
-                                      if let p = DownloadProgress.parse(line: line) {
-                                          Task { @MainActor in if self.downloadGeneration == gen { self.download = p } }
-                                      }
-                                  })
-        downloadGeneration += 1
-        download = nil
-        if r.ok { await rosterChange(["add", id, "image"]) } else {
+        picturesNote = nil
+        let (r, cancelled) = await runDownload(["image", "get", id])
+        if cancelled {
+            picturesNote = Self.stoppedWords
+            await loadRoster()
+        } else if r.ok { await rosterChange(["add", id, "image"]) } else {
             error = "The picture model could not be set up: \(r.message)"
             await loadRoster()
         }
@@ -459,21 +515,49 @@ final class AppModel: ObservableObject {
     /// Download (when needed) and use a model: `organism model use <id>`, progress read from its JSON lines.
     func useModel(_ id: String) async -> Bool {
         guard !preview else { return false }
+        modelsNote = nil
+        let (r, cancelled) = await runDownload(["model", "use", id])
+        if cancelled { modelsNote = Self.stoppedWords } else if !r.ok { error = "The model could not be set up: \(r.message)" }
+        await loadModels()
+        return r.ok && !cancelled
+    }
+
+    static let stoppedWords = "Download stopped. What was downloaded is kept; it continues from there next time."
+
+    /// A toolkit command that downloads, with progress, time left and Cancel (the partial file is kept and resumed).
+    private func runDownload(_ args: [String]) async -> (CommandResult, cancelled: Bool) {
+        guard downloadCancel == nil else {          // one download at a time, so Cancel always reaches it (review M4)
+            return (CommandResult(code: 1, out: "", err: "Another download is still running. Wait for it or cancel it first.",
+                                  timedOut: false), false)
+        }
         download = nil
         downloadGeneration += 1
         let gen = downloadGeneration
-        let r = await toolkit.run(["model", "use", id], timeout: 6 * 3600, env: ["SEEDLING_PROGRESS": "json"],
+        let token = CancelToken()
+        downloadCancel = token
+        downloadFor = args.first
+        downloadItem = args.last
+        downloadClock = DownloadClock()
+        let r = await toolkit.run(args, timeout: 6 * 3600, env: ["SEEDLING_PROGRESS": "json"], cancel: token,
                                   onLine: { line in
                                       if let p = DownloadProgress.parse(line: line) {
-                                          Task { @MainActor in if self.downloadGeneration == gen { self.download = p } }
+                                          Task { @MainActor in
+                                              guard self.downloadGeneration == gen else { return }
+                                              var q = p
+                                              q.secondsLeft = self.downloadClock.secondsLeft(p)
+                                              self.download = q
+                                          }
                                       }
                                   })
         downloadGeneration += 1      // late progress lines from this download are dropped
         download = nil
-        if !r.ok { error = "The model could not be set up: \(r.message)" }
-        await loadModels()
-        return r.ok
+        downloadCancel = nil
+        downloadFor = nil
+        downloadItem = nil
+        return (r, token.isCancelled && !r.ok)       // finished just as Cancel was pressed: it is done (review m1)
     }
+
+    func cancelDownload() { downloadCancel?.cancel() }
 
     /// A model file the person already has: GGUF file or a safetensors folder (never copied).
     /// Models other apps keep on this Mac; a folder you chose is looked in too.

@@ -4,16 +4,56 @@ import TurtleCore
 
 // MARK: - pieces
 
+/// The menu-bar turtle: the same turtle in every look (UX round 3 M3), with a badge drawn into the one-colour
+/// template images in Resources/MenuBar (a dot: waiting or needs you; "!": problem; bars: paused).
 struct MoodIcon: View {
     let mood: Mood
-    var body: some View {
+    var paused = false
+
+    static let images: [String: NSImage] = {
+        var d: [String: NSImage] = [:]
+        for n in ["resting", "working", "needs", "problem", "paused"] {
+            if let u = Bundle.main.url(forResource: n, withExtension: "png", subdirectory: "MenuBar"),
+               let i = NSImage(contentsOf: u) {
+                i.size = NSSize(width: 18, height: 18)
+                i.isTemplate = true
+                d[n] = i
+            }
+        }
+        return d
+    }()
+
+    var key: String {
+        if paused && mood == .resting { return "paused" }
         switch mood {
-        case .resting: Image(systemName: "tortoise")
-        case .working: Image(systemName: "tortoise.fill")
-        case .needsYou: Image(systemName: "exclamationmark.bubble.fill")      // menu-bar images are one colour: a shape
-        case .problem: Image(systemName: "exclamationmark.triangle.fill")
+        case .resting: return "resting"
+        case .working: return "working"
+        case .waiting, .needsYou: return "needs"
+        case .problem: return "problem"
         }
     }
+
+    var fallback: String {
+        switch mood {
+        case .resting: return "tortoise"
+        case .working: return "tortoise.fill"
+        case .waiting, .needsYou: return "exclamationmark.bubble.fill"
+        case .problem: return "exclamationmark.triangle.fill"
+        }
+    }
+
+    var body: some View {
+        if let i = MoodIcon.images[key] {
+            Image(nsImage: i)
+        } else {
+            Image(systemName: fallback)
+        }
+    }
+}
+
+extension Brand {
+    /// The brand teal (the app icon, the install page): headers and the turtle in the panel.
+    static let teal = Color(red: 0.086, green: 0.463, blue: 0.420)
 }
 
 struct MoodPill: View {
@@ -24,7 +64,7 @@ struct MoodPill: View {
         switch mood {
         case .resting: return .secondary
         case .working: return .green
-        case .needsYou: return .orange
+        case .waiting, .needsYou: return .orange
         case .problem: return .red
         }
     }
@@ -84,7 +124,7 @@ struct PanelView: View {
 
     var header: some View {
         HStack(alignment: .center) {
-            Image(systemName: "tortoise.fill").font(.title2).foregroundColor(.accentColor)
+            Image(systemName: "tortoise.fill").font(.title2).foregroundColor(Brand.teal)
             VStack(alignment: .leading, spacing: 1) {
                 Text("Turtle").font(.headline)
                 if let n = m.state?.name, n != "Turtle" { Text(n).font(.caption).foregroundColor(.secondary) }
@@ -118,8 +158,26 @@ struct PanelView: View {
         }
     }
 
-    var current: some View {
-        Card(tint: m.mood == .problem && m.error == nil ? .red : .clear) {
+    /// Only an open decision to report: its own card asks, so this one would only repeat it (UX round 3 m1).
+    var onlyDecision: Bool {
+        guard let s = m.state, !m.needsApproval else { return false }
+        return !Presenter.openDecisions(s).isEmpty && s.now == nil && s.waitingOn == nil && s.paused != true
+            && !(s.mode == "turtle" && s.loopRunning == false)
+    }
+
+    @ViewBuilder var current: some View {
+        if m.sendFailed {
+            Card(tint: .orange) {
+                Text("Your task is still in the box. Press Return to try again.").font(.subheadline)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        } else if !onlyDecision {
+            statusCard
+        }
+    }
+
+    var statusCard: some View {
+        Card(tint: m.mood == .problem ? .red : m.mood == .waiting ? .orange : .clear) {
             Text(Presenter.headline(m.state, error: nil)).font(.subheadline)
                 .fixedSize(horizontal: false, vertical: true)
             if let n = m.state?.now {
@@ -128,12 +186,12 @@ struct PanelView: View {
                     if let s = Presenter.since(n.minutes) { Text(s).font(.caption).foregroundColor(.secondary) }
                     Spacer()
                     Button("Watch") { m.windows.showLive() }.controlSize(.small)
-                    Button("Stop this task") { Task { await m.stopTask() } }.controlSize(.small)
+                    Button("Stop Task") { Task { await m.stopTask() } }.controlSize(.small)
                 }
             } else if m.mood == .problem && m.state?.loopRunning == false {
                 Button("Start Turtle") { Task { await m.startTurtle() } }.buttonStyle(.borderedProminent).controlSize(.small)
             } else if Presenter.needsModel(m.state?.waitingOn) {
-                Button("Use a Model on This Mac...") { m.windows.showSettings() }.buttonStyle(.borderedProminent).controlSize(.small)
+                Button("Choose a Model...") { m.windows.showSettings() }.buttonStyle(.borderedProminent).controlSize(.small)
             }
             if m.needsApproval {
                 HStack {
@@ -148,15 +206,20 @@ struct PanelView: View {
 
     var results: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("Recent results").font(.caption).foregroundColor(.secondary).textCase(.uppercase)
-            let rs = m.state?.results ?? []
+            // a result of something in "You asked" is shown (and opened) there, not twice (UX round 3 M8)
+            let inFeed = Set(m.feed.compactMap { $0.turnId })
+            let rs = (m.state?.results ?? []).filter { !inFeed.contains($0.turnId) }
             if rs.isEmpty {
-                Text("Finished tasks appear here.").font(.callout).foregroundColor(.secondary).padding(.vertical, 4)
+                if m.feed.isEmpty {
+                    Text("Recent results").font(.caption).foregroundColor(.secondary).textCase(.uppercase)
+                    Text("Finished tasks appear here.").font(.callout).foregroundColor(.secondary).padding(.vertical, 4)
+                }
             } else {
+                Text("Recent results").font(.caption).foregroundColor(.secondary).textCase(.uppercase)
                 ScrollView {
                     VStack(spacing: 2) { ForEach(rs) { r in ResultRow(r: r) } }
                 }
-                .frame(minHeight: min(CGFloat(rs.count) * 52, 260), maxHeight: 260)
+                .frame(minHeight: min(CGFloat(rs.count) * 44, 260), maxHeight: 260)
             }
         }
     }
@@ -178,6 +241,7 @@ struct PanelView: View {
                 Label(m.state?.paused == true ? "Resume" : "Pause",
                       systemImage: m.state?.paused == true ? "play.fill" : "pause.fill")
             }
+            .disabled(m.state?.loopRunning == false && m.state?.paused != true)     // nothing running to pause
             Button { m.openFolder() } label: { Label("Folder", systemImage: "folder") }
             Spacer()
             Menu {
@@ -185,7 +249,7 @@ struct PanelView: View {
                 Button("Advanced...") { Task { await m.openAdvanced() } }
                 if Updater.shared.enabled { Button("Check for Updates...") { Updater.shared.check() } }
                 Divider()
-                Button("Quit Turtle") { m.quit() }
+                Button("Quit \(Brand.name)") { m.quit() }
             } label: { Image(systemName: "ellipsis.circle") }
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
@@ -216,7 +280,11 @@ struct RequestRow: View {
                 Text(Presenter.requestMeta(r, waitingOn: m.state?.waitingOn)).font(.caption).foregroundColor(.secondary)
             }
             Spacer(minLength: 4)
-            if let img = r.image { Thumbnail(path: img).onTapGesture { m.open(path: img) } }
+            if let img = r.image {
+                Button { m.open(path: img) } label: { Thumbnail(path: img) }
+                    .buttonStyle(.plain).help("Open the picture")
+                    .accessibilityLabel("Open picture: \(r.asked ?? "")")
+            }
             if r.state == "working" {
                 Button { m.windows.showLive() } label: { Image(systemName: "eye") }
                     .buttonStyle(.borderless).help("Watch Turtle at work").accessibilityLabel("Watch Turtle at work")
@@ -254,7 +322,11 @@ struct ResultRow: View {
                 Text(meta).font(.caption).foregroundColor(.secondary)
             }
             Spacer(minLength: 4)
-            if let img = r.image { Thumbnail(path: img).onTapGesture { m.open(path: img) } }
+            if let img = r.image {
+                Button { m.open(path: img) } label: { Thumbnail(path: img) }
+                    .help(r.prompt ?? "Open the picture")
+                    .accessibilityLabel("Open picture: \(r.title ?? "")")
+            }
             if let o = r.open {
                 Button { m.open(path: o) } label: { Image(systemName: "arrow.up.forward.square") }
                     .help(Presenter.openLabel(r)).accessibilityLabel(Presenter.openLabel(r))
@@ -287,8 +359,7 @@ struct Thumbnail: View {
     var body: some View {
         if let img = Thumbnail.load(path) {
             Image(nsImage: img).resizable().aspectRatio(contentMode: .fill).frame(width: size, height: size)
-                .clipShape(RoundedRectangle(cornerRadius: 5)).accessibilityLabel("Picture")
-                .help("Open the picture")
+                .clipShape(RoundedRectangle(cornerRadius: 5))
         }
     }
 }
@@ -341,8 +412,9 @@ struct SetupView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             HStack(spacing: 12) {
-                Image(systemName: "tortoise.fill").font(.system(size: 34)).foregroundColor(.accentColor)
-                Text("Coherent Turtle").font(.title).bold()
+                Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 56, height: 56)
+                    .accessibilityHidden(true)
+                Text(Brand.name).font(.title).bold()
             }
             content
         }
@@ -353,6 +425,7 @@ struct SetupView: View {
     @ViewBuilder var content: some View {
         switch m.step {
         case .welcome:
+            Text("Welcome").font(.headline)
             Text("Turtle works for you in the background, one task at a time, with an AI model that runs on this Mac. "
                  + "Nothing you write leaves your Mac unless you connect an online AI yourself.")
                 .fixedSize(horizontal: false, vertical: true)
@@ -368,16 +441,16 @@ struct SetupView: View {
                         Image(systemName: "folder.fill").foregroundColor(.accentColor)
                         Text(Migration.tilde(o))
                         Spacer()
-                        Button("Use this one") { Task { await m.adopt(o) } }.keyboardShortcut(.defaultAction)
+                        Button("Keep This Folder") { Task { await m.adopt(o) } }.keyboardShortcut(.defaultAction)
                     }
                 }
             }
             Spacer()
             HStack {
                 Text("Starting fresh creates a new, empty Turtle folder. Your current folder is not touched.")
-                    .font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+                    .font(.callout).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
                 Spacer()
-                Button("Start fresh instead") { Task { await m.createFresh() } }
+                Button("Start Fresh") { Task { await m.createFresh() } }
             }
         case .model:
             modelChoice
@@ -388,16 +461,15 @@ struct SetupView: View {
                 .foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
             Spacer()
             HStack {
-                Button(Migration.keepLabel(name)) { m.step = .background }
                 Spacer()
+                Button(Migration.keepLabel(name)) { m.step = .background }
                 Button("Choose a Model on This Mac") { m.step = .model }
                     .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
             }
         case .working(let text):
             Text(text).font(.headline)
-            if let p = m.download {
-                ProgressView(value: p.fraction ?? 0)
-                Text(progressText(p)).font(.caption).foregroundColor(.secondary)
+            if m.download != nil {
+                DownloadRow()
                 Text("This happens once. You can keep using your Mac.").font(.callout).foregroundColor(.secondary)
             } else {
                 ProgressView().controlSize(.small)
@@ -425,7 +497,8 @@ struct SetupView: View {
             HStack { Spacer(); Button("Open Turtle") { m.windows.closeSetup(); m.windows.showPanel(focusTask: true) }.keyboardShortcut(.defaultAction) }
         case .failed(let why):
             Text("Turtle couldn't finish setting up").font(.headline)
-            Text(Presenter.setupProblem(why)).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+            Text(Presenter.setupProblem(why, folder: m.config.organismPath.map { Migration.tilde(URL(fileURLWithPath: $0)) } ?? "~/Turtle"))
+                .foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
             DisclosureGroup("Show Details") {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(why).font(.caption).foregroundColor(.secondary).textSelection(.enabled)
@@ -446,10 +519,15 @@ struct SetupView: View {
             }
         case .moveFirst:
             Text("Move Turtle to Applications").font(.headline)
-            Text("Turtle is running from a temporary place (the disk image or Downloads). Drag \(Brand.name) into your Applications folder, then open it from there. Nothing has been changed yet.")
+            Text("Turtle is running from a temporary place (the disk image or Downloads). It needs to be in your Applications folder. Nothing has been changed yet.")
                 .foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+            if let e = m.error { Text(e).font(.callout).foregroundColor(.red).fixedSize(horizontal: false, vertical: true) }
             Spacer()
-            HStack { Spacer(); Button("Quit") { NSApp.terminate(nil) }.keyboardShortcut(.defaultAction) }
+            HStack {
+                Spacer()
+                Button("Quit") { NSApp.terminate(nil) }
+                Button("Move to Applications") { m.moveToApplications() }.keyboardShortcut(.defaultAction)
+            }
         }
     }
 
@@ -457,20 +535,21 @@ struct SetupView: View {
         Text("Choose Turtle's AI model").font(.headline)
         if let r = m.recommendation {
             Card {
-                Text("Recommended for this Mac").font(.caption).foregroundColor(.secondary).textCase(.uppercase)
+                Text("Recommended for this Mac").font(.caption).foregroundColor(.secondary)
                 Text("\(r.model.name ?? r.model.id)").font(.title3)
                 Text(recommendationLine(r)).font(.caption).foregroundColor(.secondary)
-                Button("Download and use") { Task { await m.setupModel(r.model.id) } }
+                Button("Download and Use") { Task { await m.setupModel(r.model.id) } }
                     .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
             }
         } else {
             ProgressView().controlSize(.small)
         }
-        FoundModelsList(maxHeight: 120) { f in Task { await m.setupFound(f) } }
+        FoundModelsList(useLabel: "Use") { f in Task { await m.setupFound(f) } }
         HStack(spacing: 14) {
             Button("Look in a Folder...") { Task { await m.lookInFolder() } }.buttonStyle(.link)
             Button("Choose a File...") { Task { await m.setupImport() } }.buttonStyle(.link)
         }
+        if let n = m.modelsNote { Text(n).font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true) }
         if let e = m.error { Text(e).font(.caption).foregroundColor(.red).fixedSize(horizontal: false, vertical: true) }
     }
 
@@ -482,10 +561,24 @@ struct SetupView: View {
         return parts.joined(separator: " · ")
     }
 
-    func progressText(_ p: DownloadProgress) -> String {
-        let got = String(format: "%.1f", Double(p.progress) / 1_073_741_824)
-        if let t = p.total { return "\(got) of \(String(format: "%.1f", Double(t) / 1_073_741_824)) GB" }
-        return "\(got) GB"
+}
+
+/// A download in progress: bar, "1.2 of 5.3 GB · About 4 minutes left", and Cancel (what was downloaded is kept).
+struct DownloadRow: View {
+    @EnvironmentObject var m: AppModel
+    var body: some View {
+        if let p = m.download {
+            VStack(alignment: .leading, spacing: 4) {
+                ProgressView(value: p.fraction ?? 0)
+                HStack {
+                    Text(Presenter.downloadText(p)).font(.caption).foregroundColor(.secondary).monospacedDigit()
+                    Spacer()
+                    Button("Cancel") { m.cancelDownload() }
+                        .controlSize(.small)
+                        .disabled(m.downloadCancel == nil)
+                }
+            }
+        }
     }
 }
 
@@ -524,41 +617,34 @@ struct LiveView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             if let l = m.live, l.running == true {
-                Text(l.asked ?? "Working").font(.headline).lineLimit(3)
+                Text(Presenter.liveTitle(l)).font(.headline).lineLimit(3)
+                    .help(l.asked ?? "")
                 CrawlingTurtle()
                 let act = Presenter.activity(l)
-                HStack {
-                    Text([Presenter.since(l.minutes).map { "Working " + $0 }, l.steps.map { "\($0) steps" }]
-                            .compactMap { $0 }.joined(separator: " · "))
-                        .font(.caption).foregroundColor(.secondary)
-                    Spacer()
-                }
-                Text(act.text).font(.callout).foregroundColor(act.stalled ? .orange : .secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                if l.kind == "image" {
-                    Text("Making a picture: the main model is unloaded while the picture model runs, then loaded again.")
-                        .font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
-                }
-                ScrollViewReader { proxy in
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 8) {
-                            ForEach(Array((l.events ?? []).enumerated()), id: \.offset) { i, e in
-                                HStack(alignment: .top, spacing: 8) {
-                                    Image(systemName: e.kind == "said" ? "text.bubble" : "hammer")
-                                        .foregroundColor(.secondary).frame(width: 16)
-                                    Text(e.text ?? "").font(e.kind == "said" ? .callout : .callout.monospaced())
-                                        .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-                                }
-                                .id(i)
-                            }
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                Text(Presenter.liveMeta(l)).font(.caption).foregroundColor(.secondary)
+                if act.stalled {
+                    Label { Text(act.text).font(.callout).fixedSize(horizontal: false, vertical: true) } icon: {
+                        Image(systemName: "exclamationmark.triangle.fill").foregroundColor(.orange)
                     }
-                    .onChange(of: l.events?.count ?? 0) { n in if n > 0 { proxy.scrollTo(n - 1, anchor: .bottom) } }
+                } else if l.lastActivitySec == nil {
+                    Text(act.text).font(.callout).foregroundColor(.secondary)
                 }
+                if l.kind == "image" {
+                    if let p = l.progress, p.steps > 0 {
+                        ProgressView(value: Double(p.step), total: Double(p.steps)) {
+                            Text("Making the picture...").font(.callout)
+                        }
+                    } else {
+                        Text("Getting the picture model ready...").font(.callout).foregroundColor(.secondary)
+                    }
+                    Text("This can take a few minutes.").font(.caption).foregroundColor(.secondary)
+                } else {
+                    LiveSteps(events: l.events ?? [])
+                }
+                Spacer(minLength: 0)
                 HStack {
                     Spacer()
-                    Button("Stop this task") { Task { await m.stopTask() } }
+                    Button("Stop Task") { Task { await m.stopTask() } }
                 }
             } else {
                 Text("Nothing is running right now.").font(.headline)
@@ -572,44 +658,100 @@ struct LiveView: View {
     }
 }
 
-// MARK: - models already on this Mac
+/// The step-by-step list of a running task: what the agent did and said in plain words; the commands it ran are
+/// kept behind "Show Technical Steps" (UX round 3 M4).
+struct LiveSteps: View {
+    let events: [LiveState.Event]
+    @State private var technical = false
 
-/// Models other apps keep on this Mac (Hugging Face cache, LM Studio, Ollama, ...), grouped by where they came from.
-struct FoundModelsList: View {
-    @EnvironmentObject var m: AppModel
-    var maxHeight: CGFloat
-    let use: (FoundModel) -> Void
+    static func icon(_ e: LiveState.Event) -> String {
+        if e.kind == "said" { return "text.bubble" }
+        let t = e.text ?? ""
+        if t.hasPrefix("Read ") { return "doc.text" }
+        if t.hasPrefix("Wrote ") { return "square.and.pencil" }
+        if t.hasPrefix("Edited ") { return "pencil" }
+        if t.hasPrefix("Looked up ") { return "globe" }
+        if t.hasPrefix("Searched") || t.hasPrefix("Looked through") { return "magnifyingglass" }
+        if t.hasPrefix("Planned") { return "list.bullet" }
+        return "hammer"
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text("Models already on this Mac").font(.caption).foregroundColor(.secondary).textCase(.uppercase)
-            if m.foundModels.isEmpty {
-                Text(m.lookingForModels ? "Looking..." : "None found in the usual places. Use Look in a Folder... "
-                     + "if you keep models somewhere else.")
-                    .font(.callout).foregroundColor(.secondary)
-            } else {
+        let shown = events.filter { technical || $0.kind != "command" }
+        let hidden = events.count - events.filter { $0.kind != "command" }.count
+        VStack(alignment: .leading, spacing: 6) {
+            ScrollViewReader { proxy in
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 6) {
-                        ForEach(FoundModel.grouped(m.foundModels), id: \.source) { g in
-                            Text(g.source).font(.caption.weight(.semibold)).foregroundColor(.secondary)
-                            ForEach(g.models) { f in
-                                HStack {
-                                    VStack(alignment: .leading, spacing: 1) {
-                                        Text(f.displayName).font(.callout).lineLimit(1).truncationMode(.middle)
-                                        Text(f.detail).font(.caption).foregroundColor(.secondary)
-                                    }
-                                    Spacer()
-                                    if f.inUse(m.state?.model?.model) {
-                                        Text("In use").font(.caption).foregroundColor(.secondary)
-                                    } else {
-                                        Button("Use") { use(f) }.controlSize(.small).disabled(!(f.runsHere ?? true))
-                                    }
-                                }
+                    VStack(alignment: .leading, spacing: 8) {
+                        if shown.isEmpty {
+                            Text("Turtle's steps appear here as it works.").font(.callout).foregroundColor(.secondary)
+                        }
+                        ForEach(Array(shown.enumerated()), id: \.offset) { i, e in
+                            HStack(alignment: .top, spacing: 8) {
+                                Image(systemName: LiveSteps.icon(e)).foregroundColor(.secondary).frame(width: 16)
+                                Text(e.text ?? "").font(.callout)
+                                    .foregroundColor(e.kind == "command" ? .secondary : .primary)
+                                    .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                             }
+                            .id(i)
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .frame(maxHeight: maxHeight)
+                .onChange(of: shown.count) { n in if n > 0 { proxy.scrollTo(n - 1, anchor: .bottom) } }
+            }
+            if hidden > 0 {
+                Toggle(technical ? "Show Technical Steps" : "Show Technical Steps (\(hidden))", isOn: $technical)
+                    .toggleStyle(.checkbox).font(.caption)
+            }
+        }
+    }
+}
+
+// MARK: - models already on this Mac
+
+/// Models other apps keep on this Mac (Hugging Face cache, LM Studio, Ollama, ...): friendly names, where they
+/// came from on the detail line, the first three shown (no scroll inside a scroll; UX round 3 M1/M10).
+struct FoundModelsList: View {
+    @EnvironmentObject var m: AppModel
+    var useLabel = "Use"
+    let use: (FoundModel) -> Void
+    @State private var all = false
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Found on this Mac").font(.caption).foregroundColor(.secondary)
+            if m.foundModels.isEmpty {
+                if m.lookingForModels {
+                    HStack(spacing: 6) {
+                        ProgressView().controlSize(.small)
+                        Text("Looking for models you already have...").font(.callout).foregroundColor(.secondary)
+                    }
+                } else {
+                    Text("None found in the usual places. Use Look in a Folder... if you keep models somewhere else.")
+                        .font(.callout).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+            } else {
+                let rows = all ? m.foundModels : Array(m.foundModels.prefix(3))
+                ForEach(rows) { f in
+                    HStack {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(f.displayName).font(.callout).lineLimit(1).truncationMode(.middle)
+                            Text(f.detail).font(.caption).foregroundColor(.secondary)
+                        }
+                        .help(f.rawName)
+                        Spacer()
+                        if f.inUse(m.state?.model?.model) {
+                            Text("In use").font(.caption).foregroundColor(.secondary)
+                        } else {
+                            Button(useLabel) { use(f) }.controlSize(.small)
+                                .disabled(!(f.runsHere ?? true) || m.downloadCancel != nil)
+                        }
+                    }
+                }
+                if m.foundModels.count > 3 {
+                    Button(all ? "Show Fewer" : "Show All (\(m.foundModels.count))") { all.toggle() }
+                        .buttonStyle(.link).font(.callout)
+                }
             }
         }
     }
@@ -624,18 +766,15 @@ struct SettingsView: View {
 
     var body: some View {
         Form {
-            Section("Models Turtle can use") {
-                LabeledContent("Main model", value: m.modelInUse)
+            Section("Models Turtle uses") {
                 RosterList()
-                FoundModelsList(maxHeight: 140) { f in Task { _ = await m.useFound(f) } }
-                HStack {
-                    Button("Look in a Folder...") { Task { await m.lookInFolder() } }
-                    Button("Choose a File...") { Task { _ = await m.importOrPick() } }
-                    if let r = m.recommendation, r.model.id != m.state?.model?.model {
-                        Button("Download \(r.model.name ?? r.model.id)") { Task { _ = await m.useModel(r.model.id) } }
-                    }
+                FoundModelsList(useLabel: "Use as Main") { f in Task { _ = await m.useFound(f) } }
+                if let r = m.recommendation, r.model.id != m.state?.model?.model {
+                    Button("Download \(r.model.name ?? r.model.id)") { Task { _ = await m.useModel(r.model.id) } }
+                        .disabled(m.downloadCancel != nil)
                 }
-                if let p = m.download { ProgressView(value: p.fraction ?? 0) }
+                if m.downloadFor == "model" { DownloadRow() }
+                if let n = m.modelsNote { Text(n).font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true) }
                 if let e = m.error { Text(e).font(.caption).foregroundColor(.red).fixedSize(horizontal: false, vertical: true) }
             }
             PicturesSection()
@@ -673,20 +812,20 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 480, height: 620)
+        .frame(width: 480, height: 680)
         .task { await m.loadModels() }
         .confirmationDialog("Remove Coherent Turtle?", isPresented: $confirmRemove) {
-            Button("Remove, keep my models and folder") { Task { await m.remove(deleteModels: false, deleteOrganism: false) } }
-            Button("Remove and move downloaded models to the Trash", role: .destructive) {
+            Button("Remove App, Keep Models and Folder") { Task { await m.remove(deleteModels: false, deleteOrganism: false) } }
+            Button("Remove App and Move Models to Trash", role: .destructive) {
                 Task { await m.remove(deleteModels: true, deleteOrganism: false) }
             }
             if m.config.createdByApp {
-                Button("Remove, and move models and the Turtle folder to the Trash", role: .destructive) {
+                Button("Remove Everything, Including the Turtle Folder", role: .destructive) {
                     Task { await m.remove(deleteModels: true, deleteOrganism: true) }
                 }
             }
         } message: {
-            Text("Turtle stops and no longer starts at log-in. Then drag the app to the Trash.")
+            Text("Turtle stops and no longer starts when you log in. Then drag the app to the Trash.")
         }
     }
 }
@@ -697,10 +836,21 @@ struct RosterList: View {
     var body: some View {
         let rows = m.roster?.textModels ?? []
         VStack(alignment: .leading, spacing: 6) {
-            ForEach(rows) { r in
+            if rows.isEmpty {        // e.g. Turtle uses another app's model server (review m4)
+                LabeledContent("Main model", value: m.modelInUse)
+            }
+            ForEach(Array(rows.enumerated()), id: \.element.id) { i, r in
                 HStack {
                     VStack(alignment: .leading, spacing: 1) {
-                        Text(m.modelNames[r.id] ?? r.id).font(.callout).lineLimit(1).truncationMode(.middle)
+                        HStack(spacing: 6) {
+                            Text(Presenter.friendlyName(m.modelNames[r.id] ?? r.id)).font(.callout).lineLimit(1)
+                                .truncationMode(.middle).help(m.modelNames[r.id] ?? r.id)
+                            if i == 0 && rows.count > 1 {
+                                Text("Main").font(.caption2.weight(.semibold)).foregroundColor(Brand.teal)
+                                    .padding(.horizontal, 5).padding(.vertical, 1)
+                                    .background(Capsule().stroke(Brand.teal.opacity(0.6)))
+                            }
+                        }
                         Text(RosterList.detail(r)).font(.caption).foregroundColor(.secondary)
                     }
                     Spacer()
@@ -710,18 +860,26 @@ struct RosterList: View {
                         Text(Presenter.roleName("coding")).tag("coding")
                     }
                     .labelsHidden().frame(width: 170).controlSize(.small)
-                    Button { Task { await m.rosterChange(["remove", r.id]) } } label: { Image(systemName: "minus.circle") }
-                        .buttonStyle(.borderless).disabled(rows.count <= 1)
-                        .help("Turtle stops using this model (the file stays)").accessibilityLabel("Stop using this model")
+                    if rows.count > 1 {
+                        Button("Remove") { Task { await m.rosterChange(["remove", r.id]) } }
+                            .controlSize(.small)
+                            .help("Turtle stops using this model (the file stays on your Mac)")
+                    }
                 }
             }
             let addable = m.models.filter { $0.here == true && !(m.roster?.has($0.id) ?? false) }
-            if !addable.isEmpty {
-                Menu("Also Use...") {
-                    ForEach(addable) { x in Button(x.name ?? x.id) { Task { await m.addToRoster(x.id) } } }
+            Menu("Add a Model") {
+                if !addable.isEmpty {
+                    Section("On this Mac") {
+                        ForEach(addable) { x in
+                            Button(Presenter.friendlyName(x.name ?? x.id)) { Task { await m.addToRoster(x.id) } }
+                        }
+                    }
                 }
-                .controlSize(.small).fixedSize()
+                Button("Choose a File...") { Task { _ = await m.importOrPick() } }
+                Button("Look in a Folder...") { Task { await m.lookInFolder() } }
             }
+            .controlSize(.small).fixedSize()
             Text(RosterList.note(count: rows.count, switchSec: m.roster?.swaps?.medianSec))
                 .font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
         }
@@ -737,9 +895,8 @@ struct RosterList: View {
 
     static func note(count: Int, switchSec: Double?) -> String {
         if count <= 1 { return "Add another model to let Turtle pick the best one for each step." }
-        var t = "Turtle picks a model for each step (coding models for building and fixing) and keeps one in memory "
-        t += "at a time, switching between steps and grouping steps that use the same model."
-        if let sec = switchSec { t += String(format: " A switch takes about %.0f s here.", sec) }
+        var t = "Turtle picks the right model for each step and keeps one loaded at a time."
+        if let sec = switchSec, sec > 10 { t += String(format: " Switching models takes about %.0f s on this Mac.", sec) }
         return t
     }
 }
@@ -749,25 +906,31 @@ struct PicturesSection: View {
     @EnvironmentObject var m: AppModel
 
     static func getLabel(_ x: ImageModels.Row) -> String {
-        guard let mem = Presenter.memory(x.missingMb) else { return "Get It" }
-        return "Get It (" + String(mem.dropFirst()) + ")"
+        guard let mem = Presenter.memory(x.missingMb) else { return "Get Model" }
+        return "Get Model (" + String(mem.dropFirst()) + ")"
     }
 
     static func caption(_ x: ImageModels.Row) -> String {
         if let why = x.cannotRun { return why }
         let lead = x.ready == true ? "Found on this Mac. " : "Parts already on this Mac are used; the rest is downloaded once. "
-        return lead + "Licence: " + (x.licence ?? "see the model's page") + "."
+        return lead + "License: " + (x.licence ?? "see the model's page") + "."
     }
 
     var body: some View {
         Section("Pictures") {
             if let note = m.imageModelsNote, m.imageModels.isEmpty {
-                Text(note).font(.callout).foregroundColor(.secondary)
+                HStack(spacing: 6) {
+                    if note.hasPrefix("Looking") { ProgressView().controlSize(.small) }
+                    Text(note).font(.callout).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            if let note = m.picturesNote {
+                Text(note).font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             ForEach(m.imageModels) { x in
                 VStack(alignment: .leading, spacing: 3) {
                     HStack {
-                        Text(x.name ?? x.id).font(.callout)
+                        Text(Presenter.friendlyName(x.name ?? x.id)).font(.callout).help(x.name ?? x.id)
                         Spacer()
                         if x.cannotRun != nil {
                             EmptyView()
@@ -776,24 +939,27 @@ struct PicturesSection: View {
                                 get: { m.roster?.has(x.id) ?? false },
                                 set: { on in Task { await m.rosterChange(on ? ["add", x.id, "image"] : ["remove", x.id]) } }))
                                 .labelsHidden().toggleStyle(.switch).controlSize(.small)
-                                .accessibilityLabel("Turtle can make pictures with \(x.name ?? x.id)")
+                                .accessibilityLabel("Turtle can make pictures with \(Presenter.friendlyName(x.name ?? x.id))")
                         } else {
                             Button(PicturesSection.getLabel(x)) {
                                 Task { await m.getImageModel(x.id) }
                             }
-                            .controlSize(.small).disabled(m.download != nil)
+                            .controlSize(.small).disabled(m.downloadCancel != nil)
                         }
                     }
+                    if m.downloadFor == "image" && m.downloadItem == x.id { DownloadRow() }
                     Text(PicturesSection.caption(x))
                         .font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
             }
-            Toggle("Keep the main model loaded while making a picture", isOn: Binding(
-                get: { (m.roster?.maxLoaded ?? 1) >= 2 },
-                set: { on in Task { await m.rosterChange(["max-loaded", on ? "2" : "1"]) } }))
-            Text("Off: Turtle unloads the main model for each picture and loads it again after (less memory). "
-                 + "On: faster, needs more memory; Turtle still unloads it when memory is short.")
-                .font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+            if m.imageModels.contains(where: { m.roster?.has($0.id) ?? false }) {
+                Toggle("Make pictures faster (uses more memory)", isOn: Binding(
+                    get: { (m.roster?.maxLoaded ?? 1) >= 2 },
+                    set: { on in Task { await m.rosterChange(["max-loaded", on ? "2" : "1"]) } }))
+                Text("Turned off, Turtle pauses its thinking model while it makes a picture. Turned on, it keeps it "
+                     + "loaded when this Mac has the memory.")
+                    .font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
         }
     }
 }

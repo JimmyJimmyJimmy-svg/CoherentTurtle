@@ -112,6 +112,23 @@ check_rc "setup again is a no-op" 0 br "$D" "$T_TMP/ok.lock" setup
 has "already installed reported" "$T_TMP/last.out" "Chrome Headless Shell 147.0.7727.15 already installed"
 check_rc "pinned.py status: all installed" 0 env SEEDLING_DATA_HOME="$D" SEEDLING_BROWSER_LOCK="$T_TMP/ok.lock" SEEDLING_ENGINE_PLATFORM=darwin-arm64 "$HOSTPY" -B "$B_MOD/lib/pinned.py" status
 
+# review D-m3: a node binary swapped after setup (marker kept) is noticed by status and replaced by setup
+cp "$D/browser/node-24.24.0/bin/node" "$T_TMP/node.keep"; printf '#!/bin/sh\necho forged\n' >"$D/browser/node-24.24.0/bin/node"
+check_rc "pinned.py status: a swapped node binary is not 'installed' (D-m3)" 1 env SEEDLING_DATA_HOME="$D" SEEDLING_BROWSER_LOCK="$T_TMP/ok.lock" SEEDLING_ENGINE_PLATFORM=darwin-arm64 "$HOSTPY" -B "$B_MOD/lib/pinned.py" status
+check_rc "setup replaces the swapped node binary" 0 br "$D" "$T_TMP/ok.lock" setup
+cmp -s "$D/browser/node-24.24.0/bin/node" "$T_TMP/node.keep" && pass "...with the pinned one again" || failt "node not restored"
+# D-m9: versions the lock no longer pins are removed after a setup
+mkdir -p "$D/browser/node-1.0.0/bin" "$D/browser/ms-playwright/chromium_headless_shell-1"
+check_rc "setup with old versions around" 0 br "$D" "$T_TMP/ok.lock" setup
+[[ ! -e "$D/browser/node-1.0.0" && ! -e "$D/browser/ms-playwright/chromium_headless_shell-1" && -x "$D/browser/node-24.24.0/bin/node" ]] \
+  && pass "older pinned versions removed, the current one kept" || failt "old versions left or current removed"
+# D-m8: an uppercase sha256 is the same hash; D-m7: a relative lock path works the same in the wrapper and setup
+"$HOSTPY" -c 'import sys
+for ln in open(sys.argv[1]):
+    p = ln.split()
+    print(" ".join(p[:2] + [p[2].upper()] + p[3:]) if len(p) >= 4 and p[0] not in ("#", "version") else ln.rstrip("\n"))' "$T_TMP/ok.lock" >"$T_TMP/upper.lock"
+(cd "$T_TMP" && check_rc "an uppercase sha256 in the lock is accepted (D-m8), relative lock path (D-m7)" 0 br "$T_TMP/d12" "upper.lock" setup)
+
 echo "== refusals (nothing half-installed)"
 check_rc "a wrong sha256 is refused" 1 br "$T_TMP/d2" "$T_TMP/badsha.lock" setup
 has "REFUSED printed" "$T_TMP/last.out" "REFUSED: node.tgz does not match its pinned sha256"

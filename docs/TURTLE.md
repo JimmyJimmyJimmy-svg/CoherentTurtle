@@ -284,7 +284,8 @@ Pictures are their own step. With a picture model turned on (`organism model ros
 members are told they can ask: `organism image ask --prompt "..." [--width --height --seed --negative --cfg
 --model --name]` (`--steps` too, except for models with a fixed step schedule such as the Turbo one). The turtle makes
 waiting pictures when nothing else is ready, when the next step needs another model anyway or does not run on this
-machine's model, when the asking member is next, or after `image_max_wait_min` (default 10). Job files are checked
+machine's model, when the asking member is next, or after `image_max_wait_min` (default 10); never ahead of your own
+or a pinned request that is ready (unless the picture is that request's). Job files are checked
 before they run (a model the owner did not turn on, a malformed file: marked FAILED, never retried); `organism image
 make` and `get` are owner-only. **Stop this task** (`organism turtle stop-turn`) also stops a picture being made. For each one it unloads the text model (unless
 `max-loaded 2` and memory allows), runs stable-diffusion.cpp's `sd-cli` once, saves `images/<UTC>-<words>.png` (+

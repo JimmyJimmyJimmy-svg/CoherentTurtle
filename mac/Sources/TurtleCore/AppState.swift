@@ -116,9 +116,10 @@ public struct AppState: Decodable, Equatable {
         public var open: String?
         public var kind: String?           // nil (a turn) | image
         public var image: String?          // the picture's path, for a picture step
+        public var prompt: String?         // a picture's description (shown as its tooltip)
         public var id: String { turnId }
         enum CodingKeys: String, CodingKey {
-            case member, outcome, seconds, asked, summary, title, changed, open, kind, image
+            case member, outcome, seconds, asked, summary, title, changed, open, kind, image, prompt
             case turnId = "turn_id", endedAt = "ended_at", costUsd = "cost_usd"
         }
         public init(turnId: String, member: String? = "root", outcome: String? = "ok", endedAt: String? = nil,
@@ -220,6 +221,12 @@ public struct DownloadProgress: Decodable, Equatable {
     public var progress: Int64
     public var total: Int64?
     public var file: String?
+    /// Estimated from the speed so far (DownloadClock); nil until it can be said honestly.
+    public var secondsLeft: Double?
+    enum CodingKeys: String, CodingKey { case progress, total, file }
+    public init(progress: Int64, total: Int64?, file: String? = nil, secondsLeft: Double? = nil) {
+        self.progress = progress; self.total = total; self.file = file; self.secondsLeft = secondsLeft
+    }
     public var fraction: Double? {
         guard let t = total, t > 0 else { return nil }
         return min(1, Double(progress) / Double(t))
@@ -228,6 +235,30 @@ public struct DownloadProgress: Decodable, Equatable {
         let s = line.trimmingCharacters(in: .whitespaces)
         guard s.hasPrefix("{\"progress\"") else { return nil }
         return try? JSONDecoder().decode(DownloadProgress.self, from: Data(s.utf8))
+    }
+}
+
+/// Time left for a download from its speed since it started (or resumed): no guess in the first 3 seconds or
+/// before any bytes arrive.
+public struct DownloadClock {
+    private var start: Date?
+    private var startBytes: Int64 = 0
+    private var file: String?
+    private var total: Int64?
+    public init() {}
+    public mutating func secondsLeft(_ p: DownloadProgress, now: Date = Date()) -> Double? {
+        guard let t = p.total, t > p.progress else { return nil }
+        // a new file of a several-part download starts its own clock (review m3)
+        guard let s = start, p.progress >= startBytes, p.file == file, p.total == total else {
+            file = p.file
+            total = p.total
+            start = now
+            startBytes = p.progress
+            return nil
+        }
+        let elapsed = now.timeIntervalSince(s), got = p.progress - startBytes
+        guard elapsed >= 3, got > 0 else { return nil }
+        return Double(t - p.progress) / (Double(got) / elapsed)
     }
 }
 
@@ -252,12 +283,16 @@ public struct FoundModel: Decodable, Equatable, Identifiable {
         self.runsHere = runsHere; self.why = why; self.importedAs = importedAs
     }
 
-    public var displayName: String { name ?? (path as NSString).lastPathComponent }
+    /// The model's own name as the other app lists it (shown as a tooltip).
+    public var rawName: String { name ?? (path as NSString).lastPathComponent }
+    /// "Qwen3 8B" from "unsloth/Qwen3-8B-GGUF · Qwen3-8B-Q4_K_M" (UX round 3 M1).
+    public var displayName: String { Presenter.friendlyName(rawName) }
 
-    /// "4.7 GB" or, when this Mac cannot run it, why.
+    /// "4.7 GB · from Ollama" or, when this Mac cannot run it, why.
     public var detail: String {
         if runsHere == false, let w = why, !w.isEmpty { return w }
-        return sizeGb.map { String(format: "%.1f GB", $0) } ?? ""
+        return ([sizeGb.map { String(format: "%.1f GB", $0) }, "from " + source] as [String?])
+            .compactMap { $0 }.joined(separator: " · ")
     }
 
     public func inUse(_ modelId: String?) -> Bool { importedAs != nil && importedAs == modelId }
@@ -284,14 +319,22 @@ public struct LiveState: Decodable, Equatable {
     public var lastActivitySec: Int?
     public var stallAfterSec: Int?
     public var kind: String?          // nil (a turn) | image
+    public var request: String?       // your words, when the step is for something you asked
+    public var progress: Progress?    // a picture: step n of m
     public var events: [Event]?
     public struct Event: Decodable, Equatable {
-        public var kind: String?      // action | said
+        public var kind: String?      // action | said | command (a shell run: behind "Show Technical Steps")
         public var text: String?
         public var at: Double?
+        public init(kind: String?, text: String?) { self.kind = kind; self.text = text }
+    }
+    public struct Progress: Decodable, Equatable {
+        public var step: Int
+        public var steps: Int
+        public init(step: Int, steps: Int) { self.step = step; self.steps = steps }
     }
     enum CodingKeys: String, CodingKey {
-        case running, asked, minutes, steps, events, kind
+        case running, asked, minutes, steps, events, kind, request, progress
         case startedAt = "started_at", lastActivitySec = "last_activity_sec", stallAfterSec = "stall_after_sec"
     }
     public init() {}

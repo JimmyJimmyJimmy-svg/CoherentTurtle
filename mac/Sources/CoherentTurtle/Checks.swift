@@ -51,7 +51,8 @@ enum Checks {
             j += "\"waiting_on\": {\"kind\": \"model_down\", \"server\": \"unsloth\", \"requests\": 1, \"retry_in_sec\": 480},"
         }
         if feed || modelDown {
-            j += "\"requests\": [{\"id\": \"r3\", \"asked\": \"Find the cheapest flights to Lisbon in March\","
+            let r3 = modelDown ? "Find the cheapest flights to Lisbon in March" : "Sort the receipts in Downloads into a spending table"
+            j += "\"requests\": [{\"id\": \"r3\", \"asked\": \"\(r3)\","
             j += "\"at\": \"\(iso(-1))\", \"state\": \"\(modelDown ? "waiting" : "working")\""
             j += modelDown ? ", \"reason_kind\": \"model_down\"}," : "},"
             j += "{\"id\": \"r2\", \"asked\": \"Summarise this week's meeting notes\", \"at\": \"\(iso(-25))\","
@@ -71,6 +72,7 @@ enum Checks {
         m.error = error
         m.flash = flash
         m.download = download
+        if download != nil { m.downloadCancel = CancelToken(); m.downloadFor = "model" }
         m.needsApproval = approval
         if approval {
             m.serviceNote = "One more step: macOS needs your OK to let Turtle run in the background. Click Open Login Items, then switch on Coherent Turtle."
@@ -103,8 +105,8 @@ enum Checks {
             ("panel-needs-you", model(state(now: false, decision: true)), 0),
             ("panel-paused", model(state(paused: true)), 0),
             ("panel-not-running", model(state(loop: false)), 0),
-            ("panel-sent", model(state(now: true), flash: "Turtle does this next."), 0),
-            ("panel-error", model(state(), error: "Your task wasn't sent. Turtle didn't respond. Try again in a moment."), 0),
+            ("panel-sent", model(state(now: true), flash: "Added. Turtle starts it when the current task is done."), 0),
+            ("panel-error", failedSend(), 0),
             ("panel-needs-approval", model(state(), approval: true), 0),
             ("panel-feed", model(state(now: true, feed: true)), 0),
             ("panel-model-server-down", model(state(modelDown: true)), 0),
@@ -114,7 +116,7 @@ enum Checks {
             ("setup-2-existing", .existing([home.appendingPathComponent("my-org")]), nil),
             ("setup-3-model", .model, nil),
             ("setup-4-downloading", .working("Getting the model ready..."),
-             DownloadProgress.parse(line: "{\"progress\": 2390000000, \"total\": 5690000000}")),
+             DownloadProgress(progress: 2_390_000_000, total: 5_690_000_000, secondsLeft: 260)),
             ("setup-4b-own-server", .ownServer("unsloth", "http://127.0.0.1:8888/v1"), nil),
             ("setup-5-background", .background, nil),
             ("setup-6-done", .done, nil),
@@ -147,28 +149,32 @@ enum Checks {
         let pic = dir.appendingPathComponent("sample-picture.png")
         Checks.writeSamplePicture(to: pic)
         do {
-            var ps = state(feed: true)
-            ps.results = [AppState.TurnResult(turnId: "img_1", endedAt: iso(-2), seconds: 64,
-                                              asked: "a picture: a red boat at dawn, film photo",
-                                              title: "Picture: a red boat at dawn, film photo", changed: [pic.path],
-                                              open: pic.path, kind: "image", image: pic.path)] + (ps.results ?? [])
+            var ps = state(now: true, feed: true)
+            var pr = AppState.TurnResult(turnId: "img_1", endedAt: iso(-2), seconds: 64,
+                                         asked: "a picture: a red boat at dawn, film photo",
+                                         title: "Picture: Make a poster picture for the bake sale", changed: [pic.path],
+                                         open: pic.path, kind: "image", image: pic.path)
+            pr.prompt = "a red boat at dawn, film photo"
+            ps.results = [pr] + (ps.results ?? [])
             ps.requests = [AppState.Request(id: "r9", asked: "Make a poster picture for the bake sale", at: iso(-6),
-                                            state: "done", turnId: "t9", endedAt: iso(-2), image: pic.path)]
+                                            state: "done", turnId: "img_1", endedAt: iso(-2), image: pic.path)]
                 + (ps.requests ?? [])
             shots.append(("panel-picture", model(ps), 0))
         }
         let lp = model(state(now: true))
         lp.live = try? JSONDecoder().decode(LiveState.self, from: Data("""
         {"running": true, "kind": "image", "asked": "a picture: a red boat at dawn, film photo", "minutes": 0.8,
+         "request": "Make a poster picture for the bake sale", "progress": {"step": 5, "steps": 8},
          "last_activity_sec": 2, "stall_after_sec": 720,
-         "events": [{"kind": "action", "text": "making the picture: step 5 of 8"}]}
+         "events": [{"kind": "action", "text": "Making the picture"}]}
         """.utf8))
         shots.append(("live-picture", lp, 3))
         let lm = model(state(now: true))
         lm.live = try? JSONDecoder().decode(LiveState.self, from: Data("""
-        {"running": true, "asked": "Sort the receipts in Downloads into a spending table", "minutes": 12, "steps": 9,
+        {"running": true, "asked": "sort the receipts in Downloads into a spending table", "minutes": 12, "steps": 9,
+         "request": "Sort the receipts in Downloads into a spending table",
          "last_activity_sec": 3, "stall_after_sec": 720, "events": [
-          {"kind": "action", "text": "Read receipts/2026-11.pdf"}, {"kind": "action", "text": "Ran: ls receipts"},
+          {"kind": "action", "text": "Read receipts/2026-11.pdf"}, {"kind": "command", "text": "Ran: ls receipts"},
           {"kind": "said", "text": "There are 14 receipts from October to December. I'll group them by month."},
           {"kind": "action", "text": "Wrote spending-table.md"}]}
         """.utf8))
@@ -176,9 +182,16 @@ enum Checks {
         let ls = model(state(now: true))
         ls.live = try? JSONDecoder().decode(LiveState.self, from: Data("""
         {"running": true, "asked": "Rename the photos by date", "minutes": 25, "steps": 4, "last_activity_sec": 420,
-         "stall_after_sec": 720, "events": [{"kind": "action", "text": "Ran: exiftool -r photos"}]}
+         "request": "Rename the photos by date",
+         "stall_after_sec": 720, "events": [{"kind": "action", "text": "Looked through files"},
+          {"kind": "command", "text": "Ran: exiftool -r photos"}]}
         """.utf8))
         shots.append(("live-stalled", ls, 3))
+        shots.append(("menubar-icons", model(state()), 4))
+        let dm = model(state(), step: .working("Getting the model ready..."),
+                       download: DownloadProgress(progress: 2_390_000_000, total: 5_690_000_000, secondsLeft: 4000))
+        dm.downloadFor = "model"
+        shots.append(("settings-downloading", dm, 2))
         var index: [[String: Any]] = []
         for (name, m, kind) in shots {
             for dark in [false, true] {
@@ -188,7 +201,9 @@ enum Checks {
                 case 1: shot = await Snapshot.png(SetupView().background(Color(nsColor: .windowBackgroundColor)),
                                                              model: m, dark: dark, size: CGSize(width: 540, height: 520))
                 case 2: shot = await Snapshot.png(SettingsView().background(Color(nsColor: .windowBackgroundColor)),
-                                                             model: m, dark: dark, size: CGSize(width: 480, height: 620))
+                                                             model: m, dark: dark, size: CGSize(width: 480, height: 680))
+                case 4: shot = await Snapshot.png(MenuBarIcons().background(Color(nsColor: .windowBackgroundColor)),
+                                                  model: m, dark: dark)
                 case 3: shot = await Snapshot.png(LiveView().background(Color(nsColor: .windowBackgroundColor)),
                                                   model: m, dark: dark, size: CGSize(width: 480, height: 460))
                 default: shot = await Snapshot.png(PanelView().background(Color(nsColor: .windowBackgroundColor)),
@@ -203,6 +218,13 @@ enum Checks {
         if let j = try? JSONSerialization.data(withJSONObject: index, options: [.prettyPrinted]) {
             try? j.write(to: dir.appendingPathComponent("index.json"))
         }
+    }
+
+    static func failedSend() -> AppModel {
+        let m = model(state(), error: "Your task wasn't sent. Turtle didn't respond. Try again in a moment.")
+        m.sendFailed = true
+        m.taskText = "Find the cheapest flights to Lisbon in March"
+        return m
     }
 
     /// A small gradient picture for the render-states screenshots (no image model on the CI runner).
@@ -291,5 +313,24 @@ enum Checks {
             try? j.write(to: report)
         }
         return allOK
+    }
+}
+
+/// Every menu-bar look side by side, at menu-bar size and larger (CI screenshot only).
+struct MenuBarIcons: View {
+    let looks: [(String, Mood, Bool)] = [("Resting", .resting, false), ("Working", .working, false),
+                                         ("Waiting", .waiting, false), ("Needs you", .needsYou, false),
+                                         ("Problem", .problem, false), ("Paused", .resting, true)]
+    var body: some View {
+        HStack(spacing: 18) {
+            ForEach(Array(looks.enumerated()), id: \.offset) { _, l in
+                VStack(spacing: 6) {
+                    MoodIcon(mood: l.1, paused: l.2)
+                    MoodIcon(mood: l.1, paused: l.2).scaleEffect(2.5).frame(width: 46, height: 46)
+                    Text(l.0).font(.caption2).foregroundColor(.secondary)
+                }
+            }
+        }
+        .padding(16)
     }
 }

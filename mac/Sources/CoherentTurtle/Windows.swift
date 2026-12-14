@@ -19,25 +19,41 @@ final class Windows {
         w.title = title
         w.styleMask = [.titled, .closable, .miniaturizable]
         w.isReleasedWhenClosed = false
-        w.center()
+        Windows.place(w)
         return w
     }
 
+    /// Size the window to its SwiftUI content first, then centre it on the screen it will show on: centring before
+    /// the content had a size put the window's left edge at the middle of the screen (UX round 3 M2).
+    static func place(_ w: NSWindow) {
+        if let v = w.contentViewController?.view {
+            let fit = v.fittingSize
+            if fit.width > 0 && fit.height > 0 { w.setContentSize(fit) }
+        }
+        w.center()
+        if let vis = (w.screen ?? NSScreen.main)?.visibleFrame, !vis.contains(w.frame) {
+            var f = w.frame
+            f.origin.x = max(vis.minX, min(f.origin.x, vis.maxX - f.width))
+            f.origin.y = max(vis.minY, min(f.origin.y, vis.maxY - f.height))
+            w.setFrame(f, display: false)
+        }
+    }
+
     private func show(_ w: NSWindow) {
-        if !w.isVisible { w.layoutIfNeeded(); w.center() }   // centre after SwiftUI has sized the content
+        if !w.isVisible { Windows.place(w) }
         NSApp.activate(ignoringOtherApps: true)
         w.makeKeyAndOrderFront(nil)
     }
 
     func showSetup() {
-        if setup == nil { setup = make("Welcome to \(Brand.name)", SetupView()) }
+        if setup == nil { setup = make(Brand.name, SetupView()) }
         show(setup!)
     }
 
     func closeSetup() { setup?.close() }
 
     func showSettings() {
-        if settings == nil { settings = make("Turtle Settings", SettingsView()) }
+        if settings == nil { settings = make("Settings", SettingsView()) }
         show(settings!)
     }
 
