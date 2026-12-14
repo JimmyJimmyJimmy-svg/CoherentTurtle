@@ -26,6 +26,9 @@ Before you start: note your macOS version (Apple menu > About This Mac) and your
      readable names ("Qwen3 8B", not a long file name), their size and where they came from. Hovering shows the full
      name. Models too big for this Mac say so.
    - [ ] More than three found: **Show All** shows the rest; no list scrolls inside the window.
+   - [ ] Your Qwen4 (Unsloth's Qwen4-35B-A3B, two parts in the Hugging Face cache) is listed once with the size of
+     both parts and can be used (Turtle's engine is now llama.cpp b13171, which knows it). If a model needs a newer
+     engine than Turtle's and Unsloth's own engine knows it, its row says "runs on Unsloth's engine <version>".
 2. Click **Use as Main** on one. Expected: it becomes the first model in the list with a **Main** badge; nothing is
    copied (the other app's folder is unchanged).
 3. If you download a model (the **Download ...** button): the bar shows "x of y GB · About n minutes left" and a

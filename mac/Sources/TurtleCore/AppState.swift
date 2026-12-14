@@ -281,15 +281,17 @@ public struct FoundModel: Decodable, Equatable, Identifiable {
     public var runsHere: Bool?
     public var why: String?
     public var importedAs: String?
+    /// "" when Turtle's own engine runs it; "Unsloth's engine <version>" when only Unsloth's engine on this Mac does.
+    public var engine: String?
     public var id: String { path }
     enum CodingKeys: String, CodingKey {
-        case path, format, source, name, why
+        case path, format, source, name, why, engine
         case sizeGb = "size_gb", runsHere = "runs_here", importedAs = "imported_as"
     }
     public init(path: String, format: String? = "gguf", source: String, name: String?, sizeGb: Double? = nil,
-                runsHere: Bool? = true, why: String? = nil, importedAs: String? = nil) {
+                runsHere: Bool? = true, why: String? = nil, importedAs: String? = nil, engine: String? = nil) {
         self.path = path; self.format = format; self.source = source; self.name = name; self.sizeGb = sizeGb
-        self.runsHere = runsHere; self.why = why; self.importedAs = importedAs
+        self.runsHere = runsHere; self.why = why; self.importedAs = importedAs; self.engine = engine
     }
 
     /// The model's own name as the other app lists it (shown as a tooltip).
@@ -300,7 +302,8 @@ public struct FoundModel: Decodable, Equatable, Identifiable {
     /// "4.7 GB · from Ollama" or, when this Mac cannot run it, why.
     public var detail: String {
         if runsHere == false, let w = why, !w.isEmpty { return w }
-        return ([sizeGb.map { String(format: "%.1f GB", $0) }, "from " + source] as [String?])
+        let eng: String? = (engine ?? "").isEmpty ? nil : "runs on " + (engine ?? "")
+        return ([sizeGb.map { String(format: "%.1f GB", $0) }, "from " + source, eng] as [String?])
             .compactMap { $0 }.joined(separator: " · ")
     }
 
@@ -362,7 +365,9 @@ public struct Roster: Decodable, Equatable {
         public var memMb: Int?
         public var loaded: Bool?
         public var members: [String]?
-        enum CodingKeys: String, CodingKey { case id, role, present, loaded, members; case memMb = "mem_mb" }
+        /// "" on Turtle's own engine; "Unsloth's engine <version>" when only Unsloth's engine on this Mac runs it.
+        public var engine: String?
+        enum CodingKeys: String, CodingKey { case id, role, present, loaded, members, engine; case memMb = "mem_mb" }
         public init(id: String, role: String? = "general", memMb: Int? = nil, loaded: Bool? = false) {
             self.id = id; self.role = role; self.memMb = memMb; self.loaded = loaded; self.present = true
         }

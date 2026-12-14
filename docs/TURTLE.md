@@ -271,6 +271,18 @@ before a turn that needs it and keeps it warm. On a Mac, when macOS reports memo
 stops the engine it started (never a server you run yourself) and starts it again for the next turn. Other formats are
 named plainly as not supported. `bash tests/mac/engine_check.sh` compares the engine with the server you use today.
 
+**A model newer than the engine.** Before loading, the turtle reads the model file's own header and compares its
+architecture and tokenizer with what the pinned llama.cpp knows (`lib/install/llama_archs.txt`, generated from that
+release's source by `lib/install/llama_archs_gen.py`). A model the engine does not know is named plainly ("this model
+uses the 'x' tokenizer, which ... does not know yet; it needs a newer engine") instead of failing during the load.
+If Unsloth Studio or Unsloth Desktop is installed, it keeps its own llama.cpp build (github.com/unslothai/llama.cpp,
+MIT) at `~/.unsloth/llama.cpp`, often newer than the pinned one. For a model only that build knows, the turtle runs it
+as it is: found, its version shown (from Unsloth's install record), never downloaded, copied, updated or changed by
+the turtle; `organism model found` and `organism model status` say "Unsloth's engine <version>". The turtle's own
+engine stays the default for every other model. If Unsloth later moves or removes its build, the turtle says so and
+does not fall back to another program. Split models (`name-00001-of-00003.gguf`) are used from the folder that holds
+all parts, including the Hugging Face cache; one with a part still downloading is not listed.
+
 ## Several models, and pictures
 
 `organism model roster` lists the models the turtle may use. With more than one text model (`organism model roster

@@ -76,7 +76,8 @@ dif = hub / "models--Qwen--Qwen-Image" / "snapshots" / "r1"
 (dif / "transformer" / "config.json").write_text(json.dumps({"architectures": ["QwenImageTransformer2DModel"]}))
 with open(dif / "transformer" / "diffusion.safetensors", "wb") as f:
     f.truncate(70 << 20)
-# a split GGUF in the Hugging Face cache: its parts are blobs, so llama.cpp could not join them
+# a split GGUF in the Hugging Face cache: its parts are links to blobs; llama.cpp finds part 2 by the name of the
+# path it is given, so it runs from the snapshot link (verified with llama.cpp b13171, 2026-12-14)
 sb = hub / "models--x--Split-GGUF"
 s1 = gguf(sb / "blobs" / "p1")
 gguf(sb / "blobs" / "p2")
@@ -123,8 +124,9 @@ check("found: a bitsandbytes model is listed as not runnable here, with why",
       len(bnb) == 1 and bnb[0]["runs_here"] is False and "NVIDIA" in bnb[0]["why"], str(bnb))
 check("found: embedding and diffusion parts are not offered as chat models",
       not any("bge" in n or "Qwen-Image" in n or "transformer" in n for n in names), names)
-check("found: a split GGUF made of cache blobs is not offered", not any(n.endswith("Split-00001-of-00002") for n in names),
-      names)
+sp = [e for e in rows if e["name"].endswith("Split-00001-of-00002")]
+check("found: a split GGUF in the cache is offered once, by its snapshot link (not the blob)",
+      len(sp) == 1 and sp[0]["path"] == str(ss / "Split-00001-of-00002.gguf"), sp)
 check("found: Ollama model by its name", ("Ollama", "llama3.2:latest") in by, names)
 check("found: every row says whether this machine can run it", all("runs_here" in e for e in rows))
 check("found: nothing changed in other apps' folders", tree() == before)

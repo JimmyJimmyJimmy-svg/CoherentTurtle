@@ -42,7 +42,9 @@ with a readable name, their size, where they came from and whether this Mac can 
 nothing is copied and the other app's folder is not changed. **Look in a Folder...** searches a folder you choose;
 **Choose a File...** takes any GGUF file or MLX model folder. From Terminal: `organism model found`. Not yet checked
 on a real Mac: where TensorFold keeps models outside the Hugging Face cache (the app also looks in ~/.tensorfold and
-~/Library/Application Support/TensorFold).
+~/Library/Application Support/TensorFold). A model newer than Turtle's engine says so before it is used; if Unsloth is
+installed and its own engine knows the model, the row reads "runs on Unsloth's engine <version>" and Turtle runs that
+engine as it is (never changing it). Details: docs/TURTLE.md, "A model newer than the engine".
 
 **Models Turtle can use** (Settings). Turn on more than one model and give each a use: *Thinking and writing* or
 *Coding*. Turtle picks one for each step (coding models for members that build or fix things; a model you name for a

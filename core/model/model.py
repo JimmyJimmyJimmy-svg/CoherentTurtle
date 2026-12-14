@@ -407,13 +407,17 @@ def _detect(path: Path) -> dict:
             if "mmproj" in p.name.lower():
                 return {"format": None, "why": "this is a vision projector (mmproj), not a language model; import the "
                                               "model file next to it"}
-            m = re.search(r"-(\d{5})-of-(\d{5})\.gguf$", p.name)
-            if m and m[1] != "00001":
-                first = p.with_name(p.name[:m.start()] + f"-00001-of-{m[2]}.gguf")
-                return {"format": None, "why": f"this is part {int(m[1])} of a split model; import {first.name}"}
-            why = not_a_text_model(p) or engine_cannot_run(p)
+            here = str(Path(__file__).resolve().parent)
+            if here not in sys.path:
+                sys.path.insert(0, here)
+            import found as foundmod
+            why = foundmod.split_problem(p) or not_a_text_model(p) or engine_cannot_run(p, other_ok=True)
             if why:
                 return {"format": None, "why": why}
+            if foundmod.SPLIT.search(p.name):
+                # llama.cpp finds the other parts by the name it is given: a Hugging Face cache snapshot link is kept
+                # as it is (its resolved blob path has no part names)
+                return {"format": "gguf", "path": str(p.absolute())}
             return {"format": "gguf", "path": str(p.resolve())}
         if p.suffix == ".safetensors":
             return {"format": None, "why": "a single .safetensors file is only the weights; import the folder that "
@@ -454,40 +458,198 @@ def not_a_text_model(p: Path) -> str | None:
     return None
 
 
-def engine_archs() -> tuple[str, set]:
-    """(llama.cpp tag, architectures it loads) from lib/install/llama_archs.txt."""
-    tag, names = "", set()
+def engine_names() -> dict:
+    """What the pinned llama.cpp loads, from lib/install/llama_archs.txt: {tag, arch, bpe, pre} (sets)."""
+    out = {"tag": "", "arch": set(), "bpe": set(), "pre": set()}
     try:
         for ln in (KIT / "lib" / "install" / "llama_archs.txt").read_text().splitlines():
             ln = ln.strip()
-            if ln.startswith("tag "):
-                tag = ln[4:].strip()
-            elif ln and not ln.startswith("#"):
-                names.add(ln)
+            if not ln or ln.startswith("#"):
+                continue
+            k, _, v = ln.partition(" ")
+            if k == "tag":
+                out["tag"] = v.strip()
+            elif k in ("arch", "bpe", "pre") and v.strip():
+                out[k].add(v.strip())
+            elif not v:
+                out["arch"].add(k)             # an older list: one architecture per line
     except OSError:
         pass
-    return tag, names
+    return out
 
 
-def engine_cannot_run(p: Path) -> str | None:
-    """Why the pinned llama.cpp cannot load this GGUF (its architecture is newer than the engine), from the file's own
-    header; None when it can, or when the header cannot tell (the engine then says)."""
+def engine_archs() -> tuple[str, set]:
+    """(llama.cpp tag, architectures it loads) from lib/install/llama_archs.txt."""
+    n = engine_names()
+    return n["tag"], n["arch"]
+
+
+def _unknown_to(i: dict | None, names: dict) -> str | None:
+    """Why an engine with these names (engine_names() shape) cannot load a model with this header, or None."""
+    if not i or i.get("kind") != "text":
+        return None
+    arch = i.get("arch")
+    if arch and names["arch"] and arch not in names["arch"]:
+        return f"this model is built on '{arch}'"
+    kv = i.get("kv") or {}
+    tm, pre = kv.get("tokenizer.ggml.model"), kv.get("tokenizer.ggml.pre")
+    if (isinstance(tm, str) and isinstance(pre, str) and pre and pre != "default" and names["pre"]
+            and tm in (names["bpe"] or {"gpt2"}) and pre not in names["pre"]):
+        return f"this model uses the '{pre}' tokenizer"
+    return None
+
+
+def engine_cannot_run(p: Path, other_ok: bool = False) -> str | None:
+    """Why the pinned llama.cpp cannot load this GGUF (its architecture or tokenizer is newer than the engine), from
+    the file's own header; None when it can, or when the header cannot tell (the engine then says).
+    other_ok: None also when another llama.cpp on this Mac (Unsloth's, never changed by Turtle) knows the model; the
+    choice then records that engine (see other_engine)."""
+    here = str(Path(__file__).resolve().parent)
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    import found as foundmod
+    sp = foundmod.split_problem(p)
+    if sp:
+        return sp + " (organism model import <path> again)" if not foundmod.SPLIT.search(p.name) else sp
+    names = engine_names()
+    why = _unknown_to(foundmod.gguf_info(p), names)
+    if not why:
+        return None
+    o = other_engine(p)
+    if other_ok and o and o.get("knows"):
+        return None
+    tail = f", which Turtle's model engine (llama.cpp {names['tag']}) does not know yet; it needs a newer engine"
+    if o and not o.get("knows"):
+        tail += f" (Unsloth's engine on this Mac, {o['version']}, does not know it either)"
+    return why + tail
+
+
+# ------------------------------------------------------------------ another engine already on this Mac (Unsloth's)
+# Unsloth Studio / Unsloth Desktop install their own llama.cpp build (github.com/unslothai/llama.cpp, MIT: upstream
+# llama.cpp plus their changes) at ~/.unsloth/llama.cpp (or $UNSLOTH_HOME/llama.cpp), with build/bin/llama-server and
+# UNSLOTH_PREBUILT_INFO.json naming the release. When the owner's model needs an engine newer than Turtle's pinned one
+# and that build knows it, Turtle runs that binary as it is: found, its version shown, never downloaded, updated,
+# copied or changed by Turtle (Unsloth keeps it up to date). Turtle's own pinned engine stays the default.
+UNSLOTH_MARKER = "UNSLOTH_PREBUILT_INFO.json"
+
+
+_UNSLOTH_CACHE: dict = {}
+
+
+def unsloth_engine() -> dict | None:
+    """{bin, dir, version, source} for Unsloth's llama-server in ~/.unsloth/llama.cpp (where Unsloth Studio and
+    Unsloth Desktop install it by default), or None. Only that fixed place: never a path from the environment, so the
+    Mac app, the turtle and Terminal all see the same binary."""
+    d = Path.home() / ".unsloth" / "llama.cpp"
+    for b in (d / "build" / "bin" / "llama-server", d / "llama-server"):
+        try:
+            st = b.stat()
+            if not (b.is_file() and os.access(b, os.X_OK)) or st.st_size < 4096:
+                continue          # (Unsloth may leave a small launcher script at the root: the real binary only)
+        except OSError:
+            continue
+        key = (str(b), st.st_mtime_ns, st.st_size)
+        if key in _UNSLOTH_CACHE:
+            return _UNSLOTH_CACHE[key]
+        ver, src = "", "Unsloth"
+        try:
+            mk = json.loads((d / UNSLOTH_MARKER).read_text())
+            ver = str(mk.get("release_tag") or mk.get("tag") or "")
+            src = str(mk.get("published_repo") or "unslothai/llama.cpp")
+        except (OSError, ValueError, AttributeError):
+            pass
+        if not ver:
+            ver = _bin_version(b)
+        r = {"bin": str(b), "dir": str(b.parent), "version": ver or "version unknown", "source": src}
+        _UNSLOTH_CACHE[key] = r
+        return r
+    return None
+
+
+def file_sha256(p: Path) -> str | None:
+    h = hashlib.sha256()
+    try:
+        with open(p, "rb") as f:
+            for blk in iter(lambda: f.read(1 << 20), b""):
+                h.update(blk)
+    except OSError:
+        return None
+    return h.hexdigest()
+
+
+def _bin_version(b: Path) -> str:
+    try:
+        r = subprocess.run([str(b), "--version"], capture_output=True, text=True, timeout=15,
+                           stdin=subprocess.DEVNULL)
+        m = re.search(r"version:\s*(\d+)\s*\(([0-9a-f]+)\)", r.stdout + r.stderr)
+        return f"b{m[1]} ({m[2]})" if m else ""
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+_KNOWS_CACHE: dict = {}
+
+
+def _binary_knows(d: Path, words: list[str]) -> bool:
+    """Whether the llama.cpp build in folder d carries these names (architecture / tokenizer strings in libllama or the
+    server binary). A hint, not a proof (llama.cpp reuses some names for architectures, tokenizers and chat templates):
+    the engine's own load decides, and the turtle then says which engine could not load it."""
+    import mmap
+    files, seen = [], set()
+    for f in sorted([*d.glob("libllama*.dylib"), *d.glob("libllama*.so*"), d / "llama-server"]):
+        try:
+            rp = os.path.realpath(f)
+            if rp in seen or not os.path.isfile(rp):
+                continue
+            seen.add(rp)
+            files.append((rp, os.stat(rp).st_mtime_ns))
+        except OSError:
+            continue
+    key = (str(d), tuple(words), tuple(files))
+    if key in _KNOWS_CACHE:
+        return _KNOWS_CACHE[key]
+    pats = [re.compile(rb"(?<![A-Za-z0-9_.-])" + re.escape(w.encode()) + rb"\x00") for w in words]
+    left = set(range(len(pats)))
+    for rp, _ in files:
+        try:
+            with open(rp, "rb") as fh, mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ) as mm:
+                left = {i for i in left if not pats[i].search(mm)}
+        except (OSError, ValueError):
+            continue
+        if not left:
+            break
+    _KNOWS_CACHE[key] = not left
+    return not left
+
+
+def engine_label(p: Path) -> str:
+    """'' when Turtle's own engine runs this GGUF; "Unsloth's engine <version>" when only Unsloth's does."""
+    o = other_engine(p)
+    return f"Unsloth's engine {o['version']}" if o and o.get("knows") else ""
+
+
+def other_engine(p: Path) -> dict | None:
+    """Unsloth's engine for a model Turtle's pinned engine cannot load: {bin, version, source, knows} or None when
+    there is no such engine here or the model does not need one."""
     here = str(Path(__file__).resolve().parent)
     if here not in sys.path:
         sys.path.insert(0, here)
     import found as foundmod
     i = foundmod.gguf_info(p)
-    tag, names = engine_archs()
-    arch = (i or {}).get("arch")
-    if not i or i.get("kind") != "text" or not arch or not names or arch in names:
+    if not _unknown_to(i, engine_names()):
         return None
-    return (f"this model is built on '{arch}', which Turtle's model engine (llama.cpp {tag}) does not know yet; "
-            f"it needs a newer engine")
+    u = unsloth_engine()
+    if not u:
+        return None
+    kv = i.get("kv") or {}
+    words = [w for w in (i.get("arch"), kv.get("tokenizer.ggml.pre")) if isinstance(w, str) and w]
+    return dict(u, knows=_binary_knows(Path(u["dir"]), words))
 
 
 ARCH_RE = re.compile(r"unknown model architecture: '([^']+)'")
+PRE_RE = re.compile(r"unknown pre-tokenizer type: '([^']+)'")
 # lines that mean the engine could not load the model and stopped (not a request error on a running engine)
-FATAL = re.compile(r"(unknown model architecture|error loading model|failed to load model|unable to load model|"
+FATAL = re.compile(r"(unknown model architecture|unknown pre-tokenizer|error loading model|failed to load model|unable to load model|"
                    r"exiting due to model loading error|out of memory|failed to allocate|wrong number of tensors|"
                    r"invalid magic|missing tensor|has wrong shape|key not found in model)", re.I)
 START = re.compile(r"(^main: loading model|^build: \d+|^system info:|starting the server)", re.I)
@@ -505,14 +667,30 @@ def load_failure(log: Path, n: int = 80) -> str | None:
         return None
     starts = [i for i, ln in enumerate(lines) if START.search(ln)]
     lines = lines[starts[-1]:] if starts else lines
+    eng = f"Turtle's model engine (llama.cpp {engine_archs()[0]})"
+    try:                           # logs/model-<ep>.log of an organism: name the engine that actually ran
+        ch = choice(log.parent.parent) or {}
+        if ch.get("engine_bin") and _same_run(ch, lines):
+            eng = f"Unsloth's engine on this Mac ({ch.get('engine_version')})"
+    except (OSError, ValueError, SystemExit):
+        pass
     for ln in lines:
         m = ARCH_RE.search(ln)
         if m:
-            tag, _ = engine_archs()
-            return (f"the model is built on '{m.group(1)}', which Turtle's model engine (llama.cpp {tag}) does not "
-                    f"know yet; it needs a newer engine")
+            return f"the model is built on '{m.group(1)}', which {eng} does not know yet; it needs a newer engine"
+        m = PRE_RE.search(ln)
+        if m:
+            return f"the model uses the '{m.group(1)}' tokenizer, which {eng} does not know yet; it needs a newer engine"
     hits = [ln for ln in lines if FATAL.search(ln)]
     return hits[0] if hits else None
+
+
+def _same_run(ch: dict, lines: list[str]) -> bool:
+    """Whether the logged start was the choice's Unsloth engine (its folder appears in the start lines, as llama.cpp
+    prints where it loads its backends from) or, when the log does not say, assume the current choice ran."""
+    d = os.path.dirname(ch.get("engine_bin") or "")
+    said = [ln for ln in lines if "/llama.cpp/" in ln or "/engines/llama.cpp/" in ln]
+    return not said or any(d and d in ln for ln in said)
 
 
 def slug(s: str) -> str:
@@ -607,6 +785,13 @@ def is_ours(pid: int, root: Path, ch: dict) -> bool:
             any(x.endswith("/core/model/keyed_proxy.py") for x in av[1:3])
     if re.search(r"/engines/llama\.cpp/[^/]+/llama-server$", real):
         return True
+    exe = proc.exe(pid) or ""
+    exe = exe[:-len(" (deleted)")] if exe.endswith(" (deleted)") else exe        # (3.8: no removesuffix)
+    if ch.get("engine_bin") and exe and os.path.basename(exe) == "llama-server" and \
+            os.path.dirname(exe) in {os.path.dirname(ch["engine_bin"]), os.path.dirname(os.path.realpath(ch["engine_bin"]))}:
+        return True               # Unsloth's llama-server started by this organism (its key file checked above), even
+                                  # if Unsloth replaced the file on disk while it runs
+
     return bool(test_py and real == os.path.realpath(test_py) and len(av) > 1
                 and re.search(r"/engines/llama\.cpp/[^/]+/llama-server$", av[1]))
 
@@ -677,12 +862,20 @@ def activate(root: Path, mid: str, context: int | None = None, port: int | None 
         else:
             raise SystemExit(f"no model '{mid}' here (organism model list; organism model import <path>)")
     e = have[mid]
+    other = None
     if e["format"] == "gguf":
-        why = engine_cannot_run(Path(e["path"]))
+        why = engine_cannot_run(Path(e["path"]), other_ok=True)
         if why:
             raise SystemExit(f"model: cannot use {mid}: {why}")
+        other = other_engine(Path(e["path"]))
+        if other and other.get("knows"):
+            say(f"model: {mid} needs a newer engine than Turtle's (llama.cpp {engine_names()['tag']}); using Unsloth's "
+                f"engine on this Mac ({other['version']}, {other['bin']}) as it is (Turtle never changes it)")
+        else:
+            other = None
     eng = engine_for(e["format"])
-    install_engine(eng)
+    if not other:
+        install_engine(eng)
     old = choice(root) or {}
     busy = set(proc.listening_ports())
     if port and port in busy and not (old.get("port") == port and holders(root, old)[0]):
@@ -709,6 +902,9 @@ def activate(root: Path, mid: str, context: int | None = None, port: int | None 
                       "turn needs it and keeps it warm (organism model status|stop|use)")
     ch = {"model": mid, "api_model": api_model, "path": e["path"], "format": e["format"], "engine": eng, "port": port,
           "context": ctx, "set_at": oc.utc_now()}
+    if other:
+        ch.update(engine_bin=other["bin"], engine_version=other["version"], engine_source=other["source"],
+                  engine_sha256=file_sha256(Path(other["bin"])))
     tmp = choice_path(root).with_suffix(".tmp")
     tmp.write_text(json.dumps(ch, indent=1) + "\n")
     os.replace(tmp, choice_path(root))
@@ -779,7 +975,14 @@ def mem_need_mb(path: str | None, context: int | None) -> int | None:
     """Rough memory a text model needs loaded: its weights, the KV cache (q8_0) and the server (starting values)."""
     try:
         p = Path(path or "")
-        size = p.stat().st_size if p.is_file() else sum(f.stat().st_size for f in p.rglob("*") if f.is_file())
+        if p.is_file():
+            here = str(Path(__file__).resolve().parent)
+            if here not in sys.path:
+                sys.path.insert(0, here)
+            import found as foundmod
+            size = sum(x.stat().st_size for x in foundmod.split_parts(p) if x.is_file())    # all parts of a split
+        else:
+            size = sum(f.stat().st_size for f in p.rglob("*") if f.is_file())
     except OSError:
         return None
     return int(size / 1048576 * 1.05 + (context or 32768) / 1024 * 40 + 600)
@@ -856,7 +1059,8 @@ def cmd_roster(root: Path, a: list[str], context: int | None, as_json: bool) -> 
         e = have.get(m["id"]) or {}
         rows.append(dict(m, present=bool(e) or m.get("role") == "image", path=e.get("path"),
                          mem_mb=mem_need_mb(e.get("path"), m.get("context") or e.get("context"))
-                         if m.get("role") != "image" else None, loaded=m["id"] == loaded))
+                         if m.get("role") != "image" else None, loaded=m["id"] == loaded,
+                         engine=engine_label(Path(e["path"])) if e.get("format") == "gguf" and e.get("path") else ""))
     mem = proc.memory()
     out = {"models": rows, "max_loaded": r["max_loaded"], "loaded": loaded,
            "memory": {k: mem.get(k) for k in ("total_mb", "available_mb")},
@@ -899,12 +1103,34 @@ def _key_file(root: Path) -> Path:
     return f
 
 
+def choice_bin(ch: dict) -> Path:
+    """The llama-server this choice runs: Turtle's pinned one, or the Unsloth binary recorded when the model was chosen
+    (run only while its sha256 is the one recorded then: a changed or missing file is named, never run)."""
+    if not ch.get("engine_bin"):
+        return engine_bin(ch["engine"])
+    if ch.get("path") and Path(ch["path"]).exists():
+        here = str(Path(__file__).resolve().parent)
+        if here not in sys.path:
+            sys.path.insert(0, here)
+        import found as foundmod
+        if not _unknown_to(foundmod.gguf_info(Path(ch["path"])), engine_names()):
+            return engine_bin(ch["engine"])      # Turtle's own engine knows this model now (after a Turtle update)
+    b = Path(ch["engine_bin"])
+    if not b.is_file():
+        raise SystemExit(f"model: {ch.get('model')} runs on Unsloth's engine, which is no longer at {b} (Unsloth "
+                         f"moved or removed it): organism model use {ch.get('model')} looks for it again")
+    if ch.get("engine_sha256") and file_sha256(b) != ch["engine_sha256"]:
+        raise SystemExit(f"model: Unsloth's engine at {b} changed since you chose it for {ch.get('model')} (Unsloth "
+                         f"updated it); organism model use {ch.get('model')} accepts the new one")
+    return b
+
+
 def serve_argv(root: Path, ch: dict) -> list[str]:
     eng = ch["engine"]
     kf = _key_file(root)
     extra = shlex.split(os.environ.get("SEEDLING_ENGINE_ARGS", ""))
     if eng == "llama.cpp":
-        return [str(engine_bin(eng)), "-m", ch["path"], "--host", "127.0.0.1", "--port", str(ch["port"]),
+        return [str(choice_bin(ch)), "-m", ch["path"], "--host", "127.0.0.1", "--port", str(ch["port"]),
                 "-c", str(ch["context"]), "-ngl", "99", "--jinja", "-a", ch["model"], "--no-webui",
                 "-ctk", "q8_0", "-ctv", "q8_0", "--api-key-file", str(kf)] + extra
     # mlx_lm.server has no key: the toolkit's keyed proxy owns the public port and starts it on a private one
@@ -921,7 +1147,9 @@ def _need_choice(root: Path) -> dict:
         raise SystemExit("this organism has no model of its own yet: organism model recommend, then organism model use <id>")
     if not Path(ch["path"]).exists():
         raise SystemExit(f"the model file is gone: {ch['path']} (organism model use <id> picks another)")
-    if not engine_ok(ch["engine"]):
+    if ch.get("engine_bin"):
+        choice_bin(ch)            # Unsloth's engine still where it was (else a plain message)
+    elif not engine_ok(ch["engine"]):
         install_engine(ch["engine"])
     return ch
 
@@ -1017,7 +1245,10 @@ def cmd_status(root: Path | None, as_json: bool) -> int:
         state = model_probe.state(st) if pids else ("port held by another program" if others else "not running")
         out.update({"organism": str(root), "model": ch["model"], "engine": ch["engine"], "base_url": base,
                     "state": state, "pids": pids, "rss_mb": machine.rss_mb(pids) if pids else 0,
-                    "model_path": ch["path"], "context": ch["context"]})
+                    "model_path": ch["path"], "context": ch["context"],
+                    "engine_version": ch.get("engine_version") or (engine_names()["tag"] if ch["engine"] == "llama.cpp"
+                                                                   else lock("engines.lock")[0].get(ch["engine"])),
+                    "engine_bin": ch.get("engine_bin") or ""})
     mem = proc.memory()
     out["memory"] = {k: mem.get(k) for k in ("total_mb", "available_mb", "pressure")}
     if as_json:
@@ -1030,6 +1261,9 @@ def cmd_status(root: Path | None, as_json: bool) -> int:
         print(f"model: {ch['model']} on {ch['engine']} at {out['base_url']}: {out['state']}"
               + (f", {out['rss_mb']} MB in use (pid {', '.join(map(str, pids))})" if pids else ""))
         print(f"  file: {ch['path']}  context: {ch['context']}")
+        if ch.get("engine_bin"):
+            print(f"  engine: Unsloth's llama.cpp {ch.get('engine_version')} at {ch['engine_bin']} (found on this Mac; "
+                  "Turtle never changes it)")
     print("  engines installed: " + (", ".join(e for e, ok in out["engines"].items() if ok) or "none"))
     m = out["memory"]
     if m.get("total_mb"):
@@ -1078,6 +1312,15 @@ def cmd_import(path: str, name: str | None) -> int:
             print(f"model: this file is already here as {oid}")
             return 0
     if mid in ix["models"] and ix["models"][mid].get("path") != d["path"]:
+        try:                       # the same file reached another way (a split model saved earlier by its blob path)
+            if os.path.realpath(ix["models"][mid]["path"]) == os.path.realpath(d["path"]):
+                ix["models"][mid]["path"] = d["path"]
+                save_index(ix)
+                print(f"model: {mid} = {d['path']} (now used from this path)")
+                return 0
+        except (OSError, KeyError):
+            pass
+    if mid in ix["models"] and ix["models"][mid].get("path") != d["path"]:
         raise SystemExit(f"model: the name {mid} is taken by {ix['models'][mid]['path']}; give another: --name <name>")
     ix["models"][mid] = {"path": d["path"], "format": d["format"], "source": "imported", "name": name or
                          (given.name if given.suffix.lower() == ".gguf" else Path(d["path"]).name), "added": oc.utc_now()}
@@ -1107,9 +1350,10 @@ def cmd_list(root: Path | None, as_json: bool) -> int:
                      "here": c["id"] in have, "recommended": c["id"] == rec, "for": c["for"]})
     for mid, e in have.items():
         if e.get("source") == "imported":
-            why = engine_cannot_run(Path(e["path"])) if e["format"] == "gguf" else None
+            why = engine_cannot_run(Path(e["path"]), other_ok=True) if e["format"] == "gguf" else None
             rows.append({"id": mid, "name": e.get("name"), "format": e["format"], "here": True, "imported": True,
-                         "path": e["path"], "runs_here": not why, "why": why or ""})
+                         "path": e["path"], "runs_here": not why, "why": why or "",
+                         "engine": "" if why or e["format"] != "gguf" else engine_label(Path(e["path"]))})
     for r in rows:
         r["in_use"] = bool(ch and ch.get("model") == r["id"])
     if as_json:
@@ -1129,11 +1373,14 @@ def cmd_found(extra: str | None, as_json: bool) -> int:
     import found as foundmod
     r = recommend()
     rows = foundmod.found([extra] if extra else None, r.get("total_mb") or 0, bool(r.get("apple_silicon")),
-                          engine_cannot_run)
+                          lambda q: engine_cannot_run(q, other_ok=True))
+    for e in rows:
+        if e.get("runs_here") and e.get("format") == "gguf":
+            e["engine"] = engine_label(Path(e["path"]))
     have = {e.get("path"): mid for mid, e in index()["models"].items()}
     for e in rows:
         try:
-            e["imported_as"] = have.get(str(Path(e["path"]).resolve()))
+            e["imported_as"] = have.get(e["path"]) or have.get(str(Path(e["path"]).resolve()))
         except OSError:
             e["imported_as"] = None
     if as_json:

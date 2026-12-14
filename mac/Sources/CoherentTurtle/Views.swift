@@ -977,6 +977,7 @@ struct RosterList: View {
         if let mem = Presenter.memory(r.memMb) { parts.append(mem + " of memory") }
         if r.loaded == true { parts.append("loaded now") }
         if r.present == false { parts.append("file missing") }
+        if let e = r.engine, !e.isEmpty { parts.append("runs on " + e) }
         return parts.joined(separator: " · ")
     }
 

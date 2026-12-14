@@ -17,7 +17,8 @@ from pathlib import Path
 GGUF_MAGIC = b"GGUF"
 MIN_BYTES = 50 * 1024 * 1024          # smaller files are tests, adapters or projectors, not models to run
 MAX_DEPTH = 7
-SPLIT = re.compile(r"-(\d{5})-of-(\d{5})\.gguf$", re.I)
+SPLIT = re.compile(r"-(\d{5})-of-(\d{5})\.gguf$")     # case as llama.cpp compares it (exact)
+SPLIT_ANY = re.compile(r"-(\d{5})-of-(\d{5})\.gguf$", re.I)
 
 
 def _home() -> Path:
@@ -97,6 +98,10 @@ _SCALAR = {0: "<B", 1: "<b", 2: "<H", 3: "<h", 4: "<I", 5: "<i", 6: "<f", 7: "<?
 _INFO_CACHE: dict = {}
 
 
+# tokenizer keys read before the tokenizer's arrays: llama.cpp refuses a BPE model whose pre-tokenizer it does not know
+TOKENIZER_KEEP = ("tokenizer.ggml.model", "tokenizer.ggml.pre")
+
+
 def gguf_info(p: Path, tensors: bool | None = None) -> dict | None:
     """{arch, name, kv (scalars and strings only), tensors: {name: (dims, type)}, kind} from a GGUF header, or None
     when it is not a GGUF this reads (v2/v3). Reads only the header (tokenizer arrays are skipped, not kept).
@@ -136,12 +141,12 @@ def gguf_info(p: Path, tensors: bool | None = None) -> dict | None:
             for _ in range(nk):
                 k = s()
                 a0 = kv.get("general.architecture")
-                if (not tensors and k.startswith("tokenizer.") and isinstance(a0, str)
+                if (not tensors and k.startswith("tokenizer.") and k not in TOKENIZER_KEEP and isinstance(a0, str)
                         and a0.lower() not in DIFFUSION_ARCH | NOT_TEXT_ARCH and f"{a0}.block_count" in kv):
                     break           # a language model: the rest is its tokenizer (megabytes); what we need is read
                 t = u("<I", 4)
                 if t == 8:
-                    v = s(len(k) < 200 and not k.startswith("tokenizer."))
+                    v = s(len(k) < 200 and (not k.startswith("tokenizer.") or k in TOKENIZER_KEEP))
                 elif t == 9:
                     et, n = u("<I", 4), u("<Q", 8)
                     if et == 8:
@@ -232,21 +237,69 @@ def kind_of(p: Path) -> str | None:
     return i["kind"] if i else None
 
 
+def split_parts(p: Path) -> list[Path]:
+    """All parts of a split GGUF (name-00001-of-0000N.gguf ...) beside p, named as llama.cpp looks for them; [p] when
+    p is not split."""
+    m = SPLIT.search(p.name)
+    if not m:
+        return [p]
+    return [p.with_name(p.name[:m.start()] + f"-{i:05d}-of-{m[2]}.gguf") for i in range(1, int(m[2]) + 1)]
+
+
+def split_missing(p: Path) -> list[str]:
+    """Names of the parts of a split GGUF that are not here as readable files (a link to a missing blob counts as
+    missing); [] when all are, or when p is not split."""
+    out = []
+    for x in split_parts(p):
+        try:
+            if not x.is_file() or x.stat().st_size == 0:
+                out.append(x.name)
+        except OSError:
+            out.append(x.name)
+    return out
+
+
+def split_problem(p: Path) -> str | None:
+    """Why a GGUF that is one part of a split model cannot be loaded from this path, or None. llama.cpp finds the other
+    parts by the name of the path it is given, so the file must be named name-00001-of-0000N.gguf (the header's
+    split.count says whether it is split, whatever the name)."""
+    m = SPLIT.search(p.name)
+    if not m and SPLIT_ANY.search(p.name):
+        return ("this is a part of a split model whose name ends in upper-case .GGUF; the model engine finds the "
+                "other parts only by lower-case names (rename the parts to end in .gguf)")
+    if m:
+        if m[1] != "00001":
+            return f"this is part {int(m[1])} of a split model; use {p.name[:m.start()]}-00001-of-{m[2]}.gguf"
+        miss = split_missing(p)
+        if miss:
+            return (f"this model comes in {int(m[2])} parts and {len(miss)} {'is' if len(miss) == 1 else 'are'} not "
+                    "here: " + ", ".join(miss[:3]) + " (wait for the download to finish)")
+        return None
+    if p.suffix.lower() == ".gguf" and "blobs" not in p.parts:
+        return None     # a model file by its own name: a split part 1 renamed this way is rare; the engine then says
+    i = gguf_info(p, tensors=True)          # split.* keys come after the tokenizer: read the whole header
+    n = ((i or {}).get("kv") or {}).get("split.count")
+    if isinstance(n, int) and n > 1:
+        return (f"this is part 1 of a model split in {n} files, reached by a name llama.cpp cannot use to find the "
+                "other parts; use it from the folder that holds all parts (for the Hugging Face cache: the file in "
+                "the model's snapshots folder, named ...-00001-of-...gguf)")
+    return None
+
+
 def _gguf_entry(p: Path, label: str, name: str | None = None) -> dict | None:
     low = p.name.lower()
     if "mmproj" in low:
         return None
     m = SPLIT.search(p.name)
     size = _size(p)
+    if not m and SPLIT_ANY.search(p.name):
+        return None             # a split part named .GGUF: the engine could not find the other parts (split_problem)
     if m:
-        if m[1] != "00001":
-            return None
-        try:
-            if p.resolve().name != p.name:
-                return None     # a split model in the Hugging Face cache: its parts are blobs, llama.cpp cannot join them
-        except OSError:
-            return None
-        size = sum(_size(p.with_name(p.name[:m.start()] + f"-{i:05d}-of-{m[2]}.gguf")) for i in range(1, int(m[2]) + 1))
+        if m[1] != "00001" or split_missing(p):
+            return None         # a later part, or a model whose other parts are not all here (still downloading)
+        # llama.cpp finds the other parts by the name of the path it is given, so a split model in the Hugging Face
+        # cache (parts are links to blobs) runs from its snapshot folder, never from the resolved blob path
+        size = sum(_size(x) for x in split_parts(p))
     if size < MIN_BYTES or not _is_gguf(p):
         return None
     kind = kind_of(p)
@@ -382,8 +435,8 @@ def found(extra: list[str] | None = None, ram_mb: int = 0, apple_silicon: bool =
             need_mb = int(e["size_bytes"] * 1.2 / (1 << 20))
             if e.get("blocked_why"):
                 e["runs_here"], e["why"] = False, e.pop("blocked_why")
-            elif e["format"] == "gguf" and engine_cannot_run and engine_cannot_run(Path(e["path"])):
-                e["runs_here"], e["why"] = False, engine_cannot_run(Path(e["path"]))
+            elif e["format"] == "gguf" and engine_cannot_run and (ecr := engine_cannot_run(Path(e["path"]))):
+                e["runs_here"], e["why"] = False, ecr
             elif e["format"] == "safetensors" and not apple_silicon:
                 e["runs_here"], e["why"] = False, "this format runs on Apple silicon Macs only"
             elif ram_mb and need_mb > ram_mb * 0.75:
