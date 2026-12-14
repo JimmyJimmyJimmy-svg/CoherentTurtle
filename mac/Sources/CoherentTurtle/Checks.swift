@@ -217,6 +217,9 @@ enum Checks {
                                                   model: m, dark: dark, size: CGSize(width: 480, height: 460))
                 case 5: shot = await Snapshot.png(AccessSettings().background(Color(nsColor: .windowBackgroundColor)),
                                                   model: m, dark: dark, size: CGSize(width: 480, height: 680))
+                case 6: shot = await Snapshot.png(PanelView().environment(\.inPanelWindow, true)
+                                                    .background(Color(nsColor: .windowBackgroundColor)),
+                                                  model: m, dark: dark)
                 default: shot = await Snapshot.png(PanelView().background(Color(nsColor: .windowBackgroundColor)),
                                                               model: m, dark: dark)
                 }
@@ -244,7 +247,9 @@ enum Checks {
           {"id": "l-d4e5f6", "name": "Notes summary", "task": "Read today's notes and write a short summary",
            "schedule": "Weekdays at 08:00", "daily": "08:00", "days": "weekdays", "on": true, "notify": false,
            "next_in_min": 1260, "next_run_at": "\(iso(1260))", "last_run_at": "\(iso(-180))", "last_result": "failed",
-           "last_result_at": "\(iso(-176))"},
+           "last_result_at": "\(iso(-176))", "last_reason": "Turtle may not use Notes.",
+           "last_reason_kind": "folder_not_granted", "last_needs_folder": "\(home)/Documents/Notes",
+           "last_details": ["read ~/Documents/Notes/today.md: Operation not permitted"], "last_turn_id": "t8"},
           {"id": "l-0a0b0c", "name": "Downloads tidy", "task": "Move old installers in Downloads to the Trash",
            "schedule": "Every day at 18:30", "daily": "18:30", "days": "all", "on": false, "notify": true}]}
         """.utf8)))?.loops ?? []
@@ -276,11 +281,11 @@ enum Checks {
         {"groups": [
           {"title": "Sort the receipts in Downloads into a spending table", "turn_id": "t5", "t": "\(iso(-8))",
            "files": [{"path": "\(home)/Documents/Taxes/spending-2026.csv", "name": "spending-2026.csv", "action": "created",
-                      "kind": "text", "bytes": 18400, "exists": true, "t": "\(iso(-8))"},
+                      "kind": "text", "bytes": 18400, "exists": null, "t": "\(iso(-8))"},
                      {"path": "\(picture.path)", "name": "spending-chart.png", "action": "created", "kind": "image",
                       "bytes": 48200, "exists": true, "t": "\(iso(-9))"},
                      {"path": "\(home)/Documents/Taxes/summary.pdf", "name": "summary.pdf", "action": "edited", "kind": "pdf",
-                      "bytes": 1120000, "exists": true, "t": "\(iso(-10))"}]},
+                      "bytes": 1120000, "exists": null, "t": "\(iso(-10))"}]},
           {"title": "Draft a reply to the landlord", "turn_id": "t1", "t": "\(iso(-1600))",
            "files": [{"path": "\(home)/Turtle/letters/landlord.md", "name": "landlord.md", "action": "created",
                       "kind": "text", "bytes": 2300, "exists": false, "t": "\(iso(-1600))"}]}]}
@@ -309,11 +314,44 @@ enum Checks {
         out.append(("panel-folder-not-granted", model(fs), 0))
         let rm = model(state(), flash: "Loop made: Turtle will do this every hour. See Loops.")
         out.append(("panel-repeat-made", rm, 0))
+        // fix wave (CHECK_p26_swift): a task that finished but was refused a folder (Allow, no Try Again; M7)
+        var ds = state()
+        var done = AppState.Request(id: "r8", asked: "Add up this month's receipts", at: iso(-20), state: "done",
+                                    reasonKind: "folder_not_granted", turnId: "t8", endedAt: iso(-15))
+        done.needsFolder = home + "/Documents/Receipts"
+        ds.requests = [done]
+        out.append(("panel-done-wanted-folder", model(ds), 0))
+        // Allow at work: its button waits, the line says what is happening (M6)
+        let aw = model(fs)
+        aw.allowingFolder = folderPath
+        aw.busy = "Letting Turtle use Taxes..."
+        out.append(("panel-allow-working", aw, 0))
+        // a loop whose last run failed (reason, Show Details, Allow) and one that finished but wanted a folder (M8)
+        if loops.count > 1 {
+            let lf = model(state())
+            lf.tab = .loops
+            var finishedRow = loops[0]
+            finishedRow.lastNeedsFolder = home + "/Desktop/Prices"
+            finishedRow.lastReasonKind = "folder_not_granted"
+            lf.loops = [loops[1], finishedRow]
+            out.append(("panel-loop-failed", lf, 0))
+            // a loop change on its way: its switch and buttons wait (m6)
+            let lb = model(state())
+            lb.tab = .loops
+            lb.loops = loops
+            lb.loopsBusy = [loops[0].id]
+            out.append(("panel-loop-changing", lb, 0))
+        }
+        // the Files view in the "Turtle" window: Quick Look (Preview) offered there only (M9)
+        let fw = model(state())
+        fw.tab = .files
+        fw.fileGroups = files
+        out.append(("window-files", fw, 6))
         // Settings: Folders Turtle can use + What Turtle can do
         let am = model(state())
         am.folders = FolderList(folders: [
             .init(path: folderPath, label: "Taxes", access: "ok"),
-            .init(path: home + "/Desktop/Screenshots", label: nil, access: "denied"),
+            .init(path: home + "/Desktop/Screenshots", label: nil, access: "denied", checkedBy: "turtle"),
             .init(path: "/Volumes/Backup/Old projects", label: "Old projects", access: "missing")],
             own: home + "/Turtle")
         am.capabilities = (try? JSONDecoder().decode(CapabilityList.self, from: Data("""
@@ -335,6 +373,17 @@ enum Checks {
            "status": "not_on_this_mac", "detail": "macOS doesn't allow this for other apps."}]}
         """.utf8)))?.capabilities
         out.append(("settings-folders-and-abilities", am, 5))
+        // the background turtle has not answered yet (macOS may be asking); a folder only this app has opened; a folder
+        // macOS refused the background turtle (Open Privacy Settings; M3/M4)
+        let ac = model(state())
+        ac.folders = FolderList(folders: [
+            .init(path: home + "/Documents/Receipts", label: "Receipts", access: "unknown", checkedBy: nil, checking: true),
+            .init(path: home + "/Projects/Site", label: "Site", access: "ok", checkedBy: "here"),
+            .init(path: home + "/Desktop/Screenshots", label: nil, access: "denied", checkedBy: "turtle")],
+            own: home + "/Turtle")
+        ac.capabilities = []
+        ac.checkingFolders = true
+        out.append(("settings-folders-checking-denied", ac, 5))
         let an = model(state())
         an.folders = FolderList(folders: [], own: home + "/Turtle")
         an.capabilities = []

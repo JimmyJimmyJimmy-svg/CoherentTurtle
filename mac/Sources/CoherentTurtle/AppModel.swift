@@ -27,6 +27,8 @@ struct LoopDraft: Equatable {
     var task = ""
     var choice: LoopSchedule.Choice? = .hourly      // nil = keep the loop's own schedule (one the menu does not offer)
     var keep: LoopSchedule?                         // that schedule
+    var keepWords: String?                          // the toolkit's own words for it (as the Loops row says it)
+    var fromTaskBox: String?                        // opened by Repeat with the task box's text: Cancel puts it back
     var time = Calendar.current.date(bySettingHour: 9, minute: 0, second: 0, of: Date()) ?? Date()
     var notify = true
 
@@ -46,6 +48,7 @@ struct LoopDraft: Equatable {
         let s = LoopSchedule(l)
         choice = s?.choice
         keep = s?.choice == nil ? s : nil
+        if keep != nil { keepWords = l.scheduleWords }
         if s == nil { choice = .hourly }
         if let t = s?.time, let hm = Presenter.parseClock(t),
            let d = Calendar.current.date(bySettingHour: hm.hour, minute: hm.minute, second: 0, of: Date()) {
@@ -116,8 +119,16 @@ final class AppModel: ObservableObject {
     @Published var capabilities: [CapabilityList.Capability]?
     @Published var capabilitiesNote: String?
     @Published var checkingFolders = false
-    /// open panels (the menu-bar window and the panel window): the visible tab is read on the poll only then
-    private var panelsOpen = 0
+    /// "Allow <folder>" is working for this folder (its buttons are disabled until it is done)
+    @Published var allowingFolder: String?
+    /// loops with a change on its way (their switch, Run Now and Delete wait for it)
+    @Published var loopsBusy: Set<String> = []
+    /// the panel windows (the menu-bar window and the "Turtle" window), watched for being on screen: the visible tab
+    /// is read on the poll only while one is (CHECK_p26_swift M9; onAppear/onDisappear of MenuBarExtra content are not
+    /// reliable on every macOS 13/14 build)
+    private var panelWindows: [WeakWindow] = []
+    private var panelWasShowing = false
+    private var folderWatch = false
     private var tabBusy = false
     private var tabAgain = false            // a read was asked for while one ran: read once more after it
     private var tabReadAt = Date.distantPast
@@ -273,7 +284,11 @@ final class AppModel: ObservableObject {
         }
         stateError = err ?? adoptProblem
         error = stateError
-        if panelsOpen > 0 && tab != .now && Date().timeIntervalSince(tabReadAt) >= Self.tabPollSeconds {
+        if config.filesSeen == nil, let t = s?.filesTotal {
+            config.filesSeen = Presenter.seedFilesSeen(seen: config.filesSeen, total: t)     // review m9
+        }
+        panelVisibilityChanged()
+        if panelShowing && tab != .now && Date().timeIntervalSince(tabReadAt) >= Self.tabPollSeconds {
             await refreshTab()
         }
         var problems: [(cause: String, text: String)] = []
@@ -455,12 +470,41 @@ final class AppModel: ObservableObject {
 
     // MARK: P2.6 loops, files, folders, capabilities (each one is a toolkit command of the frozen contract)
 
-    func panelAppeared() {
-        panelsOpen += 1
-        Task { await self.tabOpened() }
+    /// A panel's window (from WindowReader): watched for being shown, hidden and closed.
+    func watchPanel(_ w: NSWindow?) {
+        guard let w = w else { return }
+        panelWindows.removeAll { $0.window == nil }
+        guard !panelWindows.contains(where: { $0.window === w }) else { panelVisibilityChanged(); return }
+        panelWindows.append(WeakWindow(window: w))
+        let names = [NSWindow.didChangeOcclusionStateNotification, NSWindow.didBecomeKeyNotification,
+                     NSWindow.didResignKeyNotification, NSWindow.willCloseNotification]
+        for n in names {
+            NotificationCenter.default.addObserver(forName: n, object: w, queue: .main) { [weak self] _ in
+                Task { @MainActor in self?.panelVisibilityChanged() }
+            }
+        }
+        panelVisibilityChanged()
     }
 
-    func panelDisappeared() { panelsOpen = max(0, panelsOpen - 1) }
+    /// Some panel is on screen now (asked of the windows themselves, not counted from appear/disappear events).
+    var panelShowing: Bool {
+        panelWindows.contains { ref in
+            guard let w = ref.window else { return false }
+            return w.isVisible && w.occlusionState.contains(.visible)
+        }
+    }
+
+    /// A panel was opened (none was showing before): show Now unless a loop form is open, and read the tab shown.
+    func panelVisibilityChanged() {
+        let showing = panelShowing
+        defer { panelWasShowing = showing }
+        guard showing, !panelWasShowing, !preview else { return }
+        if tab != .now && loopDraft == nil {
+            tab = .now                      // review m10: the task box first; didSet reads the tab
+        } else {
+            Task { await self.tabOpened() }
+        }
+    }
 
     /// Files new since the Files tab was last opened (nil = nothing to say).
     var filesNew: Int? { Presenter.filesNew(total: state?.filesTotal, seen: config.filesSeen) }
@@ -486,9 +530,7 @@ final class AppModel: ObservableObject {
             switch tab {
             case .now: break
             case .loops: await loadLoops()
-            case .files:
-                await loadFiles()
-                if let t = state?.filesTotal, config.filesSeen != t { config.filesSeen = t; saveConfig(onlyIfChanged: true) }
+            case .files: await loadFiles()       // files seen move on only in tabOpened, never on a poll (M9)
             }
         } while tabAgain
     }
@@ -501,6 +543,8 @@ final class AppModel: ObservableObject {
             if loopsNote != nil { loopsNote = nil }
         } else if let e = e {
             loopsNote = "Loops couldn't be read: \(e)"
+        } else {
+            loopsNote = "Loops couldn't be read. \(turtleName) will try again in a moment."      // review m1
         }
     }
 
@@ -525,9 +569,13 @@ final class AppModel: ObservableObject {
         guard !task.isEmpty, let sched = d.schedule else { return }
         let name = d.name.trimmingCharacters(in: .whitespacesAndNewlines)
         if let id = d.editing, loops?.contains(where: { $0.id == id }) != true {
-            // the loop is no longer in the list (deleted elsewhere): send everything to it, never a new add
-            let r = await toolkit.editLoop(id: id, name: name, every: sched.every, notify: d.notify, task: task)
-            if await applyLoop(r, ok: "Loop saved.") { loopDraft = nil }
+            await loadLoops()                // not in the list we have: read it again before deciding
+        }
+        if let id = d.editing, loops?.contains(where: { $0.id == id }) != true {
+            // deleted elsewhere: never re-created by an add (review m3)
+            loopDraft = nil
+            loopsNote = nil
+            showFlash("This loop was deleted.")
         } else if let id = d.editing, let old = loops?.first(where: { $0.id == id }) {
             let oldSched = LoopSchedule(old)
             let r = await toolkit.editLoop(id: id,
@@ -537,30 +585,58 @@ final class AppModel: ObservableObject {
                                            task: task == (old.task ?? "") ? nil : task)
             if await applyLoop(r, ok: "Loop saved.") { loopDraft = nil }
         } else {
-            let r = await toolkit.addLoop(every: sched.every, name: name, task: task)
+            // one call, notify included (review m2)
+            let r = await toolkit.addLoop(every: sched.every, name: name, task: task, notify: d.notify)
             guard await applyLoop(r, ok: Presenter.loopMade(sched.words, name: turtleName)) else { return }
-            if !d.notify, let id = r.0?.loop?.id { _ = await applyLoop(await toolkit.editLoop(id: id, notify: false), ok: nil) }
             loopDraft = nil
         }
     }
 
+    /// Cancel on the form: a task brought over by Repeat goes back into the task box (review m7).
+    func cancelLoopDraft() {
+        if let t = loopDraft?.fromTaskBox, taskText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            taskText = t
+        }
+        loopDraft = nil
+        loopsNote = nil
+    }
+
+    private func showFlash(_ text: String, seconds: UInt64 = 5) {
+        flash = text
+        Task { try? await Task.sleep(nanoseconds: seconds * 1_000_000_000); if self.flash == text { self.flash = nil } }
+    }
+
+    /// A loop change: its buttons wait until the answer is in (review m6).
+    private func loopChange(_ id: String, _ work: () async -> Void) async {
+        guard !loopsBusy.contains(id) else { return }
+        loopsBusy.insert(id)
+        await work()
+        loopsBusy.remove(id)
+    }
+
     func setLoop(_ l: TurtleLoop, on: Bool) async {
-        guard !preview else { loops = loops?.map { var x = $0; if x.id == l.id { x.on = on }; return x }; return }
-        _ = await applyLoop(await toolkit.editLoop(id: l.id, on: on), ok: nil)
+        // shown at once (the switch does not snap back while the answer is on its way); the list read after it wins
+        loops = loops?.map { var x = $0; if x.id == l.id { x.on = on }; return x }
+        guard !preview else { return }
+        await loopChange(l.id) {
+            if !(await applyLoop(await toolkit.editLoop(id: l.id, on: on), ok: nil)) { await loadLoops() }
+        }
     }
 
     func runLoopNow(_ l: TurtleLoop) async {
         guard !preview else { return }
-        let r = await toolkit.runLoopNow(l.id)
-        let busy = r.0?.loop?.lastResult == "skipped_busy"
-        _ = await applyLoop(r, ok: busy ? "The last run of this loop is still going, so it wasn't started again."
-                                         : "Started. \(turtleName) does it next.")
+        await loopChange(l.id) {
+            let r = await toolkit.runLoopNow(l.id)
+            _ = await applyLoop(r, ok: Presenter.runNowText(r.0, name: turtleName))      // review m4
+        }
         await poll()
     }
 
     func removeLoop(_ l: TurtleLoop) async {
         guard !preview else { loops?.removeAll { $0.id == l.id }; return }
-        _ = await applyLoop(await toolkit.removeLoop(l.id), ok: "Loop deleted.")
+        await loopChange(l.id) {
+            _ = await applyLoop(await toolkit.removeLoop(l.id), ok: "Loop deleted.")
+        }
     }
 
     /// "Repeat..." next to Send: the typed task becomes a loop instead of running once. A daily or weekday choice
@@ -572,6 +648,7 @@ final class AppModel: ObservableObject {
             var d = LoopDraft()
             d.task = t
             d.choice = choice
+            d.fromTaskBox = t
             loopDraft = d
             taskText = ""
             tab = .loops
@@ -599,24 +676,77 @@ final class AppModel: ObservableObject {
             if filesNote != nil { filesNote = nil }
         } else if let e = e {
             filesNote = "The files list couldn't be read: \(e)"
+        } else {
+            filesNote = "The files list couldn't be read. \(turtleName) will try again in a moment."      // review m1
         }
     }
 
     func loadAccess() async {
         guard !preview else { return }
-        let (f, fe) = await toolkit.folders()
-        if let f = f { folders = f; foldersNote = nil } else if let e = fe { foldersNote = "Folders couldn't be read: \(e)" }
+        await reloadFolders()
         let (c, ce) = await toolkit.capabilities()
         if let c = c { capabilities = c.capabilities; capabilitiesNote = nil } else if let e = ce {
             capabilitiesNote = "This list couldn't be read: \(e)"
         }
     }
 
+    /// Folders only (not the capabilities: those start the browser check and take seconds).
+    func reloadFolders() async {
+        guard !preview else { return }
+        let (f, e) = await toolkit.folders()
+        if let f = f {
+            folders = f
+            foldersNote = nil
+            if f.checking { watchFolderCheck() }
+        } else {
+            foldersNote = "Folders couldn't be read: \(e ?? "\(turtleName) didn't answer. Try again in a moment.")"
+        }
+    }
+
     private func applyFolders(_ r: (FolderList?, String?)) async -> Bool {
         if let e = r.1 { foldersNote = e; return false }
         foldersNote = nil
-        if let f = r.0 { folders = f } else { await loadAccess() }
+        if let f = r.0 {
+            folders = f
+            if f.checking { watchFolderCheck() }
+        } else {
+            await reloadFolders()
+        }
         return true
+    }
+
+    /// The background turtle has not answered yet (macOS may be asking the person): list again every few seconds
+    /// until no folder is being checked (at most 10 minutes).
+    func watchFolderCheck() {
+        guard !folderWatch, !preview else { return }
+        folderWatch = true
+        Task {
+            defer { self.folderWatch = false }
+            for _ in 0..<200 {
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
+                let (f, _) = await self.toolkit.folders()
+                if let f = f { self.folders = f; if !f.checking { return } }
+            }
+        }
+    }
+
+    /// `folders add <path>` (it also has the background turtle open the folders). It can take ~20 s; when it fails
+    /// (or took too long) the list is read again first: the folder may have been added all the same (review M5).
+    /// Returns the sentence to show when it was not added.
+    func grantFolder(_ path: String) async -> String? {
+        let r = await toolkit.addFolder(path)
+        if r.1 == nil {
+            _ = await applyFolders(r)
+            return nil
+        }
+        await reloadFolders()
+        if folders?.folder(path) != nil { return nil }
+        return r.1
+    }
+
+    /// System Settings > Privacy & Security > Files and Folders (a refused folder: macOS will not ask again).
+    func openPrivacySettings() {
+        if let u = URL(string: Presenter.privacySettingsURL) { NSWorkspace.shared.open(u) }
     }
 
     /// The macOS folder picker (folders only); the person picking it is their consent for the app.
@@ -635,7 +765,10 @@ final class AppModel: ObservableObject {
     func addFolder() async {
         guard !preview else { return }
         guard let u = chooseFolder("Choose a folder \(turtleName) can use") else { return }
-        if await applyFolders(await toolkit.addFolder(u.path)) { await checkFolders() }
+        checkingFolders = true
+        // add already has the background turtle open it; no second check of every folder (review m12)
+        if let e = await grantFolder(u.path) { foldersNote = e } else { foldersNote = nil }
+        checkingFolders = false
     }
 
     func removeFolder(_ path: String) async {
@@ -643,11 +776,18 @@ final class AppModel: ObservableObject {
         _ = await applyFolders(await toolkit.removeFolder(path))
     }
 
-    /// Turtle opens each folder from its own process (macOS may ask once per protected folder).
+    /// The background turtle opens each folder (macOS may ask once per protected folder; the rows say "checking"
+    /// until it has answered, and are listed again until then).
     func checkFolders() async {
         guard !preview else { return }
         checkingFolders = true
-        _ = await applyFolders(await toolkit.checkFolders())
+        let r = await toolkit.checkFolders()
+        if r.1 != nil {
+            await reloadFolders()           // it may have finished after all
+            if folders?.checking != true { foldersNote = r.1 }
+        } else {
+            _ = await applyFolders(r)
+        }
         checkingFolders = false
     }
 
@@ -658,16 +798,33 @@ final class AppModel: ObservableObject {
         if let c = c { capabilities = c.capabilities } else { await loadAccess() }
     }
 
-    /// A task stopped because it needed a folder Turtle may not use: let Turtle use it, then ask again.
+    /// A task needed a folder Turtle may not use: let Turtle use it, then ask again (again nil: a task that finished
+    /// anyway, or a loop; nothing is sent again). One at a time; the button waits (review M6).
     func allowFolder(_ path: String, again: String?) async {
-        guard !preview else { return }
-        let (_, e) = await toolkit.addFolder(path)
-        if let e = e { error = "\(Presenter.folderName(path)) wasn't added: \(e)"; return }
-        await loadAccess()
-        if let a = again, !a.isEmpty { await tryAgain(a) } else {
-            flash = "\(turtleName) can now use \(Presenter.folderName(path))."
-            Task { try? await Task.sleep(nanoseconds: 5_000_000_000); self.flash = nil }
+        guard !preview, allowingFolder == nil, busy == nil else { return }
+        let fname = Presenter.folderName(path)
+        allowingFolder = path
+        busy = "Letting \(turtleName) use \(fname)..."
+        defer { allowingFolder = nil; busy = nil }
+        if let e = await grantFolder(path) { allowProblem("\(fname) wasn't added: \(e)"); return }
+        error = nil
+        if let f = folders?.folder(path), Presenter.folderNeedsPrivacySettings(f) {
+            // macOS refused the background turtle and will not ask again: trying the task again would fail the same way
+            allowProblem("macOS doesn't let \(turtleName) open \(fname), and won't ask again. Open Settings, find "
+                         + "\(fname) under Folders \(turtleName) can use, and click Open Privacy Settings.")
+            return
         }
+        if let a = again, !a.isEmpty {
+            busy = nil
+            await tryAgain(a)
+        } else {
+            showFlash("\(turtleName) can now use \(fname).")
+        }
+    }
+
+    /// Why Allow did not work, where the person is looking (the task box's line, or the Loops view's).
+    private func allowProblem(_ text: String) {
+        if tab == .loops { loopsNote = text } else { error = text }
     }
 
     func open(path: String) {
@@ -1103,4 +1260,9 @@ final class AppModel: ObservableObject {
 
 enum Brand {
     static var name: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String ?? "Coherent Turtle" }
+}
+
+/// A panel window the model watches without keeping it alive.
+struct WeakWindow {
+    weak var window: NSWindow?
 }

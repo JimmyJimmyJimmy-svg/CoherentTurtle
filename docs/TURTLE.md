@@ -321,7 +321,10 @@ The turtle works in its organism folder and the folders added here. On the open 
 other folders; on a Mac each turn also runs under the system sandbox (`sandbox-exec`): no writes outside those
 folders, and Desktop, Documents, Downloads, iCloud Drive, Mail, Messages and other private folders unreadable unless
 added (`organism turtle set sandbox off` turns the sandbox off). A task refused a folder records it, so the app can
-offer to add it. Web search is OpenCode's own tool on Exa's hosted search (no key); web pages are OpenCode's
+offer to add it. `folders add` and `folders check` ask the background turtle (the process that runs tasks) to open
+each folder, because macOS gives privacy permission per process; a row says `checking` until it has answered (it may
+be waiting for you to answer a macOS prompt). If macOS refused it, macOS will not ask again: switch it on in System
+Settings > Privacy & Security > Files and Folders, then check again. Web search is OpenCode's own tool on Exa's hosted search (no key); web pages are OpenCode's
 `webfetch`; both are off for other pipes and when switched off. A loop's run is an ordinary owner request in the
 one-at-a-time queue; a loop whose last run is still waiting is skipped; missed runs give one catch-up. Files come from
 each turn's own tool calls (its log) and the organism's change record, inside the allowed folders only.

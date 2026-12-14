@@ -67,7 +67,8 @@ final class Windows {
 
     func showPanel(focusTask: Bool = false) {
         if !model.config.firstRunDone { showSetup(); return }
-        if panel == nil { panel = make("", PanelView()) }
+        // an ordinary window: Quick Look may take the keyboard here without closing it (review M9)
+        if panel == nil { panel = make("", PanelView().environment(\.inPanelWindow, true)) }
         panel?.title = model.turtleName
         model.focusTask = focusTask
         show(panel!)

@@ -154,13 +154,36 @@ def probe(path: str) -> str:
         return "denied"
 
 
-def set_access(state_dir: Path, path: str, access: str) -> None:
+def set_access(state_dir: Path, path: str, access: str, by: str | None = None, at: str | None = None) -> None:
+    """Record whether a folder could be opened. by = 'turtle' (the background process that runs tasks; this is the
+    answer that counts, macOS privacy permission is per process) or 'here' (no background process was running)."""
     with locked(state_dir, "folders"):
         fs = folders(state_dir)
         for f in fs:
             if f["path"] == path:
                 f["access"] = access
+                if by:
+                    f["checked_by"], f["checked_at"] = by, at
         _wj(state_dir / "folders.json", {"v": 1, "folders": fs})
+
+
+def request_check(state_dir: Path, at: str) -> None:
+    """Ask the background process to open every granted folder (it serves this within ~15 s, see Loop._beat)."""
+    (state_dir / "check_folders").write_text(at + "\n")
+
+
+def check_requested(state_dir: Path) -> str | None:
+    try:
+        return (state_dir / "check_folders").read_text().strip() or "?"
+    except OSError:
+        return None
+
+
+def check_done(state_dir: Path, asked: str | None) -> None:
+    """Clear the request, unless a newer one arrived while checking."""
+    with contextlib.suppress(OSError):
+        if check_requested(state_dir) == asked:
+            (state_dir / "check_folders").unlink()
 
 
 TEMP_DIRS = ["/tmp", "/private/tmp", "/var/tmp", "/private/var/tmp"]      # (tests replace this list)
@@ -207,8 +230,16 @@ def which_folder(path: str, state_dir: Path, org_root: Path) -> str | None:
     if not parts:
         return None
     if len(parts) >= 2 and parts[0] in ("Desktop", "Documents", "Downloads") and (home / parts[0] / parts[1]).is_dir():
-        return str(home / parts[0] / parts[1])
-    return str(home / parts[0]) if (home / parts[0]).is_dir() else None       # (a file in the home folder: nothing)
+        cand = str(home / parts[0] / parts[1])
+    elif (home / parts[0]).is_dir():
+        cand = str(home / parts[0])
+    else:
+        return None                                 # (a file in the home folder: nothing)
+    try:                                            # never offer "Allow Library" etc.: it could not be granted
+        check_grantable(cand, org_root)
+    except (ValueError, OSError):
+        return None
+    return cand
 
 
 # ------------------------------------------------------------------ macOS sandbox profile

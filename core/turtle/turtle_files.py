@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import sys
 import time
 from pathlib import Path
 
@@ -205,5 +206,25 @@ def listing(state_dir: Path, limit: int = 200) -> list[dict]:
         nfiles += 1
         g["files"].append({"path": r["path"], "name": Path(r["path"]).name, "action": r.get("action"),
                            "kind": r.get("kind") or kind_of(r["path"]), "bytes": r.get("bytes"),
-                           "exists": os.path.exists(r["path"]), "t": r.get("t")})
+                           "exists": exists(r["path"]), "t": r.get("t")})
     return [groups[k] for k in order]
+
+
+PROTECTED = ("Desktop", "Documents", "Downloads", "Library/Mobile Documents")     # macOS privacy-protected folders
+
+
+def exists(p: str) -> bool | None:
+    """True / False, or None when it was not checked: on a Mac, files in Desktop, Documents, Downloads, iCloud Drive
+    or on another disk are not looked at (the app lists Files often; looking would make macOS ask the person, from
+    the app, every time), and a refused look is not 'gone'."""
+    if sys.platform == "darwin":
+        home = os.path.expanduser("~")
+        if p.startswith("/Volumes/") or any(p == f"{home}/{d}" or p.startswith(f"{home}/{d}/") for d in PROTECTED):
+            return None
+    try:
+        os.stat(p)
+        return True
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return None

@@ -941,6 +941,7 @@ class Loop:
         while not self.stop_ev.is_set():
             fresh = time.time() - self.token < 60
             self._write_hb()
+            self._serve_folder_check()
             if sock and fresh:
                 try:
                     s = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
@@ -951,6 +952,24 @@ class Loop:
                 except OSError:
                     pass
             self.stop_ev.wait(15)
+
+    def _serve_folder_check(self):
+        """`organism turtle folders add|check` asks; this process (the one that runs tasks) opens each granted folder,
+        so the answer is about Turtle's own access (macOS privacy permission is per process)."""
+        asked = access.check_requested(self.s)
+        th = getattr(self, "folder_th", None)
+        if not asked or (th and th.is_alive()):
+            return
+
+        def run():
+            try:
+                for f in access.folders(self.s):
+                    access.set_access(self.s, f["path"], access.probe(f["path"]), by="turtle", at=oc.utc_now())
+            except Exception:      # noqa: BLE001 -- never stop the heartbeat
+                pass
+            access.check_done(self.s, asked)
+        self.folder_th = threading.Thread(target=run, daemon=True)
+        self.folder_th.start()
 
     def _write_hb(self):
         with self.hb_lock:     # the beat thread and the main loop both write: never let an older state land last
@@ -1193,8 +1212,8 @@ class Loop:
             try:     # can the turtle's own (background) process open each granted folder? macOS may say no even
                 for f in access.folders(self.s):      # when the app could (privacy permission is per process)
                     a = access.probe(f["path"])
-                    if a != f.get("access"):
-                        access.set_access(self.s, f["path"], a)
+                    if a != f.get("access") or f.get("checked_by") != "turtle":
+                        access.set_access(self.s, f["path"], a, by="turtle", at=oc.utc_now())
             except Exception:      # noqa: BLE001
                 pass
         q = queue(root, cfg, st)
@@ -2195,6 +2214,23 @@ def _request_state(root: Path, name: str | None) -> tuple[str | None, str | None
     return ("stopped" if by_you else "failed"), q.get("ended_at")
 
 
+def _loop_last_why(root: Path, name: str | None) -> dict:
+    """For the Loops tab: why the last run did not finish (or the folder it was refused while finishing)."""
+    out = {"last_reason": None, "last_reason_kind": None, "last_needs_folder": None, "last_details": None,
+           "last_turn_id": None}
+    q = rj(sense.requests_dir(root) / "done" / f"{name}.json", {}) if name else {}
+    if not q.get("turn_id"):
+        return out
+    tr = next((t for t in turns(root, 200) if t.get("turn_id") == q["turn_id"]), {})
+    out["last_turn_id"] = q["turn_id"]
+    if q.get("outcome") not in ("ok", None):
+        out["last_reason"] = tr.get("reason") or _old_reason(tr)
+        out["last_details"] = (tr.get("model_log_tail") or []) + (tr.get("log_tail") or []) or None
+    if tr.get("needs_folder"):
+        out["last_reason_kind"], out["last_needs_folder"] = "folder_not_granted", tr["needs_folder"]
+    return out
+
+
 def _loop_busy(root: Path, lp: dict) -> bool:
     return _request_state(root, lp.get("last_request"))[0] in ("queued", "working")
 
@@ -2216,6 +2252,7 @@ def loop_rows(root: Path) -> list[dict]:
         r["last_result"], r["last_result_at"] = _request_state(root, r.get("last_request"))
         if not r["last_result"] and r.get("last_skipped_at"):
             r["last_result"] = "skipped_busy"
+        r.update(_loop_last_why(root, r.get("last_request")))
         r.setdefault("every_min", None)
         r.setdefault("daily", None)
         r.setdefault("days", None)
@@ -2240,7 +2277,36 @@ def _after_dashes(a: list[str]) -> str | None:
 
 
 def folders_json(root: Path) -> dict:
-    return {"folders": access.folders(sdir(root)), "own": str(root)}
+    s = sdir(root)
+    pending = access.check_requested(s)
+    fs = access.folders(s)
+    for f in fs:
+        f.setdefault("access", "unknown")
+        f.setdefault("checked_by", None)
+        f["checking"] = bool(pending)        # the background turtle clears the request after checking them all
+    return {"folders": fs, "own": str(root)}
+
+
+def _turtle_alive(root: Path) -> bool:
+    hb = rj(sdir(root) / "heartbeat.json", {})
+    return bool(hb) and time.time() - (sense._ts(hb.get("at")) or 0) < 90 and _pid_alive(hb.get("pid"))
+
+
+def _check_folders(root: Path) -> None:
+    """Have the background process (the one that runs tasks) open each granted folder; wait up to
+    ORGANISM_FOLDER_CHECK_WAIT s (default 20). It may be waiting for the person to answer a macOS prompt: then the
+    folders show checking=true and the app looks again. With no background process running, check here."""
+    s = sdir(root)
+    asked = oc.utc_now()
+    access.request_check(s, asked)
+    if not _turtle_alive(root):
+        for f in access.folders(s):
+            access.set_access(s, f["path"], access.probe(f["path"]), by="here", at=oc.utc_now())
+        access.check_done(s, asked)
+        return
+    end = time.time() + float(os.environ.get("ORGANISM_FOLDER_CHECK_WAIT", "20"))
+    while time.time() < end and access.check_requested(s):
+        time.sleep(0.5)
 
 
 def p26_cli(root: Path, cmd: str, a: list[str]) -> int:
@@ -2256,14 +2322,13 @@ def p26_cli(root: Path, cmd: str, a: list[str]) -> int:
                 if len(a) < 2:
                     oc.die(f"usage: organism turtle folders {sub} <folder>", 2)
                 if sub == "add":
-                    e = access.add_folder(s, a[1], oc.utc_now())
-                    access.set_access(s, e["path"], access.probe(e["path"]))
+                    access.add_folder(s, a[1], oc.utc_now())
+                    _check_folders(root)
                 else:
                     access.remove_folder(s, a[1])
             elif sub == "check":
                 _owner_only("turtle folders check")
-                for f in access.folders(s):
-                    access.set_access(s, f["path"], access.probe(f["path"]))
+                _check_folders(root)
             elif sub:
                 oc.die("usage: organism turtle folders [add|remove <folder> | check] [--json]", 2)
             out = folders_json(root)
@@ -2316,13 +2381,21 @@ def p26_cli(root: Path, cmd: str, a: list[str]) -> int:
                     print(json.dumps({"removed": lid}))
                     return 0
                 if sub == "run-now":
-                    owner_loops.find(owner_loops.load(s), lid)
+                    busy = _loop_busy(root, owner_loops.find(owner_loops.load(s), lid))
                     run_due_loops(root, force=lid)
+                    if busy:        # its previous run is still waiting or running: nothing new was queued
+                        row = next(r for r in loop_rows(root) if r["id"] == lid)
+                        row["last_result"], row["skipped"] = "skipped_busy", True
+                        print(json.dumps({"loop": row}, indent=1))
+                        return 0
                 elif sub in ("on", "off"):
                     owner_loops.edit(s, lid, on=sub == "on")
                 else:
                     nt = _flag(a, "--notify")
-                    owner_loops.edit(s, lid, name=_flag(a, "--name"), every=_flag(a, "--every"),
+                    nm = _flag(a, "--name")
+                    if nm is not None and not nm.strip():      # "Name (optional)" cleared: the start of the task
+                        nm = (task_words or owner_loops.find(owner_loops.load(s), lid)["task"])[:40]
+                    owner_loops.edit(s, lid, name=nm, every=_flag(a, "--every"),
                                      task=task_words,
                                      on=True if "--on" in a else False if "--off" in a else None,
                                      notify=None if nt is None else nt == "on")
@@ -2355,7 +2428,7 @@ def p26_cli(root: Path, cmd: str, a: list[str]) -> int:
                     for f in g["files"]:
                         print(f"    {f['action']:8} {f['path']}" + ("" if f["exists"] else "  (no longer there)"))
             return 0
-    except ValueError as e:
+    except (ValueError, owner_loops.LoopErrors) as e:
         oc.die(str(e), 2)
     except OSError as e:
         oc.die(f"turtle {cmd}: could not change its settings ({e.strerror or e})", 2)
@@ -2497,7 +2570,7 @@ def results(root: Path, limit: int = 10) -> list[dict]:
             continue
         lids = t.get("loop_ids") or []
         if lids and set(t.get("kinds") or []) <= {"scheduled"}:       # a turn that only ran a loop
-            if lids[0] in seen_loop or not (notify.get(lids[0]) or {}).get("notify", False):
+            if lids[0] in seen_loop or not (notify.get(lids[0]) or {}).get("notify", True):
                 continue
             seen_loop.add(lids[0])
         if t.get("kind") == "image":

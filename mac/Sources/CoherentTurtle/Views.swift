@@ -4,6 +4,41 @@ import TurtleCore
 
 // MARK: - pieces
 
+/// Hands the window a view is in to the model (and again when it moves to another one), so the model can ask the
+/// window itself whether it is on screen (review M9).
+struct WindowReader: NSViewRepresentable {
+    let onWindow: @MainActor (NSWindow?) -> Void
+
+    final class Reader: NSView {
+        var onWindow: (@MainActor (NSWindow?) -> Void)?
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            onWindow?(window)
+        }
+    }
+
+    func makeNSView(context: Context) -> Reader {
+        let v = Reader()
+        v.onWindow = onWindow
+        return v
+    }
+
+    func updateNSView(_ v: Reader, context: Context) { v.onWindow = onWindow }
+}
+
+/// Where the panel is shown: the menu-bar window (closes when another window takes the keyboard) or the "Turtle"
+/// window (an ordinary window). Quick Look is offered only in the ordinary window (review M9).
+private struct InPanelWindowKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    var inPanelWindow: Bool {
+        get { self[InPanelWindowKey.self] }
+        set { self[InPanelWindowKey.self] = newValue }
+    }
+}
+
 /// The menu-bar turtle: the same turtle in every look (UX round 3 M3), with a badge drawn into the one-colour
 /// template images in Resources/MenuBar (a dot: waiting or needs you; "!": problem; bars: paused).
 struct MoodIcon: View {
@@ -126,11 +161,11 @@ struct PanelView: View {
         }
         .padding(16)
         .frame(width: 380)
+        // whether the panel is on screen is asked of its window (review M9), not counted from appear/disappear
+        .background(WindowReader { w in m.watchPanel(w) })
         .onAppear {
-            m.panelAppeared()
             if m.focusTask { m.tab = .now; taskFocused = true; m.focusTask = false }
         }
-        .onDisappear { m.panelDisappeared() }
         .onChange(of: m.focusTask) { v in if v { m.tab = .now; taskFocused = true; m.focusTask = false } }
     }
 
@@ -334,6 +369,9 @@ struct RequestRow: View {
                     FailureDetails(reason: r.reason ?? res?.reason, details: res?.details, log: res?.log,
                                    again: r.asked, reasonKind: r.reasonKind ?? res?.reasonKind,
                                    needsFolder: r.needsFolder ?? res?.needsFolder)
+                } else if r.state == "done", let f = Presenter.wantedFolder(r.needsFolder) {
+                    // it finished but was refused a folder: Allow, no Try Again (review M7)
+                    FailureDetails(reason: nil, details: nil, log: nil, again: nil, needsFolder: f, finished: true)
                 }
             }
             Spacer(minLength: 4)
@@ -365,31 +403,47 @@ struct FailureDetails: View {
     /// folder_not_granted: the folder it wanted ("Allow <folder>" lets Turtle use it, then asks again; P2.6)
     var reasonKind: String? = nil
     var needsFolder: String? = nil
-    @State private var open = false
+    /// the task finished anyway (it worked around the folder): the folder line and Allow only (review M7)
+    var finished = false
+    // not private: FailureDetails is also built in Tabs.swift (the Loops rows), and a private stored property would
+    // make the memberwise initializer private
+    @State var open = false
 
     var body: some View {
-        let folder = Presenter.neededFolder(reasonKind: reasonKind, needsFolder: needsFolder)
+        let folder = finished ? Presenter.wantedFolder(needsFolder)
+                              : Presenter.neededFolder(reasonKind: reasonKind, needsFolder: needsFolder)
+        let text: String = folder.map {
+            finished ? Presenter.folderWorkedAround($0, name: m.turtleName) : Presenter.folderRefused($0, name: m.turtleName)
+        } ?? reason ?? "It ended without saying why."
         VStack(alignment: .leading, spacing: 4) {
-            Text(folder.map { Presenter.folderRefused($0, name: m.turtleName) } ?? reason ?? "It ended without saying why.")
+            Text(text)
                 .font(.caption).foregroundColor(.primary).fixedSize(horizontal: false, vertical: true)
                 .textSelection(.enabled)
                 .help(folder ?? "")
             HStack(spacing: 10) {
                 if let f = folder {
+                    let working = m.allowingFolder == f
                     Button(Presenter.allowLabel(f)) { Task { await m.allowFolder(f, again: again) } }
-                        .help("Let \(m.turtleName) use \(Presenter.tilde(f)), then try the task again")
+                        .disabled(m.allowingFolder != nil || m.busy != nil)
+                        .help(again.map { _ in "Let \(m.turtleName) use \(Presenter.tilde(f)), then try the task again" }
+                              ?? "Let \(m.turtleName) use \(Presenter.tilde(f))")
+                    if working { ProgressView().controlSize(.small) }
                 }
                 if !(details ?? []).isEmpty {
                     Button(open ? "Hide Details" : "Show Details") { open.toggle() }
                 }
                 if let a = again, !a.isEmpty {
                     Button("Try Again") { Task { await m.tryAgain(a) } }
+                        .disabled(m.allowingFolder != nil)
                 }
                 if let l = log {
                     Button("Open Log") { m.open(path: l) }
                 }
             }
             .font(.caption).buttonStyle(.link)
+            if folder != nil, m.allowingFolder == folder, let b = m.busy {
+                Text(b).font(.caption).foregroundColor(.secondary)
+            }
             if open, let d = details {
                 ScrollView {
                     Text(d.joined(separator: "\n")).font(.system(size: 10, design: .monospaced))
@@ -428,6 +482,8 @@ struct ResultRow: View {
                 if r.failed {
                     FailureDetails(reason: r.reason, details: r.details, log: r.log, again: r.asked,
                                    reasonKind: r.reasonKind, needsFolder: r.needsFolder)
+                } else if let f = Presenter.wantedFolder(r.needsFolder) {
+                    FailureDetails(reason: nil, details: nil, log: nil, again: nil, needsFolder: f, finished: true)
                 }
             }
             Spacer(minLength: 4)
@@ -450,19 +506,26 @@ struct ResultRow: View {
     }
 }
 
-/// A small picture from a file (loaded once; nothing shown if it cannot be read).
+/// A small picture from a file (loaded once per version of the file; nothing shown if it cannot be read).
 struct Thumbnail: View {
     let path: String
     var size: CGFloat = 36
     static let cache = NSCache<NSString, NSImage>()
+    /// path + modification time: a picture Turtle changes in place gets a new thumbnail (review m11)
+    static func key(_ path: String) -> NSString {
+        let t = (try? FileManager.default.attributesOfItem(atPath: path)[.modificationDate] as? Date)?
+            .timeIntervalSince1970 ?? 0
+        return "\(path)|\(t)" as NSString
+    }
     static func load(_ path: String) -> NSImage? {
-        if let i = cache.object(forKey: path as NSString) { return i }
+        let k = key(path)
+        if let i = cache.object(forKey: k) { return i }
         guard let full = NSImage(contentsOfFile: path) else { return nil }
         let t = NSImage(size: NSSize(width: 96, height: 96))       // decode once, keep a small copy
         t.lockFocus()
         full.draw(in: NSRect(x: 0, y: 0, width: 96, height: 96))
         t.unlockFocus()
-        cache.setObject(t, forKey: path as NSString)
+        cache.setObject(t, forKey: k)
         return t
     }
     var body: some View {

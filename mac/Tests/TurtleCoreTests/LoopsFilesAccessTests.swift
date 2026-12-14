@@ -221,13 +221,18 @@ final class LoopsFilesAccessTests: XCTestCase {
 
     func testLoopArguments() {
         XCTAssertEqual(Toolkit.loopAddArguments(every: "30m", name: "BTC check", task: "Check the BTC price"),
-                       ["turtle", "loops", "add", "--every", "30m", "--name", "BTC check", "--", "Check the BTC price"])
+                       ["turtle", "loops", "add", "--every=30m", "--name=BTC check", "--", "Check the BTC price"])
         // no name: the toolkit names it; a task that looks like an option stays the task (after --)
         XCTAssertEqual(Toolkit.loopAddArguments(every: "daily@08:00", name: "  ", task: "--help me"),
-                       ["turtle", "loops", "add", "--every", "daily@08:00", "--", "--help me"])
+                       ["turtle", "loops", "add", "--every=daily@08:00", "--", "--help me"])
+        // notify off in the same call (no follow-up edit); a name that looks like a flag stays a name
+        XCTAssertEqual(Toolkit.loopAddArguments(every: "hourly", name: "--on", task: "T", notify: false),
+                       ["turtle", "loops", "add", "--every=hourly", "--name=--on", "--notify=off", "--", "T"])
         XCTAssertEqual(Toolkit.loopEditArguments(id: "l-1", on: false), ["turtle", "loops", "edit", "l-1", "--off"])
         XCTAssertEqual(Toolkit.loopEditArguments(id: "l-1", name: "N", every: "hourly", notify: true, task: "T"),
-                       ["turtle", "loops", "edit", "l-1", "--name", "N", "--every", "hourly", "--notify", "on", "--", "T"])
+                       ["turtle", "loops", "edit", "l-1", "--name=N", "--every=hourly", "--notify=on", "--", "T"])
+        // the name cleared: --name= (the toolkit names it after the task again)
+        XCTAssertEqual(Toolkit.loopEditArguments(id: "l-1", name: "  "), ["turtle", "loops", "edit", "l-1", "--name="])
     }
 
     // MARK: files

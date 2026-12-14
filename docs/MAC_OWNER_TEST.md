@@ -106,18 +106,23 @@ Before you start: note your macOS version (Apple menu > About This Mac) and your
 1. Settings > **Folders Turtle can use** > **Add Folder...**: pick a folder inside Documents (make a test folder with
    one text file in it).
    - [ ] macOS asks whether Coherent Turtle may use files in Documents (Allow). Note whether it asked once or twice.
-   - [ ] Within 5 minutes the folder shows that Turtle can open it. If it says macOS did not let it: screenshot
-     System Settings > Privacy & Security > Files and Folders.
+   - [ ] The row says "Checking whether Turtle can open it..." until the background turtle has opened it (macOS may
+     ask while it shows), then shows no warning. If it says macOS did not let it: click **Open Privacy Settings**,
+     screenshot System Settings > Privacy & Security > Files and Folders, switch Coherent Turtle on, then
+     **Check Access**.
 2. Send: *"Read the text file in <your test folder> and write a one-line summary next to it as summary.txt."*
-   - [ ] It works; **Files** tab shows summary.txt under that task; click it for a preview; **Show in Finder** works.
+   - [ ] It works; **Files** tab shows summary.txt under that task; **Open** and **Show in Finder** work. Preview (Quick
+     Look) is offered only in the separate "Turtle" window, not the menu-bar window: check it opens there.
 3. Send: *"List the files on my Desktop."* (Desktop not added)
    - [ ] The task says it needed Desktop, with **Allow Desktop**. Do not click it unless you want to; note what it said.
+   - [ ] Make a loop fail on purpose (e.g. a loop that lists your Desktop): the Loops row says why, with Show Details
+     and **Allow Desktop**.
 4. Send: *"Search the web for today's bitcoin price and tell me where you found it."*
    - [ ] An answer with a source, no key asked for.
-5. **Loops** tab > **New Loop**: every 15 minutes, *"Write the current time and BTC price to btc.txt"*.
-   - [ ] The row shows "Every 15 minutes", next run, and after a run "Last: done". **Run Now** runs it once more;
+5. **Loops** tab > **New Loop**: every 30 minutes, *"Write the current time and BTC price to btc.txt"*.
+   - [ ] The row shows "Every 30 minutes", next run, and after a run "Last: done". **Run Now** runs it once more;
      switching it off stops it; **Delete** asks first.
-   - [ ] Put the Mac to sleep for 40 minutes: on waking, one run, not three.
+   - [ ] Put the Mac to sleep for 70 minutes: on waking, one run, not three.
 6. Settings > **What Turtle can do**: each row's status reads sensibly; turn web search off and repeat step 4 (it should
    say it cannot search).
 

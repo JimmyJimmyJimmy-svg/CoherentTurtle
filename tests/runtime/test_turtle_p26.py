@@ -69,6 +69,24 @@ def main() -> int:
     j = js(r)
     check("folders: the owner grants a folder", r.returncode == 0 and [f["path"] for f in j.get("folders", [])]
           == [str(taxes)] and j["folders"][0]["access"] == "ok" and j.get("own") == str(root), r.stdout + r.stderr)
+    check("folders: with no background turtle running, the check is done here and says so",
+          j.get("folders", [{}])[0].get("checked_by") == "here" and j["folders"][0].get("checking") is False, j)
+    sd0 = root / ".organism"
+    hbs = list((W / "state").rglob("heartbeat.json"))
+    statedir = next((d for d in (W / "state").rglob("folders.json")), None)
+    sdp = statedir.parent if statedir else None
+    if sdp:     # a live background turtle (this test's own pid, fresh beat) that does not answer: the app sees 'checking'
+        (sdp / "heartbeat.json").write_text(json.dumps({"pid": os.getpid(), "at": time.strftime("%Y-%m-%dT%H:%M:%SZ",
+                                                        time.gmtime())}))
+        r = org("turtle", "folders", "check", "--json", extra={"ORGANISM_FOLDER_CHECK_WAIT": "1"})
+        jc = js(r)
+        check("folders: check asks the background turtle; while it has not answered the folder shows checking",
+              r.returncode == 0 and jc.get("folders", [{}])[0].get("checking") is True
+              and (sdp / "check_folders").is_file(), jc)
+        (sdp / "heartbeat.json").unlink()
+        (sdp / "check_folders").unlink()
+    else:
+        check("folders: turtle state dir found", False, [str(x) for x in hbs])
     (home / ".config" / "gh").mkdir(parents=True)
     (home / ".local" / "state").mkdir(parents=True)
     for bad, why in ((str(home), "whole home"), ("/", "system"), ("/usr/bin", "system"), (str(home / "Library" / "Mail"),
@@ -202,8 +220,11 @@ def main() -> int:
           [r.stdout, r.stderr, q])
     r = org("turtle", "loops", "run-now", lid)
     lp = js(r).get("loop") or {}
-    check("loops: never two of the same loop: the waiting run stays the one shown (queued), the new one skipped",
-          len(reqs()) == n0 + 1 and lp.get("last_result") == "queued" and lp.get("last_skipped_at"), [lp, len(reqs())])
+    check("loops: never two of the same loop: run now while it waits says skipped (nothing new queued)",
+          len(reqs()) == n0 + 1 and lp.get("last_result") == "skipped_busy" and lp.get("skipped") is True
+          and lp.get("last_skipped_at"), [lp, len(reqs())])
+    lp2 = next((x for x in js(org("turtle", "loops", "--json")).get("loops", []) if x.get("id") == lid), {})
+    check("loops: the list still shows the waiting run (queued)", lp2.get("last_result") == "queued", lp2)
     # the waiting run finishes (moved to done, as the turtle does)
     f = after[-1]
     (f.parent / "done").mkdir(exist_ok=True)
@@ -229,6 +250,17 @@ def main() -> int:
     rows = {x["id"]: x for x in js(org("turtle", "loops", "--json")).get("loops", [])}
     check("loops: a run you stopped shows 'stopped', not 'failed'", rows.get(lid, {}).get("last_result") == "stopped",
           rows.get(lid))
+    qq3 = dict(qq, outcome="failed", turn_id="t3")
+    (f.parent / "done" / f.name).write_text(json.dumps(qq3))
+    with open(root / "logs" / "turns.jsonl", "a") as fh:
+        fh.write(json.dumps({"turn_id": "t3", "outcome": "failed", "reason": "The model stopped answering.",
+                             "log_tail": ["line a"], "needs_folder": str(home / "Desktop")}) + "\n")
+    rows = {x["id"]: x for x in js(org("turtle", "loops", "--json")).get("loops", [])}
+    x3 = rows.get(lid, {})
+    check("loops: a failed run says why in the Loops tab (reason, details, the folder it wanted)",
+          x3.get("last_result") == "failed" and x3.get("last_reason") == "The model stopped answering."
+          and x3.get("last_details") == ["line a"] and x3.get("last_needs_folder") == str(home / "Desktop")
+          and x3.get("last_reason_kind") == "folder_not_granted" and x3.get("last_turn_id") == "t3", x3)
     (f.parent / "done" / f.name).write_text(json.dumps(qq))
     # due after a long sleep: one catch-up run, next from now
     lps = L.load(sd)
@@ -333,6 +365,17 @@ def main() -> int:
     check("pictures off: a turn cannot ask for a picture", r.returncode != 0 and "turned pictures off" in r.stderr,
           r.stdout[-200:] + r.stderr[-300:])
 
+    import turtle_files as TF          # noqa: E402
+    check("files: exists is true / false for files it may look at", TF.exists(str(taxes)) is True
+          and TF.exists(str(home / "gone.txt")) is False)
+    import access as AC                # noqa: E402
+    old_home = AC.HOME
+    AC.HOME = home
+    try:
+        wf = AC.which_folder(str(home / "Library" / "Mail" / "x"), Path(sdp or W), root)
+    finally:
+        AC.HOME = old_home
+    check("refused folder: never offers 'Allow Library' (it could not be granted)", wf is None, wf)
     print(f"{N - len(FAILS)}/{N} passed")
     return 1 if FAILS else 0
 

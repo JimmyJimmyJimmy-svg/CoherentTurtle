@@ -260,7 +260,7 @@ final class TurtleCoreTests: XCTestCase {
         XCTAssertEqual(lines, ["{\"progress\": 1, \"total\": 2}", "middle", "last-no-newline"])
         let r3 = await tk.run(["fail"])
         XCTAssertEqual(r3.code, 3)
-        XCTAssertEqual(r3.message, "model: no such model")
+        XCTAssertEqual(r3.message, "Model: no such model")            // first letter capitalised (P2.6 fix M1)
         let t0 = Date()
         let r4 = await tk.run(["slow"], timeout: 0.5)
         #if os(macOS)

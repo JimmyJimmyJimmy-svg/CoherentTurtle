@@ -62,6 +62,7 @@ struct LoopRow: View {
     var body: some View {
         let bad = Presenter.loopLastBad(l)
         let running = l.lastResult == "working" || l.lastResult == "queued"
+        let changing = m.loopsBusy.contains(l.id)          // a change on its way: wait for it (review m6)
         VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .top, spacing: 8) {
                 VStack(alignment: .leading, spacing: 2) {
@@ -77,8 +78,17 @@ struct LoopRow: View {
                 Spacer(minLength: 4)
                 Toggle("On", isOn: Binding(get: { l.isOn }, set: { v in Task { await m.setLoop(l, on: v) } }))
                     .labelsHidden().toggleStyle(.switch).controlSize(.small)
+                    .disabled(changing)
                     .help(l.isOn ? "On: \(m.turtleName) runs this on its schedule" : "Off: this loop does not run")
                     .accessibilityLabel("\(l.title): on")
+            }
+            // why the last run did not finish, and "Allow <folder>" when it was refused one (review M8); Run Now
+            // below is this loop's Try Again
+            if l.lastFailed {
+                FailureDetails(reason: l.lastReason, details: l.lastDetails, log: nil, again: nil,
+                               reasonKind: l.lastReasonKind, needsFolder: l.lastNeedsFolder)
+            } else if l.lastResult == "done", let f = l.lastWantedFolder {
+                FailureDetails(reason: nil, details: nil, log: nil, again: nil, needsFolder: f, finished: true)
             }
             if confirmDelete {
                 HStack(spacing: 8) {
@@ -86,15 +96,19 @@ struct LoopRow: View {
                     Spacer()
                     Button("Cancel") { confirmDelete = false }
                     Button("Delete", role: .destructive) { Task { await m.removeLoop(l) } }
+                        .disabled(changing)
+                    if changing { ProgressView().controlSize(.small) }
                 }
                 .controlSize(.small)
             } else {
                 HStack(spacing: 14) {
                     Button("Run Now") { Task { await m.runLoopNow(l) } }
-                        .disabled(running)
+                        .disabled(running || changing)
                         .help(running ? "This loop is running now" : "Run it once now; the schedule stays the same")
                     Button("Edit") { m.loopDraft = LoopDraft(l) }
+                        .disabled(changing)
                     Button("Delete") { confirmDelete = true }
+                        .disabled(changing)
                 }
                 .font(.caption).buttonStyle(.link)
             }
@@ -126,7 +140,8 @@ struct LoopEditor: View {
             TextField("Name (optional)", text: d.name).textFieldStyle(.roundedBorder)
             Picker("Repeat", selection: d.choice) {
                 if let k = d.wrappedValue.keep {
-                    Text(k.words + " (as now)").tag(LoopSchedule.Choice?.none)
+                    // the toolkit's words, as the Loops row says it (review m8)
+                    Text((d.wrappedValue.keepWords ?? k.words) + " (as now)").tag(LoopSchedule.Choice?.none)
                 }
                 ForEach(LoopSchedule.Choice.allCases) { c in Text(c.title).tag(Optional(c)) }
             }
@@ -142,7 +157,7 @@ struct LoopEditor: View {
             }
             HStack {
                 Spacer()
-                Button("Cancel") { m.loopDraft = nil; m.loopsNote = nil }
+                Button("Cancel") { m.cancelLoopDraft() }
                 Button(editing ? "Save" : "Make Loop") {
                     Task { saving = true; await m.saveLoopDraft(); saving = false }
                 }
@@ -157,13 +172,26 @@ struct LoopEditor: View {
 
 // MARK: - Files
 
-/// Everything Turtle created or edited, newest first, grouped by task: preview (Quick Look), Open, Show in Finder. A
-/// file that is gone is greyed and says so.
+/// Everything Turtle created or edited, newest first, grouped by task: Open, Show in Finder, and Quick Look in the
+/// "Turtle" window. A file that is gone is greyed and says so.
+///
+/// Quick Look is not offered in the menu-bar window (review M9): its panel takes the keyboard, the menu-bar window
+/// closes when it loses it, and the preview's presenting view goes with it. There, Open (and double-click) is the way
+/// to look at a file. Unverified on a Mac; see reports/p26_swift_fixes.md.
 struct FilesView: View {
     @EnvironmentObject var m: AppModel
+    @Environment(\.inPanelWindow) var inPanelWindow
     @State var previewing: URL?
 
     var body: some View {
+        if inPanelWindow {
+            list.quickLookPreview($previewing)
+        } else {
+            list
+        }
+    }
+
+    var list: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Files \(m.turtleName) made or changed").font(.caption).foregroundColor(.secondary).textCase(.uppercase)
             if let n = m.filesNote {
@@ -192,7 +220,6 @@ struct FilesView: View {
                 }
             }
         }
-        .quickLookPreview($previewing)
     }
 }
 
@@ -215,14 +242,15 @@ struct FileGroupView: View {
 
 struct FileRow: View {
     @EnvironmentObject var m: AppModel
+    @Environment(\.inPanelWindow) var inPanelWindow
     let f: ArtifactList.File
     @Binding var previewing: URL?
     @State var hover = false
 
-    /// A picture's own thumbnail only for files in Turtle's own folder: reading a file in Documents or Desktop just to
-    /// draw a list would make macOS ask the person about the app.
+    /// A picture's own thumbnail only for files in Turtle's own folder that the listing saw (exists true): reading a
+    /// file in Documents or Desktop just to draw a list would make macOS ask the person about the app (review M2).
     var thumbnail: Bool {
-        guard f.kind == "image", f.isThere else { return false }
+        guard f.kind == "image", f.seenThere else { return false }
         if m.preview { return true }
         guard let own = m.config.organismPath else { return false }
         return f.path.hasPrefix(own + "/")
@@ -245,8 +273,10 @@ struct FileRow: View {
             }
             Spacer(minLength: 4)
             if f.isThere {
-                Button { show() } label: { Image(systemName: "eye") }
-                    .help("Preview").accessibilityLabel("Preview \(name)")
+                if inPanelWindow {
+                    Button { show() } label: { Image(systemName: "eye") }
+                        .help("Preview").accessibilityLabel("Preview \(name)")
+                }
                 Button { m.open(path: f.path) } label: { Image(systemName: "arrow.up.forward.square") }
                     .help("Open").accessibilityLabel("Open \(name)")
                 Button { m.reveal(path: f.path) } label: { Image(systemName: "folder") }
@@ -263,7 +293,7 @@ struct FileRow: View {
         .onTapGesture(count: 2) { if f.isThere { m.open(path: f.path) } }
         .contextMenu {
             if f.isThere {
-                Button("Preview") { show() }
+                if inPanelWindow { Button("Preview") { show() } }
                 Button("Open") { m.open(path: f.path) }
                 Button("Show in Finder") { m.reveal(path: f.path) }
             }
@@ -287,10 +317,18 @@ struct FoldersSection: View {
                         Text(f.name).font(.callout)
                         Text(Presenter.tilde(f.path)).font(.caption).foregroundColor(.secondary)
                             .lineLimit(1).truncationMode(.middle).help(f.path)
-                        let a = Presenter.folderAccess(f, name: m.turtleName)
+                        let a = Presenter.folderAccess(f, name: m.turtleName, app: Brand.name)
                         if let t = a.text {
-                            Text(t).font(.caption).foregroundColor(a.warn ? .orange : .secondary)
-                                .fixedSize(horizontal: false, vertical: true)
+                            HStack(alignment: .top, spacing: 5) {
+                                if f.isChecking { ProgressView().controlSize(.mini) }
+                                Text(t).font(.caption).foregroundColor(a.warn ? .orange : .secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                        // refused: macOS will not ask again; only the person can switch it on (review M4)
+                        if Presenter.folderNeedsPrivacySettings(f) {
+                            Button("Open Privacy Settings") { m.openPrivacySettings() }
+                                .controlSize(.small).padding(.top, 2)
                         }
                     }
                     Spacer()
@@ -304,9 +342,11 @@ struct FoldersSection: View {
                     .font(.callout).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             HStack(spacing: 10) {
-                Button("Add Folder...") { Task { await m.addFolder() } }
+                Button("Add Folder...") { Task { await m.addFolder() } }.disabled(m.checkingFolders)
                 if !list.isEmpty {
-                    Button("Check Access") { Task { await m.checkFolders() } }.disabled(m.checkingFolders)
+                    Button("Check Access") { Task { await m.checkFolders() } }
+                        .disabled(m.checkingFolders || m.folders?.checking == true)
+                        .help("\(m.turtleName) opens each folder in the background, the way it does when it works")
                 }
                 if m.checkingFolders { ProgressView().controlSize(.small) }
             }

@@ -9,10 +9,23 @@ public struct CommandResult: Equatable {
         self.code = code; self.out = out; self.err = err; self.timedOut = timedOut
     }
     public var ok: Bool { code == 0 && !timedOut }
-    /// The last line a person can act on (the toolkit's messages end with what to do).
+    /// The last line a person can act on (the toolkit's messages end with what to do), without the toolkit's own
+    /// "[organism] error: " prefix (lib/organism_common.py die), first letter capitalised.
     public var message: String {
         let pick = err.isEmpty ? out : err
-        return pick.split(separator: "\n").last.map { String($0).trimmingCharacters(in: .whitespaces) } ?? ""
+        let last = pick.split(separator: "\n").last.map { String($0).trimmingCharacters(in: .whitespaces) } ?? ""
+        return CommandResult.plain(last)
+    }
+
+    /// "a loop name is 1-60 characters" from "[organism] error: a loop name is 1-60 characters".
+    public static func plain(_ line: String) -> String {
+        var s = line
+        for p in ["[organism] error: ", "[organism] error:", "[organism] "] where s.hasPrefix(p) {
+            s = String(s.dropFirst(p.count)).trimmingCharacters(in: .whitespaces)
+            break
+        }
+        guard let f = s.first else { return s }
+        return f.uppercased() + s.dropFirst()
     }
 }
 
@@ -231,12 +244,30 @@ public final class Toolkit {
             let m = r.message
             return (nil, m.isEmpty ? "Turtle didn't respond. Try again in a moment." : m)
         }
-        // the JSON object is the last line that starts with "{" (a warning line before it is not the answer)
-        let line = r.out.split(separator: "\n").last { $0.trimmingCharacters(in: .whitespaces).hasPrefix("{") }
-        let text = line.map(String.init) ?? r.out
-        if let v = try? JSONDecoder().decode(T.self, from: Data(text.utf8)) { return (v, nil) }
-        if let v = try? JSONDecoder().decode(T.self, from: Data(r.out.utf8)) { return (v, nil) }
+        // the JSON object starts at a line that begins with "{" (not indented: the toolkit prints indent=1, so the
+        // nested objects are indented) and runs to the end; a warning line before it is not the answer
+        for text in jsonCandidates(r.out) {
+            if let v = try? JSONDecoder().decode(T.self, from: Data(text.utf8)) { return (v, nil) }
+        }
         return (nil, nil)
+    }
+
+    /// Where the answer may be in stdout, most likely first: from each line starting with "{" to the end (also cut
+    /// at the last "}", for a line printed after it), then the whole of stdout.
+    static func jsonCandidates(_ out: String) -> [String] {
+        var c: [String] = []
+        var start = out.startIndex
+        while start < out.endIndex {
+            let lineEnd = out[start...].firstIndex(of: "\n") ?? out.endIndex
+            if out[start] == "{" {
+                let rest = String(out[start...])
+                c.append(rest)
+                if let close = rest.lastIndex(of: "}") { c.append(String(rest[...close])) }
+            }
+            start = lineEnd < out.endIndex ? out.index(after: lineEnd) : out.endIndex
+        }
+        c.append(out)
+        return c
     }
 
     public static func foldersArguments(_ verb: String? = nil, path: String? = nil) -> [String] {
@@ -250,15 +281,19 @@ public final class Toolkit {
     public func folders() async -> (FolderList?, String?) {
         await json(Toolkit.foldersArguments(), as: FolderList.self)
     }
+    /// Adds the folder, then asks the background turtle to open it (up to ~20 s; a macOS prompt may be waiting for
+    /// the person): rows come back `checking` until it has. 60 s so a slow answer is not cut off (CONTRACT ADDENDUM).
     public func addFolder(_ path: String) async -> (FolderList?, String?) {
-        await json(Toolkit.foldersArguments("add", path: path), as: FolderList.self)
+        await json(Toolkit.foldersArguments("add", path: path), as: FolderList.self, timeout: Toolkit.folderCheckTimeout)
     }
+    public static let folderCheckTimeout: TimeInterval = 60
     public func removeFolder(_ path: String) async -> (FolderList?, String?) {
         await json(Toolkit.foldersArguments("remove", path: path), as: FolderList.self)
     }
-    /// Probes each granted folder from Turtle's own process (macOS may ask the person once per protected folder).
+    /// Asks the background turtle (the process that runs tasks) to open each granted folder; rows stay `checking`
+    /// while it has not answered (macOS may be asking the person).
     public func checkFolders() async -> (FolderList?, String?) {
-        await json(Toolkit.foldersArguments("check"), as: FolderList.self, timeout: 120)
+        await json(Toolkit.foldersArguments("check"), as: FolderList.self, timeout: Toolkit.folderCheckTimeout)
     }
 
     public static func capabilitiesArguments(_ id: String? = nil, on: Bool = true) -> [String] {
@@ -273,21 +308,24 @@ public final class Toolkit {
         await json(Toolkit.capabilitiesArguments(id, on: on), as: CapabilityList.self, timeout: 60)
     }
 
-    /// `loops add --every <S> [--name <N>] -- <task>`.
-    public static func loopAddArguments(every: String, name: String?, task: String) -> [String] {
-        var a = ["turtle", "loops", "add", "--every", every]
-        if let n = name?.trimmingCharacters(in: .whitespacesAndNewlines), !n.isEmpty { a += ["--name", n] }
+    /// `loops add --every=<S> [--name=<N>] [--notify=off] -- <task>`: one call; every value in the `--flag=value` form
+    /// so a name such as "--on" stays a name.
+    public static func loopAddArguments(every: String, name: String?, task: String, notify: Bool = true) -> [String] {
+        var a = ["turtle", "loops", "add", "--every=" + every]
+        if let n = name?.trimmingCharacters(in: .whitespacesAndNewlines), !n.isEmpty { a.append("--name=" + n) }
+        if !notify { a.append("--notify=off") }
         return a + ["--", task]
     }
 
-    /// `loops edit <id> [--name N] [--every S] [--on|--off] [--notify on|off] [-- <task>]`: only what changed.
+    /// `loops edit <id> [--name=N] [--every=S] [--on|--off] [--notify=on|off] [-- <task>]`: only what changed. An
+    /// empty name (`--name=`) gives the loop the start of its task as its name again.
     public static func loopEditArguments(id: String, name: String? = nil, every: String? = nil, on: Bool? = nil,
                                          notify: Bool? = nil, task: String? = nil) -> [String] {
         var a = ["turtle", "loops", "edit", id]
-        if let n = name { a += ["--name", n] }
-        if let e = every { a += ["--every", e] }
+        if let n = name { a.append("--name=" + n.trimmingCharacters(in: .whitespacesAndNewlines)) }
+        if let e = every { a.append("--every=" + e) }
         if let o = on { a.append(o ? "--on" : "--off") }
-        if let n = notify { a += ["--notify", n ? "on" : "off"] }
+        if let n = notify { a.append("--notify=" + (n ? "on" : "off")) }
         if let t = task { a += ["--", t] }
         return a
     }
@@ -295,8 +333,8 @@ public final class Toolkit {
     public func loops() async -> (LoopList?, String?) {
         await json(["turtle", "loops", "--json"], as: LoopList.self)
     }
-    public func addLoop(every: String, name: String?, task: String) async -> (LoopReply?, String?) {
-        await json(Toolkit.loopAddArguments(every: every, name: name, task: task), as: LoopReply.self)
+    public func addLoop(every: String, name: String?, task: String, notify: Bool = true) async -> (LoopReply?, String?) {
+        await json(Toolkit.loopAddArguments(every: every, name: name, task: task, notify: notify), as: LoopReply.self)
     }
     public func editLoop(id: String, name: String? = nil, every: String? = nil, on: Bool? = nil, notify: Bool? = nil,
                          task: String? = nil) async -> (LoopReply?, String?) {

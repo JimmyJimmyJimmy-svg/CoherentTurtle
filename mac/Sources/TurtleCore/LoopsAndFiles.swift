@@ -17,10 +17,20 @@ public struct TurtleLoop: Decodable, Equatable, Identifiable {
     public var lastResult: String?        // queued | working | done | failed | stopped | skipped_busy
     public var lastResultAt: String?
     public var lastSkippedAt: String?     // the last time a due run was skipped (the previous run still going)
+    // why the last run did not finish (CONTRACT ADDENDUM): its reason, the last log lines, and the folder it wanted
+    public var lastReason: String?
+    public var lastReasonKind: String?    // folder_not_granted | nil
+    public var lastNeedsFolder: String?   // also set when the run finished but was refused a folder
+    public var lastDetails: [String]?
+    public var lastTurnId: String?
+    /// `loops run-now` reply only: nothing new was queued (its previous run still waits or runs)
+    public var skipped: Bool?
     enum CodingKeys: String, CodingKey {
-        case id, name, task, schedule, daily, days, on, notify
+        case id, name, task, schedule, daily, days, on, notify, skipped
         case everyMin = "every_min", nextRunAt = "next_run_at", nextInMin = "next_in_min", lastRunAt = "last_run_at",
-             lastResult = "last_result", lastResultAt = "last_result_at", lastSkippedAt = "last_skipped_at"
+             lastResult = "last_result", lastResultAt = "last_result_at", lastSkippedAt = "last_skipped_at",
+             lastReason = "last_reason", lastReasonKind = "last_reason_kind", lastNeedsFolder = "last_needs_folder",
+             lastDetails = "last_details", lastTurnId = "last_turn_id"
     }
     public init(id: String, name: String?, task: String?, schedule: String? = nil, everyMin: Int? = nil,
                 daily: String? = nil, days: String? = nil, on: Bool? = true, notify: Bool? = true,
@@ -33,6 +43,10 @@ public struct TurtleLoop: Decodable, Equatable, Identifiable {
     }
 
     public var isOn: Bool { on != false }
+    /// The last run did not finish (show why, under the row).
+    public var lastFailed: Bool { lastResult == "failed" }
+    /// The folder the last run wanted and was refused (finished or not): "Allow <folder>".
+    public var lastWantedFolder: String? { Presenter.wantedFolder(lastNeedsFolder) }
     /// The row's title: its name, else the start of its task.
     public var title: String {
         if let n = name?.trimmingCharacters(in: .whitespacesAndNewlines), !n.isEmpty { return n }
@@ -188,7 +202,11 @@ public struct ArtifactList: Decodable, Equatable {
             self.exists = exists; self.t = t
         }
         public var displayName: String { name.flatMap { $0.isEmpty ? nil : $0 } ?? (path as NSString).lastPathComponent }
+        /// exists null = not looked at (a file in Documents, Desktop, Downloads, iCloud Drive or another disk: looking
+        /// would make macOS ask): treated as there, buttons shown, never "No longer there".
         public var isThere: Bool { exists != false }
+        /// The listing looked and the file is there (only then is a thumbnail read).
+        public var seenThere: Bool { exists == true }
     }
 
     enum CodingKeys: String, CodingKey { case groups }
@@ -338,6 +356,21 @@ extension Presenter {
         guard let t = total else { return nil }
         let n = t - (seen ?? t)
         return n > 0 ? n : nil
+    }
+
+    /// files_total last seen by the Files tab: an install that never opened it starts from the first count it reads,
+    /// so files made from then on are called new (nil stays nil until a count is known).
+    public static func seedFilesSeen(seen: Int?, total: Int?) -> Int? { seen ?? total }
+
+    /// Run Now answered that nothing new was queued (its previous run still waits or runs).
+    public static func runNowSkipped(_ reply: LoopReply?) -> Bool {
+        guard let l = reply?.loop else { return false }
+        return l.skipped == true || l.lastResult == "skipped_busy"
+    }
+
+    /// The flash after Run Now.
+    public static func runNowText(_ reply: LoopReply?, name: String = defaultName) -> String {
+        runNowSkipped(reply) ? "Already waiting to run; not added again." : "Started. \(name) does it next."
     }
 
     /// The flash after "Repeat..." made a loop.
