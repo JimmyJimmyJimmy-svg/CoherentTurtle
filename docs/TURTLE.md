@@ -192,6 +192,15 @@ few hundred characters, token counts and times, in the turtle's private folder. 
 own log (`logs/model-engine.log`). `organism turtle loading --json` shows the model loading (the Mac app's setup uses
 it for its last step).
 
+**Long answers.** One answer of a model on your machine may be as long as its context allows: half the context, at most
+32,000 tokens (a 32K-context model: 16,384; before it was 8,192). A hosted endpoint keeps its own limit; `output_limit`
+in an endpoint (`.organism/open_endpoints.json`) sets one by hand. Every session on such a model is told the limit
+and to write long files in parts. If an answer still stops at the limit (OpenCode reports the step ended with
+`length`), the work is not lost and not counted as a crash: your request stays open with the reason ("The model's
+answer reached its length limit ... continues it in the next turn"), and the same member is started again to continue
+from what it wrote. After 8 such continuations the request ends with a plain reason instead of looping
+(`lib/pipes/open_limits.py`, `tests/runtime/test_turtle_cutoff.py`).
+
 Every finished turn is one line in `logs/turns.jsonl`: who, why, what it changed, how it ended, what it cost.
 `organism turtle turns` prints the last ones.
 

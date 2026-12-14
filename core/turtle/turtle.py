@@ -872,6 +872,40 @@ def engine_failure(root: Path, cur: dict, outcome: str, log: str | None, t0: flo
     return None
 
 
+CUT_MAX = 8          # continuations of one request after cut-off answers, then it ends with a plain reason
+
+
+def cut_off(log: str | None) -> bool:
+    """The session's last model answer stopped at the model's length limit (OpenCode: step_finish reason 'length'),
+    so the work ended in the middle (owner 2026-12-14, the Snake game: a file cut mid-way, the request dropped)."""
+    if not log:
+        return False
+    last = None
+    for s in session_outcome._tail(Path(log)).splitlines():
+        s = s.strip()
+        if not (s.startswith("{") and '"step_finish"' in s):
+            continue
+        try:
+            o = json.loads(s)
+        except ValueError:
+            continue
+        part = o.get("part") if isinstance(o, dict) and isinstance(o.get("part"), dict) else {}
+        last = part.get("reason")
+    return last == "length"
+
+
+def answer_cap(root: Path, pipe: str) -> int | None:
+    """How long one answer of the pipe's model may be (lib/pipes/open_limits.py)."""
+    try:
+        sys.path.insert(0, str(KIT / "lib" / "pipes"))
+        from open_limits import output_cap
+        env = env_values(root)
+        _n, ep = cost.endpoint(root, pipe, env)
+        return output_cap(ep, ep.get("base_url") or env.get(ep.get("base_url_env") or "", ""))
+    except Exception:      # noqa: BLE001
+        return None
+
+
 def engine_reason(line: str) -> str:
     return "The AI model could not run: " + line
 
@@ -886,6 +920,13 @@ def ended_why(root: Path, cur: dict, outcome: str, rc, log: str | None, t0: floa
     nf = refused_folder(root, log)
     if nf:
         out["needs_folder"] = nf
+    if str(cur.get("pipe") or "").startswith("open") and not stop and outcome in ("ok", "crash", "unknown") \
+            and cut_off(log):
+        cap = answer_cap(root, str(cur.get("pipe")))
+        out.update(cut_off=True, cap=cap, waiting_on="continue",
+                   reason=f"The model's answer reached its length limit ({'about ' + str(cap) + ' tokens' if cap else 'its output limit'}) "
+                          f"before the work was finished; {turtle_name(root)} continues it in the next turn.")
+        return out
     if outcome == "ok" and not stop:
         out["reason"] = None
         return out
@@ -2345,6 +2386,54 @@ class Loop:
             self._engine_broken(st, rec, cur, cred)
             ms["last_outcome"] = out
             ms["last_engine_problem"] = rec.get("engine_line")
+        elif rec.get("cut_off"):
+            # the answer stopped at the model's length limit: not a crash and not a failed request. The owner's
+            # request stays open with a plain reason, and the member is started again to continue (owner 2026-12-14)
+            holds.pop(cred, None)
+            ms["needs_recovery"] = False
+            ms["crashes"] = 0
+            ms["last_outcome"] = "cut_off"
+            ms["last_stop"] = ""
+            left = []
+            for r in cur.get("refs", []):
+                if not sense.is_request_ref(r):
+                    continue
+                src = sense.ref_file(root, r)
+                try:
+                    no_links(src)
+                    q = rj(src, {}) if src.is_file() else {}
+                except OSError:
+                    q = {}
+                if not q:
+                    continue
+                n = int(q.get("continuations") or 0) + 1
+                if n <= CUT_MAX:
+                    q.update(waiting_on="continue", reason=rec.get("reason"), continuations=n,
+                             turn_id=cur.get("turn_id"))
+                    wj(src, q)
+                    left.append(r)
+                else:
+                    q.pop("waiting_on", None)
+                    q.update(outcome="cut_off", turn_id=cur.get("turn_id"), ended_at=rec.get("ended_at"),
+                             reason=f"The model's answers kept reaching its length limit ({CUT_MAX} continuations); "
+                                    "the work is not finished. Ask again in smaller steps, or choose a model with "
+                                    "a larger context.")
+                    wj(src, q)
+                    dst = src.parent / "done" / src.name
+                    try:
+                        no_links(dst)
+                        dst.parent.mkdir(parents=True, exist_ok=True)
+                        tree_move(src, dst)
+                    except OSError:
+                        pass
+            if left or not any(sense.is_request_ref(r) for r in cur.get("refs", [])):
+                cap = rec.get("cap")
+                enqueue(root, mid, "again", by="turtle",
+                        why="your last answer was cut off at the model's length limit"
+                            + (f" (about {cap} tokens)" if cap else "") + " before the work was finished. Continue "
+                            "where it stopped: look at what was written (files, HANDOFF.md), then go on. Write long "
+                            "files in parts: create with the first part, then add the rest with further edits.",
+                        extra={"turn": cur.get("turn_id"), "continuation": True})
         else:
             holds.pop(cred, None)
             if out == "ok":
@@ -3366,11 +3455,12 @@ def live(root: Path, max_events: int = 14) -> dict:
     if mdl:      # stalled only when truly nothing comes: a token, or the engine reading the request, is activity
         if mdl.get("last_token_sec") is not None:
             act.append(mdl["last_token_sec"])
-        if mdl.get("phase") == "reading" and mdl.get("prompt_pct") is not None:
-            try:
-                act.append(now - model_live._log(root).stat().st_mtime)
-            except OSError:
-                pass
+        if mdl.get("phase") == "reading":
+            # the model is reading the request (a long prompt can take minutes on a slow machine): not a stall while
+            # it is younger than the stall limit; the turtle's own limit also counts the model server's work
+            stall_s = float(cfg_of(root)["stall_minutes"]) * 60
+            if (mdl.get("since_sec") or 0) < stall_s:
+                act.append(0)
     return {"running": True, "asked": _asked(cur.get("why")), "request": _working_request(root, st),
             "started_at": cur.get("started_at"),
             "minutes": round((now - started) / 60, 1), "steps": lv.get("steps"),
@@ -3420,6 +3510,9 @@ def feed(root: Path, st: dict, wait: dict | None, limit: int = 10) -> list[dict]
                         row.update(waiting_on="model", reason=wait.get("reason"), fix=wait.get("fix"))
                     elif q.get("waiting_on") == "model" and q.get("reason"):    # tried again soon; this was why
                         row.update(waiting_on="model", reason=str(q["reason"])[:400])
+                    elif q.get("waiting_on") == "continue" and q.get("reason"):  # cut at the length limit: continues
+                        row.update(waiting_on="continue", reason=str(q["reason"])[:400],
+                                   continuations=q.get("continuations"))
             else:
                 ok = q.get("outcome") in ("ok", None)       # answered before turns were recorded here: done
                 tr = ended.get(q.get("turn_id")) or {}

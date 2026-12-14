@@ -116,6 +116,10 @@ public enum Presenter {
         case "stopped": parts.append("Stopped")                // only when you stopped it
         case "failed": parts.append("Did not finish")           // the reason is shown on its own line
         default:
+            if r.waitingOn == "continue" {        // the answer reached the model's length limit: it goes on (Snake)
+                parts.append("Continuing: the answer reached the model's length limit")
+                break
+            }
             let onEngine = r.waitingOn == "model" || (r.reasonKind ?? waitingOn?.kind) == "model"
             switch onEngine ? "model" : r.reasonKind ?? waitingOn?.kind ?? "" {
             case "model": parts.append("Waiting: the AI model could not run")

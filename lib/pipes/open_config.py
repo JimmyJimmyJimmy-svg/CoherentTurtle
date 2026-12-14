@@ -42,12 +42,15 @@ if _tap and _LOC.match(_tap) and _LOC.match(base or "") and "@" not in base:
 key_env = ep.get("key_env") or ""
 if key_env and not get(key_env):
     sys.exit(f"[organism] error: open-pipe endpoint '{name}' needs {key_env} in .env")
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from open_limits import output_cap  # noqa: E402
+out_cap = output_cap(ep, base)       # a local model: as much as its context allows (open_limits.py)
 pid = "organism-" + re.sub(r"[^a-z0-9-]", "-", name.lower())
 cfg = {"$schema": "https://opencode.ai/config.json", "autoupdate": False, "share": "disabled",
        "provider": {pid: {"npm": "@ai-sdk/openai-compatible", "name": f"organism {name}",
                           "options": {"baseURL": base, "apiKey": "{env:%s}" % key_env if key_env else "none"},
                           "models": {model: {"name": model, "limit": {"context": ep.get("context", 32768),
-                                                                      "output": ep.get("output", 8192)}}}}},
+                                                                      "output": out_cap}}}}},
        "model": f"{pid}/{model}", "small_model": f"{pid}/{model}"}
 # Small local models: every tool definition costs prompt tokens (and minutes of prefill on a CPU). Members need read,
 # write, edit, bash, grep and glob; the rest is off (`question` would wait for a person who is not there).

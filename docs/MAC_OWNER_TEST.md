@@ -113,6 +113,9 @@ Before you start: note your macOS version (Apple menu > About This Mac) and your
      into memory (with %), First test answer from the model, Starting Turtle in the background, Checking Turtle is
      running. Never a bare spinner.
    - [ ] Tasks behave as before (same steps, same results): the words box only watches.
+   - [ ] A long task (e.g. "Build a modern Snake web game in one file and test it"): if an answer reaches the model's
+     length limit, the request shows "Continuing: the answer reached the model's length limit" (not "Did not
+     finish"), and Turtle goes on in the next turn from what was written.
 2. While a task runs, click **Watch** (or the eye in "You asked").
    - [ ] The window title is your own sentence; below it "Working for n min · n steps so far · active n s ago".
    - [ ] A small turtle crawls slowly across (with Reduce Motion on in System Settings > Accessibility > Display, it

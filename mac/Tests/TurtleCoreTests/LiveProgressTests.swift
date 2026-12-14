@@ -55,6 +55,15 @@ final class LiveProgressTests: XCTestCase {
         XCTAssertEqual(l.model?.lastTokenSec, 0)
     }
 
+    func testContinuingRequestMeta() {
+        let r = try! JSONDecoder().decode(AppState.Request.self, from: Data("""
+        {"id": "r1", "asked": "build me a Snake web game", "at": "2026-12-14T20:00:00Z", "state": "waiting",
+         "waiting_on": "continue", "reason": "The model's answer reached its length limit (about 16384 tokens)"}
+        """.utf8))
+        let m = Presenter.requestMeta(r, waitingOn: nil, now: Date(timeIntervalSince1970: 1_797_278_000))
+        XCTAssertTrue(m.hasPrefix("Continuing: the answer reached the model's length limit"), m)
+    }
+
     func testSetupLoadLine() {
         let s = LoadingState.parse("""
         {"load": {"model": "Qwen3.5 9B", "engine": "llama.cpp", "phase": "loading", "pct": 12,

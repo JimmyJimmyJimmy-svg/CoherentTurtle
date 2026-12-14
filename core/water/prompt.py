@@ -55,7 +55,32 @@ def small_context(root: Path, pipe: str | None) -> bool:
         return False
 
 
-def build_lean(root: Path, mid: str, task: str) -> str:
+def answer_cap(root: Path, pipe: str | None) -> int | None:
+    """How long one answer of this session's model may be (open pipe: lib/pipes/open_limits.py), else None."""
+    if not pipe or not pipe.startswith("open"):
+        return None
+    try:
+        sys.path.insert(0, str(KIT / "core" / "turtle"))
+        sys.path.insert(0, str(KIT / "lib" / "pipes"))
+        import cost
+        from open_limits import output_cap
+        env = dict(os.environ)
+        _n, ep = cost.endpoint(root, pipe, env)
+        return output_cap(ep, ep.get("base_url") or env.get(ep.get("base_url_env") or "", ""))
+    except Exception:
+        return None
+
+
+def parts_line(cap: int | None) -> list[str]:
+    """Write long files in parts: one answer of a local model stops at its output limit (owner 2026-12-14, Snake)."""
+    if not cap:
+        return []
+    return [f"- One answer of this model stops at about {cap} tokens. Write a long file in parts: create it with the "
+            "first part, then add the rest with further edits, each part well under that. If an answer is cut off, "
+            "you are started again to continue."]
+
+
+def build_lean(root: Path, mid: str, task: str, pipe: str | None = None) -> str:
     """Task first, then the few commands a member needs; charters and rules are referenced, not repeated (the agent
     CLI already loads the member's charter, which carries the rules block). For small context windows (~2 KB)."""
     r = reg.load(root)
@@ -85,7 +110,7 @@ def build_lean(root: Path, mid: str, task: str) -> str:
         "--payload-file F --cite \"...\" --anti-binder \"...\" --why-rejected \"...\" --resurrection \"...\" "
         "(schema: organism decide --help)",
         f"- URGENT signals for you arrive in {root}/walls/URGENT_{mid}.json; act on them first.",
-    ]
+    ] + parts_line(answer_cap(root, pipe))
     if name_turtle(root):
         lines += ["", "You are the only session running: never wait or poll for replies. Write the wall and END the "
                       "session. Another turn later: organism turtle again --why \"...\". `organism water` only queues. "
@@ -93,7 +118,7 @@ def build_lean(root: Path, mid: str, task: str) -> str:
     return "\n".join(lines) + "\n"
 
 
-def build(root: Path, mid: str, task: str, rules: bool = True) -> str:
+def build(root: Path, mid: str, task: str, rules: bool = True, pipe: str | None = None) -> str:
     r = reg.load(root)
     m = reg.must_get(r, mid)
     name = (json.loads((root / ".organism" / "organism.json").read_text()) or {}).get("name", "")
@@ -129,6 +154,7 @@ def build(root: Path, mid: str, task: str, rules: bool = True) -> str:
         f"- Deliverables others should see go in {d}/outputs/ (shown by `organism artifact list {mid}` and the console).",
         "- A decision only the owner can make: organism wall write --to owner --type OWNER_ADJUDICATION --payload-file F",
         "  (schema: organism decide --help). Only the owner answers; never write the answer yourself.",
+    ] + parts_line(answer_cap(root, pipe)) + [
         "",
         "CANON PRE-FLIGHT (F-CT-14): read CANON.md before any design or fix. If your action contradicts it, stop and",
         "check (F-DRIFT-1). Before you close: add new findings (with tier), decisions and deprecations to CANON.md,",
@@ -156,9 +182,9 @@ def main(argv: list[str]) -> int:
     task = Path(argv[1]).read_text(encoding="utf-8")
     pipe = argv[argv.index("--pipe") + 1] if "--pipe" in argv else None
     if small_context(root, pipe) and "--full" not in argv:
-        sys.stdout.write(build_lean(root, argv[0], task))
+        sys.stdout.write(build_lean(root, argv[0], task, pipe))
         return 0
-    sys.stdout.write(build(root, argv[0], task, "--no-rules" not in argv))
+    sys.stdout.write(build(root, argv[0], task, "--no-rules" not in argv, pipe))
     return 0
 
 
