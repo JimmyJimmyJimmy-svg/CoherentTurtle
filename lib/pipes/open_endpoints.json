@@ -9,7 +9,7 @@
       "model": "local-model",
       "context": 32768,
       "output": 8192,
-      "where": "a server on this machine, e.g. llama.cpp `llama-server --port 8080 -m <model.gguf>`, Ollama (port 11434, base_url .../v1) or vLLM. Needs no outside provider. Coherent Turtle checks it answers before each turn on it and, if OPEN_PIPE_LOCAL_START (a shell command in .env) is set, starts it once and keeps it warm between turns.",
+      "where": "a server on this machine, e.g. llama.cpp `llama-server --port 8080 -m <model.gguf>`, Ollama (port 11434, base_url .../v1) or vLLM. The model runs here; only web searches (Exa) and page reads go out, and ORGANISM_WEB_SEARCH=0 / ORGANISM_WEB_FETCH=0 in .env switch those off. Coherent Turtle checks it answers before each turn on it and, if OPEN_PIPE_LOCAL_START (a shell command in .env) is set, starts it once and keeps it warm between turns.",
       "start_env": "OPEN_PIPE_LOCAL_START"
     },
     "custom": {
@@ -29,7 +29,7 @@
       "context": 32768,
       "output": 8192,
       "start_env": "OPEN_PIPE_LOCAL_CPU_START",
-      "where": "a small CPU model on this machine (llama.cpp llama-server, e.g. Qwen3.5-4B Q4_K_M) \u2014 proves the loop works with no outside provider; slow, not for capacity."
+      "where": "a small CPU model on this machine (llama.cpp llama-server, e.g. Qwen3.5-4B Q4_K_M) \u2014 proves the loop works with no outside model provider (web search and page reads aside: ORGANISM_WEB_SEARCH=0 / ORGANISM_WEB_FETCH=0 switch them off); slow, not for capacity."
     }
   }
 }

@@ -158,6 +158,11 @@ Trash.
 - Signing later (Developer ID): set `SIGN_ID` to the identity, add `--options runtime --timestamp` in
   `build_app.sh`, then `xcrun notarytool submit --wait` and `xcrun stapler staple` on the DMG. The bundled Python
   may need the hardened-runtime entitlement `com.apple.security.cs.allow-unsigned-executable-memory`; measure first.
+- Releases: push a tag `v<APP_VERSION>` (the version in `mac/brand.env`, e.g. `v0.1.0`). `mac-app.yml` builds the
+  disk image as on every push, then its `release` job publishes a GitHub Release with `Coherent-Turtle.dmg` (a stable
+  name), `Coherent-Turtle-<version>.dmg` and `SHA256SUMS.txt`. Anyone can download it without a GitHub login from
+  `https://github.com/<owner>/<repo>/releases/latest/download/Coherent-Turtle.dmg`. A tag that does not match
+  `APP_VERSION` publishes nothing. `macos.yml` (the installer on Mac runners) runs on tags and by hand, not on every push.
 - Updates: Sparkle 2 is built in and off. To turn it on (public repository): generate an EdDSA key pair with
   Sparkle's `generate_keys`, keep the private key as a repository secret, put the public key and the appcast URL
   in `mac/brand.env`, and publish `appcast.xml` with each release.

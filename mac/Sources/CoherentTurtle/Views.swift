@@ -1456,8 +1456,8 @@ struct StartFreshSheet: View {
                         if p.lines(home: m.homeURL).isEmpty {
                             Text("Nothing from an earlier setup was found.").font(.callout).foregroundColor(.secondary)
                         }
-                        if p.engineCount > 0 {
-                            Text("• Model engines still running are stopped (\(p.engineCount))").font(.callout)
+                        if let line = p.enginesLine {
+                            Text(line).font(.callout).fixedSize(horizontal: false, vertical: true)
                         }
                         ForEach(p.refusedLines(home: m.homeURL), id: \.self) { line in
                             Text(line).font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)

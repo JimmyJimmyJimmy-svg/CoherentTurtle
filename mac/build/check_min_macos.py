@@ -70,7 +70,7 @@ def scan(root: Path) -> list[tuple[str, tuple[int, int, int]]]:
                 continue
             try:
                 v = minos(p)
-            except OSError:
+            except (OSError, struct.error):      # e.g. a Java .class also starts with CAFEBABE: not a Mach-O
                 continue
             if v:
                 out.append((str(p.relative_to(root)), v))

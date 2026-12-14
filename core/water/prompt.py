@@ -81,7 +81,9 @@ def build_lean(root: Path, mid: str, task: str) -> str:
         "  Read CANON.md before any design or fix (F-CT-14); add what you learned to it before you end.",
         f"- Unforeseen disturbance: organism surprise file --originator {mid} --direction \"...\" --anti-binder \"...\"",
         "- A change to files you do not own: a wall to their owner, or a patch bundle (organism patch create).",
-        "- A decision only the owner can make: organism wall write --to owner --type OWNER_ADJUDICATION --payload-file F",
+        f"- A decision only the owner can make: organism wall write --from {mid} --to owner --type OWNER_ADJUDICATION "
+        "--payload-file F --cite \"...\" --anti-binder \"...\" --why-rejected \"...\" --resurrection \"...\" "
+        "(schema: organism decide --help)",
         f"- URGENT signals for you arrive in {root}/walls/URGENT_{mid}.json; act on them first.",
     ]
     if name_turtle(root):

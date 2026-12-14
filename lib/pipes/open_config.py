@@ -56,9 +56,9 @@ cfg["tools"] = {t: False for t in ("todowrite", "todoread", "webfetch", "websear
 # Web search and web pages are on unless the owner switched them off (ORGANISM_WEB_SEARCH/FETCH=0: the turtle passes
 # Settings > What Turtle can do); the same default whether the turtle or the organism runs the session (audit, owner
 # 2026-12-14). websearch is OpenCode's own tool on Exa's hosted search (no key; OPENCODE_ENABLE_EXA set by open.sh).
-if os.environ.get("ORGANISM_WEB_SEARCH", "1") != "0":     # on unless switched off: the same in both run modes
+if (get("ORGANISM_WEB_SEARCH") or "1") != "0":     # on unless switched off (environment, else .env): both run modes
     cfg["tools"]["websearch"] = True
-if os.environ.get("ORGANISM_WEB_FETCH", "1") != "0":
+if (get("ORGANISM_WEB_FETCH") or "1") != "0":
     cfg["tools"]["webfetch"] = True
 # Folders: when the turtle says which folders a turn may use, OpenCode's file tools refuse every other folder outside
 # the working folder (permission external_directory; the model is told plainly). Verified with OpenCode 1.19.6.

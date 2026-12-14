@@ -138,8 +138,9 @@ organism water sub-billing --task "..." --dry-run
 
 Members marked `"pipe_locked": true` in the registry keep their pipe under an override unless you also set
 `ORGANISM_PIPE_FAILOVER_ACK=owner`; use the lock for members whose judgement you have only checked on one pipe.
-The `open` pipe with the `local` endpoint needs no outside provider at all (a llama.cpp, Ollama or vLLM server on
-the machine); expect it to be slower and weaker, and treat its output on judgement-heavy members as PRELIMINARY.
+The `open` pipe with the `local` endpoint runs the model on the machine (a llama.cpp, Ollama or vLLM server); the
+only outside calls are web searches (Exa's hosted search, no key) and page reads, which are on by default as for the
+other pipes: `ORGANISM_WEB_SEARCH=0` and `ORGANISM_WEB_FETCH=0` in `.env` switch them off. Expect it to be slower and weaker, and treat its output on judgement-heavy members as PRELIMINARY.
 Endpoints are in `lib/pipes/open_endpoints.json`; copy it to `.organism/open_endpoints.json` to change them for one
 organism.
 

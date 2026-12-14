@@ -1,6 +1,8 @@
 # shellcheck shell=bash
 # lib/pipes/open.sh — OpenCode (MIT, `opencode run`) against any OpenAI-compatible endpoint: open-weight models on
-# llama.cpp, Ollama, vLLM or SGLang, or a hosted provider. With a local endpoint no outside provider is involved.
+# llama.cpp, Ollama, vLLM or SGLang, or a hosted provider. With a local endpoint the model runs on this machine; web
+# search (Exa's hosted search) and page reading are on unless ORGANISM_WEB_SEARCH=0 / ORGANISM_WEB_FETCH=0 (.env, or
+# the turtle's Settings > What Turtle can do), the same in both run modes.
 # build_cmd_open <model> <prompt> <organism_root> [endpoint]  -> DISPATCH_CMD, DISPATCH_KEYS
 #   endpoint: 4th argument (from pipe 'open:<name>'), else $OPEN_PIPE_ENDPOINT, else the registry default.
 #   model: 'open:<model-id>' overrides the endpoint's model; any other value is ignored.
@@ -14,7 +16,7 @@ build_cmd_open() {
   local key_env cfg pm
   key_env="$(sed -n 1p <<<"$resolved")"; cfg="$(sed -n 2p <<<"$resolved")"; pm="$(sed -n 3p <<<"$resolved")"
   DISPATCH_KEYS=(); [[ -n "$key_env" ]] && DISPATCH_KEYS=("$key_env")
-  local exa=(); [[ "${ORGANISM_WEB_SEARCH:-1}" != 0 ]] && exa=(OPENCODE_ENABLE_EXA=1)    # web search on unless the owner switched it off
+  local exa=(); [[ "$cfg" == *'"websearch":true'* ]] && exa=(OPENCODE_ENABLE_EXA=1)    # search on (open_config decided, .env included)
   DISPATCH_CMD=(env "OPENCODE_CONFIG_CONTENT=$cfg" ${exa[@]+"${exa[@]}"} OPENCODE_DISABLE_AUTOUPDATE=1 OPENCODE_DISABLE_MODELS_FETCH=1
     OPENCODE_DISABLE_LSP_DOWNLOAD=1 "${OPENCODE_BIN:-opencode}" run --format json --auto --title organism-dispatch
     -m "$pm" "$prompt")

@@ -1328,13 +1328,15 @@ final class AppModel: ObservableObject {
         _ = await watcher.value
         if !r.ok && r.message.contains("has no model of its own") {
             // the organism uses a model server of its own (not Turtle's engine): Turtle checks it before each task
-            setItem("load", .done, text: "Your own model server is used", progress: .some(nil),
-                    detail: .some("Turtle checks it answers before each task."))
-            setItem("test", .done, text: "First test answer: before the first task")
+            setItem("load", .done, text: "The model server you set up is used (Turtle does not start one)",
+                    progress: .some(nil), detail: .some("Turtle checks it answers before each task."))
+            setItem("test", .done, text: "First test answer: before the first task", detail: .some(nil))
             return
         }
         if r.ok {
-            setItem("load", .done, progress: .some(nil), detail: .some(nil))
+            let loadText = setupItems.first(where: { $0.id == "load" })?.text ?? ""
+            setItem("load", .done, text: loadText.contains(" loaded") ? nil : "Model loaded into memory",
+                    progress: .some(nil), detail: .some(nil))
             setItem("test", .done, text: "First test answer from the model · " + Presenter.clock(Int(Date().timeIntervalSince(clock))))
         } else {
             let why = r.message.components(separatedBy: "\n").first ?? r.message

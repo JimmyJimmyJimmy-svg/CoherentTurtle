@@ -142,7 +142,7 @@ public struct FreshPlan: Decodable, Equatable {
         public init(what: String, from: String, to: String) { self.what = what; self.from = from; self.to = to }
     }
     public struct Refused: Decodable, Equatable { public var organism: String; public var why: String? }
-    public struct Engine: Decodable, Equatable { public var pid: Int?; public var orphan: Bool? }
+    public struct Engine: Decodable, Equatable { public var pid: Int?; public var orphan: Bool?; public var other: Bool? }
 
     enum CodingKeys: String, CodingKey {
         case backup, organisms, moves, refused, kept, ok, moved, failed, stopped
@@ -181,6 +181,17 @@ public struct FreshPlan: Decodable, Equatable {
     }
 
     public var engineCount: Int { (enginesToStop ?? []).count }
+    /// Engines of organisms that are not moved (check r3 m12: the sheet says so).
+    public var otherEngineCount: Int { (enginesToStop ?? []).filter { $0.other == true }.count }
+
+    /// "• Model engines still running are stopped (3, including 1 for a folder that is not moved)".
+    public var enginesLine: String? {
+        guard engineCount > 0 else { return nil }
+        let o = otherEngineCount
+        let extra = o == 0 ? "" : ", including \(o) for \(o == 1 ? "a folder" : "folders") that \(o == 1 ? "is" : "are") not moved; "
+            + "\(o == 1 ? "it starts" : "they start") again when needed"
+        return "• Model engines still running are stopped (\(engineCount)\(extra))"
+    }
 
     /// An organism the toolkit will not move (the home folder itself, one holding the toolkit), and why.
     public func refusedLines(home: URL = URL(fileURLWithPath: NSHomeDirectory())) -> [String] {

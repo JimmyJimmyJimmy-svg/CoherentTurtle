@@ -1,5 +1,5 @@
 # mac-app: builds the Coherent Turtle Mac app and its disk image on GitHub's Apple silicon runner (nobody needs Xcode
-# at home), checks it, and uploads the DMG as a workflow artifact (no release while the repository is private).
+# at home), checks it, and uploads the DMG as a workflow artifact; a tag v* also publishes it as a GitHub Release.
 # Checks: the app's own tests, the toolkit's suites run from inside the built app, the bundled engine and tools
 # start, every window state drawn to PNGs (light and dark) for review (and again at 2x with a real picture, plus the
 # measured DMG/app size and minimum macOS, as the site-renders artifact), a real launch screenshot, and a launch check
@@ -9,10 +9,15 @@
 # Not checked here (a runner cannot do it): clicking a notification, approving a login item, macOS's
 # "Open Anyway" check on a downloaded copy, a real model download.
 name: mac-app
+permissions:
+  contents: read           # every job reads only; the 'release' job alone asks for write
+# A tag v<APP_VERSION> (e.g. v0.1.0) also publishes the disk image as a GitHub Release (job 'release' below), so anyone
+# can download it without a GitHub login: https://github.com/<owner>/<repo>/releases/latest/download/Coherent-Turtle.dmg
 on:
   workflow_dispatch:
   push:
     branches: [coherent-turtle]
+    tags: ['v*']
 
 jobs:
   app:
@@ -166,3 +171,36 @@ jobs:
             ${{ runner.temp }}/checks/
             ${{ runner.temp }}/out/build.log
           retention-days: 14
+
+  release:
+    # only for a tag v*, only after the app and its disk image were built; the only job that may write to the repository
+    needs: app
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: coherent-turtle-dmg
+          path: dist
+      - name: Publish the disk image as a GitHub Release (downloadable without a GitHub login)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          V="$(sed -n 's/^APP_VERSION="\(.*\)"/\1/p' mac/brand.env)"
+          T="$GITHUB_REF_NAME"
+          if [ "$T" != "v$V" ]; then echo "tag $T does not match APP_VERSION=$V in mac/brand.env: no release"; exit 1; fi
+          D="$(ls dist/*.dmg | head -1)"
+          test -s "$D"
+          cp "$D" dist/Coherent-Turtle.dmg            # the stable name: releases/latest/download/Coherent-Turtle.dmg
+          cp "$D" "dist/Coherent-Turtle-$V.dmg"       # and one with its version
+          (cd dist && sha256sum Coherent-Turtle.dmg "Coherent-Turtle-$V.dmg" > SHA256SUMS.txt && cat SHA256SUMS.txt)
+          printf '%s\n' "Coherent Turtle $V for Macs with Apple silicon and macOS $(tr -d '[:space:]' < mac/build/MIN_MACOS) or newer." "" \
+            "Beta: the app is not yet signed by Apple, so the first time macOS stops it; open System Settings >" \
+            "Privacy & Security and click Open Anyway (the disk image's Read Me First shows how)." "" \
+            "Check the download: shasum -a 256 Coherent-Turtle.dmg must match SHA256SUMS.txt." > notes.md
+          gh release create "$T" dist/Coherent-Turtle.dmg "dist/Coherent-Turtle-$V.dmg" dist/SHA256SUMS.txt \
+            --repo "$GITHUB_REPOSITORY" --title "Coherent Turtle $V" --notes-file notes.md --verify-tag

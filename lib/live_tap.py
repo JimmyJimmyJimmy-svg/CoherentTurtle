@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""live_tap.py --upstream http://127.0.0.1:PORT --out FILE [--port-file F] — watch a local model's answer as it is written.
+"""live_tap.py --upstream http://127.0.0.1:PORT --out FILE [--port-file F] [--parent PID] — watch a local model's answer as it is written.
 
 The turtle starts one for each turn on a local model and points that turn's OpenCode at it (ORGANISM_OPEN_TAP, read by
 lib/pipes/open_config.py). Every request is passed to the model server unchanged (headers including Authorization,
@@ -25,6 +25,7 @@ import http.server
 import json
 import os
 import signal
+import socket
 import sys
 import threading
 import time
@@ -159,6 +160,19 @@ def main(a: list[str]) -> int:
         os.replace(tmp, pf)
     print(f"live_tap: 127.0.0.1:{port} -> {up_host}:{up_port}", flush=True)
     signal.signal(signal.SIGTERM, lambda *_: os._exit(0))
+    parent = int(opt("--parent", "0") or 0)
+
+    def orphaned():                # the turtle loop that started it is gone: so is the tap
+        while True:
+            time.sleep(5)
+            try:
+                os.kill(parent, 0)
+            except ProcessLookupError:
+                os._exit(0)
+            except PermissionError:
+                pass
+    if parent > 1:
+        threading.Thread(target=orphaned, daemon=True).start()
     end = time.time() + float(opt("--max-hours", "12")) * 3600
     threading.Thread(target=lambda: (time.sleep(max(1.0, end - time.time())), os._exit(0)), daemon=True).start()
 
@@ -198,8 +212,11 @@ def main(a: list[str]) -> int:
                 try:
                     c.request(method, self.path, body=body or None, headers=hd)
                     r = c.getresponse()
-                except OSError:
-                    return self.fail(503, "the model server is not answering")
+                except ConnectionRefusedError:
+                    # the same words a direct connection gives, so the turtle sees a stopped engine as one (502)
+                    return self.fail(502, "connect ECONNREFUSED: connection refused (the model server is not running)")
+                except (OSError, http.client.HTTPException) as e:
+                    return self.fail(502, f"socket hang up: the model server closed the connection ({type(e).__name__})")
                 if watch:
                     tap.status(r.status)
                 self.send_response_only(r.status)
@@ -216,7 +233,17 @@ def main(a: list[str]) -> int:
                 whole = bytearray()
                 buf = bytearray()
                 while True:
-                    b = r.read1(65536) if hasattr(r, "read1") else r.read(65536)
+                    try:
+                        b = r.read1(65536) if hasattr(r, "read1") else r.read(65536)
+                    except (OSError, http.client.HTTPException):
+                        # the server died in the middle of its answer: break the caller's connection too (no final
+                        # chunk), so the session sees a reset at once, as it would talking to the server directly
+                        self.close_connection = True
+                        try:
+                            self.connection.shutdown(socket.SHUT_RDWR)
+                        except OSError:
+                            pass
+                        return
                     if not b:
                         break
                     self.wfile.write(b"%x\r\n%s\r\n" % (len(b), b))
@@ -238,8 +265,8 @@ def main(a: list[str]) -> int:
                             tap.usage(o["usage"])
                     except (ValueError, AttributeError):
                         pass
-            except OSError:
-                pass               # the caller went away (the turn was stopped)
+            except (OSError, http.client.HTTPException):
+                pass               # the caller went away (the turn was stopped), or the server dropped the answer
             finally:
                 c.close()
                 if watch:

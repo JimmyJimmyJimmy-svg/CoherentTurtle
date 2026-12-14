@@ -33,7 +33,7 @@ START = re.compile(r"(load_model: loading model|^main: loading model|keyed_proxy
 LOADED = re.compile(r"(model loaded|listening on|server is listening|Starting httpd|Uvicorn running)", re.I)
 PROMPT = re.compile(r"prompt processing, n_tokens =\s*(\d+), progress =\s*([0-9.]+)")
 GEN = re.compile(r"n_gen =\s*(\d+), tg =\s*([0-9.]+) t/s(?:, tg_3s =\s*([0-9.]+) t/s)?")
-TS = re.compile(r"^(\d+)\.(\d\d)\.(\d\d)\.(\d+) ")          # llama.cpp log time since start: m.ss.mmm.uuu
+TS = re.compile(r"^(\d+)\.(\d\d)\.(\d{3})\.(\d+) ")       # llama.cpp log time since start: m.ss.mmm.uuu
 
 
 def _log(root: Path) -> Path:
@@ -114,13 +114,8 @@ def load_status(root: Path) -> dict | None:
     if not pids:
         return out
     started = None
-    try:
-        import organism_proc as proc
-        started = proc.start_time(pids[0]) if hasattr(proc, "start_time") else None
-    except Exception:      # noqa: BLE001
-        started = None
-    if started is None and lines and mt:
-        m = TS.match(lines[-1])
+    if lines and mt:         # the engine stamps each line with the time since it started (m.ss.mmm.uuu)
+        m = next((TS.match(x) for x in reversed(lines) if TS.match(x)), None)
         if m:
             started = mt - (int(m[1]) * 60 + int(m[2]) + int(m[3]) / 1000)
     out["since_sec"] = int(time.time() - started) if started else None
@@ -194,8 +189,9 @@ def answer_status(root: Path, since: float) -> dict | None:
         if not t.get("first_token_at"):
             out["phase"] = "reading"
             out["since_sec"] = int(now - sent)
-            if prompt and log_age is not None and log_age < now - sent + 1:
-                out["prompt_pct"] = int(min(1.0, prompt[1]) * 100)
+            # the engine's progress line for this request (a line at 100% left by the previous one is not)
+            if prompt and prompt[1] < 1.0 and log_age is not None and log_age < now - sent + 1:
+                out["prompt_pct"] = int(prompt[1] * 100)
         else:
             out["phase"] = "thinking" if t.get("thinking") else "writing"
             out["since_sec"] = int(now - t["first_token_at"])

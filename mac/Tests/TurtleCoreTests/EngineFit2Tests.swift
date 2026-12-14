@@ -219,6 +219,13 @@ final class EngineFit2Tests: XCTestCase {
             "This app's settings: ~/Library/Application Support/Coherent Turtle",
         ])
         XCTAssertEqual(p.engineCount, 1)
+        XCTAssertEqual(p.enginesLine, "• Model engines still running are stopped (1)")
+        let q = FreshPlan.parse("""
+        {"backup": "/x", "engines_to_stop": [{"pid": 1, "orphan": false}, {"pid": 2, "orphan": false, "other": true}]}
+        """)
+        XCTAssertEqual(q?.otherEngineCount, 1)
+        XCTAssertEqual(q?.enginesLine, "• Model engines still running are stopped (2, including 1 for a folder that is not "
+                       + "moved; it starts again when needed)")
         XCTAssertEqual(p.keptModels(home: home), "~/.local/share/seedling")
         XCTAssertEqual(p.refusedLines(home: home), ["Stays where it is: ~ (not moved: it is your home folder or above it)"])
         XCTAssertNil(p.ok)          // a dry run is not a result

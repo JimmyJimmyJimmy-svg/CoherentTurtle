@@ -84,6 +84,7 @@ DEFAULTS = {
     "model_swap_penalty": 0.3, "image_max_wait_min": 10, "image_timeout_min": 30,
     "name": "Turtle",
     "sandbox": "on",          # macOS: every turn inside the system sandbox (access.py); off = no sandbox
+    "live_tap": "on",         # the live view's pass-through in front of a local model (lib/live_tap.py); off = none
 }
 MINIMUM = {"turn_minutes": 1, "turn_minutes_local": 1, "turn_steps": 1, "turn_steps_local": 1, "stall_minutes": 1,
            "max_turns_per_hour": 1, "max_in_row": 1, "watch_sec": 0.2, "idle_max_sec": 0.5, "root_turns_per_day": 1,
@@ -97,7 +98,8 @@ SETTABLE = {"turn_minutes": float, "turn_minutes_local": float, "turn_steps": in
             "idle_max_sec": float, "slot_scope": str, "watch_sec": float, "max_gives": int,
             "stop_grace_sec": float, "hold_cooloff_h": float, "model_start_timeout": float,
             "orphan_grace_sec": float, "model_profile": str, "model_start": str, "model_swap_penalty": float,
-            "image_max_wait_min": float, "image_timeout_min": float, "name": str, "sandbox": str}
+            "image_max_wait_min": float, "image_timeout_min": float, "name": str, "sandbox": str,
+            "live_tap": str}
 NAME_MAX = 24       # visible characters of the turtle's name (owner 2026-12: "Users should be able to name their turtle")
 PROVIDER_KINDS = {"rate_limit", "credit", "no_credential", "not_installed", "overloaded"}
 CRED_FILES = [Path.home() / ".claude.json", Path.home() / ".claude" / ".credentials.json",
@@ -765,6 +767,7 @@ ENGINE_LOG_LINES = (r"not supported", r"unknown model architecture|unknown pre-t
 # an OpenCode API error that says the engine / its model is broken (not a request error such as a full context)
 ENGINE_API_BROKEN = re.compile(r"generation thread died|not supported|not found|failed to load|error loading|"
                                r"econnrefused|connection refused|unable to connect|socket hang up|model .{0,40}not loaded|"
+                               r"econnreset|connection reset|other side closed|"
                                r"out of memory|internal server error|\b500\b|\b502\b", re.I)
 REQUEST_ERRORS = re.compile(r"context (size|length|window)|too many tokens|exceeds|maximum context", re.I)
 
@@ -2564,7 +2567,8 @@ def start_tap(root: Path, pipe: str) -> dict | None:
             no_links(f)
             f.unlink(missing_ok=True)
         pp = subprocess.Popen([sys.executable, "-I", "-B", str(KIT / "lib" / "live_tap.py"), "--upstream", m.group(1),
-                               "--out", str(out), "--port-file", str(pf)], stdin=subprocess.DEVNULL,
+                               "--out", str(out), "--port-file", str(pf), "--parent", str(os.getpid())],
+                              stdin=subprocess.DEVNULL,
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
         TAP_PIDS.add(pp.pid)
         for _ in range(30):
@@ -3902,6 +3906,8 @@ def main(argv: list[str]) -> int:
             k, v = a
             if k == "sandbox" and v not in ("on", "off", "none"):
                 oc.die("sandbox: on or off", 2)
+            if k == "live_tap" and v not in ("on", "off"):
+                oc.die("live_tap: on or off", 2)
             if k == "model_start":     # endpoint=command (owner only; kept in the loop's private state)
                 if "=" not in v:
                     oc.die("model_start: <endpoint>=<shell command that starts the model server>", 2)

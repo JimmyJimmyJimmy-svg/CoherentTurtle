@@ -148,8 +148,10 @@ detect_os() {
     # Rosetta: a shell translated from Intel reports x86_64 on an Apple Silicon Mac; use the native builds
     [[ "$ARCH" == x86_64 && "$(sysctl -n sysctl.proc_translated 2>/dev/null)" == 1 ]] && ARCH=arm64
     say "system: $DISTRO ($ARCH)"
-    if [[ "${v%%.*}" =~ ^[0-9]+$ ]] && (( ${v%%.*} < 14 )); then   # the pinned jq 1.8.2 needs 14.0 (mac/build/MIN_MACOS)
-      say "  macOS 14 (Sonoma) or newer is needed; this Mac has $v."; exit 3
+    local need; need="$(tr -d '[:space:]' 2>/dev/null < "${KIT:-.}/mac/build/MIN_MACOS")"; need="${need%%.*}"
+    [[ "$need" =~ ^[0-9]+$ ]] || need=14       # mac/build/MIN_MACOS: the pinned jq 1.8.2 needs 14.0
+    if [[ "${v%%.*}" =~ ^[0-9]+$ ]] && (( ${v%%.*} < need )); then
+      say "  macOS $need (Sonoma) or newer is needed; this Mac has $v."; exit 3
     fi
     return 0
   fi

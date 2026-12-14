@@ -93,11 +93,18 @@ def upstream() -> int:
             time.sleep(float(body.get("_delay", 0)))            # the model still reading the request
             pieces = [{"reasoning_content": "Let me think"}, {"reasoning_content": " about it."},
                       {"content": "Hello"}, {"content": " there"}, {"content": "!"}]
-            for d in pieces:
+            for i, d in enumerate(pieces):
                 c = b"data: " + json.dumps({"choices": [{"delta": d}]}).encode() + b"\n\n"
                 self.wfile.write(b"%x\r\n%s\r\n" % (len(c), c))
                 self.wfile.flush()
                 time.sleep(float(body.get("_gap", 0.05)))
+                if body.get("_die") and i == 1:       # the engine dies in the middle of its answer
+                    import socket
+                    import struct
+                    self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+                    self.connection.close()
+                    self.close_connection = True
+                    return
             end = b'data: {"choices":[],"usage":{"completion_tokens":5}}\n\ndata: [DONE]\n\n'
             self.wfile.write(b"%x\r\n%s\r\n0\r\n\r\n" % (len(end), end))
     s = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
@@ -178,6 +185,39 @@ def tap_part() -> None:
         g = c.getresponse()
         check("tap: other requests (GET /v1/models) pass through", g.status == 200 and b"data" in g.read())
         check("tap: no key or header is written to its file", "k-test" not in out.read_text())
+        t0 = time.time()
+        try:
+            st3, b3 = post(port, {"stream": True, "_die": True})
+            broke = False
+        except (OSError, http.client.HTTPException):
+            broke = True
+        check("tap: an engine that dies mid-answer breaks the caller's connection at once (as a direct one would)",
+              broke and time.time() - t0 < 10, (time.time() - t0))
+    finally:
+        tp.terminate()
+        tp.wait(10)
+    # MAJOR-1 (check r3): the engine stopped: the session sees the same 'connection refused' it would see directly
+    import socket
+    sk = socket.socket()
+    sk.bind(("127.0.0.1", 0))
+    dead = sk.getsockname()[1]
+    sk.close()
+    pf2 = W / "tap2.port"
+    tp = subprocess.Popen([sys.executable, str(KIT / "lib" / "live_tap.py"), "--upstream", f"http://127.0.0.1:{dead}",
+                           "--out", str(W / "tap2.json"), "--port-file", str(pf2), "--parent", str(os.getpid())],
+                          stdout=subprocess.DEVNULL)
+    try:
+        for _ in range(50):
+            if pf2.is_file() and pf2.read_text().strip():
+                break
+            time.sleep(0.1)
+        st, body = post(int(pf2.read_text()), {"stream": True})
+        check("tap: a stopped engine answers 502 'connection refused' (read as a broken engine, not a member crash)",
+              st == 502 and b"ECONNREFUSED" in body, (st, body[:200]))
+        sys.path.insert(0, str(KIT / "core" / "turtle"))
+        import turtle as T0
+        check("tap: that answer matches the turtle's engine-broken rule",
+              bool(T0.ENGINE_API_BROKEN.search("APIError " + json.loads(body)["error"]["message"])))
     finally:
         tp.terminate()
         tp.wait(10)
@@ -206,6 +246,26 @@ def config_part() -> None:
     check("open_config: a tap that is not on this machine is ignored",
           base("engine", "http://example.com:5555") == "http://127.0.0.1:8481/v1")
 
+    def tools(dotenv: str, extra: dict | None = None) -> tuple[dict, str]:
+        (org / ".env").write_text(dotenv)
+        e = {k: v for k, v in os.environ.items() if not k.startswith("ORGANISM_WEB")}
+        e.update(extra or {})
+        r = subprocess.run([sys.executable, str(KIT / "lib" / "pipes" / "open_config.py"), "engine", "", str(org)],
+                           capture_output=True, text=True, env=e)
+        sh = subprocess.run(["bash", "-c", f'source "{KIT}/lib/pipes/open.sh"; build_cmd_open x "hi" "{org}" engine '
+                             '&& printf "%s\\n" "${DISPATCH_CMD[@]}"'], capture_output=True, text=True, env=e)
+        return json.loads(r.stdout.splitlines()[1])["tools"], sh.stdout
+    t, cmd = tools("")
+    check("web tools: on by default for an open-pipe session (both run modes); search switched on in OpenCode",
+          t["websearch"] is True and t["webfetch"] is True and "OPENCODE_ENABLE_EXA=1" in cmd, (t, cmd[-300:]))
+    t, cmd = tools("ORGANISM_WEB_SEARCH=0\nORGANISM_WEB_FETCH=0\n")
+    check("web tools: .env ORGANISM_WEB_SEARCH=0 / ORGANISM_WEB_FETCH=0 switch them off (check r3 MAJOR-2)",
+          t["websearch"] is False and t["webfetch"] is False and "OPENCODE_ENABLE_EXA=1" not in cmd, (t, cmd[-300:]))
+    t, cmd = tools("ORGANISM_WEB_SEARCH=0\n", {"ORGANISM_WEB_SEARCH": "1"})
+    check("web tools: the environment (the turtle's owner switch) wins over .env", t["websearch"] is True
+          and "OPENCODE_ENABLE_EXA=1" in cmd, t)
+    (org / ".env").unlink()
+
 
 def live_part(env: dict) -> None:
     root = W / "org"
@@ -229,6 +289,8 @@ def live_part(env: dict) -> None:
     check("load: while the engine loads: phase loading, the model's name, a percentage from memory",
           ld and ld["phase"] == "loading" and ld["model"] == "Qwen3.5 4B" and isinstance(ld["pct"], int)
           and 1 <= ld["pct"] <= 99 and ld["pct_from"] == "memory" and "GB read into memory" in (ld["detail"] or ""), ld)
+    check("load: the time since the engine started, from its own line stamps (m.ss.mmm)",
+          isinstance(ld.get("since_sec"), int) and 0 <= ld["since_sec"] <= 3, ld)
     lg.write_text(LOG_LOADING + LOG_LOADED)
     check("load: 'model loaded' -> ready", ML.load_status(root)["phase"] == "ready")
     MM.engine_pids = lambda r, c: []
@@ -247,6 +309,12 @@ def live_part(env: dict) -> None:
     a = ML.answer_status(root, now - 60)
     check("answer: reading the request, with the engine's own progress (51%)",
           a["phase"] == "reading" and a["prompt_pct"] == 51 and a["since_sec"] >= 19, a)
+    lg.write_text(LOG_LOADING + LOG_LOADED + LOG_PROMPT.replace("progress = 0.51", "progress = 1.00"))
+    tf.write_text(json.dumps({"in_flight": True, "sent_at": now - 20, "first_token_at": None, "tokens": 0,
+                              "at": now}))
+    a = ML.answer_status(root, now - 60)
+    check("answer: a 100% line left by the previous request is not shown as this one's progress",
+          a["phase"] == "reading" and a["prompt_pct"] is None, a)
     tf.write_text(json.dumps({"in_flight": True, "sent_at": now - 20, "first_token_at": now - 10, "tokens": 50,
                               "last_token_at": now - 0.5, "thinking": False, "text": "Here is the plan", "at": now}))
     a = ML.answer_status(root, now - 60)

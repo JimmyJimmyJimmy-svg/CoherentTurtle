@@ -2,11 +2,14 @@
 # the runner's own Python and jq ignored (the installer downloads its pinned ones, as on a Mac without developer tools),
 # runs every toolkit script with macOS's /bin/bash (3.2), then a turtle turn with a stand-in agent, the macOS tests, the
 # turtle's test suite, a real launchd agent, and the owner check script (uploaded as an artifact).
+# Runs when started by hand or on a release tag (v*), not on every push: mac-app.yml is the per-push check.
 name: macos
+permissions:
+  contents: read
 on:
   workflow_dispatch:
   push:
-    branches: [coherent-turtle]
+    tags: ['v*']
 
 jobs:
   mac:
