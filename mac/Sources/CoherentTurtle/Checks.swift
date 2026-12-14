@@ -204,6 +204,44 @@ enum Checks {
           {"kind": "command", "text": "Ran: exiftool -r photos"}]}
         """.utf8))
         shots.append(("live-stalled", ls, 3))
+        // owner 2026-12-14: the model is never a silent wait (loading before the task; writing between steps)
+        let lpre = model(state())
+        lpre.live = try? JSONDecoder().decode(LiveState.self, from: Data("""
+        {"running": true, "preparing": true, "request": "Make me a landing page for the bake sale", "minutes": 0.7,
+         "last_activity_sec": 0, "stall_after_sec": 720, "events": [],
+         "model": {"phase": "loading", "name": "Qwen3.5-9B-Q4_K_M", "pct": 43, "since_sec": 41,
+                   "detail": "2.4 of 5.6 GB read into memory"}}
+        """.utf8))
+        shots.append(("live-loading-model", lpre, 3))
+        let lw = model(state(now: true))
+        lw.live = try? JSONDecoder().decode(LiveState.self, from: Data("""
+        {"running": true, "asked": "make me a landing page for the bake sale", "minutes": 3, "steps": 2,
+         "request": "Make me a landing page for the bake sale", "last_activity_sec": 0, "stall_after_sec": 720,
+         "model": {"phase": "writing", "name": "Qwen3.5-9B-Q4_K_M", "tokens": 212, "tokens_per_sec": 6.4,
+                   "since_sec": 33, "last_token_sec": 0, "thinking": false,
+                   "text": "I'll keep the page to one screen: a headline with the date and place, three photos of last year's cakes, and a short list of what is for sale with prices. The sign-up form goes"},
+         "events": [{"kind": "action", "text": "Read CANON.md"}, {"kind": "action", "text": "Read notes/bake-sale.md"}]}
+        """.utf8))
+        shots.append(("live-writing", lw, 3))
+        let lr = model(state(now: true))
+        lr.live = try? JSONDecoder().decode(LiveState.self, from: Data("""
+        {"running": true, "asked": "sort the receipts", "minutes": 4, "steps": 1, "request": "Sort the receipts",
+         "last_activity_sec": 1, "stall_after_sec": 720,
+         "model": {"phase": "reading", "name": "Qwen4-35B-A3B-UD-IQ2_M", "prompt_pct": 62, "since_sec": 95,
+                   "slow_why": "This model is bigger than the memory it can use on this Mac, so parts of it are read from the disk as it works. That makes it slow; a smaller model answers faster."},
+         "events": [{"kind": "action", "text": "Read CANON.md"}]}
+        """.utf8))
+        shots.append(("live-reading-slow", lr, 3))
+        let sc = model(state(), step: .working("Starting Turtle..."))
+        sc.setupItems = [
+            SetupItem(id: "folder", text: "Turtle folder ready", state: .done, detail: "~/Turtle"),
+            SetupItem(id: "load", text: "Loading Qwen3.5 9B into memory · 43% · 0:41", state: .doing, progress: 0.43,
+                      detail: "2.4 of 5.6 GB read into memory"),
+            SetupItem(id: "test", text: "First test answer from the model"),
+            SetupItem(id: "service", text: "Starting Turtle in the background"),
+            SetupItem(id: "loop", text: "Checking Turtle is running"),
+        ]
+        shots.append(("setup-6a-starting", sc, 1))
         shots.append(("menubar-icons", model(state()), 4))
         let dm = model(state(), step: .working("Getting the model ready..."),
                        download: DownloadProgress(progress: 2_390_000_000, total: 5_690_000_000, secondsLeft: 4000))

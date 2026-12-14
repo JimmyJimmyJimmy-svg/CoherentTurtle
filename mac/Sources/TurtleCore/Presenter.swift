@@ -192,7 +192,54 @@ public enum Presenter {
     }
 
     /// "Last activity 4 s ago", and whether that is long enough to look stuck (the loop's own stall limit, or 5 min).
+    /// "0:41", "12:05", "1:02:10": elapsed time on a running clock.
+    public static func clock(_ seconds: Int?) -> String {
+        let s = max(0, seconds ?? 0)
+        if s >= 3600 { return String(format: "%d:%02d:%02d", s / 3600, (s / 60) % 60, s % 60) }
+        return String(format: "%d:%02d", s / 60, s % 60)
+    }
+
+    /// What the local model is doing, in one line, and a 0...1 progress when there is a real one (owner 2026-12-14:
+    /// "make sure that we show what's happening"). nil when there is nothing to say (the agent is using a tool).
+    public static func modelLine(_ a: LiveState.ModelActivity, name fallback: String = "the model")
+        -> (text: String, progress: Double?)? {
+        let model = friendlyName((a.name ?? "").isEmpty ? fallback : a.name!)
+        let t = clock(a.sinceSec)
+        let rate: String? = a.tokensPerSec.map { String(format: $0 < 10 ? "%.1f" : "%.0f", $0) + " tokens a second" }
+        switch a.phase ?? "" {
+        case "checking":
+            return ("Checking the model is ready...", nil)
+        case "loading":
+            if let p = a.pct { return ("Loading \(model) into memory · \(p)% · \(t)", Double(p) / 100) }
+            return ("Loading \(model) into memory · \(t)", nil)
+        case "testing":
+            return ("\(model) is loaded; checking it answers...", nil)
+        case "reading":
+            if let p = a.promptPct { return ("Reading your request and its files · \(p)% · \(t)", Double(p) / 100) }
+            return ("Waiting for the model to read your request · \(t)", nil)
+        case "thinking":
+            return ("Thinking" + (rate.map { " · " + $0 } ?? "") + " · \(t)", nil)
+        case "writing":
+            return ("Writing" + (rate.map { " · " + $0 } ?? "") + " · \(t)", nil)
+        default:
+            return nil
+        }
+    }
+
+    /// Setup's model row while `organism model start` runs: "Loading Qwen3.5 9B into memory · 43% · 0:41".
+    public static func setupLoadLine(_ l: LoadingState.Load, seconds: Int) -> (text: String, progress: Double?) {
+        let model = friendlyName((l.model ?? "").isEmpty ? "the model" : l.model!)
+        switch l.phase ?? "" {
+        case "ready": return ("\(model) loaded · \(clock(seconds))", nil)
+        case "loading":
+            if let p = l.pct { return ("Loading \(model) into memory · \(p)% · \(clock(seconds))", Double(p) / 100) }
+            return ("Loading \(model) into memory · \(clock(seconds))", nil)
+        default: return ("Starting \(model) · \(clock(seconds))", nil)
+        }
+    }
+
     public static func activity(_ l: LiveState, name: String = defaultName) -> (text: String, stalled: Bool) {
+        if l.preparing == true { return ("Getting the model ready before the task starts", false) }
         guard let s = l.lastActivitySec else { return ("Starting up...", false) }
         let limit = l.stallAfterSec ?? 300
         let ago = s < 60 ? "\(s) s ago" : duration(seconds: Double(s)) + " ago"

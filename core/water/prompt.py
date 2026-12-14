@@ -24,8 +24,8 @@ TASK_INLINE_MAX = 48_000
 
 TURTLE_BLOCK = """HOW THIS ORGANISM RUNS (Coherent Turtle): you are the only AI session running. No other member works
 while you do, so never wait, sleep or poll for a reply inside this session. Where a charter says "wait for the
-answer", write the wall and END the session: you are started again when the answer arrives. Do one coherent piece
-of work, keep .swarms/HANDOFF.md and .swarms/state.json current, then end.
+answer", write the wall and END the session: you are started again when the answer arrives. When your task is done
+or the limits below are near, keep .swarms/HANDOFF.md and .swarms/state.json current, then end.
 - Another turn later: organism turtle again --why "what is left"   (one per turn)
 - To ask the owner: an OWNER_ADJUDICATION wall; only that piece waits, your other work continues.
 - `organism water <member>` queues a turn for that member; it does not start it now. Never start another AI tool
@@ -41,9 +41,11 @@ def name_turtle(root: Path) -> bool:
 
 
 def small_context(root: Path, pipe: str | None) -> bool:
-    """An open-pipe endpoint with a context window of 32k or less (small local models): use the lean prompt."""
-    if not pipe or not pipe.startswith("open") or not name_turtle(root):
-        return False      # parallel mode keeps the full prompt unchanged
+    """An open-pipe endpoint with a context window of 32k or less (small local models): use the lean prompt. The
+    engine decides, never the run mode: a session on the same model gets the same prompt whether the turtle or the
+    organism runs it (owner 2026-12-14: the only difference is one session at a time; audit D1)."""
+    if not pipe or not pipe.startswith("open"):
+        return False
     try:
         sys.path.insert(0, str(KIT / "core" / "turtle"))
         import cost
@@ -76,6 +78,11 @@ def build_lean(root: Path, mid: str, task: str) -> str:
         f"- Before you end: one short line in {d}/.swarms/HANDOFF.md saying what is done and what is next"
         + (f" (it exists: {ho})" if ho.exists() else "") + ".",
         f"- Your charter (rules included) is your AGENTS.md / CLAUDE.md; CANON.md holds what is known: {d}/CANON.md",
+        "  Read CANON.md before any design or fix (F-CT-14); add what you learned to it before you end.",
+        f"- Unforeseen disturbance: organism surprise file --originator {mid} --direction \"...\" --anti-binder \"...\"",
+        "- A change to files you do not own: a wall to their owner, or a patch bundle (organism patch create).",
+        "- A decision only the owner can make: organism wall write --to owner --type OWNER_ADJUDICATION --payload-file F",
+        f"- URGENT signals for you arrive in {root}/walls/URGENT_{mid}.json; act on them first.",
     ]
     if name_turtle(root):
         lines += ["", "You are the only session running: never wait or poll for replies. Write the wall and END the "

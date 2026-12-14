@@ -393,7 +393,30 @@ public struct LiveState: Decodable, Equatable {
     public var kind: String?          // nil (a turn) | image
     public var request: String?       // your words, when the step is for something you asked
     public var progress: Progress?    // a picture: step n of m
+    public var preparing: Bool?       // the model is being made ready before the task (no session yet)
+    public var model: ModelActivity?  // what the local model is doing (model_live.py); nil on a cloud model
     public var events: [Event]?
+    /// What the local model is doing right now (core/turtle/model_live.py; owner 2026-12-14: never a silent wait).
+    public struct ModelActivity: Decodable, Equatable {
+        public var phase: String?         // checking | loading | testing | reading | thinking | writing | idle
+        public var name: String?
+        public var pct: Int?              // loading: share of the model read into memory
+        public var detail: String?        // loading: "3.1 of 5.6 GB read into memory"
+        public var sinceSec: Int?
+        public var promptPct: Int?        // reading: the engine's own progress through the request
+        public var tokens: Int?
+        public var tokensPerSec: Double?
+        public var text: String?          // the words as they are written (last few hundred characters)
+        public var thinking: Bool?
+        public var slowWhy: String?
+        public var lastTokenSec: Int?
+        enum CodingKeys: String, CodingKey {
+            case phase, name, pct, detail, tokens, text, thinking
+            case sinceSec = "since_sec", promptPct = "prompt_pct", tokensPerSec = "tokens_per_sec"
+            case slowWhy = "slow_why", lastTokenSec = "last_token_sec"
+        }
+        public init(phase: String?) { self.phase = phase }
+    }
     public struct Event: Decodable, Equatable {
         public var kind: String?      // action | said | command (a shell run: behind "Show Technical Steps")
         public var text: String?
@@ -406,10 +429,29 @@ public struct LiveState: Decodable, Equatable {
         public init(step: Int, steps: Int) { self.step = step; self.steps = steps }
     }
     enum CodingKeys: String, CodingKey {
-        case running, asked, minutes, steps, events, kind, request, progress
+        case running, asked, minutes, steps, events, kind, request, progress, preparing, model
         case startedAt = "started_at", lastActivitySec = "last_activity_sec", stallAfterSec = "stall_after_sec"
     }
     public init() {}
+}
+
+/// `organism turtle loading --json`: the turtle's own engine starting (setup's last step shows it).
+public struct LoadingState: Decodable, Equatable {
+    public var load: Load?
+    public struct Load: Decodable, Equatable {
+        public var model: String?
+        public var phase: String?         // stopped | loading | ready
+        public var pct: Int?
+        public var detail: String?
+        public var sinceSec: Int?
+        enum CodingKeys: String, CodingKey { case model, phase, pct, detail, sinceSec = "since_sec" }
+    }
+    public static func parse(_ out: String) -> LoadingState? {
+        for text in Toolkit.jsonCandidates(out) {
+            if let v = try? JSONDecoder().decode(LoadingState.self, from: Data(text.utf8)) { return v }
+        }
+        return nil
+    }
 }
 
 /// `organism model roster --json`: the models Turtle may use, which one is loaded, measured switch times.

@@ -2,6 +2,16 @@ import AppKit
 import Foundation
 import TurtleCore
 
+/// One row of setup's last step: what is being done, and how far (a real percentage only when one is measured).
+struct SetupItem: Identifiable, Equatable {
+    enum State: Equatable { case waiting, doing, done, failed }
+    let id: String
+    var text: String
+    var state: State = .waiting
+    var progress: Double? = nil
+    var detail: String? = nil
+}
+
 enum SetupStep: Equatable {
     case welcome
     case existing([URL])            // an earlier install runs these organisms
@@ -70,6 +80,8 @@ final class AppModel: ObservableObject {
     @Published var config = AppConfig()
     @Published var step: SetupStep = .welcome
     @Published var download: DownloadProgress?
+    /// setup's last step, one row per thing it does (owner 2026-12-14: never a bare spinner)
+    @Published var setupItems: [SetupItem] = []
     @Published var recommendation: Recommendation?
     @Published var models: [ModelRow] = []
     @Published var foundModels: [FoundModel] = []
@@ -1251,15 +1263,85 @@ final class AppModel: ObservableObject {
                 Notifier.shared.requestPermission { _ in c.resume() }
             }
         }
+        setupItems = [
+            SetupItem(id: "folder", text: "Turtle folder ready", state: .done,
+                      detail: config.organismPath.map { Migration.tilde(URL(fileURLWithPath: $0)) }),
+            SetupItem(id: "load", text: "Loading the model into memory"),
+            SetupItem(id: "test", text: "First test answer from the model"),
+            SetupItem(id: "service", text: "Starting \(turtleName) in the background"),
+            SetupItem(id: "loop", text: "Checking \(turtleName) is running"),
+        ]
+        await loadModelForSetup()
+        setItem("service", .doing)
         if config.startAtLogin {
             apply(await service.enable(toolkit: toolkit, places: places))
         }
         _ = await service.kick(mode: config.serviceMode, toolkit: toolkit)
+        setItem("service", .done, detail: config.serviceDetail)
         config.firstRunDone = true
         saveConfig()
-        await ensureLoopRuns()
+        setItem("loop", .doing)
+        let runs = await ensureLoopRuns()
+        setItem("loop", runs ? .done : .failed,
+                detail: runs ? nil : "It did not answer yet; it is tried again when your Mac next starts, or use Start in the menu.")
+        try? await Task.sleep(nanoseconds: 600_000_000)       // the last row is seen ticked before the step changes
         step = .done
+        setupItems = []
         startPolling()
+    }
+
+    private func setItem(_ id: String, _ st: SetupItem.State, text: String? = nil, progress: Double?? = nil,
+                         detail: String?? = nil) {
+        guard let i = setupItems.firstIndex(where: { $0.id == id }) else { return }
+        setupItems[i].state = st
+        if let t = text { setupItems[i].text = t }
+        if let p = progress { setupItems[i].progress = p }
+        if let d = detail { setupItems[i].detail = d }
+    }
+
+    /// Start the chosen model now (`organism model start`: load, then a real 1-token answer), showing the engine's
+    /// own progress from `organism turtle loading --json` once a second, so the wait is never a bare spinner.
+    func loadModelForSetup() async {
+        setItem("load", .doing)
+        let clock = Date()
+        let watcher = Task { @MainActor in
+            while !Task.isCancelled {
+                let r = await toolkit.run(["turtle", "loading", "--json"], timeout: 20)
+                if Task.isCancelled { break }         // model start has finished: its outcome sets the rows
+                let secs = Int(Date().timeIntervalSince(clock))
+                if let l = LoadingState.parse(r.out)?.load {
+                    let line = Presenter.setupLoadLine(l, seconds: secs)
+                    if l.phase == "ready" {
+                        setItem("load", .done, text: line.text, progress: .some(nil), detail: .some(nil))
+                        setItem("test", .doing)
+                    } else if setupItems.first(where: { $0.id == "load" })?.state == .doing {
+                        setItem("load", .doing, text: line.text, progress: .some(line.progress), detail: .some(l.detail))
+                    }
+                } else if setupItems.first(where: { $0.id == "load" })?.state == .doing {
+                    setItem("load", .doing, text: "Starting the model · " + Presenter.clock(secs))
+                }
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+            }
+        }
+        let r = await toolkit.run(["model", "start"], timeout: 1800)
+        watcher.cancel()
+        _ = await watcher.value
+        if !r.ok && r.message.contains("has no model of its own") {
+            // the organism uses a model server of its own (not Turtle's engine): Turtle checks it before each task
+            setItem("load", .done, text: "Your own model server is used", progress: .some(nil),
+                    detail: .some("Turtle checks it answers before each task."))
+            setItem("test", .done, text: "First test answer: before the first task")
+            return
+        }
+        if r.ok {
+            setItem("load", .done, progress: .some(nil), detail: .some(nil))
+            setItem("test", .done, text: "First test answer from the model · " + Presenter.clock(Int(Date().timeIntervalSince(clock))))
+        } else {
+            let why = r.message.components(separatedBy: "\n").first ?? r.message
+            let loaded = setupItems.first(where: { $0.id == "load" })?.state == .done
+            setItem(loaded ? "test" : "load", .failed, detail: .some(why))
+            if !loaded { setItem("test", .failed, detail: .some("Not tried: the model did not load.")) }
+        }
     }
 
     // MARK: engine problem (DESIGN_ENGINE_FIT_2 C1/C3/C5)

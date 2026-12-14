@@ -99,17 +99,31 @@ Before you start: note your macOS version (Apple menu > About This Mac) and your
 
 ## 5. Watching a task, and a stall
 
-1. While a task runs, click **Watch** (or the eye in "You asked").
+1. Send a task when the model is not loaded yet (e.g. right after Start Fresh, or after choosing another model), and
+   click **Watch** at once (owner 2026-12-14: it was empty while the model loaded).
+   - [ ] From the first second: "Loading <model> into memory · n% · 0:12" with a bar, and "x of y GB read into
+     memory" under it; then "<model> is loaded; checking it answers...".
+   - [ ] Then "Reading your request and its files · n% · 0:20" (the engine's own progress), or "Waiting for the model
+     to read your request · 1:20" when the engine gives none.
+   - [ ] Then "Writing · n tokens a second · 0:33" (or "Thinking ..."), and the words appear in a grey box as the
+     model writes them; between answers the steps (Read CANON.md ...) appear as before.
+   - [ ] With your Qwen4 IQ2_M: a line saying parts of the model are read from the disk, so it is slow.
+   - [ ] No orange "may be stuck" warning while words or reading progress keep coming.
+   - [ ] Setup's last step (or after Start Fresh): a list, ticked as it goes: Turtle folder ready, Loading the model
+     into memory (with %), First test answer from the model, Starting Turtle in the background, Checking Turtle is
+     running. Never a bare spinner.
+   - [ ] Tasks behave as before (same steps, same results): the words box only watches.
+2. While a task runs, click **Watch** (or the eye in "You asked").
    - [ ] The window title is your own sentence; below it "Working for n min · n steps so far · active n s ago".
    - [ ] A small turtle crawls slowly across (with Reduce Motion on in System Settings > Accessibility > Display, it
      stands still).
    - [ ] Steps read as plain words (Read ..., Wrote ..., what Turtle said). Commands it ran are only under **Show
      Technical Steps**.
    - [ ] For a picture: a progress bar "Making the picture..." instead of steps.
-2. Stall view (only if it happens): when a task does nothing for about 6 minutes (half of Turtle's 12-minute stall
+3. Stall view (only if it happens): when a task does nothing for about 6 minutes (half of Turtle's 12-minute stall
    limit), the window shows an orange warning "No activity for ... Turtle may be stuck"; **Stop Task** stops it, and
    Turtle stops a stuck task by itself at 12 minutes.
-3. The menu-bar turtle: still turtle while resting, filled while working, a dot when it waits or needs you, "!" on a
+4. The menu-bar turtle: still turtle while resting, filled while working, a dot when it waits or needs you, "!" on a
    problem, bars when paused. It never turns into a different symbol.
 
 ## 6. Notification buttons

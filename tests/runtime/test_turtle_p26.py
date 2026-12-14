@@ -110,8 +110,12 @@ def main() -> int:
         except (IndexError, ValueError):
             return {"_err": r.stdout + r.stderr}
     c0 = open_cfg({})
-    check("open pipe: by default web tools off and no folder rule (not a turtle turn)",
-          c0.get("tools", {}).get("websearch") is False and "permission" not in c0, c0)
+    check("open pipe: by default web tools on (the same in both run modes: audit 2026-12-14) and no folder rule",
+          c0.get("tools", {}).get("websearch") is True and c0.get("tools", {}).get("webfetch") is True
+          and "permission" not in c0, c0)
+    c00 = open_cfg({"ORGANISM_WEB_SEARCH": "0", "ORGANISM_WEB_FETCH": "0"})
+    check("open pipe: switched off by the owner -> web tools off", c00.get("tools", {}).get("websearch") is False
+          and c00.get("tools", {}).get("webfetch") is False, c00.get("tools"))
     allowed = json.dumps([str(root), str(taxes), "/tmp"])
     c1 = open_cfg({"ORGANISM_WEB_SEARCH": "1", "ORGANISM_WEB_FETCH": "1", "ORGANISM_ALLOWED_DIRS": allowed})
     ext = (c1.get("permission") or {}).get("external_directory") or {}
@@ -126,7 +130,8 @@ def main() -> int:
     check("open pipe: web search on -> OpenCode's search tool switched on (OPENCODE_ENABLE_EXA=1)",
           "OPENCODE_ENABLE_EXA=1" in sh.stdout.splitlines(), sh.stdout[-300:] + sh.stderr[-300:])
     sh = subprocess.run(["bash", "-c", f'source "{KIT}/lib/pipes/open.sh"; build_cmd_open x "hi" "{root}" local-cpu '
-                         '&& printf "%s\\n" "${DISPATCH_CMD[@]}"'], env=env, capture_output=True, text=True)
+                         '&& printf "%s\\n" "${DISPATCH_CMD[@]}"'], env={**env, "ORGANISM_WEB_SEARCH": "0"},
+                        capture_output=True, text=True)
     check("open pipe: web search off -> not switched on", "OPENCODE_ENABLE_EXA=1" not in sh.stdout and sh.returncode == 0,
           sh.stdout[-300:] + sh.stderr[-300:])
 

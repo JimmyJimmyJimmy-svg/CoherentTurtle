@@ -14,7 +14,7 @@ build_cmd_open() {
   local key_env cfg pm
   key_env="$(sed -n 1p <<<"$resolved")"; cfg="$(sed -n 2p <<<"$resolved")"; pm="$(sed -n 3p <<<"$resolved")"
   DISPATCH_KEYS=(); [[ -n "$key_env" ]] && DISPATCH_KEYS=("$key_env")
-  local exa=(); [[ "${ORGANISM_WEB_SEARCH:-0}" == 1 ]] && exa=(OPENCODE_ENABLE_EXA=1)    # web search on (owner setting)
+  local exa=(); [[ "${ORGANISM_WEB_SEARCH:-1}" != 0 ]] && exa=(OPENCODE_ENABLE_EXA=1)    # web search on unless the owner switched it off
   DISPATCH_CMD=(env "OPENCODE_CONFIG_CONTENT=$cfg" ${exa[@]+"${exa[@]}"} OPENCODE_DISABLE_AUTOUPDATE=1 OPENCODE_DISABLE_MODELS_FETCH=1
     OPENCODE_DISABLE_LSP_DOWNLOAD=1 "${OPENCODE_BIN:-opencode}" run --format json --auto --title organism-dispatch
     -m "$pm" "$prompt")

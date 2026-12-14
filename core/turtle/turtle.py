@@ -67,6 +67,7 @@ import access  # noqa: E402
 import turtle_files as artifacts  # noqa: E402  (core/registry/artifacts.py is another module)
 import loops as owner_loops  # noqa: E402
 import owner_seal  # noqa: E402
+import model_live  # noqa: E402
 
 DEFAULTS = {
     "turn_minutes": 45, "turn_minutes_local": 90, "turn_steps": 120, "turn_steps_local": 80,
@@ -649,8 +650,9 @@ def build_task(root: Path, c: dict, cfg: dict, stats: dict, limits: dict) -> str
                      f"{': ' + ms['last_stop'] if ms.get('last_stop') else ''}). Read HANDOFF.md and state.json first "
                      "and check for half-written files before new work.")
         if str(ms.get("last_stop", "")).startswith("no output"):
-            parts.append("Your last step ran a long time with no output. Run long commands in the background with a log "
-                         "file, then end the session; check the log in your next turn.")
+            parts.append("Your last step ran a long time with no output and hit the stall limit. Commands still "
+                         "running when a turn ends are stopped, so split long work into steps that print progress, "
+                         "or ask for another turn (organism turtle again --why \"...\").")
         if ms.get("quarantined"):
             parts.append("These walls you wrote did not parse and were moved to walls/quarantine/; rewrite them if "
                          "still needed:\n" + "\n".join(f"- {q}" for q in ms["quarantined"]))
@@ -1603,8 +1605,12 @@ class Loop:
             return False
         if c.get("local"):
             swap = self.switch_model(c, ph)
-            self.set_state(status="preparing", member=c["member"], phase=ph,
-                           why="checking the local model server (starting it if needed; it then stays warm)")
+            self.set_state(status="preparing", member=c["member"], phase=ph, since=oc.utc_now(),
+                           why="checking the local model server (starting it if needed; it then stays warm)",
+                           why_asked=c.get("why"), request=next((_request_words(root, Path(x).stem)
+                                                                 for x in c.get("refs") or []
+                                                                 if isinstance(x, str) and x.startswith(sense.OWNER_REF)),
+                                                                None))
             prob = ensure_model(root, c["pipe"], env_values(root), cfg, tick=lambda: setattr(self, "token", time.time()))
             if swap and not prob:
                 swap["seconds"] = round(time.time() - swap.pop("t0"), 1)
@@ -1937,6 +1943,9 @@ class Loop:
         env["ORGANISM_CAP_BROWSER"] = "1" if cap.get("browser") else "0"
         env["ORGANISM_CAP_PICTURES"] = "1" if cap.get("pictures") else "0"
         env["ORGANISM_ALLOWED_DIRS"] = json.dumps(access.allowed_forms(self.s, root))    # (a name may hold ':')
+        tap = start_tap(root, c["pipe"]) if c.get("billing") == "local" else None
+        if tap:         # the live view sees the answer as it is written; the session's requests pass unchanged
+            env["ORGANISM_OPEN_TAP"] = tap["url"]
         spfx = scope_prefix(root)
         t_start = time.time()
         cur.update(status="RUNNING", started_at=oc.utc_now(), scope="systemd" if spfx else "unavailable",
@@ -1973,7 +1982,10 @@ class Loop:
                               daemon=True)
         th.start()
         meter = cost.LiveMeter(None, c["pipe"], member_facts(root, mid)["model"], cfg, c.get("billing", "api"))
-        rc = self.watch(p, cur, cfg, limits, meter, t_start)
+        try:
+            rc = self.watch(p, cur, cfg, limits, meter, t_start)
+        finally:
+            stop_tap(tap)
         th.join(timeout=5)
         cur["water_out"] = out_buf[-6:]
         try:      # review S6: the slot stays held until the turn's leftovers are swept and its scope is stopped
@@ -2482,6 +2494,7 @@ class Loop:
 
 MODEL_SERVERS = {"llama-server", "llama-cpp-server", "ollama", "vllm", "sglang"}
 MODEL_PIDS: set[int] = set()
+TAP_PIDS: set[int] = set()          # the live view's tap of the running turn (lib/live_tap.py): never part of a turn
 MODEL_ARGV: dict[int, list] = {}     # what each started server ran, to recognise it later (not a reused pid)
 _PRESSURE: dict = {"warn_since": None}
 PRESSURE_WARN_SEC = float(os.environ.get("ORGANISM_TEST_PRESSURE_WARN_SEC") or 120)
@@ -2529,7 +2542,58 @@ def release_model_on_pressure(root: Path) -> list[int]:
 
 def _helpers_in(ps: dict) -> set[int]:
     """The model servers among ps (a proc.procs() table): a turn's lineage never follows them."""
-    return {p for p, q in ps.items() if q["argv"] and os.path.basename(q["argv"][0]) in MODEL_SERVERS} | set(MODEL_PIDS)
+    return ({p for p, q in ps.items() if q["argv"] and os.path.basename(q["argv"][0]) in MODEL_SERVERS}
+            | set(MODEL_PIDS) | set(TAP_PIDS))
+
+
+def start_tap(root: Path, pipe: str) -> dict | None:
+    """Start lib/live_tap.py in front of this turn's local model server: {pid, url}; None when the endpoint is not on
+    this machine or the tap did not come up in 3 s (the turn then talks to the server directly, as before)."""
+    if not str(pipe).startswith("open") or str(cfg_of(root).get("live_tap", "on")) == "off":
+        return None
+    try:
+        env = env_values(root)
+        _n, ep = cost.endpoint(root, pipe, env)
+        url = ep.get("base_url") or env.get(ep.get("base_url_env") or "", "") or ""
+        m = re.match(r"^(http://(127\.0\.0\.1|localhost|\[::1\]):\d+)", url)
+        if not m or not model_probe.is_local(url):
+            return None
+        d = slotmod.state_dir(root)
+        out, pf = d / "live_tap.json", d / "live_tap.port"
+        for f in (out, pf):
+            no_links(f)
+            f.unlink(missing_ok=True)
+        pp = subprocess.Popen([sys.executable, "-I", "-B", str(KIT / "lib" / "live_tap.py"), "--upstream", m.group(1),
+                               "--out", str(out), "--port-file", str(pf)], stdin=subprocess.DEVNULL,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        TAP_PIDS.add(pp.pid)
+        for _ in range(30):
+            if pf.is_file() and pf.read_text().strip().isdigit():
+                return {"pid": pp.pid, "proc": pp, "url": f"http://127.0.0.1:{pf.read_text().strip()}"}
+            if pp.poll() is not None:
+                break
+            time.sleep(0.1)
+        stop_tap({"pid": pp.pid, "proc": pp})
+    except Exception:      # noqa: BLE001  (the live view is a convenience: never stop a turn for it)
+        pass
+    return None
+
+
+def stop_tap(tap: dict | None) -> None:
+    if not tap:
+        return
+    pp = tap.get("proc")
+    try:
+        if pp is not None:
+            pp.terminate()
+            try:
+                pp.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                pp.kill()
+                pp.wait(timeout=3)
+    except OSError:
+        pass
+    TAP_PIDS.discard(tap.get("pid"))
 
 
 def _threads_and_helpers() -> set[int]:
@@ -2539,7 +2603,7 @@ def _threads_and_helpers() -> set[int]:
     for p, q in watch._procs().items():
         if q["argv"] and os.path.basename(q["argv"][0]) in MODEL_SERVERS:
             keep.add(p)
-    for p in list(MODEL_PIDS):
+    for p in list(MODEL_PIDS) + list(TAP_PIDS):
         keep.add(p)
     for p in list(keep):
         keep |= watch.descendants(p)
@@ -3205,6 +3269,21 @@ def live(root: Path, max_events: int = 14) -> dict:
     st = status(root)
     cur = st.get("now")
     if not cur:
+        hb = st.get("loop") or {}
+        if st.get("loop_running") and hb.get("status") == "preparing":
+            # owner 2026-12-14: the Watch window was empty while the model loaded. Before the turn starts, the
+            # turtle is getting the model ready: say so from the first second, with the engine's real progress
+            ld = model_live.load_status(root)
+            t0 = sense._ts(hb.get("since")) or None
+            return {"running": True, "preparing": True, "asked": _asked(hb.get("why_asked") or ""),
+                    "request": hb.get("request"), "started_at": hb.get("since"),
+                    "minutes": round((time.time() - t0) / 60, 1) if t0 else 0, "steps": None,
+                    "last_activity_sec": 0, "stall_after_sec": int(float(cfg_of(root)["stall_minutes"]) * 60),
+                    "model": {"phase": "loading" if (ld or {}).get("phase") != "ready" else "testing",
+                              "name": (ld or {}).get("model"), "pct": (ld or {}).get("pct"),
+                              "detail": (ld or {}).get("detail"),
+                              "since_sec": (ld or {}).get("since_sec")} if ld else {"phase": "checking"},
+                    "events": []}
         return {"running": False}
     started = sense._ts(cur.get("started_at")) or time.time()
     if cur.get("kind") == "image":
@@ -3271,11 +3350,29 @@ def live(root: Path, max_events: int = 14) -> dict:
                         events.append({"kind": "said", "text": _short(c["text"], 240), "at": at})
     lv = cur.get("live") or {}
     now = time.time()
+    mdl = None
+    if str(cur.get("pipe") or "").startswith("open") and cur.get("billing") == "local":
+        try:
+            mdl = model_live.answer_status(root, started)
+            ch = model_live._choice(root)
+            mdl["name"] = model_live.model_name(ch)
+        except Exception:      # noqa: BLE001
+            mdl = None
+    act = [now - last_at] if last_at else []
+    if mdl:      # stalled only when truly nothing comes: a token, or the engine reading the request, is activity
+        if mdl.get("last_token_sec") is not None:
+            act.append(mdl["last_token_sec"])
+        if mdl.get("phase") == "reading" and mdl.get("prompt_pct") is not None:
+            try:
+                act.append(now - model_live._log(root).stat().st_mtime)
+            except OSError:
+                pass
     return {"running": True, "asked": _asked(cur.get("why")), "request": _working_request(root, st),
             "started_at": cur.get("started_at"),
             "minutes": round((now - started) / 60, 1), "steps": lv.get("steps"),
-            "last_activity_sec": int(now - last_at) if last_at else None,
+            "last_activity_sec": int(min(act)) if act else None,
             "stall_after_sec": int(float(cfg_of(root)["stall_minutes"]) * 60),
+            "model": mdl,
             "events": events[-max_events:]}
 
 
@@ -3891,6 +3988,9 @@ def main(argv: list[str]) -> int:
         return 0
     if cmd == "live":
         print(json.dumps(live(root), indent=1))
+        return 0
+    if cmd == "loading":      # the app's setup: the engine starting / loading, with a real percentage when measurable
+        print(json.dumps({"load": model_live.load_status(root)}, indent=1))
         return 0
     if cmd == "adopt":
         _owner_only("moving the organism to this toolkit")

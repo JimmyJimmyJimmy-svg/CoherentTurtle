@@ -8,6 +8,15 @@ It is made for one machine running an open model locally: one model loaded, kept
 and turns limited by work done as well as by minutes. Long unattended runs are the point: start it and let the machine
 work. It also runs Claude Code, Codex, Gemini and Antigravity sessions the same way, one at a time.
 
+**The one difference.** A session the turtle runs is the same session the organism runs: the same charters, the same
+root and member prompts, the same commands (walls, surprises, patches, canon, speciation, asking the owner), the same
+planning and delegation. The turtle only decides *which* session runs next. What it adds is limited to three things:
+the queue (one session at a time, which one next, and the "never wait inside a session: end and be started again"
+rule that follows from it), limits per turn (minutes, steps, spending), and plumbing for a local model (loading it,
+the output cap, continuing a cut-off answer, watching its progress). Anything else a turtle session is told or does
+differently from an organism session is a bug. The prompt a session gets depends on the model (a small-context model
+gets the short prompt, with every channel), never on the run mode; `tests/runtime/test_turtle_parity.py` checks it.
+
 ## Install in one command
 
 If you already run a model server on this machine (llama.cpp, Ollama, vLLM, LM Studio, Unsloth or any server that
@@ -171,6 +180,17 @@ list shows the same as `organism turtle status`:
   "stopped at your spending limit");
 - holds: swarms or providers that wait, and why;
 - the last few turns and how they ended, and what you have spent this month against your limit.
+
+**While it works on a local model** (`organism turtle live`, the Mac app's Watch window), there is never a silent
+wait: before the task starts it says it is loading the model into memory, with the share already read and the time;
+then "Reading your request" with the engine's own progress through it; then the words as the model writes them, with
+tokens per second, and between answers the steps the agent takes. When memory is why it is slow (the model is bigger
+than what fits, so parts are read from the disk), it says so. A task counts as stuck only when nothing at all comes:
+no token, no progress from the engine, no step. The words come from a small pass-through in front of the local model
+server for the length of the turn (`lib/live_tap.py`): requests and answers pass unchanged; it records only the last
+few hundred characters, token counts and times, in the turtle's private folder. The engine's progress comes from its
+own log (`logs/model-engine.log`). `organism turtle loading --json` shows the model loading (the Mac app's setup uses
+it for its last step).
 
 Every finished turn is one line in `logs/turns.jsonl`: who, why, what it changed, how it ended, what it cost.
 `organism turtle turns` prints the last ones.

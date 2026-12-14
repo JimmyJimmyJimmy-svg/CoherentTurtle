@@ -681,6 +681,8 @@ struct SetupView: View {
             if m.download != nil {
                 DownloadRow()
                 Text("This happens once. You can keep using your Mac.").font(.callout).foregroundColor(.secondary)
+            } else if !m.setupItems.isEmpty {
+                SetupChecklist(items: m.setupItems)
             } else {
                 ProgressView().controlSize(.small)
             }
@@ -880,7 +882,8 @@ struct LiveView: View {
                     }
                     Text("This can take a few minutes.").font(.caption).foregroundColor(.secondary)
                 } else {
-                    LiveSteps(events: l.events ?? [], name: m.turtleName)
+                    if let a = l.model { ModelActivityView(activity: a) }
+                    if l.preparing != true { LiveSteps(events: l.events ?? [], name: m.turtleName) }
                 }
                 Spacer(minLength: 0)
                 HStack {
@@ -896,6 +899,78 @@ struct LiveView: View {
         .padding(20)
         .frame(width: 480, height: 460, alignment: .topLeading)
         .onDisappear { m.stopLive() }
+    }
+}
+
+/// Setup's last step, one row per thing being done: a tick when done, a bar when there is a real percentage.
+struct SetupChecklist: View {
+    let items: [SetupItem]
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(items) { it in
+                HStack(alignment: .top, spacing: 8) {
+                    Group {
+                        switch it.state {
+                        case .done: Image(systemName: "checkmark.circle.fill").foregroundColor(.green)
+                        case .failed: Image(systemName: "exclamationmark.triangle.fill").foregroundColor(.orange)
+                        case .doing: ProgressView().controlSize(.small)
+                        case .waiting: Image(systemName: "circle").foregroundColor(.secondary)
+                        }
+                    }
+                    .frame(width: 18)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(it.text).font(.callout).foregroundColor(it.state == .waiting ? .secondary : .primary)
+                        if let p = it.progress, it.state == .doing {
+                            ProgressView(value: p).frame(width: 260)
+                        }
+                        if let d = it.detail, !d.isEmpty {
+                            Text(d).font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                }
+                .accessibilityElement(children: .combine)
+            }
+        }
+    }
+}
+
+/// What the local model is doing between the steps (owner 2026-12-14): loading with its real percentage, reading the
+/// request with the engine's progress, the words as they are written and how fast, and why it is slow when memory
+/// is the reason.
+struct ModelActivityView: View {
+    let activity: LiveState.ModelActivity
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if let line = Presenter.modelLine(activity) {
+                if let p = line.progress {
+                    ProgressView(value: p) { Text(line.text).font(.callout) }
+                } else {
+                    HStack(spacing: 6) {
+                        ProgressView().controlSize(.small)
+                        Text(line.text).font(.callout)
+                    }
+                }
+            }
+            if let d = activity.detail, activity.phase == "loading" {
+                Text(d).font(.caption).foregroundColor(.secondary)
+            }
+            if let t = activity.text, !t.isEmpty, ["thinking", "writing"].contains(activity.phase ?? "") {
+                Text(t.suffix(320).trimmingCharacters(in: .whitespacesAndNewlines))
+                    .font(.system(.caption, design: .monospaced))
+                    .italic(activity.thinking == true)
+                    .foregroundColor(.secondary)
+                    .lineLimit(6).truncationMode(.head)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(8)
+                    .background(RoundedRectangle(cornerRadius: 6).fill(Color.primary.opacity(0.05)))
+                    .accessibilityLabel(activity.thinking == true ? "What the model is thinking" : "What the model is writing")
+            }
+            if let w = activity.slowWhy {
+                Label { Text(w).font(.caption).fixedSize(horizontal: false, vertical: true) } icon: {
+                    Image(systemName: "tortoise").foregroundColor(.secondary)
+                }
+            }
+        }
     }
 }
 

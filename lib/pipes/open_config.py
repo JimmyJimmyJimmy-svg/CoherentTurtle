@@ -32,6 +32,13 @@ model = override or get(ep.get("model_env")) or ep.get("model", "")
 if not base or not model:
     sys.exit(f"[organism] error: open-pipe endpoint '{name}' needs a base URL and a model "
              f"(set {ep.get('base_url_env') or 'base_url'} / {ep.get('model_env') or 'model'} in .env)")
+# The turtle's live view (lib/live_tap.py): for a turn on a model server on this machine, the turtle may put a
+# pass-through tap in front of it to show the answer as it is written. Only a local tap for a local server is taken.
+# ORGANISM_OPEN_TAP = http://127.0.0.1:<tap port>; the endpoint's path (/v1) is kept.
+_tap = os.environ.get("ORGANISM_OPEN_TAP") or ""
+_LOC = re.compile(r"^http://(127\.0\.0\.1|localhost|\[::1\]):\d+")
+if _tap and _LOC.match(_tap) and _LOC.match(base or "") and "@" not in base:
+    base = _LOC.match(_tap).group(0) + base[_LOC.match(base).end():]
 key_env = ep.get("key_env") or ""
 if key_env and not get(key_env):
     sys.exit(f"[organism] error: open-pipe endpoint '{name}' needs {key_env} in .env")
@@ -46,11 +53,12 @@ cfg = {"$schema": "https://opencode.ai/config.json", "autoupdate": False, "share
 # write, edit, bash, grep and glob; the rest is off (`question` would wait for a person who is not there).
 cfg["tools"] = {t: False for t in ("todowrite", "todoread", "webfetch", "websearch", "codesearch", "task", "skill",
                                    "question", "batch", "patch", "list", "multiedit")}
-# The turtle turns web search / web pages on when the owner allows them (Settings > What Turtle can do): websearch is
-# OpenCode's own tool on Exa's hosted search (no key; OPENCODE_ENABLE_EXA set by open.sh), webfetch reads one page.
-if os.environ.get("ORGANISM_WEB_SEARCH") == "1":
+# Web search and web pages are on unless the owner switched them off (ORGANISM_WEB_SEARCH/FETCH=0: the turtle passes
+# Settings > What Turtle can do); the same default whether the turtle or the organism runs the session (audit, owner
+# 2026-12-14). websearch is OpenCode's own tool on Exa's hosted search (no key; OPENCODE_ENABLE_EXA set by open.sh).
+if os.environ.get("ORGANISM_WEB_SEARCH", "1") != "0":     # on unless switched off: the same in both run modes
     cfg["tools"]["websearch"] = True
-if os.environ.get("ORGANISM_WEB_FETCH") == "1":
+if os.environ.get("ORGANISM_WEB_FETCH", "1") != "0":
     cfg["tools"]["webfetch"] = True
 # Folders: when the turtle says which folders a turn may use, OpenCode's file tools refuse every other folder outside
 # the working folder (permission external_directory; the model is told plainly). Verified with OpenCode 1.19.6.

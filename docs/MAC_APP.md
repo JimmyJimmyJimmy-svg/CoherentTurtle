@@ -23,7 +23,9 @@ is the newest minimum among the programs inside (jq 1.8.2 needs 14.0, llama.cpp 
 Click the turtle in the menu bar:
 
 - **What should Turtle do?** Type a task and press Return. It starts now, or next if something is running.
-- The line below says what it is doing and for how long. **Stop Task** winds the current task down; **Watch** shows it step by step. When a task
+- The line below says what it is doing and for how long. **Stop Task** winds the current task down; **Watch** shows it step by step, and what the model is doing between
+  steps: loading into memory (with the share read), reading your request (with the engine's progress), the words as
+  it writes them with tokens per second, and why it is slow when memory is the reason. When a task
   cannot start, it says why in plain words (for example: your model server, such as Unsloth, is not running) with a
   button to use a model on this Mac instead.
 - **You asked**: every task you sent (from the app or `organism turtle urgent`), newest first, with its state: waiting
