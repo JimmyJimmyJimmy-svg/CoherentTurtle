@@ -9,6 +9,7 @@ final class Windows {
     private var setup: NSWindow?
     private var settings: NSWindow?
     private var panel: NSWindow?
+    private var live: NSWindow?
 
     init(model: AppModel) { self.model = model }
 
@@ -23,6 +24,7 @@ final class Windows {
     }
 
     private func show(_ w: NSWindow) {
+        if !w.isVisible { w.layoutIfNeeded(); w.center() }   // centre after SwiftUI has sized the content
         NSApp.activate(ignoringOtherApps: true)
         w.makeKeyAndOrderFront(nil)
     }
@@ -37,6 +39,13 @@ final class Windows {
     func showSettings() {
         if settings == nil { settings = make("Turtle Settings", SettingsView()) }
         show(settings!)
+    }
+
+    /// The running task as it happens (opened from the panel or the feed).
+    func showLive() {
+        if live == nil { live = make("Turtle at Work", LiveView()) }
+        model.startLive()
+        show(live!)
     }
 
     func showPanel(focusTask: Bool = false) {

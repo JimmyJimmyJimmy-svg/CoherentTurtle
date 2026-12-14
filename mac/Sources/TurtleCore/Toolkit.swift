@@ -154,15 +154,21 @@ public final class Toolkit {
 
     public func appState() async -> (AppState?, String?) {
         let r = await run(["turtle", "app-state"], timeout: 30)
-        guard r.ok else { return (nil, r.message.isEmpty ? "the turtle did not answer (exit \(r.code))" : r.message) }
+        guard r.ok else { return (nil, "Turtle didn't respond. It will try again in a moment.") }
         do { return (try AppState.decode(Data(r.out.utf8)), nil) } catch {
-            return (nil, "could not read the turtle's state: \(error.localizedDescription)")
+            return (nil, "Turtle's status couldn't be read. It will try again in a moment.")
         }
     }
 
     /// The task box: owner input to the organism's root, run next.
     public func ask(_ text: String) async -> CommandResult {
         await run(["turtle", "urgent", text], timeout: 30)
+    }
+
+    public func live() async -> LiveState? {
+        let r = await run(["turtle", "live"], timeout: 30)
+        guard r.ok else { return nil }
+        return try? JSONDecoder().decode(LiveState.self, from: Data(r.out.utf8))
     }
 
     public func pause() async -> CommandResult { await run(["turtle", "pause"], timeout: 30) }

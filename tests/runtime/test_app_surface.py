@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import time
 import os
 import shutil
 import subprocess
@@ -20,7 +21,7 @@ import tempfile
 from pathlib import Path
 
 KIT = Path(__file__).resolve().parents[2]
-W = Path(tempfile.mkdtemp(prefix="test-app-surface-"))
+W = Path(tempfile.mkdtemp(prefix="test-app-surface-")).resolve()  # macOS: /var is a link to /private/var
 FAILS: list[str] = []
 N = 0
 
@@ -158,6 +159,22 @@ def main() -> int:
     check("adopt: doctor finds toolkit, hooks and rules current",
           "ok    toolkit path matches" in r.stdout and "ok    hooks installed" in r.stdout
           and "ok    rules copies current" in r.stdout, r.stdout[-800:])
+    r = org("turtle", "adopt", "--if-moved", kit=app_kit)
+    check("adopt --if-moved: nothing to do when this toolkit already runs it", r.returncode == 0 and r.stdout == "",
+          r.stdout + r.stderr)
+    link = W / "link-to-app"
+    link.symlink_to(W / "Coherent Turtle.app")
+    m2 = json.loads((root / ".organism" / "organism.json").read_text())
+    m2["kit"] = str(link / "Contents" / "Resources" / "toolkit")      # same toolkit, other path form (/var vs /private/var)
+    (root / ".organism" / "organism.json").write_text(json.dumps(m2))
+    r = org("turtle", "adopt", "--if-moved", kit=app_kit)
+    check("adopt --if-moved: the same toolkit under another path form is not a move", r.stdout == "", r.stdout)
+    m2["kit"] = "/nonexistent/old/toolkit"
+    (root / ".organism" / "organism.json").write_text(json.dumps(m2))
+    r = org("turtle", "adopt", "--if-moved", kit=app_kit)
+    meta = json.loads((root / ".organism" / "organism.json").read_text())
+    check("adopt --if-moved: a moved app takes the folder over again", r.returncode == 0 and meta.get("kit") == str(app_kit),
+          r.stdout + r.stderr)
     check("adopt: refused inside a member session",
           org("turtle", "adopt", kit=app_kit, ORGANISM_MEMBER="root").returncode != 0)
 
@@ -177,6 +194,71 @@ def main() -> int:
     r = subprocess.run([sys.executable, "-c", probe, str(app_kit / "core" / "model")], env=pe, capture_output=True, text=True)
     check("bundled engine: used first, nothing to download", r.stdout.splitlines()[:2] == [str(eng), "True"],
           r.stdout + r.stderr)
+
+    # ---- a task that waits says why (a model server not answering), instead of looking dropped
+    st0 = json.loads(org("turtle", "app-state").stdout)
+    check("waiting_on: none while nothing you asked waits", st0.get("waiting_on") is None, str(st0.get("waiting_on")))
+    org("turtle", "urgent", "Summarise the notes")
+    sp = slot.state_dir(root) / "stats.json"
+    stats = json.loads(sp.read_text()) if sp.exists() else {}
+    ck = subprocess.run([sys.executable, "-c", "import sys; sys.path.insert(0, sys.argv[1]); import turtle as t; "
+                         "from pathlib import Path; print(t.member_facts(Path(sys.argv[2]), 'root')['credential'])",
+                         str(KIT / "core" / "turtle"), str(root)], env=env(ORGANISM_ROOT=str(root)),
+                        capture_output=True, text=True).stdout.strip() or "open:unsloth"
+    stats.setdefault("holds", {})["claude-account-of-a-member"] = {"until": time.time() + 540, "kind": "rate_limit",
+                                                                   "why": "not root's"}
+    stats["holds"][ck] = {"until": time.time() + 540, "kind": "model_down",
+                                                     "why": "the local model server for 'unsloth' is not answering"}
+    sp.write_text(json.dumps(stats))
+    w = json.loads(org("turtle", "app-state").stdout).get("waiting_on") or {}
+    check("waiting_on: a held model server is named as the reason", w.get("kind") == "model_down"
+          and w.get("requests", 0) >= 1 and 0 < (w.get("retry_in_sec") or 0) <= 540 and w.get("server") == "unsloth", str(w))
+    fd = json.loads(org("turtle", "app-state").stdout).get("requests") or []
+    check("feed: what you asked shows, waiting, with the reason", bool(fd) and fd[0].get("asked") == "Summarise the notes"
+          and fd[0].get("state") == "waiting" and fd[0].get("reason_kind") == "model_down", str(fd)[:300])
+    rq = sorted((root / ".organism" / "turtle" / "requests").glob("*.json"))[-1]
+    dn = rq.parent / "done" / rq.name
+    dn.parent.mkdir(exist_ok=True)
+    qd = json.loads(rq.read_text())
+    qd.update({"turn_id": "t-feed", "outcome": "ok", "ended_at": qd["created_at"]})
+    dn.write_text(json.dumps(qd))
+    rq.unlink()
+    fd = json.loads(org("turtle", "app-state").stdout).get("requests") or []
+    check("feed: an answered request stays, done, with its turn", bool(fd) and fd[0].get("state") == "done"
+          and fd[0].get("turn_id") == "t-feed", str(fd)[:300])
+    stats["holds"][ck]["until"] = time.time() - 1
+    sp.write_text(json.dumps(stats))
+    w = json.loads(org("turtle", "app-state").stdout).get("waiting_on")
+    check("waiting_on: an expired hold is not a reason", w is None or w.get("kind") != "model_down", str(w))
+
+    # ---- live view of the running task: last actions in plain words, and how long since the last one
+    import datetime
+    now_iso = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    curf = root / ".organism" / "turtle" / "current.json"
+    curf.write_text(json.dumps({"status": "RUNNING", "turn_id": "t-live", "member": "root",
+                                "why": "Sort the receipts", "started_at": now_iso}))
+    (root / "logs").mkdir(exist_ok=True)
+    lg = root / "logs" / ("root-" + now_iso.replace(":", "-") + ".jsonl")
+    ev = [{"type": "step_start", "timestamp": 1797024524455, "part": {"type": "step-start"}},
+          {"type": "tool_use", "timestamp": 1797024596986, "part": {"type": "tool", "tool": "read", "state": {
+              "status": "completed", "input": {"filePath": str(root / "notes" / "receipts.md")}, "output": "x" * 500}}},
+          {"type": "tool_use", "timestamp": 1797024597986, "part": {"type": "tool", "tool": "bash", "state": {
+              "input": {"command": "ls -la receipts"}}}},
+          {"type": "text", "timestamp": 1797024598986, "part": {"type": "text", "text": "I found 14 receipts."}},
+          {"type": "assistant", "message": {"id": "m1", "content": [{"type": "tool_use", "name": "Write",
+                                                                     "input": {"file_path": str(root / "out.md")}}]}}]
+    lg.write_text("\n".join(json.dumps(e) for e in ev) + "\n")
+    r = org("turtle", "live")
+    lv = json.loads(r.stdout or "{}")
+    texts = [e["text"] for e in lv.get("events", [])]
+    check("live: the running task's actions in plain words",
+          lv.get("running") and texts == ["Read notes/receipts.md", "Ran: ls -la receipts", "I found 14 receipts.",
+                                          "Wrote out.md"], r.stdout[-500:] + r.stderr[-300:])
+    check("live: last activity is measured", isinstance(lv.get("last_activity_sec"), int)
+          and lv["last_activity_sec"] < 60 and lv.get("stall_after_sec", 0) > 0, str(lv)[:300])
+    check("live: tool output is never shown", "xxxx" not in r.stdout)
+    curf.unlink()
+    check("live: nothing running", json.loads(org("turtle", "live").stdout).get("running") is False)
 
     # ---- download progress as JSON lines
     src = W / "m.gguf"

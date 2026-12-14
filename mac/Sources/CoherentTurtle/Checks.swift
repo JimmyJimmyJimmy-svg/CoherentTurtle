@@ -34,7 +34,7 @@ enum Checks {
     }
 
     static func state(now: Bool = false, results: Bool = true, decision: Bool = false, paused: Bool = false,
-                      loop: Bool = true) -> AppState {
+                      loop: Bool = true, modelDown: Bool = false, feed: Bool = false) -> AppState {
         var j = "{\"v\": 1, \"name\": \"Turtle\", \"mode\": \"turtle\", \"loop_running\": \(loop), \"paused\": \(paused),"
         j += "\"default_pipe\": \"open\", \"waiting\": 0, \"model\": {\"model\": \"qwen3.5-9b\", \"engine\": \"llama.cpp\"},"
         if now {
@@ -46,6 +46,16 @@ enum Checks {
             j += "\"question\": \"Which months should the spending table cover?\", \"options\": ["
             j += "{\"id\": \"q4\", \"label\": \"October to December\", \"recommended\": true},"
             j += "{\"id\": \"year\", \"label\": \"The whole year\"}, {\"id\": \"dec\", \"label\": \"December only\"}]}],"
+        }
+        if modelDown {
+            j += "\"waiting_on\": {\"kind\": \"model_down\", \"server\": \"unsloth\", \"requests\": 1, \"retry_in_sec\": 480},"
+        }
+        if feed || modelDown {
+            j += "\"requests\": [{\"id\": \"r3\", \"asked\": \"Find the cheapest flights to Lisbon in March\","
+            j += "\"at\": \"\(iso(-1))\", \"state\": \"\(modelDown ? "waiting" : "working")\""
+            j += modelDown ? ", \"reason_kind\": \"model_down\"}," : "},"
+            j += "{\"id\": \"r2\", \"asked\": \"Summarise this week's meeting notes\", \"at\": \"\(iso(-25))\","
+            j += "\"state\": \"done\", \"outcome\": \"ok\", \"turn_id\": \"t4\", \"ended_at\": \"\(iso(-12))\"}],"
         }
         j += "\"results\": \(results ? resultsJSON : "[]")}"
         return fixture(j)
@@ -63,12 +73,21 @@ enum Checks {
         m.download = download
         m.needsApproval = approval
         if approval {
-            m.serviceNote = "macOS asks you to allow Turtle in the background: System Settings > General > Login Items, switch Coherent Turtle on."
+            m.serviceNote = "One more step: macOS needs your OK to let Turtle run in the background. Click Open Login Items, then switch on Coherent Turtle."
         }
         m.recommendation = try? JSONDecoder().decode(Recommendation.self, from: Data("""
         {"model": {"id": "qwen3.5-9b", "name": "Qwen3.5 9B", "size": 5690000000, "for": "everyday tasks"},
-         "why": "this Mac has 32 GB of memory shared by its CPU and GPU"}
+         "why": "fits this Mac's 32 GB of memory"}
         """.utf8))
+        m.foundModels = [
+            FoundModel(path: "/hf/qwen3-8b.gguf", source: "Hugging Face", name: "unsloth/Qwen3-8B-GGUF · Qwen3-8B-Q4_K_M",
+                       sizeGb: 4.7),
+            FoundModel(path: "/hf/llama", format: "safetensors", source: "Hugging Face",
+                       name: "mlx-community/Llama-3.2-3B-Instruct-4bit", sizeGb: 1.7),
+            FoundModel(path: "/ollama/blob", source: "Ollama", name: "llama3.2:latest", sizeGb: 2.0),
+            FoundModel(path: "/lms/big.gguf", source: "LM Studio", name: "Llama-3.3-70B-Instruct-Q4_K_M", sizeGb: 39.6,
+                       runsHere: false, why: "needs about 48 GB of memory; too big for this machine"),
+        ]
         return m
     }
 
@@ -85,8 +104,10 @@ enum Checks {
             ("panel-paused", model(state(paused: true)), 0),
             ("panel-not-running", model(state(loop: false)), 0),
             ("panel-sent", model(state(now: true), flash: "Turtle does this next."), 0),
-            ("panel-error", model(state(), error: "Not sent: the turtle did not answer (exit 1)"), 0),
+            ("panel-error", model(state(), error: "Your task wasn't sent. Turtle didn't respond. Try again in a moment."), 0),
             ("panel-needs-approval", model(state(), approval: true), 0),
+            ("panel-feed", model(state(now: true, feed: true)), 0),
+            ("panel-model-server-down", model(state(modelDown: true)), 0),
         ]
         let setup: [(String, SetupStep, DownloadProgress?)] = [
             ("setup-1-welcome", .welcome, nil),
@@ -97,6 +118,7 @@ enum Checks {
             ("setup-4b-own-server", .ownServer("unsloth", "http://127.0.0.1:8888/v1"), nil),
             ("setup-5-background", .background, nil),
             ("setup-6-done", .done, nil),
+            ("setup-0-move-first", .moveFirst, nil),
             ("setup-7-failed", .failed("The Turtle folder could not be created: permission denied (~/Turtle)"), nil),
         ]
         for (name, st, dl) in setup {
@@ -106,6 +128,21 @@ enum Checks {
         }
         shots.append(("setup-6b-done-needs-approval", model(state(), step: .done, approval: true), 1))
         shots.append(("settings", model(state()), 2))
+        let lm = model(state(now: true))
+        lm.live = try? JSONDecoder().decode(LiveState.self, from: Data("""
+        {"running": true, "asked": "Sort the receipts in Downloads into a spending table", "minutes": 12, "steps": 9,
+         "last_activity_sec": 3, "stall_after_sec": 720, "events": [
+          {"kind": "action", "text": "Read receipts/2026-11.pdf"}, {"kind": "action", "text": "Ran: ls receipts"},
+          {"kind": "said", "text": "There are 14 receipts from October to December. I'll group them by month."},
+          {"kind": "action", "text": "Wrote spending-table.md"}]}
+        """.utf8))
+        shots.append(("live-working", lm, 3))
+        let ls = model(state(now: true))
+        ls.live = try? JSONDecoder().decode(LiveState.self, from: Data("""
+        {"running": true, "asked": "Rename the photos by date", "minutes": 25, "steps": 4, "last_activity_sec": 420,
+         "stall_after_sec": 720, "events": [{"kind": "action", "text": "Ran: exiftool -r photos"}]}
+        """.utf8))
+        shots.append(("live-stalled", ls, 3))
         var index: [[String: Any]] = []
         for (name, m, kind) in shots {
             for dark in [false, true] {
@@ -113,9 +150,11 @@ enum Checks {
                 let shot: (Data?, Int)
                 switch kind {
                 case 1: shot = await Snapshot.png(SetupView().background(Color(nsColor: .windowBackgroundColor)),
-                                                             model: m, dark: dark, size: CGSize(width: 520, height: 440))
+                                                             model: m, dark: dark, size: CGSize(width: 540, height: 520))
                 case 2: shot = await Snapshot.png(SettingsView().background(Color(nsColor: .windowBackgroundColor)),
                                                              model: m, dark: dark, size: CGSize(width: 460, height: 520))
+                case 3: shot = await Snapshot.png(LiveView().background(Color(nsColor: .windowBackgroundColor)),
+                                                  model: m, dark: dark, size: CGSize(width: 480, height: 460))
                 default: shot = await Snapshot.png(PanelView().background(Color(nsColor: .windowBackgroundColor)),
                                                               model: m, dark: dark)
                 }
@@ -169,7 +208,7 @@ enum Checks {
         let modeBefore = m.config.serviceMode ?? "none"
         let running = await m.ensureLoopRuns(seconds: 60)       // the app's own fallback: login item -> launch agent
         await m.poll()
-        rec("the loop answers (app-state)", running, "loop_running \(String(describing: m.state?.loopRunning)); mode \(modeBefore) -> \(m.config.serviceMode ?? "none"); \(m.config.serviceNote ?? ""); error \(m.error ?? "-")")
+        rec("the loop answers (app-state)", running, "loop_running \(String(describing: m.state?.loopRunning)); mode \(modeBefore) -> \(m.config.serviceMode ?? "none"); \(m.config.serviceDetail ?? ""); error \(m.error ?? "-")")
 
         m.taskText = "Write one sentence about turtles into NOTES/turtle.md."
         await m.send()

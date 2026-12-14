@@ -20,12 +20,24 @@ Needs: a Mac with Apple silicon (M1 or newer), macOS 13 or newer, about 1 GB for
 Click the turtle in the menu bar:
 
 - **What should Turtle do?** Type a task and press Return. It starts now, or next if something is running.
-- The line below says what it is doing and for how long. **Stop this task** winds the current task down.
-- **Recent results**: each finished task with what it made. The arrow opens the file, the magnifier shows it in
+- The line below says what it is doing and for how long. **Stop this task** winds the current task down. When a task
+  cannot start, it says why in plain words (for example: your model server, such as Unsloth, is not running) with a
+  button to use a model on this Mac instead.
+- **You asked**: every task you sent (from the app or `organism turtle urgent`), newest first, with its state: waiting
+  (and why), working, done (the arrow opens the result) or stopped. Nothing you send disappears from this list.
+- **Recent results**: each finished task with what it made. The arrow opens the file, the folder shows it in
   Finder.
 - When Turtle needs a decision, the question appears with its choices (also as a notification with buttons).
 - **Pause / Resume**, **Folder** (your Turtle folder), and in the `...` menu: Settings, Advanced (the full console in
-  your browser; the sign-in code is copied for you), Quit.
+  your browser, already signed in), Quit.
+
+**Models already on this Mac.** The model step and Settings list the models other apps keep: the Hugging Face cache
+(where Unsloth, TensorFold, mlx-lm and transformers download), LM Studio, Ollama, Jan, GPT4All and llama.cpp's cache,
+grouped by where they came from, with their size and whether this Mac can run them. **Use** runs one where it is:
+nothing is copied and the other app's folder is not changed. **Look in a Folder...** searches a folder you choose;
+**Choose a File...** takes any GGUF file or MLX model folder. From Terminal: `organism model found`. Not yet checked
+on a real Mac: where TensorFold keeps models outside the Hugging Face cache (the app also looks in ~/.tensorfold and
+~/Library/Application Support/TensorFold).
 
 The turtle icon shows the state: outline = resting, filled = working, orange = needs you, triangle = problem.
 

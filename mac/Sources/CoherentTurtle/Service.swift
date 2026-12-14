@@ -48,8 +48,8 @@ final class BackgroundService {
                 }
                 if st == .requiresApproval {
                     return Outcome(mode: "login-item",
-                                   note: "macOS asks you to allow Turtle in the background: System Settings > General > "
-                                       + "Login Items, switch Coherent Turtle on.",
+                                   note: "One more step: macOS needs your OK to let Turtle run in the background. "
+                                       + "Click Open Login Items, then switch on Coherent Turtle.",
                                    needsApproval: true, detail: detail.joined(separator: "; "))
                 }
             } catch {

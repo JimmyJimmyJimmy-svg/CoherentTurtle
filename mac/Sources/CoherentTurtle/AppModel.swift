@@ -11,6 +11,7 @@ enum SetupStep: Equatable {
     case background                 // notifications + background
     case done
     case failed(String)
+    case moveFirst                  // opened from the disk image or a temporary copy: move to Applications first
 }
 
 @MainActor
@@ -22,11 +23,20 @@ final class AppModel: ObservableObject {
     @Published var error: String?
     @Published var busy: String?
     @Published var flash: String?           // a short confirmation under the task box
+    @Published var pendingTask: String?     // sent, not yet picked up (until the next state shows it)
     @Published var config = AppConfig()
     @Published var step: SetupStep = .welcome
     @Published var download: DownloadProgress?
     @Published var recommendation: Recommendation?
     @Published var models: [ModelRow] = []
+    @Published var foundModels: [FoundModel] = []
+    @Published var live: LiveState?
+    private var liveTimer: Timer?
+    private var liveBusy = false
+    private var foundGeneration = 0
+    /// set when the folder could not be taken over after the app moved; shown until a later launch succeeds
+    @Published var adoptProblem: String?
+    @Published var lookingForModels = false
     @Published var serviceNote: String = ""
     @Published var needsApproval = false
     @Published var taskText = ""
@@ -60,18 +70,100 @@ final class AppModel: ObservableObject {
 
     // MARK: start
 
+    /// Opened from the disk image, or from a copy macOS runs from a temporary place (an app not yet moved out of
+    /// Downloads). Setting up from there would point the Turtle folder and the background agents at a path that
+    /// disappears, so the app asks to be moved to Applications first.
+    static func runsFromTemporaryPlace(_ bundlePath: String = Bundle.main.bundlePath) -> Bool {
+        let ro = (try? URL(fileURLWithPath: bundlePath).resourceValues(forKeys: [.volumeIsReadOnlyKey]))?.volumeIsReadOnly ?? false
+        return AppLocation.isTemporary(bundlePath, readOnlyVolume: ro)
+    }
+
     func start() {
         Notifier.shared.model = self
         Notifier.shared.setUp()
+        if AppModel.runsFromTemporaryPlace() {
+            step = .moveFirst
+            windows.showSetup()
+            return
+        }
         if config.firstRunDone, let p = config.organismPath,
            FileManager.default.fileExists(atPath: p + "/.organism/organism.json") {
-            serviceNote = config.serviceNote ?? ""
-            startPolling()
-            Task { await self.refreshBackgroundIfNeeded() }
+            serviceNote = AppModel.backgroundNote(config.serviceMode)   // never the stored trace (older versions kept it there)
+            Task {
+                // the app was moved since it took this folder over: run it from here (prints nothing otherwise),
+                // and set the background run up again, since it starts the toolkit by its old path
+                let ad = await self.toolkit.run(["turtle", "adopt", "--if-moved"], timeout: 300)
+                if !ad.ok {
+                    self.adoptProblem = "Turtle couldn't update its folder after the app was moved. Quit and open it again."
+                } else if !ad.out.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, self.config.startAtLogin {
+                    self.config.serviceDetail = await self.service.disable(toolkit: self.toolkit, mode: self.config.serviceMode)
+                    self.config.serviceMode = nil
+                    self.apply(await self.service.enable(toolkit: self.toolkit, places: self.places))
+                    _ = await self.service.kick(mode: self.config.serviceMode, toolkit: self.toolkit)
+                }
+                self.startPolling()
+                await self.refreshBackgroundIfNeeded()
+            }
         } else {
             config.firstRunDone = false
             Task { await self.beginSetup() }
         }
+    }
+
+    /// The live view reads the running task every 2 s while its window is open.
+    func startLive() {
+        liveTimer?.invalidate()
+        liveTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
+            Task { @MainActor in await self?.refreshLive() }
+        }
+        Task { await refreshLive() }
+    }
+
+    func stopLive() {
+        liveTimer?.invalidate()
+        liveTimer = nil
+    }
+
+    func refreshLive() async {
+        guard !preview, !liveBusy else { return }
+        liveBusy = true
+        defer { liveBusy = false }
+        live = await toolkit.live()
+    }
+
+    /// The one sentence Settings shows about the background run.
+    static func backgroundNote(_ mode: String?) -> String {
+        switch mode {
+        case "login-item", "launch-agent": return "Turtle runs in the background and starts when you log in."
+        default: return ""
+        }
+    }
+
+    /// Settings' "In use": the turtle's own model, or the other app an earlier install uses (Unsloth ...).
+    var modelInUse: String {
+        if state?.model?.model != nil { return Presenter.modelLine(state?.model, names: modelNames) }
+        if let o = toolkit.organism, let own = Migration.ownServer(organism: o) {
+            return Migration.appName(own.name) == "your model server" ? "Your own model server"
+                : "\(Migration.appName(own.name)) (another app)"
+        }
+        return "No model chosen yet"
+    }
+
+    /// The feed: what you asked (newest first, at most 5), with the one just sent shown at once, before the next read.
+    var feed: [AppState.Request] {
+        var rows = Array((state?.requests ?? []).prefix(5))
+        if let t = pendingTask, !rows.contains(where: { $0.asked == t }) {
+            rows.insert(AppState.Request(id: "pending", asked: t, at: nil, state: "waiting"), at: 0)
+        }
+        return Array(rows.prefix(5))
+    }
+
+    /// Display names of the models this Mac knows (Settings shows "Qwen3.5 9B", not its id).
+    var modelNames: [String: String] {
+        var d: [String: String] = [:]
+        for r in models { if let n = r.name, !n.isEmpty { d[r.id] = n } }
+        if let r = recommendation, let n = r.model.name { d[r.model.id] = n }
+        return d
     }
 
     func startPolling() {
@@ -87,11 +179,17 @@ final class AppModel: ObservableObject {
         polling = true
         defer { polling = false }
         let (s, err) = await toolkit.appState()
-        if let s = s { state = s }
-        error = err
+        if let s = s {
+            state = s
+            if let t = pendingTask, s.now != nil || (s.requests ?? []).contains(where: { $0.asked == t }) { pendingTask = nil }
+        }
+        error = err ?? adoptProblem
         var problems: [(cause: String, text: String)] = []
         if let s = s, s.mode == "turtle", s.loopRunning == false, s.paused != true, config.firstRunDone {
-            problems.append(("loop", "Turtle stopped running. Open the menu and choose Start Turtle."))
+            problems.append(("loop", "Turtle stopped. Click here, then choose Start Turtle."))
+        }
+        if let s = s, let w = s.waitingOn, s.paused != true {
+            problems.append(("waiting-" + (w.kind ?? ""), Presenter.waitingText(w)))
         }
         if let free = freeDiskGB(), free < 3 {
             problems.append(("disk", "Your disk is almost full (\(Int(free)) GB free). Turtle may stop."))
@@ -137,11 +235,17 @@ final class AppModel: ObservableObject {
         busy = nil
         if r.ok {
             taskText = ""
-            flash = state?.now == nil ? "Turtle starts on it now." : "Turtle does this next."
-            Task { try? await Task.sleep(nanoseconds: 4_000_000_000); self.flash = nil }
+            if state?.now == nil {
+                flash = "Sent."
+                pendingTask = t
+                Task { try? await Task.sleep(nanoseconds: 60_000_000_000); if self.pendingTask == t { self.pendingTask = nil } }
+            } else {
+                flash = "Added. Turtle starts it when the current task is done."
+            }
+            Task { try? await Task.sleep(nanoseconds: 5_000_000_000); self.flash = nil }
             await poll()
         } else {
-            error = "Not sent: \(r.message)"
+            error = "Your task wasn't sent. \(r.message) Try again in a moment."
         }
     }
 
@@ -177,7 +281,7 @@ final class AppModel: ObservableObject {
         guard config.serviceMode == "login-item" else { return false }
         _ = await service.disable(toolkit: toolkit, mode: "login-item")
         apply(await service.enable(toolkit: toolkit, places: places, forcePlist: true))
-        config.serviceNote = (config.serviceNote ?? "") + "; the login item did not start the loop within \(seconds) s"
+        config.serviceDetail = (config.serviceDetail ?? "") + "; the login item did not start the loop within \(seconds) s"
         saveConfig()
         _ = await service.kick(mode: config.serviceMode, toolkit: toolkit)
         for _ in 0..<(seconds / 3) {
@@ -226,18 +330,20 @@ final class AppModel: ObservableObject {
         if console == nil || console?.isRunning != true {
             try? FileManager.default.createDirectory(at: places.logs, withIntermediateDirectories: true)
             console = toolkit.spawn(["serve", "--port", "\(port)"], log: places.logs.appendingPathComponent("console.log"))
-            try? await Task.sleep(nanoseconds: 1_500_000_000)
         }
-        let pb = NSPasteboard.general
-        pb.clearContents()
-        pb.setString(code, forType: .string)
-        NSWorkspace.shared.open(URL(string: "http://127.0.0.1:\(port)/")!)
-        flash = "Advanced opened in your browser. Paste the sign-in code (copied for you)."
-        let count = pb.changeCount
-        Task {      // the code does not stay on the clipboard
-            try? await Task.sleep(nanoseconds: 90_000_000_000)
-            if NSPasteboard.general.changeCount == count { NSPasteboard.general.clearContents() }
+        // wait until it answers (a first start can take several seconds), so the browser never opens on an error page
+        for _ in 0..<40 {
+            if let u = URL(string: "http://127.0.0.1:\(port)/"),
+               let (_, resp) = try? await URLSession.shared.data(from: u), (resp as? HTTPURLResponse) != nil { break }
+            try? await Task.sleep(nanoseconds: 500_000_000)
         }
+        // signed in on open: the code rides in the URL fragment, which the browser never sends to the server; the
+        // console takes it off the address bar at once (core/serve/console/console.js boot). A new one replaces it
+        // (and the old one stops working) every time Advanced is opened.
+        let enc = code.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? code
+        guard let url = URL(string: "http://127.0.0.1:\(port)/#key=\(enc)") else { return }
+        NSWorkspace.shared.open(url)
+        flash = "Advanced opened in your browser."
     }
 
     func quit() {
@@ -251,7 +357,7 @@ final class AppModel: ObservableObject {
         if on {
             apply(await service.enable(toolkit: toolkit, places: places))
         } else {
-            serviceNote = await service.disable(toolkit: toolkit, mode: config.serviceMode)
+            config.serviceDetail = await service.disable(toolkit: toolkit, mode: config.serviceMode)
             config.serviceMode = nil
             serviceNote = "Turtle no longer starts when you log in. It starts when you open the app."
         }
@@ -261,7 +367,8 @@ final class AppModel: ObservableObject {
 
     func apply(_ o: BackgroundService.Outcome) {
         config.serviceMode = o.mode
-        config.serviceNote = o.detail
+        config.serviceNote = o.note
+        config.serviceDetail = o.detail
         serviceNote = o.note
         needsApproval = o.needsApproval
         saveConfig()
@@ -290,6 +397,7 @@ final class AppModel: ObservableObject {
 
     func loadModels() async {
         guard !preview else { return }
+        if foundModels.isEmpty { Task { await self.loadFound() } }
         let r = await toolkit.run(["model", "list", "--json"], timeout: 60)
         if r.ok, let rows = try? JSONDecoder().decode([ModelRow].self, from: Data(r.out.utf8)) { models = rows }
         let rec = await toolkit.run(["model", "recommend", "--json"], timeout: 60)
@@ -316,9 +424,53 @@ final class AppModel: ObservableObject {
     }
 
     /// A model file the person already has: GGUF file or a safetensors folder (never copied).
-    func importModel(_ url: URL) async -> Bool {
+    /// Models other apps keep on this Mac; a folder you chose is looked in too.
+    func loadFound(in folder: URL? = nil) async {
+        guard !preview else { return }
+        foundGeneration += 1
+        let gen = foundGeneration
+        lookingForModels = true
+        var args = ["model", "found", "--json"]
+        if let f = folder { args += ["--in", f.path] }
+        let r = await toolkit.run(args, timeout: 120)
+        guard gen == foundGeneration else { return }      // a newer search (a folder you chose) wins
+        lookingForModels = false
+        if r.ok, let rows = try? JSONDecoder().decode([FoundModel].self, from: Data(r.out.utf8)) {
+            foundModels = rows
+        }
+    }
+
+    func lookInFolder() async {
+        let p = NSOpenPanel()
+        p.title = "Look for models in a folder"
+        p.canChooseFiles = false
+        p.canChooseDirectories = true
+        p.allowsMultipleSelection = false
+        NSApp.activate(ignoringOtherApps: true)
+        guard p.runModal() == .OK, let u = p.url else { return }
+        await loadFound(in: u)
+        if !foundModels.contains(where: { $0.source == "Folder you chose" }) {
+            error = "No model Turtle can run was found in \(Migration.tilde(u))."
+        }
+    }
+
+    /// Use a model where it is (linked, never copied; the other app's folder is not changed).
+    func useFound(_ f: FoundModel) async -> Bool {
+        error = nil
+        if let id = f.importedAs { return await useModel(id) }
+        return await importModel(URL(fileURLWithPath: f.path), name: f.name)
+    }
+
+    func setupFound(_ f: FoundModel) async {
+        step = .working("Setting up \(f.displayName)...")
+        if await useFound(f) { step = .background } else { step = .model }
+    }
+
+    func importModel(_ url: URL, name: String? = nil) async -> Bool {
         guard !preview else { return false }
-        let r = await toolkit.run(["model", "import", url.path], timeout: 120)
+        var args = ["model", "import", url.path]
+        if let n = name, !n.isEmpty { args += ["--name", n] }
+        let r = await toolkit.run(args, timeout: 120)
         guard r.ok else { error = "This model cannot be used: \(r.message)"; return false }
         await loadModels()
         let id = models.first { $0.path == url.path || $0.path == url.resolvingSymlinksInPath().path }?.id
@@ -355,15 +507,15 @@ final class AppModel: ObservableObject {
 
     /// Keep an earlier install's organism: its old background agents stop, this app runs it from now on.
     func adopt(_ org: URL) async {
-        step = .working("Moving your Turtle to this app...")
+        step = .working("Connecting Turtle to \(Migration.tilde(org))...")
         toolkit.organism = org
         let un = await toolkit.run(["turtle", "uninstall"], timeout: 300)
         let ad = await toolkit.run(["turtle", "adopt"], timeout: 300)
-        guard ad.ok else { step = .failed("Your Turtle could not be moved: \(ad.message)"); return }
+        guard ad.ok else { step = .failed("Turtle couldn't use this folder: \(ad.message)"); return }
         config.organismPath = org.path
         config.createdByApp = false
         config.migratedFrom = org.path
-        config.serviceNote = "earlier agent: \(un.ok ? "removed" : un.message)"
+        config.serviceDetail = "earlier agent: \(un.ok ? "removed" : un.message)"
         saveConfig()
         if let own = Migration.ownServer(organism: org) {
             step = .ownServer(own.name, own.url)

@@ -1264,6 +1264,13 @@ class SignIn extends PC {
 
 // ------------------------------------------------------------------ boot
 (async function boot() {
+  // the Mac app opens the console with a fresh key in the fragment (#key=...): fragments never reach the server or its
+  // logs; take it off the address bar first, before anything waits, then sign in with it
+  let given = '';
+  if (location.hash.indexOf('#key=') === 0) {
+    try { given = decodeURIComponent(location.hash.slice(5)); } catch (e) { given = ''; }
+    history.replaceState(null, '', location.pathname + location.search);
+  }
   const el = document.getElementById('dc-root');
   const q = new URLSearchParams(location.search), props = {};
   ['view', 'dock', 'dockId', 'theme'].forEach(k => { if (q.get(k)) props[k] = q.get(k); });   // deep links; QA-only props stay off
@@ -1278,6 +1285,10 @@ class SignIn extends PC {
   };
   let s = null;
   try { s = await seedApi.session(); } catch (e) { s = null; }
+  if (!s && given) {
+    try { await seedApi.login(given); s = true; } catch (e) { s = null; }
+  }
+  given = '';
   if (s) start();
   else render(h(SignIn, { theme, done: start }), el);
 })();

@@ -19,13 +19,50 @@ public struct AppState: Decodable, Equatable {
     public var decisions: [Decision]?
     public var notices: [Notice]?
     public var model: Model?
+    public var waitingOn: WaitingOn?
+    public var requests: [Request]?
 
     enum CodingKeys: String, CodingKey {
         case v, at, organism, name, mode, now, waiting, spend, results, decisions, notices, model, paused
         case loopRunning = "loop_running", parkedReason = "parked_reason", defaultPipe = "default_pipe"
+        case waitingOn = "waiting_on", requests
+    }
+
+    /// Something you asked for, from the turtle's own request record (core/turtle/turtle.py feed).
+    public struct Request: Decodable, Equatable, Identifiable {
+        public var id: String
+        public var asked: String?
+        public var at: String?
+        public var state: String?          // waiting | working | done | stopped
+        public var reasonKind: String?
+        public var outcome: String?
+        public var turnId: String?
+        public var endedAt: String?
+        enum CodingKeys: String, CodingKey {
+            case id, asked, at, state, outcome
+            case reasonKind = "reason_kind", turnId = "turn_id", endedAt = "ended_at"
+        }
+        public init(id: String, asked: String?, at: String? = nil, state: String?, reasonKind: String? = nil,
+                    outcome: String? = nil, turnId: String? = nil, endedAt: String? = nil) {
+            self.id = id; self.asked = asked; self.at = at; self.state = state; self.reasonKind = reasonKind
+            self.outcome = outcome; self.turnId = turnId; self.endedAt = endedAt
+        }
     }
 
     public init() {}
+
+    /// Why your requests are not running (core/turtle/turtle.py waiting_on).
+    public struct WaitingOn: Decodable, Equatable {
+        public var kind: String?
+        public var why: String?
+        public var requests: Int?
+        public var retryInSec: Int?
+        public var server: String?
+        enum CodingKeys: String, CodingKey { case kind, why, requests, server; case retryInSec = "retry_in_sec" }
+        public init(kind: String?, why: String? = nil, requests: Int? = 1, retryInSec: Int? = nil, server: String? = nil) {
+            self.kind = kind; self.why = why; self.requests = requests; self.retryInSec = retryInSec; self.server = server
+        }
+    }
 
     public struct Now: Decodable, Equatable {
         public var member: String?
@@ -173,4 +210,69 @@ public struct DownloadProgress: Decodable, Equatable {
         guard s.hasPrefix("{\"progress\"") else { return nil }
         return try? JSONDecoder().decode(DownloadProgress.self, from: Data(s.utf8))
     }
+}
+
+/// A model another app keeps on this Mac (`organism model found --json`, core/model/found.py).
+public struct FoundModel: Decodable, Equatable, Identifiable {
+    public var path: String
+    public var format: String?
+    public var source: String
+    public var name: String?
+    public var sizeGb: Double?
+    public var runsHere: Bool?
+    public var why: String?
+    public var importedAs: String?
+    public var id: String { path }
+    enum CodingKeys: String, CodingKey {
+        case path, format, source, name, why
+        case sizeGb = "size_gb", runsHere = "runs_here", importedAs = "imported_as"
+    }
+    public init(path: String, format: String? = "gguf", source: String, name: String?, sizeGb: Double? = nil,
+                runsHere: Bool? = true, why: String? = nil, importedAs: String? = nil) {
+        self.path = path; self.format = format; self.source = source; self.name = name; self.sizeGb = sizeGb
+        self.runsHere = runsHere; self.why = why; self.importedAs = importedAs
+    }
+
+    public var displayName: String { name ?? (path as NSString).lastPathComponent }
+
+    /// "4.7 GB" or, when this Mac cannot run it, why.
+    public var detail: String {
+        if runsHere == false, let w = why, !w.isEmpty { return w }
+        return sizeGb.map { String(format: "%.1f GB", $0) } ?? ""
+    }
+
+    public func inUse(_ modelId: String?) -> Bool { importedAs != nil && importedAs == modelId }
+
+    /// Grouped by where they came from, in the order the toolkit listed the places.
+    public static func grouped(_ all: [FoundModel]) -> [(source: String, models: [FoundModel])] {
+        var order: [String] = []
+        var by: [String: [FoundModel]] = [:]
+        for f in all {
+            if by[f.source] == nil { order.append(f.source) }
+            by[f.source, default: []].append(f)
+        }
+        return order.map { ($0, by[$0] ?? []) }
+    }
+}
+
+/// The running task as it happens (`organism turtle live`, core/turtle/turtle.py live).
+public struct LiveState: Decodable, Equatable {
+    public var running: Bool?
+    public var asked: String?
+    public var startedAt: String?
+    public var minutes: Double?
+    public var steps: Int?
+    public var lastActivitySec: Int?
+    public var stallAfterSec: Int?
+    public var events: [Event]?
+    public struct Event: Decodable, Equatable {
+        public var kind: String?      // action | said
+        public var text: String?
+        public var at: Double?
+    }
+    enum CodingKeys: String, CodingKey {
+        case running, asked, minutes, steps, events
+        case startedAt = "started_at", lastActivitySec = "last_activity_sec", stallAfterSec = "stall_after_sec"
+    }
+    public init() {}
 }

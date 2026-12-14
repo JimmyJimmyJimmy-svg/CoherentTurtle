@@ -6,6 +6,8 @@
   organism model get <id>                  download a model (checked against its sha256; an interrupted download resumes)
   organism model import <path> [--name N]  use a model you already have (GGUF file, or a safetensors folder); never copied
   organism model forget <id>               remove an imported model from the list (the file stays)
+  organism model found [--in DIR] [--json] models already on this machine, from the places other model apps keep them
+                                           (Hugging Face cache, LM Studio, Ollama, Jan, GPT4All, llama.cpp, ...); read-only
   organism model use <id> [--context N] [--port N]
                                            this organism's open pipe runs on that model: installs the engine it needs,
                                            records the endpoint 'engine' (made the default) and lets the turtle start it
@@ -412,7 +414,7 @@ def recommend(m: dict | None = None) -> dict:
         if c["min_total_mb"] <= total and (best is None or c["min_total_mb"] >= best["min_total_mb"]):
             best = c
     best = best or catalog()[0]
-    why = (f"this Mac has {total // 1024} GB of memory shared by its CPU and GPU" if apple else
+    why = (f"fits this Mac's {total // 1024} GB of memory" if apple else
            f"this machine has {total // 1024} GB of memory" + ("" if m.get("gpus") else " and no GPU (slow)"))
     return {"model": best, "why": why, "total_mb": total, "apple_silicon": apple}
 
@@ -747,7 +749,9 @@ def cmd_import(path: str, name: str | None) -> int:
         raise SystemExit(f"model: cannot use {path}: {d['why']}")
     if d["format"] == "safetensors" and plat() != "darwin-arm64":
         print("model: note: safetensors models run on Apple silicon Macs (mlx-lm); on this machine use a GGUF file")
-    mid = slug(name or Path(d["path"]).name)
+    # the name the person sees: the path they gave (a Hugging Face snapshot link names the file; its target is a blob)
+    given = Path(path).expanduser()
+    mid = slug(name or (given.name if given.is_file() or given.suffix.lower() == ".gguf" else Path(d["path"]).name))
     if mid in {c["id"] for c in catalog()}:
         mid = "my-" + mid
     ix = index()
@@ -758,7 +762,7 @@ def cmd_import(path: str, name: str | None) -> int:
     if mid in ix["models"] and ix["models"][mid].get("path") != d["path"]:
         raise SystemExit(f"model: the name {mid} is taken by {ix['models'][mid]['path']}; give another: --name <name>")
     ix["models"][mid] = {"path": d["path"], "format": d["format"], "source": "imported", "name": name or
-                         Path(d["path"]).name, "added": oc.utc_now()}
+                         (given.name if given.suffix.lower() == ".gguf" else Path(d["path"]).name), "added": oc.utc_now()}
     save_index(ix)
     print(f"model: {mid} = {d['path']} ({d['format']}; linked, not copied). Use it: organism model use {mid}")
     return 0
@@ -798,6 +802,35 @@ def cmd_list(root: Path | None, as_json: bool) -> int:
         size = f"{r['size_gb']} GB, " if r.get("size_gb") else ""
         print(f"  {r['id']:<22} {r['format']:<12} {size}{r.get('for') or r.get('path')}"
               + (f"  [{', '.join(flags)}]" if flags else ""))
+    return 0
+
+
+def cmd_found(extra: str | None, as_json: bool) -> int:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import found as foundmod
+    r = recommend()
+    rows = foundmod.found([extra] if extra else None, r.get("total_mb") or 0, bool(r.get("apple_silicon")))
+    have = {e.get("path"): mid for mid, e in index()["models"].items()}
+    for e in rows:
+        try:
+            e["imported_as"] = have.get(str(Path(e["path"]).resolve()))
+        except OSError:
+            e["imported_as"] = None
+    if as_json:
+        print(json.dumps(rows, indent=1))
+        return 0
+    if not rows:
+        print("model: no models found in the usual places" + (f" or in {extra}" if extra else "")
+              + "; use one by its path: organism model import <path>")
+        return 0
+    src = None
+    for e in rows:
+        if e["source"] != src:
+            src = e["source"]
+            print(src)
+        mark = "" if e["runs_here"] else f"  [{e['why']}]"
+        print(f"  {e['name']}  ({e['format']}, {e['size_gb']} GB){mark}\n    {e['path']}")
+    print("use one: organism model import <path> [--name N], then organism model use <id>")
     return 0
 
 
@@ -938,6 +971,7 @@ def main(argv: list[str]) -> int:
         os.environ["ORGANISM_ROOT"] = str(Path(org).expanduser().resolve())
     ctx, port, url, kenv = opt("--context", int), opt("--port", int), opt("--url"), opt("--key-env")
     model, runs, name, timeout = opt("--model"), opt("--runs", int), opt("--name"), opt("--timeout", float)
+    look_in = opt("--in")
     cmd = a[0] if a else "status"
     rest = a[1:]
     root = root_or_none()
@@ -949,6 +983,8 @@ def main(argv: list[str]) -> int:
     if cmd in ("help", "-h", "--help"):
         print(__doc__)
         return 0
+    if cmd == "found":
+        return cmd_found(look_in, as_json)
     if cmd == "recommend":
         return cmd_recommend(as_json)
     if cmd == "list":

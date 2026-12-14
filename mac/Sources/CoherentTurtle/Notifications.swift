@@ -55,7 +55,7 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         case .decision(let d):
             let choices = Presenter.choices(d).prefix(3)
             let cat = "decision-" + Notifier.stableId(d.path ?? "")
-            var actions = choices.map { UNNotificationAction(identifier: "opt:" + $0.id, title: String($0.label.prefix(40)),
+            var actions = choices.map { UNNotificationAction(identifier: "opt:" + $0.id, title: String($0.label.prefix($0.suggested ? 28 : 40)) + ($0.suggested ? " — suggested" : ""),
                                                              options: []) }
             actions.append(UNNotificationAction(identifier: "open", title: "Open", options: [.foreground]))
             decisionCategories[cat] = UNNotificationCategory(identifier: cat, actions: actions, intentIdentifiers: [],

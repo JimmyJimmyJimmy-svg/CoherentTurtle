@@ -65,8 +65,44 @@ final class TurtleCoreTests: XCTestCase {
         s.now = nil; s.paused = true
         XCTAssertTrue(Presenter.headline(s, error: nil).hasPrefix("Paused"))
         s.paused = false; s.loopRunning = false
-        XCTAssertTrue(Presenter.headline(s, error: nil).contains("not running"))
+        XCTAssertTrue(Presenter.headline(s, error: nil).contains("isn't running"))
         XCTAssertEqual(Presenter.headline(nil, error: "oops"), "oops")
+        s.loopRunning = true
+        XCTAssertEqual(Presenter.headline(s, error: nil), "Waiting for your answer below.")   // sample has a decision open
+        var w = AppState()
+        w.mode = "turtle"; w.loopRunning = true
+        w.waitingOn = .init(kind: "model_down", why: "the local model server for 'unsloth' is not answering", retryInSec: 540)
+        XCTAssertEqual(Presenter.mood(w, error: nil), .problem)
+        XCTAssertTrue(Presenter.headline(w, error: nil).contains("isn't answering"))
+        var w2 = w; w2.waitingOn?.server = "unsloth"
+        XCTAssertTrue(Presenter.headline(w2, error: nil).contains("Your model server (Unsloth) isn't running"))
+        XCTAssertTrue(Presenter.headline(w, error: nil).hasSuffix("tries again in 9 min."))
+        XCTAssertFalse(Presenter.headline(w, error: nil).contains("unsloth'"))
+        XCTAssertTrue(Presenter.needsModel(w.waitingOn))
+        let rq = AppState.Request(id: "r1", asked: "Summarise", state: "waiting", reasonKind: "model_down")
+        XCTAssertTrue(Presenter.requestMeta(rq, waitingOn: nil).hasPrefix("Waiting: the AI model isn't answering"))
+        let rd = AppState.Request(id: "r2", asked: "x", state: "done", outcome: "ok")
+        XCTAssertEqual(Presenter.requestMeta(rd, waitingOn: nil), "Done")
+        let fj = #"{"requests": [{"id": "a", "asked": "Hi", "state": "working", "reason_kind": null}]}"#
+        XCTAssertEqual(try AppState.decode(Data(fj.utf8)).requests?.first?.state, "working")
+        let fjs = #"[{"path": "/a.gguf", "format": "gguf", "source": "Ollama", "name": "llama3.2:latest", "size_gb": 2.0, "runs_here": true, "imported_as": null},{"path": "/b", "source": "Hugging Face", "name": "x", "runs_here": false, "why": "too big"},{"path": "/c.gguf", "source": "Ollama", "name": "c", "imported_as": "c"}]"#
+        let fm = try JSONDecoder().decode([FoundModel].self, from: Data(fjs.utf8))
+        XCTAssertEqual(FoundModel.grouped(fm).map { $0.source }, ["Ollama", "Hugging Face"])
+        XCTAssertEqual(FoundModel.grouped(fm)[0].models.count, 2)
+        XCTAssertEqual(fm[0].detail, "2.0 GB")
+        XCTAssertEqual(fm[1].detail, "too big")
+        XCTAssertTrue(fm[2].inUse("c"))
+        var lv = try JSONDecoder().decode(LiveState.self, from: Data(#"{"running": true, "last_activity_sec": 4, "stall_after_sec": 720, "events": [{"kind": "action", "text": "Read a.md", "at": null}]}"#.utf8))
+        XCTAssertEqual(Presenter.activity(lv).text, "Last activity 4 s ago")
+        XCTAssertFalse(Presenter.activity(lv).stalled)
+        lv.lastActivitySec = 400
+        XCTAssertTrue(Presenter.activity(lv).stalled)
+        XCTAssertEqual(lv.events?.first?.text, "Read a.md")
+        XCTAssertEqual(Presenter.pill(.resting, paused: true), "Paused")
+        XCTAssertEqual(Presenter.pill(.resting, paused: false), "Resting")
+        XCTAssertTrue(Presenter.setupProblem("mkdir: permission denied (~/Turtle)").hasPrefix("macOS didn't let"))
+        XCTAssertFalse(Presenter.setupProblem("exit 3").contains("exit"))
+        XCTAssertEqual(Presenter.modelLine(AppState.Model(model: "my-model.gguf")), "my-model")
     }
 
     func testDurationsAndAgo() {
@@ -87,7 +123,8 @@ final class TurtleCoreTests: XCTestCase {
     func testChoicesAndDecideArguments() {
         let d = AppState.Decision(path: "walls/x.json", question: "?", inputType: "single-select",
                                   options: [.init(id: "a", label: "Alpha", recommended: true), .init(id: "b", label: nil)])
-        XCTAssertEqual(Presenter.choices(d).map { $0.label }, ["Alpha (suggested)", "b"])
+        XCTAssertEqual(Presenter.choices(d).map { $0.label }, ["Alpha", "b"])
+        XCTAssertEqual(Presenter.choices(d).map { $0.suggested }, [true, false])
         XCTAssertEqual(Toolkit.decideArguments(path: "w", inputType: "single-select", optionId: "a"),
                        ["decide", "w", "--option", "a"])
         XCTAssertEqual(Toolkit.decideArguments(path: "w", inputType: "yes-no", optionId: "no"), ["decide", "w", "--no"])
@@ -296,5 +333,16 @@ final class AgentPlanTests: XCTestCase {
         // (macOS temp folders sit behind /var -> /private/var: sh's pwd prints the physical path)
         XCTAssertTrue(log.contains("args=turtle ensure root=\(org.path) pwd="), log)
         XCTAssertTrue(log.contains("/Turtle label=to.organism.turtle.app.loop"), log)
+    }
+
+    func testTemporaryAppLocation() {
+        XCTAssertTrue(AppLocation.isTemporary("/Volumes/Coherent Turtle/Coherent Turtle.app", readOnlyVolume: true))
+        XCTAssertFalse(AppLocation.isTemporary("/Volumes/External/Applications/Coherent Turtle.app", readOnlyVolume: false))
+        XCTAssertTrue(AppLocation.isTemporary(
+            "/private/var/folders/h1/x/T/AppTranslocation/0A1B/d/Coherent Turtle.app", readOnlyVolume: true))
+        XCTAssertFalse(AppLocation.isTemporary("/Applications/Coherent Turtle.app", readOnlyVolume: false))
+        XCTAssertEqual(Migration.appName("unsloth"), "Unsloth")
+        XCTAssertEqual(Migration.keepLabel("custom"), "Keep It This Way")
+        XCTAssertEqual(Migration.keepLabel("lm-studio"), "Keep Using LM Studio")
     }
 }

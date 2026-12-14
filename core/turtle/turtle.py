@@ -9,7 +9,8 @@
   organism turtle turns [--limit N]        finished turns (logs/turns.jsonl)
   organism turtle results [--limit N] [--json]   finished turns as a person reads them (asked, said, files, open)
   organism turtle app-state                 one JSON read of what the Mac app shows (status, results, decisions)
-  organism turtle adopt                     run this organism from this toolkit (hooks, rules, engine start command)
+  organism turtle live                      the running task as it happens (JSON: last actions, last activity)
+  organism turtle adopt [--if-moved]        run this organism from this toolkit (hooks, rules, engine start command)
   organism turtle pause|resume|stop-turn   owner controls (a running turn finishes / is wound down)
   organism turtle pin|hold|release <member>
   organism turtle urgent "<message>" [--now]   owner input to root, run next (--now: wind the current turn down)
@@ -1458,6 +1459,10 @@ class Loop:
                     dst = self.o / "requests" / "done" / Path(r).name
                     dst.parent.mkdir(parents=True, exist_ok=True)
                     try:
+                        q = rj(root / r, {})
+                        if q:       # the request remembers the turn that answered it (app feed)
+                            q.update({"turn_id": cur.get("turn_id"), "outcome": out, "ended_at": rec.get("ended_at")})
+                            wj(root / r, q)
                         os.replace(root / r, dst)
                     except OSError:
                         pass
@@ -1748,6 +1753,168 @@ def results(root: Path, limit: int = 10) -> list[dict]:
     return out
 
 
+def waiting_on(root: Path, st: dict) -> dict | None:
+    """Why your requests are not running, when they are not (a model server not answering, a limit, a hold): the app
+    shows it instead of a plain 'Resting'. None while a turn runs or nothing you asked for is waiting."""
+    if st.get("now"):
+        return None
+    try:
+        reqs = sum(1 for _, q in sense.open_requests(root) if q.get("by") == "owner")
+    except Exception:       # noqa: BLE001
+        reqs = 0
+    if not reqs:
+        return None
+    now = time.time()
+    try:        # only a hold on the credential the turtle's root uses now (not a member's, not a server left behind)
+        mine = member_facts(root, "root").get("credential")
+    except (Exception, SystemExit):     # noqa: BLE001
+        mine = None
+    holds = [h for k, h in (st.get("holds") or {}).items() if isinstance(h, dict)
+             and float(h.get("until") or 0) > now and (mine is None or k == mine)]
+    if holds:
+        h = max(holds, key=lambda x: float(x.get("until") or 0))
+        m = re.search(r"for '([^']{1,64})'", str(h.get("why") or ""))
+        return {"kind": str(h.get("kind") or "hold"), "why": str(h.get("why") or "")[:300], "requests": reqs,
+                "retry_in_sec": int(float(h.get("until")) - now), "server": m.group(1) if m else None}
+    if st.get("parked_reason"):
+        return {"kind": "parked", "why": str(st["parked_reason"])[:300], "requests": reqs, "retry_in_sec": None}
+    for b in st.get("blocked") or []:
+        if b.get("member") == "root":
+            return {"kind": "blocked", "why": str(b.get("why") or "")[:300], "requests": reqs, "retry_in_sec": None}
+    root_hold = (st.get("auto_held") or {}).get("root")
+    if root_hold or "root" in (st.get("held") or []):
+        return {"kind": "held", "why": str((root_hold or {}).get("why") or "held")[:300], "requests": reqs,
+                "retry_in_sec": None}
+    return None
+
+
+def _short(v, n: int = 160) -> str:
+    t = " ".join(str(v or "").split())
+    return t if len(t) <= n else t[:n - 1] + "…"
+
+
+def _plain_tool(name: str, inp: dict, root: Path) -> str:
+    """One line a person reads for a tool call: Read notes/a.md, Ran: ls -la, Searched for 'x', ..."""
+    name = (name or "").lower()
+    path = inp.get("filePath") or inp.get("file_path") or inp.get("path") or ""
+    if path:
+        try:
+            path = str(Path(path).relative_to(root))
+        except ValueError:
+            path = Path(path).name if len(str(path)) > 60 else path
+    if name in ("bash", "shell", "exec", "run"):
+        return "Ran: " + _short(inp.get("command") or inp.get("cmd"), 140)
+    if name in ("read", "view", "cat"):
+        return f"Read {path}"
+    if name in ("write", "create"):
+        return f"Wrote {path}"
+    if name in ("edit", "patch", "multiedit", "str_replace", "apply_patch"):
+        return f"Edited {path}" if path else "Edited files"
+    if name in ("grep", "glob", "search", "find", "list", "ls"):
+        q = inp.get("pattern") or inp.get("query") or inp.get("path") or ""
+        return f"Searched for {_short(q, 80)}" if q else "Looked through files"
+    if name in ("webfetch", "fetch", "websearch", "browser"):
+        return "Looked up " + _short(inp.get("url") or inp.get("query"), 100)
+    if name in ("todowrite", "todoread", "task"):
+        return "Planned the next steps"
+    return f"Used {name}" + (f" on {path}" if path else "")
+
+
+def live(root: Path, max_events: int = 14) -> dict:
+    """The running task as it happens (the app's live view): what was asked, for how long, the last things the agent
+    did and said, and how long ago it last did anything (so a stall is visible). Reads the turn's own log."""
+    st = status(root)
+    cur = st.get("now")
+    if not cur:
+        return {"running": False}
+    started = sense._ts(cur.get("started_at")) or time.time()
+    lg = _log_of(root, cur.get("member") or "root", started)
+    events, last_at = [], None
+    if lg:
+        p = Path(lg)
+        try:
+            last_at = p.stat().st_mtime
+            with open(p, "rb") as fh:
+                fh.seek(max(0, p.stat().st_size - 300_000))
+                lines = fh.read().decode("utf-8", "replace").splitlines()
+        except OSError:
+            lines = []
+        for line in lines:
+            line = line.strip()
+            if not (line.startswith("{") and line.endswith("}")):
+                continue
+            try:
+                o = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(o, dict):
+                continue
+            ts = o.get("timestamp")
+            at = (ts / 1000 if isinstance(ts, (int, float)) and ts > 1e12 else None)
+            part = o.get("part") if isinstance(o.get("part"), dict) else {}
+            # OpenCode --format json
+            if part.get("type") == "tool":
+                stt = part.get("state") if isinstance(part.get("state"), dict) else {}
+                inp = stt.get("input") if isinstance(stt.get("input"), dict) else {}
+                events.append({"kind": "action", "text": _plain_tool(part.get("tool"), inp, root), "at": at})
+                continue
+            if part.get("type") == "text" and part.get("text"):
+                events.append({"kind": "said", "text": _short(part["text"], 240), "at": at})
+                continue
+            # Claude stream-json
+            msg = o.get("message") if isinstance(o.get("message"), dict) else None
+            if o.get("type") == "assistant" and msg and isinstance(msg.get("content"), list):
+                for c in msg["content"]:
+                    if not isinstance(c, dict):
+                        continue
+                    if c.get("type") == "tool_use":
+                        inp = c.get("input") if isinstance(c.get("input"), dict) else {}
+                        events.append({"kind": "action", "text": _plain_tool(c.get("name"), inp, root), "at": at})
+                    elif c.get("type") == "text" and c.get("text"):
+                        events.append({"kind": "said", "text": _short(c["text"], 240), "at": at})
+    lv = cur.get("live") or {}
+    now = time.time()
+    return {"running": True, "asked": _asked(cur.get("why")), "started_at": cur.get("started_at"),
+            "minutes": round((now - started) / 60, 1), "steps": lv.get("steps"),
+            "last_activity_sec": int(now - last_at) if last_at else None,
+            "stall_after_sec": int(float(cfg_of(root)["stall_minutes"]) * 60),
+            "events": events[-max_events:]}
+
+
+def feed(root: Path, st: dict, wait: dict | None, limit: int = 10) -> list[dict]:
+    """What you asked, newest first, from the turtle's own request records (the app and the command line alike):
+    waiting -> working -> done / stopped, with the reason it waits. Nothing you sent disappears from here."""
+    d = sense.requests_dir(root)
+    cur = rj(odir(root) / "current.json", {}) if st.get("now") else {}
+    running = {Path(r).name for r in cur.get("refs", []) if isinstance(r, str)}
+    rows = []
+    for where, folder in (("open", d), ("done", d / "done")):
+        try:
+            files = sorted(folder.glob("*.json"))[-limit * 3:]
+        except OSError:
+            continue
+        for f in files:
+            q = rj(f, {})
+            if q.get("by") != "owner":
+                continue
+            said = q.get("why") if q.get("kind") == "owner_input" else _asked(q.get("why"))   # the owner's words as typed
+            row = {"id": f.stem, "asked": said or q.get("task") or "", "at": q.get("created_at")}
+            if where == "open":
+                if f.name in running:
+                    row["state"] = "working"
+                else:
+                    row["state"] = "waiting"
+                    if wait:
+                        row["reason_kind"] = wait.get("kind")
+            else:
+                ok = q.get("outcome") in ("ok", None)       # answered before turns were recorded here: done
+                row.update({"state": "done" if ok else "stopped", "outcome": q.get("outcome"),
+                            "turn_id": q.get("turn_id"), "ended_at": q.get("ended_at")})
+            rows.append(row)
+    rows.sort(key=lambda x: x.get("at") or "", reverse=True)
+    return rows[:limit]
+
+
 def app_state(root: Path) -> dict:
     """Everything the Mac app shows, in one read (it polls this every few seconds)."""
     st = status(root)
@@ -1790,21 +1957,39 @@ def app_state(root: Path) -> dict:
         pass
     r = reg.load(root)
     return {"v": 1, "at": oc.utc_now(), "organism": str(root), "name": org_meta(root).get("name"),
+            "waiting_on": (wait := waiting_on(root, st)), "requests": feed(root, st, wait),
             "mode": st["mode"], "loop_running": st["loop_running"], "paused": st["paused"],
             "parked_reason": st["parked_reason"],
             "now": {"member": cur.get("member"), "asked": _asked(cur.get("why")), "started_at": cur.get("started_at"),
-                    "minutes": round((time.time() - started) / 60, 1) if started else None} if cur else None,
+                    "minutes": round((time.time() - started) / 60, 1) if started else None,
+                    "steps": (cur.get("live") or {}).get("steps")} if cur else None,
             "waiting": len(st["next"]), "default_pipe": reg.default_pipe(r),
             "spend": {"spent_usd": st["spent_usd"], "cap_usd": st["spend_cap_usd"], "period": st["spend_period"]},
             "results": results(root, 10), "decisions": decisions, "notices": notices, "model": model}
 
 
-def adopt(root: Path) -> int:
+def _same_kit(recorded) -> bool:
+    """The recorded toolkit is this one, whatever form the path was written in (macOS: /var is /private/var)."""
+    if not recorded:
+        return False
+    if recorded == str(KIT):
+        return True
+    try:
+        return os.path.samefile(recorded, KIT)
+    except OSError:
+        return False
+
+
+def adopt(root: Path, if_moved: bool = False) -> int:
     """This toolkit runs the organism from now on (the Mac app taking over an organism an earlier install made): the
     toolkit path in organism.json, the hooks, the rule copies in the charters, and the command that starts the
-    turtle's own engine. Nothing else changes (members, walls, .env, models). The earlier toolkit stays where it is."""
+    turtle's own engine. Nothing else changes (members, walls, .env, models). The earlier toolkit stays where it is.
+    if_moved: do nothing when this toolkit already runs it (the app checks this on every launch, so moving the app
+    to another folder keeps the organism working)."""
     meta = org_meta(root)
     old = meta.get("kit")
+    if if_moved and _same_kit(old):
+        return 0
     steps = []
     if old != str(KIT):
         meta["kit"] = str(KIT)
@@ -2234,9 +2419,12 @@ def main(argv: list[str]) -> int:
         p = enqueue(root, a[0], "water", task=task, why=f"{by} asked: " + " ".join(task.split())[:120], by=by)
         print(f"queued for the turtle: {a[0]} ({p.stem}; runs when it is the most valuable next turn)")
         return 0
+    if cmd == "live":
+        print(json.dumps(live(root), indent=1))
+        return 0
     if cmd == "adopt":
         _owner_only("moving the organism to this toolkit")
-        return adopt(root)
+        return adopt(root, if_moved="--if-moved" in a)
     if cmd in ("install", "uninstall"):
         _owner_only(f"turtle {cmd}")
         if cmd == "install":

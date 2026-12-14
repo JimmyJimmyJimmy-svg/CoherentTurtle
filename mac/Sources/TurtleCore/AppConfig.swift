@@ -8,6 +8,8 @@ public struct AppConfig: Codable, Equatable {
     /// how the turtle runs in the background: "login-item" (SMAppService) or "launch-agent" (the toolkit's own plist)
     public var serviceMode: String?
     public var serviceNote: String?
+    /// what was tried when setting up the background run (reports and the smoke check; never shown in the app)
+    public var serviceDetail: String?
     public var startAtLogin = true
     public var firstRunDone = false
     /// the earlier install this organism came from (kept, never moved)
@@ -61,6 +63,21 @@ public struct Places {
 }
 
 public enum Migration {
+    /// The name of the app that runs an earlier install's model ("unsloth" -> "Unsloth").
+    public static func appName(_ raw: String) -> String {
+        let k = raw.lowercased().replacingOccurrences(of: "-", with: "").replacingOccurrences(of: "_", with: "")
+        return known[k] ?? "your model server"
+    }
+
+    /// "Keep Using Unsloth" for an app we can name, a neutral label otherwise.
+    public static func keepLabel(_ raw: String) -> String {
+        let k = raw.lowercased().replacingOccurrences(of: "-", with: "").replacingOccurrences(of: "_", with: "")
+        return known[k].map { "Keep Using \($0)" } ?? "Keep It This Way"
+    }
+
+    static let known = ["lmstudio": "LM Studio", "ollama": "Ollama", "unsloth": "Unsloth", "jan": "Jan",
+                        "gpt4all": "GPT4All", "llamafile": "llamafile"]
+
     /// Organisms an earlier install runs on this Mac (`organism_common.py known` prints one folder per line).
     public static func parseKnown(_ out: String, fm: FileManager = .default) -> [URL] {
         var seen = Set<String>()
@@ -92,5 +109,13 @@ public enum Migration {
         guard !def.isEmpty, def != "engine", let e = eps[def] as? [String: Any] else { return nil }
         let url = (e["base_url"] as? String) ?? (e["url"] as? String) ?? ""
         return url.isEmpty ? nil : (def, url)
+    }
+}
+
+/// Where the app runs from. From the disk image or a copy macOS runs from a temporary place (App Translocation of an
+/// app not yet moved out of Downloads), setting up would point the folder and background agents at a vanishing path.
+public enum AppLocation {
+    public static func isTemporary(_ bundlePath: String, readOnlyVolume: Bool) -> Bool {
+        bundlePath.contains("/AppTranslocation/") || (bundlePath.hasPrefix("/Volumes/") && readOnlyVolume)
     }
 }
