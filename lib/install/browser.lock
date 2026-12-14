@@ -1,0 +1,24 @@
+# What `organism browser setup` downloads when it installs the browser checks itself (always on a Mac; on Linux when
+# Node.js is missing or with --pinned): Node.js (MIT), playwright-core (Apache-2.0) and the Chrome Headless Shell build
+# that playwright-core version expects (BSD-3-Clause + bundled licences). Everything goes into the data folder
+# (~/.local/share/seedling/browser), never into the toolkit or the app. Each file is refused unless its sha256 matches.
+# Hash sources (recorded 2026-12-14, see docs/MAC_CAPABILITIES.md):
+#   node: nodejs.org SHASUMS256.txt for v24.24.0 (GPG signature checked against the release key 5BE8A3F6...B168D356)
+#   playwright-core: npm registry dist.integrity (sha512) for 1.59.1, matched by the downloaded file; sha256 computed
+#   chromium-headless-shell: revision 1217 = Chrome for Testing 147.0.7727.15 (playwright-core 1.59.1 browsers.json);
+#     Playwright's CDN redirects to Google's chrome-for-testing-public bucket; the sha256 is ours, the bucket's own md5
+#     (x-goog-hash) matched; the linux64 build is byte-identical to what Playwright's installer put in its cache.
+# Updating playwright-core means updating all chromium-headless-shell rows (revision + browser version from its
+# browsers.json) and integrations/browser/package.json + package-lock.json together.
+# Columns: tool  platform  sha256  url
+version node 24.24.0
+version playwright-core 1.59.1
+version chromium-headless-shell 1217
+version chrome-for-testing 147.0.7727.15
+node darwin-arm64 a729e07b7a04780eaf657544ab0a6d6c25a64a06f835cbc4caf50d9fe4126e14 https://nodejs.org/dist/v24.24.0/node-v24.24.0-darwin-arm64.tar.gz
+node darwin-x64 584e8ea7a28ae61bd74d550c23883026b6febf7c0def35588a0ff62128875272 https://nodejs.org/dist/v24.24.0/node-v24.24.0-darwin-x64.tar.gz
+node linux-x64 dde10a3a9dc4b3a942ecd0aef322dd9ed3ad869eebe7988cfba8101efd6ea937 https://nodejs.org/dist/v24.24.0/node-v24.24.0-linux-x64.tar.gz
+playwright-core any 22304c3d9106ed8372ff58656f645a93bc3a2b17df8567f1413079a730d8d6fa https://registry.npmjs.org/playwright-core/-/playwright-core-1.59.1.tgz
+chromium-headless-shell darwin-arm64 92e16fab914827a637607e46468b4360ebd2d30bbad06044d333bb5c0ceb3319 https://cdn.playwright.dev/builds/cft/147.0.7727.15/mac-arm64/chrome-headless-shell-mac-arm64.zip
+chromium-headless-shell darwin-x64 ef808c5be0d15913f58d44689e2bd114311c8c6b41718fab695cdc1bbcb0e2aa https://cdn.playwright.dev/builds/cft/147.0.7727.15/mac-x64/chrome-headless-shell-mac-x64.zip
+chromium-headless-shell linux-x64 cf779cd5486f3fc5a18bea4ac606026a1667ae16efaee15af51bd3ad3ae01092 https://cdn.playwright.dev/builds/cft/147.0.7727.15/linux64/chrome-headless-shell-linux64.zip

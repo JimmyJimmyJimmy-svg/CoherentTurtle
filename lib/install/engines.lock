@@ -4,9 +4,15 @@
 # mlx-lm (MIT, https://github.com/ml-explore/mlx-lm): server for safetensors (MLX) models on Apple silicon; installed
 #   into its own Python (the toolkit's pinned standalone CPython from tools.lock) with pip --require-hashes from
 #   lib/install/mlx.lock; licences of those packages are listed in THIRD_PARTY.md.
+# stable-diffusion.cpp (MIT, https://github.com/leejet/stable-diffusion.cpp): sd-cli for image models (Qwen-Image
+#   GGUF and others), run once per image; the macOS build is Metal (SD_METAL=ON in its release workflow) and needs
+#   macOS 26 or later (its minimum OS); downloaded on first use of an image model, not shipped in the app.
 # Columns: engine  platform  sha256  url
 version llama.cpp b12815
 version mlx-lm 0.32.2
+version stable-diffusion.cpp master-1243-999f489
 llama.cpp darwin-arm64 423fb47bdb2146469bf1bdaa7d9e8341777f06f57615bd050d280454a86c1bfa https://github.com/ggml-org/llama.cpp/releases/download/b12815/llama-b12815-bin-macos-arm64.tar.gz
 llama.cpp darwin-x64 f3dc9cc4a4f4d679026c57ed0e6937cbac851d037ab63c8da89c0d016eacde6a https://github.com/ggml-org/llama.cpp/releases/download/b12815/llama-b12815-bin-macos-x64.tar.gz
 llama.cpp linux-x64 026ecc42e2b8ba93c5d0508a9715f0921aea89a88df6d75eb17831af0ef250e1 https://github.com/ggml-org/llama.cpp/releases/download/b12815/llama-b12815-bin-ubuntu-x64.tar.gz
+stable-diffusion.cpp darwin-arm64 b7fc35a8f982e9a34b16bc98053c65d44fb197d0ceccdf48c0e893107abfb862 https://github.com/leejet/stable-diffusion.cpp/releases/download/master-1243-999f489/sd-master-999f489-bin-Darwin-macOS-26.7.3-arm64.zip
+stable-diffusion.cpp linux-x64 27d6ff792ad61b13464c14b7a174f0b4b7816c54864856a975f538d1a909c58a https://github.com/leejet/stable-diffusion.cpp/releases/download/master-1243-999f489/sd-master-999f489-bin-Linux-Ubuntu-24.04-x86_64.zip

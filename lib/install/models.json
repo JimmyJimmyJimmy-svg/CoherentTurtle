@@ -16,5 +16,28 @@
      "sha256": "3b46d1066bc91cc2d613e3bc22ce691dd77e6f0d33c9060690d24ce6de494375",
      "url": "https://huggingface.co/unsloth/Qwen3.5-35B-A3B-GGUF/resolve/bc014a17be43adabd7066b7a86075ff935c6a4e2/Qwen3.5-35B-A3B-Q4_K_M.gguf",
      "min_total_mb": 45000, "context": 65536, "for": "48 GB and more: the strongest that runs fast (mixture of experts)"}
+  ],
+  "_image_doc": "Image models organism image can use. Each is a set of parts (the diffusion model, the text encoder it reads prompts with, the VAE that turns its output into pixels); parts already on this machine (e.g. downloaded by Unsloth into the Hugging Face cache) are used in place, missing ones are downloaded pinned like the models above. 'params' are the defaults the model's makers publish; a request may change width, height, steps, seed, cfg_scale and negative prompt only. mem_mb: memory a 1024x1024 image needs while it runs (starting value, replaced by what runs measure).",
+  "image_models": [
+    {"id": "qwen-image-2.1-turbo", "name": "Qwen-Image 2.1 Turbo (Q4_K_M)", "engine": "stable-diffusion.cpp",
+     "licence": "Qwen Research License (the model makers' terms: read them before commercial use)",
+     "mem_mb": 12000, "seconds_hint": "about a minute per 1024x1024 image on an Apple silicon Mac (estimate)",
+     "parts": {
+       "diffusion": {"file": "qwen-image-2.1-turbo-Q4_K_M.gguf", "size": 4199565120,
+                     "sha256": "8940e8b522af886e0c0f5afddf720e82dd223cb9a43580b5f61c4d740452ac20",
+                     "url": "https://huggingface.co/unsloth/Qwen-Image-2.1-Turbo-GGUF/resolve/bd53e520a64472adaff780da0b2f2d7eb1605e30/qwen-image-2.1-turbo-Q4_K_M.gguf",
+                     "match": "qwen-image-2\\.1-turbo.*\\.gguf$"},
+       "llm": {"file": "Qwen3-VL-8B-Instruct-UD-Q4_K_XL.gguf", "size": 5148699488,
+               "sha256": "e3d1a6e87c5cb31e054f2c3bc0dd82ffde052f613de5eef3665b7bd33c9b703e",
+               "url": "https://huggingface.co/unsloth/Qwen3-VL-8B-Instruct-GGUF/resolve/b93a7ee713758252c555be4210c00540df954dc2/Qwen3-VL-8B-Instruct-UD-Q4_K_XL.gguf",
+               "match": "qwen3-?vl-8b-instruct.*\\.gguf$"},
+       "vae": {"file": "qwen_image_2.1_vae_bf16.safetensors", "size": 675508656,
+               "sha256": "71879ffd5321e6d10c3c87513e2b474b1252efa7f3dec2969214a9bf06a6dd5c",
+               "url": "https://huggingface.co/unsloth/Qwen-Image-2.1-FP8/resolve/bb21a8ba7f0371c19ad1f72c82a5e8fc10f39939/vae/qwen_image_2.1_vae_bf16.safetensors",
+               "match": "(qwen_image_2\\.1_vae.*|qwen-image-2\\.1[^/]*/(snapshots/[^/]+/)?vae/diffusion_pytorch_model)\\.safetensors$"}
+     },
+     "params": {"width": 1024, "height": 1024, "steps": 8, "cfg_scale": 1.0, "sampling_method": "euler",
+                "sigmas": "qwen-image-2.1-turbo", "negative": ""},
+     "for": "pictures from a written description; fast (8 steps)"}
   ]
 }

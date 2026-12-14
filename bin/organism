@@ -38,8 +38,9 @@ usage: organism <command> [args]   (every command takes --help)
   agents-md [--report]              repair AGENTS.md -> CLAUDE.md mirrors
   wake [--apply]                    wake idle members that have old pending walls (dry run by default)
   turtle on|off|run|status|queue... Coherent Turtle: one session at a time, most valuable work first
-  model recommend|list|get|import|use|start|stop|status|bench
+  model recommend|list|get|import|use|roster|start|stop|status|bench
                                     the turtle's own model engine (llama.cpp / mlx-lm): no model server app needed
+  image models|get|ask|jobs|make    pictures from open image models (stable-diffusion.cpp), one step of the work
   sensors drift|host                discipline-drift sensor / host watchdog (file surprises)
   cron print|install [--yes]        the generic crontab for this organism
   backup|restore                    archive the organism / restore it into an empty directory
@@ -118,6 +119,7 @@ case "$cmd" in
   wake)      exec $PY "$KIT/core/wake/wake.py" "$@" ;;
   turtle)    exec $PY "$KIT/core/turtle/turtle.py" "$@" ;;
   model)     exec $PY "$KIT/core/model/model.py" "$@" ;;
+  image)     exec $PY "$KIT/core/model/image.py" "$@" ;;
   sensors)
     sub="${1:-}"; [[ $# -gt 0 ]] && shift
     case "$sub" in

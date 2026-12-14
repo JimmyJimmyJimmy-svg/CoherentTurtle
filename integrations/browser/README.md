@@ -8,7 +8,7 @@ journeys including the request body the page sends (`flow`), an independent desi
 
 ```bash
 organism browser setup && organism browser doctor
-node integrations/browser/fixtures/serve.mjs 8123 &            # bundled fixture site to try it on
+organism browser fixture 8123 &                               # bundled fixture site to try it on
 organism browser check --base http://127.0.0.1:8123 / /broken.html
 organism browser flow integrations/browser/templates/flow.example.json --base http://127.0.0.1:8123
 ```

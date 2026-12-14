@@ -71,11 +71,12 @@ DEFAULTS = {
     "breaker_failures": 5, "min_free_mb": 500, "min_free_disk_mb": 2048, "log_budget_mb": 2048,
     "idle_max_sec": 60, "slot_scope": "box", "watch_sec": 2.0, "sleep_polls": 3,
     "model_start_timeout": 300, "orphan_grace_sec": 300, "model_profile": None, "model_start": {},
+    "model_swap_penalty": 0.3, "image_max_wait_min": 10, "image_timeout_min": 30,
 }
 MINIMUM = {"turn_minutes": 1, "turn_minutes_local": 1, "turn_steps": 1, "turn_steps_local": 1, "stall_minutes": 1,
            "max_turns_per_hour": 1, "max_in_row": 1, "watch_sec": 0.2, "idle_max_sec": 0.5, "root_turns_per_day": 1,
            "reports_batch": 1, "no_progress_hold": 1, "breaker_failures": 1, "max_gives": 1, "stop_grace_sec": 5,
-           "model_start_timeout": 10, "orphan_grace_sec": 10}
+           "model_start_timeout": 10, "orphan_grace_sec": 10, "image_timeout_min": 1}
 SETTABLE = {"turn_minutes": float, "turn_minutes_local": float, "turn_steps": int, "turn_steps_local": int,
             "stall_minutes": float, "root_cadence": str, "root_turns_per_day": int, "reports_batch": int,
             "starve_hours": float, "max_in_row": int, "max_turns_per_hour": int, "spend_cap_usd": float,
@@ -83,7 +84,8 @@ SETTABLE = {"turn_minutes": float, "turn_minutes_local": float, "turn_steps": in
             "breaker_failures": int, "min_free_mb": int, "min_free_disk_mb": int, "log_budget_mb": int,
             "idle_max_sec": float, "slot_scope": str, "watch_sec": float, "max_gives": int,
             "stop_grace_sec": float, "hold_cooloff_h": float, "model_start_timeout": float,
-            "orphan_grace_sec": float, "model_profile": str, "model_start": str}
+            "orphan_grace_sec": float, "model_profile": str, "model_start": str, "model_swap_penalty": float,
+            "image_max_wait_min": float, "image_timeout_min": float}
 PROVIDER_KINDS = {"rate_limit", "credit", "no_credential", "not_installed", "overloaded"}
 CRED_FILES = [Path.home() / ".claude.json", Path.home() / ".claude" / ".credentials.json",
               Path.home() / ".codex" / "auth.json", Path.home() / ".gemini" / "settings.json"]
@@ -335,7 +337,7 @@ def queue(root: Path, cfg: dict | None = None, stats: dict | None = None) -> dic
     holds = stats.get("holds") or {}
     env = env_values(root)
     day_ago = now - 86400
-    root_today = sum(1 for t in turns(root, 400) if t.get("member") == "root"
+    root_today = sum(1 for t in turns(root, 400) if t.get("member") == "root" and t.get("kind") != "image"
                      and (sense._ts(t.get("started_at")) or 0) > day_ago)
     capv = cfg.get("spend_cap_usd")
     money_left = (float(capv) - spent(root, cfg)) if isinstance(capv, (int, float)) and capv > 0 else None
@@ -398,7 +400,68 @@ def queue(root: Path, cfg: dict | None = None, stats: dict | None = None) -> dic
         p0 = pins[0]
         ready = [p0] + [c for c in ready if c is not p0]
         p0["why"] += "; you asked for it next"
+    elif not starved and len(ready) > 1:
+        rotated = last[0] if len(last) == int(cfg["max_in_row"]) and len(set(last)) == 1 else None
+        ready = batch_by_model(root, ready, cfg, env, rotated)
     return {"phase": ph, "phase_why": why, "ready": ready, "blocked": blocked, "stuck": stuck}
+
+
+# ------------------------------------------------------------------ the model roster: which model a step runs on
+def _modelmod():
+    if str(KIT / "core" / "model") not in sys.path:
+        sys.path.insert(0, str(KIT / "core" / "model"))
+    import model as mm
+    return mm
+
+
+def _imagemod():
+    _modelmod()
+    import image as im
+    return im
+
+
+def wanted_model(root: Path, c: dict, env: dict | None = None) -> str | None:
+    """The roster model this step should run on, when the step runs on the toolkit's own engine and the owner enabled
+    more than one text model (organism model roster); None = whatever is loaded (no choice to make)."""
+    if not c.get("local") or not str(c.get("pipe") or "").startswith("open"):
+        return None
+    try:
+        if cost.endpoint(root, c["pipe"], env if env is not None else env_values(root))[0] != "engine":
+            return None
+        mm = _modelmod()
+        if len(mm.text_models(root)) <= 1:
+            return None
+        m = reg.must_get(reg.load(root), c["member"]) if c["member"] != "root" else {}
+        return mm.pick_for(root, c["member"], " ".join(str(m.get(k) or "") for k in ("role", "title", "binder")))
+    except (Exception, SystemExit):      # noqa: BLE001  (no roster decision: run on what is loaded)
+        return None
+
+
+def batch_by_model(root: Path, ready: list[dict], cfg: dict, env: dict, rotated: str | None = None) -> list[dict]:
+    """Avoid needless model switches: when the best step needs another model than the one loaded, a step on the loaded
+    model goes first if its value is within model_swap_penalty of the best (your requests are never moved back)."""
+    c0 = ready[0]
+    if "owner" in c0["kinds"] or c0.get("pin"):
+        return ready
+    w0 = wanted_model(root, c0, env)
+    if not w0:
+        return ready
+    try:
+        cur = (_modelmod().choice(root) or {}).get("model")
+    except (Exception, SystemExit):     # noqa: BLE001
+        return ready
+    if not cur or w0 == cur:
+        return ready
+    floor = float(c0["score"]) * (1 - float(cfg.get("model_swap_penalty") or 0))
+    for x in ready[1:]:
+        if "owner" in x["kinds"] or x.get("pin"):      # never ahead of your own request (review M4)
+            break
+        if x["member"] == rotated:                     # max_in_row rotation stays in force
+            continue
+        if float(x["score"]) >= floor and wanted_model(root, x, env) == cur:
+            x["why"] += "; uses the model already loaded (fewer switches)"
+            return [x] + [c for c in ready if c is not x]
+    return ready
 
 
 def _released(root: Path, c: dict, hold: dict, cfg: dict) -> bool:
@@ -463,6 +526,15 @@ def build_task(root: Path, c: dict, cfg: dict, stats: dict, limits: dict) -> str
                      "(directive walls to the members that should act next), and end.")
     if not parts:
         parts.append("Continue your work from HANDOFF.md.")
+    try:
+        pics = [m["id"] for m in _modelmod().roster(root)["models"] if m.get("role") == "image"]
+    except (Exception, SystemExit):     # noqa: BLE001
+        pics = []
+    if pics:
+        parts.append("If the task needs a picture, describe it and ask for it (do not try to draw it yourself): "
+                     "organism image ask --prompt \"<what, style, light, framing>\" [--width 1024 --height 1024] "
+                     f"(models: {', '.join(pics)}). The turtle makes it as its own step and gives you a turn "
+                     "with the file; end this turn after asking.")
     parts.append(f"Limits for this turn: {limits['minutes']:.0f} minutes, {limits['steps']} model steps.")
     return "\n\n".join(parts) + "\n"
 
@@ -844,6 +916,22 @@ class Loop:
         self.save_stats(st)
 
     def recover(self) -> None:
+        ic = rj(self.o / "image_current.json", {})
+        if ic.get("status") == "RUNNING":       # the loop stopped while a picture was being made: ask for it again
+            pid = ic.get("pid")
+            if pid and _pid_alive(pid) and os.path.basename((proc.argv(int(pid)) or [""])[0]) == "sd-cli":
+                watch.end([int(pid)])
+            try:
+                im = _imagemod()
+                jf = self.root / str(ic.get("job") or "")
+                j = rj(jf, {})
+                if j.get("status") == "RUNNING":
+                    j["status"] = "PENDING" if int(j.get("attempts") or 0) < 2 else "FAILED"
+                    im.save_job(jf, j)
+            except (Exception, SystemExit):     # noqa: BLE001
+                pass
+            ic["status"] = "INTERRUPTED"
+            wj(self.o / "image_current.json", ic)
         cur = rj(self.o / "current.json", {})
         if cur.get("status") == "DONE" and cur.get("record") and \
                 cur["turn_id"] not in {t.get("turn_id") for t in turns(self.root, 50)}:
@@ -954,6 +1042,12 @@ class Loop:
         if busy:
             self.set_state(status="waiting", why=f"cannot start: {busy}", phase=ph)
             return False
+        job = self.image_due(q, cfg)
+        if job:
+            if self.image_step(job, cfg):
+                return True
+            self.set_state(status="waiting", phase=ph, why="cannot start the picture: the machine's slot is busy")
+            return False
         if not q["ready"]:
             release_model_on_pressure(root)
             self.set_state(status="resting", why=_rest_reason(q), phase=ph, blocked=len(q["blocked"]))
@@ -963,7 +1057,7 @@ class Loop:
             return False
         hour_ago = time.time() - 3600
         n_hour = sum(1 for t in turns(root, 200) if (sense._ts(t.get("started_at")) or 0) > hour_ago
-                     and t.get("outcome") != "refused")
+                     and t.get("outcome") != "refused" and t.get("kind") != "image")
         if n_hour >= int(cfg["max_turns_per_hour"]):
             self.set_state(status="resting", phase=ph,
                            why=f"{n_hour} turns in the last hour (limit {cfg['max_turns_per_hour']})")
@@ -983,9 +1077,15 @@ class Loop:
             self.set_state(status="waiting", member=c["member"], phase=ph, why=why)
             return False
         if c.get("local"):
+            swap = self.switch_model(c, ph)
             self.set_state(status="preparing", member=c["member"], phase=ph,
                            why="checking the local model server (starting it if needed; it then stays warm)")
             prob = ensure_model(root, c["pipe"], env_values(root), cfg, tick=lambda: setattr(self, "token", time.time()))
+            if swap and not prob:
+                swap["seconds"] = round(time.time() - swap.pop("t0"), 1)
+                st2 = self.stats()
+                st2["model_swaps"] = (st2.get("model_swaps") or [])[-29:] + [swap]
+                self.save_stats(st2)
             if prob:
                 st.setdefault("holds", {})[c["credential"]] = {"until": time.time() + 600, "kind": "model_down",
                                                                "since": oc.utc_now(),
@@ -995,6 +1095,188 @@ class Loop:
                 return False
         self.turn(c, q, cfg, st, ph, limits)
         return True
+
+    def switch_model(self, c: dict, ph: str) -> dict | None:
+        """Load the roster model this step needs (stopping the one loaded: one at a time). The switch record, or None."""
+        want = wanted_model(self.root, c)
+        if not want:
+            return None
+        mm = _modelmod()
+        cur = (mm.choice(self.root) or {}).get("model")
+        if want == cur:
+            return None
+        self.set_state(status="preparing", member=c["member"], phase=ph, why=f"switching the model to {want} for this step")
+        t0 = time.time()
+        ctx = next((m.get("context") for m in mm.roster(self.root)["models"] if m.get("id") == want), None)
+        try:
+            mm.activate(self.root, want, ctx, say=lambda *_: None)
+        except (SystemExit, Exception) as e:     # noqa: BLE001  (the step runs on the model that is there)
+            now = (mm.choice(self.root) or {}).get("model")
+            notice(self.root, f"could not switch the model to {want} ({str(e)[:200]}); this step runs on {now}",
+                   "provider")
+            return None
+        for p in list(MODEL_PIDS):
+            if not _pid_alive(p):
+                MODEL_PIDS.discard(p)
+        events.emit(self.root, "model_switched", member=c["member"], to=want, by="turtle", via="turtle", **{"from": cur})
+        return {"from": cur, "to": want, "at": oc.utc_now(), "t0": t0}
+
+    def image_due(self, q: dict, cfg: dict):
+        """A picture waiting to be made, when now is a good time: nothing else is ready, the next step needs another
+        model anyway (or is not on this machine's model), the member that asked is next, or it waited long enough.
+        Otherwise steps on the loaded model go first (fewer loads)."""
+        try:
+            pend = _imagemod().jobs(self.root, "PENDING")
+        except (Exception, SystemExit):     # noqa: BLE001
+            return None
+        if not pend:
+            return None
+        f, j = pend[0]
+        if not q["ready"]:
+            return f, j
+        c0 = q["ready"][0]
+        ca = j.get("created_at")
+        age = time.time() - ((sense._ts(ca) if isinstance(ca, str) else None) or 0)   # malformed: old (runs, fails)
+        wait = cfg.get("image_max_wait_min")
+        if age >= float(10 if wait is None else wait) * 60 or c0["member"] == j.get("member"):
+            return f, j
+        if not c0.get("local"):
+            return f, j
+        want = wanted_model(self.root, c0)
+        try:
+            cur = (_modelmod().choice(self.root) or {}).get("model")
+        except (Exception, SystemExit):     # noqa: BLE001
+            cur = None
+        return (f, j) if want and want != cur else None
+
+    def image_step(self, item, cfg: dict) -> bool:
+        """Make one picture as its own step: unload the text model (one model at a time, or memory short), run the
+        image engine, save the picture in the asking member's folder, give that member a turn with it. The job file
+        lives in the organism (members can write it): it is checked before anything runs, and a bad one is marked
+        FAILED, never retried (review B1/B2/M1). False = the slot was busy (nothing done)."""
+        f, j = item
+        root = self.root
+        im = None
+        try:
+            im, mm = _imagemod(), _modelmod()
+            why = im.job_problem(j, root)
+            if why is None and shutil.disk_usage(root).free // 1048576 < int(cfg.get("min_free_disk_mb") or 0):
+                why = "the disk is nearly full"
+            if why:
+                j.update(status="FAILED", result={"ok": False, "error": why}, ended_at=oc.utc_now())
+                im.save_job(f, j)
+                notice(root, f"a picture request was not run: {why}", "error")
+                return True
+            s = slotmod.try_take(root, f"image {j['member']}", j["id"])
+            if s is None:
+                return False
+            try:
+                self._image_run(f, j, cfg, im, mm)
+            finally:
+                s.release()
+        except (Exception, SystemExit) as e:      # noqa: BLE001  (a picture never stops the loop)
+            key = f"{type(e).__name__}: {str(e)[:160]}"
+            try:
+                j.update(status="FAILED", result={"ok": False, "error": key}, ended_at=oc.utc_now())
+                (im.save_job if im else wj)(f, j)
+            except (Exception, SystemExit):    # noqa: BLE001
+                try:
+                    f.unlink()
+                except OSError:
+                    pass
+            notice(root, f"a picture could not be made ({key})", "error")
+        return True
+
+    def _image_run(self, f: Path, j: dict, cfg: dict, im, mm) -> None:
+        root = self.root
+        started = oc.utc_now()
+        member = j["member"]
+        try:
+            mdir = reg.member_dir(root, reg.must_get(reg.load(root), member)) if member != "root" else root
+        except SystemExit:
+            mdir, member = root, "root"
+        attempt = int(j.get("attempts") or 0) + 1
+        out = mdir / "images" / f"{oc.utc_stamp()}-{im.slug(str(j.get('name') or j['prompt']))}.png"
+        log = root / "logs" / f"image-{j['id']}.log"
+        if mdir.resolve() not in out.resolve().parents or (root / "logs").resolve() != log.resolve().parent:
+            raise ValueError("picture path outside the organism")
+        tid = f"img_{j['id']}_{attempt}"
+        ic = {"status": "RUNNING", "kind": "image", "turn_id": tid, "member": member,
+              "why": f"{member} — a picture: {_short(j.get('prompt'), 120)}", "started_at": started,
+              "job": str(f.relative_to(root)), "log": str(log.relative_to(root)), "loop_pid": os.getpid()}
+        unloaded: list[int] = []
+        j.update(status="RUNNING", attempts=attempt, started_at=started)
+        im.save_job(f, j)
+        wj(self.o / "image_current.json", ic)
+        self.set_state(status="working", member=member, turn=tid, why="making a picture", started_at=started,
+                       kind="image")
+        events.emit(root, "image_started", member=member, job=j["id"], by="turtle", via="turtle")
+        need = int(im.entry(j["model"]).get("mem_mb") or 0)
+        free = int(proc.memory().get("available_mb") or 0)
+        if int(mm.roster(root).get("max_loaded") or 1) <= 1 or free < need:
+            unloaded = mm.stop_ours(root)
+            for p in unloaded:
+                MODEL_PIDS.discard(p)
+
+        def started_pid(pid: int) -> None:
+            ic["pid"] = pid
+            wj(self.o / "image_current.json", ic)
+
+        def should_stop() -> bool:        # the Stop button (turtle stop-turn) and turtle off / service stop (M6)
+            return self.stop_ev.is_set() or control(root).get("stop_turn") in (tid, "current")
+        owner_stop = {"v": False}
+        try:
+            res = im.make(j["prompt"], j["model"], j.get("given") or {}, out, log,
+                          timeout=max(60.0, float(cfg.get("image_timeout_min") or 30) * 60),
+                          tick=lambda: setattr(self, "token", time.time()), on_start=started_pid,
+                          should_stop=should_stop)
+        except (Exception, SystemExit) as e:      # noqa: BLE001
+            res = {"ok": False, "error": f"{type(e).__name__}: {str(e)[:200]}"}
+        ctl = control(root)
+        if ctl.get("stop_turn") in (tid, "current"):
+            ctl.pop("stop_turn", None)
+            save_control(root, ctl)
+            owner_stop["v"] = True
+        if res.get("stopped") and not owner_stop["v"]:     # the turtle is shutting down: the picture is asked again
+            j.update(status="PENDING", attempts=attempt - 1, result=None)    # on the next start (review N-M1)
+            im.save_job(f, j)
+            ic.update(status="INTERRUPTED", ended_at=oc.utc_now())
+            wj(self.o / "image_current.json", ic)
+            return
+        ended = oc.utc_now()
+        secs = round((sense._ts(ended) or 0) - (sense._ts(started) or 0), 1)
+        err = str(res.get("error") or "")
+        retry = not res.get("ok") and attempt < 2 and not res.get("missing") and not res.get("stopped") \
+            and not any(w in err for w in ("needs macOS", "needs glibc", "no image engine", "REFUSED"))
+        j.update(status="DONE" if res.get("ok") else "PENDING" if retry else "FAILED", result=res, ended_at=ended)
+        im.save_job(f, j)
+        if not retry:      # a failed attempt that is tried again is not a result (review M7)
+            rec = {"turn_id": tid, "member": member, "kind": "image", "pipe": "image", "billing": "local",
+                   "outcome": "ok" if res.get("ok") else "stopped" if res.get("stopped") else "failed",
+                   "started_at": started, "ended_at": ended, "seconds": secs, "why": ic["why"],
+                   "image": res.get("path"), "error": res.get("error"), "cost_usd": 0.0,
+                   "text_model_unloaded": bool(unloaded), "peak_mb": res.get("peak_mb"), "attempt": attempt}
+            append_line(root / "logs" / "turns.jsonl", rec)
+        ic.update(status="DONE", ended_at=ended)
+        wj(self.o / "image_current.json", ic)
+        st = self.stats()
+        st["image_runs"] = (st.get("image_runs") or [])[-19:] + [
+            {"at": ended, "ok": bool(res.get("ok")), "seconds": res.get("seconds"), "peak_mb": res.get("peak_mb"),
+             "model": res.get("model"), "size": [((res.get("settings") or {}).get(k)) for k in ("width", "height")],
+             "text_model_unloaded": bool(unloaded)}]
+        self.save_stats(st)
+        events.emit(root, "image_done", member=member, job=j["id"], ok=bool(res.get("ok")), by="turtle", via="turtle")
+        if res.get("ok"):
+            notice(root, f"picture made for {member}: {res['path']}", "result")
+            enqueue(root, member, "again", by="turtle", why=f"the picture you asked for is ready: {res['path']} "
+                    f"(prompt: {_short(j.get('prompt'), 200)}); use it and finish the task")
+        elif res.get("stopped"):
+            enqueue(root, member, "again", by="turtle", why="the owner stopped the picture you asked for; finish the "
+                    "task without it, or ask again only if it is still needed")
+        elif not retry:
+            notice(root, f"a picture for {member} could not be made: {err}", "error")
+            enqueue(root, member, "again", by="turtle", why=f"the picture you asked for could not be made "
+                    f"({_short(err, 240)}); finish the task without it or say what is needed")
 
     def limits(self, c: dict, cfg: dict, ph: str) -> dict:
         local = bool(c.get("local"))
@@ -1651,9 +1933,14 @@ def status(root: Path) -> dict:
     q = queue(root, cfg)
     cur = rj(odir(root) / "current.json", {})
     st = rj(sdir(root) / "stats.json", {})
+    now = {k: cur.get(k) for k in ("turn_id", "member", "why", "started_at", "limits", "live", "pipe", "billing",
+                                   "stop_reason")} if cur.get("status") == "RUNNING" else None
+    ic = rj(odir(root) / "image_current.json", {}) if now is None else {}
+    if ic.get("status") == "RUNNING" and _pid_alive(ic.get("loop_pid")):        # a picture is being made
+        now = {k: ic.get(k) for k in ("turn_id", "member", "why", "started_at", "kind", "log")}
+        now["pipe"], now["billing"] = "image", "local"
     return {"mode": "turtle" if is_turtle(root) else "parallel", "loop_running": alive, "loop": hb,
-            "now": {k: cur.get(k) for k in ("turn_id", "member", "why", "started_at", "limits", "live", "pipe",
-                                             "billing", "stop_reason")} if cur.get("status") == "RUNNING" else None,
+            "now": now,
             "phase": q["phase"], "phase_why": q["phase_why"], "paused": bool(ctl.get("paused")),
             "parked_reason": ctl.get("parked_reason") or ("wound down near your limit" if ctl.get("latch") else None),
             "next": [{"member": c["member"], "why": c["why"], "score": c["score"]} for c in q["ready"][:5]],
@@ -1724,6 +2011,17 @@ def results(root: Path, limit: int = 10) -> list[dict]:
     out = []
     for t in reversed(turns(root, max(limit * 3, 30))):
         if t.get("outcome") in RESULT_SKIP:
+            continue
+        if t.get("kind") == "image":
+            img = t.get("image") if t.get("image") and Path(t["image"]).is_file() else None
+            asked = _asked(t.get("why"))
+            out.append({"turn_id": t["turn_id"], "member": t.get("member") or "root", "outcome": t.get("outcome"),
+                        "ended_at": t.get("ended_at"), "seconds": t.get("seconds"), "cost_usd": 0.0, "kind": "image",
+                        "asked": asked, "summary": None if img else t.get("error"), "image": img,
+                        "title": ("Picture: " if img else "Picture not made: ") + asked.split(": ", 1)[-1][:100],
+                        "changed": [img] if img else [], "open": img or str(root)})
+            if len(out) >= limit:
+                break
             continue
         u = _usage_for(root, t["turn_id"]) or {}
         text = final_text(root, u.get("log") if isinstance(u.get("log"), str) else None)
@@ -1828,6 +2126,21 @@ def live(root: Path, max_events: int = 14) -> dict:
     if not cur:
         return {"running": False}
     started = sense._ts(cur.get("started_at")) or time.time()
+    if cur.get("kind") == "image":
+        lp = root / str(cur.get("log") or "")
+        try:
+            last_at = lp.stat().st_mtime
+        except OSError:
+            last_at = None
+        pr = _imagemod().progress_of(lp) if last_at else None
+        now = time.time()
+        text = (f"making the picture: step {pr['step']} of {pr['steps']}" if pr else
+                "loading the image model (the text model is unloaded first)")
+        return {"running": True, "kind": "image", "asked": _asked(cur.get("why")), "started_at": cur.get("started_at"),
+                "minutes": round((now - started) / 60, 1), "steps": None,
+                "last_activity_sec": int(now - last_at) if last_at else None,
+                "stall_after_sec": int(float(cfg_of(root)["stall_minutes"]) * 60),
+                "events": [{"kind": "action", "text": text, "at": last_at}]}
     lg = _log_of(root, cur.get("member") or "root", started)
     events, last_at = [], None
     if lg:
@@ -1887,6 +2200,14 @@ def feed(root: Path, st: dict, wait: dict | None, limit: int = 10) -> list[dict]
     d = sense.requests_dir(root)
     cur = rj(odir(root) / "current.json", {}) if st.get("now") else {}
     running = {Path(r).name for r in cur.get("refs", []) if isinstance(r, str)}
+    pics: dict[str, dict] = {}
+    try:
+        for _, j in _imagemod().jobs(root):
+            for rid in j.get("for_requests") or []:
+                if not ((pics.get(rid) or {}).get("result") or {}).get("path"):    # a made picture wins
+                    pics[rid] = j
+    except (Exception, SystemExit):     # noqa: BLE001
+        pass
     rows = []
     for where, folder in (("open", d), ("done", d / "done")):
         try:
@@ -1910,6 +2231,12 @@ def feed(root: Path, st: dict, wait: dict | None, limit: int = 10) -> list[dict]
                 ok = q.get("outcome") in ("ok", None)       # answered before turns were recorded here: done
                 row.update({"state": "done" if ok else "stopped", "outcome": q.get("outcome"),
                             "turn_id": q.get("turn_id"), "ended_at": q.get("ended_at")})
+            pj = pics.get(f.stem)
+            if pj:
+                if pj.get("status") in ("PENDING", "RUNNING"):
+                    row["state"], row["detail"] = "working", "making the picture"
+                elif pj.get("status") == "DONE" and (pj.get("result") or {}).get("path"):
+                    row["image"] = pj["result"]["path"]
             rows.append(row)
     rows.sort(key=lambda x: x.get("at") or "", reverse=True)
     return rows[:limit]
@@ -1955,12 +2282,23 @@ def app_state(root: Path) -> dict:
         model = {k: ch.get(k) for k in ("model", "engine", "port", "context", "path")}
     except (OSError, ValueError):
         pass
+    roster, images_waiting = [], 0
+    try:
+        mm = _modelmod()
+        loaded = model.get("model") if model and mm.choice(root) and mm.engine_pids(root, mm.choice(root)) else None
+        roster = [{"id": m.get("id"), "role": m.get("role", "general"), "loaded": m.get("id") == loaded}
+                  for m in mm.roster(root)["models"]]
+        images_waiting = len(_imagemod().jobs(root, "PENDING"))
+    except (Exception, SystemExit):     # noqa: BLE001
+        pass
     r = reg.load(root)
     return {"v": 1, "at": oc.utc_now(), "organism": str(root), "name": org_meta(root).get("name"),
+            "roster": roster, "images_waiting": images_waiting,
             "waiting_on": (wait := waiting_on(root, st)), "requests": feed(root, st, wait),
             "mode": st["mode"], "loop_running": st["loop_running"], "paused": st["paused"],
             "parked_reason": st["parked_reason"],
             "now": {"member": cur.get("member"), "asked": _asked(cur.get("why")), "started_at": cur.get("started_at"),
+                    "kind": cur.get("kind") or "turn",
                     "minutes": round((time.time() - started) / 60, 1) if started else None,
                     "steps": (cur.get("live") or {}).get("steps")} if cur else None,
             "waiting": len(st["next"]), "default_pipe": reg.default_pipe(r),
@@ -2305,8 +2643,10 @@ def main(argv: list[str]) -> int:
         elif cmd == "stop-turn":      # review C18: bound to the running turn, never left set for the next one
             cur = rj(odir(root) / "current.json", {})
             if cur.get("status") != "RUNNING":
-                print("turtle: no turn is running")
-                return 0
+                cur = rj(odir(root) / "image_current.json", {})      # a picture being made (review M6)
+                if cur.get("status") != "RUNNING" or not _pid_alive(cur.get("loop_pid")):
+                    print("turtle: no turn is running")
+                    return 0
             ctl["stop_turn"] = cur["turn_id"]
         elif cmd == "urgent":
             if not a or a[0].startswith("--"):

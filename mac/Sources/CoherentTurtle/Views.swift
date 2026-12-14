@@ -216,6 +216,7 @@ struct RequestRow: View {
                 Text(Presenter.requestMeta(r, waitingOn: m.state?.waitingOn)).font(.caption).foregroundColor(.secondary)
             }
             Spacer(minLength: 4)
+            if let img = r.image { Thumbnail(path: img).onTapGesture { m.open(path: img) } }
             if r.state == "working" {
                 Button { m.windows.showLive() } label: { Image(systemName: "eye") }
                     .buttonStyle(.borderless).help("Watch Turtle at work").accessibilityLabel("Watch Turtle at work")
@@ -253,6 +254,7 @@ struct ResultRow: View {
                 Text(meta).font(.caption).foregroundColor(.secondary)
             }
             Spacer(minLength: 4)
+            if let img = r.image { Thumbnail(path: img).onTapGesture { m.open(path: img) } }
             if let o = r.open {
                 Button { m.open(path: o) } label: { Image(systemName: "arrow.up.forward.square") }
                     .help(Presenter.openLabel(r)).accessibilityLabel(Presenter.openLabel(r))
@@ -264,6 +266,30 @@ struct ResultRow: View {
         .padding(.vertical, 6).padding(.horizontal, 6)
         .background(RoundedRectangle(cornerRadius: 7).fill(Color.primary.opacity(hover ? 0.06 : 0)))
         .onHover { hover = $0 }
+    }
+}
+
+/// A small picture from a file (loaded once; nothing shown if it cannot be read).
+struct Thumbnail: View {
+    let path: String
+    var size: CGFloat = 36
+    static let cache = NSCache<NSString, NSImage>()
+    static func load(_ path: String) -> NSImage? {
+        if let i = cache.object(forKey: path as NSString) { return i }
+        guard let full = NSImage(contentsOfFile: path) else { return nil }
+        let t = NSImage(size: NSSize(width: 96, height: 96))       // decode once, keep a small copy
+        t.lockFocus()
+        full.draw(in: NSRect(x: 0, y: 0, width: 96, height: 96))
+        t.unlockFocus()
+        cache.setObject(t, forKey: path as NSString)
+        return t
+    }
+    var body: some View {
+        if let img = Thumbnail.load(path) {
+            Image(nsImage: img).resizable().aspectRatio(contentMode: .fill).frame(width: size, height: size)
+                .clipShape(RoundedRectangle(cornerRadius: 5)).accessibilityLabel("Picture")
+                .help("Open the picture")
+        }
     }
 }
 
@@ -509,6 +535,10 @@ struct LiveView: View {
                 }
                 Text(act.text).font(.callout).foregroundColor(act.stalled ? .orange : .secondary)
                     .fixedSize(horizontal: false, vertical: true)
+                if l.kind == "image" {
+                    Text("Making a picture: the main model is unloaded while the picture model runs, then loaded again.")
+                        .font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
                 ScrollViewReader { proxy in
                     ScrollView {
                         VStack(alignment: .leading, spacing: 8) {
@@ -594,9 +624,10 @@ struct SettingsView: View {
 
     var body: some View {
         Form {
-            Section("Model") {
-                LabeledContent("In use", value: m.modelInUse)
-                FoundModelsList(maxHeight: 160) { f in Task { _ = await m.useFound(f) } }
+            Section("Models Turtle can use") {
+                LabeledContent("Main model", value: m.modelInUse)
+                RosterList()
+                FoundModelsList(maxHeight: 140) { f in Task { _ = await m.useFound(f) } }
                 HStack {
                     Button("Look in a Folder...") { Task { await m.lookInFolder() } }
                     Button("Choose a File...") { Task { _ = await m.importOrPick() } }
@@ -607,6 +638,7 @@ struct SettingsView: View {
                 if let p = m.download { ProgressView(value: p.fraction ?? 0) }
                 if let e = m.error { Text(e).font(.caption).foregroundColor(.red).fixedSize(horizontal: false, vertical: true) }
             }
+            PicturesSection()
             Section("Background") {
                 Toggle("Start Turtle when I log in", isOn: Binding(get: { m.config.startAtLogin },
                                                                    set: { v in Task { await m.setStartAtLogin(v) } }))
@@ -641,7 +673,7 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 460, height: 520)
+        .frame(width: 480, height: 620)
         .task { await m.loadModels() }
         .confirmationDialog("Remove Coherent Turtle?", isPresented: $confirmRemove) {
             Button("Remove, keep my models and folder") { Task { await m.remove(deleteModels: false, deleteOrganism: false) } }
@@ -655,6 +687,113 @@ struct SettingsView: View {
             }
         } message: {
             Text("Turtle stops and no longer starts at log-in. Then drag the app to the Trash.")
+        }
+    }
+}
+
+/// The text models Turtle may use, each with what it is for; Turtle picks one per step and switches between steps.
+struct RosterList: View {
+    @EnvironmentObject var m: AppModel
+    var body: some View {
+        let rows = m.roster?.textModels ?? []
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(rows) { r in
+                HStack {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(m.modelNames[r.id] ?? r.id).font(.callout).lineLimit(1).truncationMode(.middle)
+                        Text(RosterList.detail(r)).font(.caption).foregroundColor(.secondary)
+                    }
+                    Spacer()
+                    Picker("Used for", selection: Binding(get: { r.role ?? "general" },
+                                                          set: { v in Task { await m.rosterChange(["role", r.id, v]) } })) {
+                        Text(Presenter.roleName("general")).tag("general")
+                        Text(Presenter.roleName("coding")).tag("coding")
+                    }
+                    .labelsHidden().frame(width: 170).controlSize(.small)
+                    Button { Task { await m.rosterChange(["remove", r.id]) } } label: { Image(systemName: "minus.circle") }
+                        .buttonStyle(.borderless).disabled(rows.count <= 1)
+                        .help("Turtle stops using this model (the file stays)").accessibilityLabel("Stop using this model")
+                }
+            }
+            let addable = m.models.filter { $0.here == true && !(m.roster?.has($0.id) ?? false) }
+            if !addable.isEmpty {
+                Menu("Also Use...") {
+                    ForEach(addable) { x in Button(x.name ?? x.id) { Task { await m.addToRoster(x.id) } } }
+                }
+                .controlSize(.small).fixedSize()
+            }
+            Text(RosterList.note(count: rows.count, switchSec: m.roster?.swaps?.medianSec))
+                .font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    static func detail(_ r: Roster.Row) -> String {
+        var parts: [String] = []
+        if let mem = Presenter.memory(r.memMb) { parts.append(mem + " of memory") }
+        if r.loaded == true { parts.append("loaded now") }
+        if r.present == false { parts.append("file missing") }
+        return parts.joined(separator: " · ")
+    }
+
+    static func note(count: Int, switchSec: Double?) -> String {
+        if count <= 1 { return "Add another model to let Turtle pick the best one for each step." }
+        var t = "Turtle picks a model for each step (coding models for building and fixing) and keeps one in memory "
+        t += "at a time, switching between steps and grouping steps that use the same model."
+        if let sec = switchSec { t += String(format: " A switch takes about %.0f s here.", sec) }
+        return t
+    }
+}
+
+/// Picture models: Turtle writes the description, unloads its text model, makes the picture, loads it back.
+struct PicturesSection: View {
+    @EnvironmentObject var m: AppModel
+
+    static func getLabel(_ x: ImageModels.Row) -> String {
+        guard let mem = Presenter.memory(x.missingMb) else { return "Get It" }
+        return "Get It (" + String(mem.dropFirst()) + ")"
+    }
+
+    static func caption(_ x: ImageModels.Row) -> String {
+        if let why = x.cannotRun { return why }
+        let lead = x.ready == true ? "Found on this Mac. " : "Parts already on this Mac are used; the rest is downloaded once. "
+        return lead + "Licence: " + (x.licence ?? "see the model's page") + "."
+    }
+
+    var body: some View {
+        Section("Pictures") {
+            if let note = m.imageModelsNote, m.imageModels.isEmpty {
+                Text(note).font(.callout).foregroundColor(.secondary)
+            }
+            ForEach(m.imageModels) { x in
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack {
+                        Text(x.name ?? x.id).font(.callout)
+                        Spacer()
+                        if x.cannotRun != nil {
+                            EmptyView()
+                        } else if x.ready == true {
+                            Toggle("Turtle can make pictures", isOn: Binding(
+                                get: { m.roster?.has(x.id) ?? false },
+                                set: { on in Task { await m.rosterChange(on ? ["add", x.id, "image"] : ["remove", x.id]) } }))
+                                .labelsHidden().toggleStyle(.switch).controlSize(.small)
+                                .accessibilityLabel("Turtle can make pictures with \(x.name ?? x.id)")
+                        } else {
+                            Button(PicturesSection.getLabel(x)) {
+                                Task { await m.getImageModel(x.id) }
+                            }
+                            .controlSize(.small).disabled(m.download != nil)
+                        }
+                    }
+                    Text(PicturesSection.caption(x))
+                        .font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Toggle("Keep the main model loaded while making a picture", isOn: Binding(
+                get: { (m.roster?.maxLoaded ?? 1) >= 2 },
+                set: { on in Task { await m.rosterChange(["max-loaded", on ? "2" : "1"]) } }))
+            Text("Off: Turtle unloads the main model for each picture and loads it again after (less memory). "
+                 + "On: faster, needs more memory; Turtle still unloads it when memory is short.")
+                .font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
         }
     }
 }

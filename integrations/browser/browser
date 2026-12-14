@@ -1,6 +1,63 @@
 #!/usr/bin/env bash
-# browser — entry for `organism browser ...` (also runnable directly). Needs Node.js 18+.
+# browser — entry for `organism browser ...` (also runnable directly). bash 3.2 compatible (macOS /bin/bash).
+# Node.js: BROWSER_NODE, else the pinned one `organism browser setup` put in the data folder, else `node` on PATH.
+# playwright-core: BROWSER_PLAYWRIGHT, else integrations/browser/node_modules (npm setup), else the pinned one (then
+# PLAYWRIGHT_BROWSERS_PATH points at the pinned browser folder too). Pinned files: lib/install/browser.lock.
 set -euo pipefail
-HERE="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
-command -v node >/dev/null 2>&1 || { echo "organism browser: Node.js 18+ is required (https://nodejs.org)" >&2; exit 5; }
-exec node "$HERE/lib/cli.mjs" "$@"
+# (bash builtins only up to the node lookup, so a missing node is reported as such even with a bare PATH)
+SELF="$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || printf %s "${BASH_SOURCE[0]}")"
+[[ "$SELF" == */* ]] || SELF="./$SELF"
+HERE="$(cd "${SELF%/*}" && pwd)"
+KIT="$(cd "$HERE/../.." && pwd)"
+LOCK="${SEEDLING_BROWSER_LOCK:-$KIT/lib/install/browser.lock}"
+PB="${SEEDLING_DATA_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/seedling}/browser"
+ver() { local a b c _; [[ -r "$LOCK" ]] || return 0
+  while read -r a b c _; do [[ "$a" == version && "$b" == "$1" ]] && { printf %s "$c"; return 0; }; done <"$LOCK"; return 0; }
+
+PNODE="$PB/node-$(ver node)/bin/node"
+PPW="$PB/playwright-core-$(ver playwright-core)"
+NODE="${BROWSER_NODE:-}"
+if [[ -z "$NODE" && -f "$PB/node-$(ver node)/.complete" && -x "$PNODE" ]]; then
+  NODE="$PNODE"; PATH="${PNODE%/*}:$PATH"; export PATH      # `node` in slot run --server etc. finds it too
+fi
+[[ -z "$NODE" ]] && NODE="$(command -v node 2>/dev/null || true)"
+if [[ -z "${BROWSER_PLAYWRIGHT:-}" && ! -d "$HERE/node_modules/playwright-core" && -f "$PPW/.complete" ]]; then
+  export BROWSER_PLAYWRIGHT="$PPW/node_modules/playwright-core" BROWSER_PINNED=1
+  export PLAYWRIGHT_BROWSERS_PATH="$PB/ms-playwright"      # the pinned shell lives only there (review D-M2)
+fi
+
+# setup: the pinned path (no Node.js, npm or Homebrew needed) on a Mac, on Linux without Node.js, or with --pinned;
+# otherwise npm with package-lock.json (the original Linux path). --npm forces npm.
+if [[ "${1:-}" == setup ]]; then
+  for a in "$@"; do case "$a" in -h|--help|help)
+    echo "usage: organism browser setup [--pinned | --npm [--with-deps]]   (pinned: Node.js, playwright-core and Chrome Headless Shell, ~152 MB, sha256-checked)"; exit 0 ;; esac; done
+  mode=""; for a in "$@"; do case "$a" in --pinned) mode=pinned ;; --npm) mode=npm ;; esac; done
+  if [[ -z "$mode" ]]; then
+    if [[ "$(uname -s)" == Darwin || -z "$NODE" ]] || ! command -v npm >/dev/null 2>&1; then mode=pinned; else mode=npm; fi
+  fi
+  if [[ "$mode" == pinned ]]; then
+    for a in "$@"; do [[ "$a" == --with-deps ]] && { echo "organism browser setup: --with-deps (apt system libraries) needs the npm path: organism browser setup --npm --with-deps" >&2; exit 2; }; done
+    exec python3 -B "$HERE/lib/pinned.py" setup
+  fi
+  [[ -n "$NODE" ]] || { echo "organism browser setup --npm: Node.js 18+ with npm is required (or drop --npm)" >&2; exit 5; }
+fi
+
+# first use (review D-M3): where setup would take the pinned path (a Mac, or no Node.js/npm) and nothing is installed
+# yet, a browser command (check, capture, ...) downloads it now instead of failing, so a member's first browser check
+# just works. doctor, help and the internal commands only report. BROWSER_AUTO_SETUP=0: off.
+if [[ "${BROWSER_AUTO_SETUP:-1}" != 0 && -z "${BROWSER_PLAYWRIGHT:-}" && ! -d "$HERE/node_modules/playwright-core" ]] \
+   && [[ "$(uname -s)" == Darwin || -z "$NODE" ]] \
+   && case "${1:-help}" in help|-h|--help|doctor|__node|fixture) false ;; *) true ;; esac; then
+  echo "organism browser: first use: downloading the pinned browser (Node.js, playwright-core, Chrome Headless Shell; ~152 MB, sha256-checked) ..." >&2
+  python3 -B "$HERE/lib/pinned.py" setup >&2 || { echo "organism browser: the download did not finish; run: organism browser setup" >&2; exit 5; }
+  BROWSER_AUTO_SETUP=0 exec "$0" "$@"
+fi
+if [[ -z "$NODE" ]]; then
+  echo "organism browser: Node.js is not installed. Run: organism browser setup   (downloads a pinned Node.js, playwright-core and Chromium; no Homebrew needed)" >&2
+  exit 5
+fi
+case "${1:-}" in
+  __node) shift; exec "$NODE" "$@" ;;                                    # internal: smoke and tests run node through here
+  fixture) exec "$NODE" "$HERE/fixtures/serve.mjs" "${2:-8123}" ;;       # the bundled fixture site
+esac
+exec "$NODE" "$HERE/lib/cli.mjs" "$@"

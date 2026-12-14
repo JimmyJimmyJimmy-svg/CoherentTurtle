@@ -52,6 +52,13 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
             c.categoryIdentifier = "result"
             c.userInfo = ["kind": "result", "turn": r.turnId, "open": r.open ?? ""]
             id = "result-" + r.turnId
+            if let img = r.image {        // the picture in the notification (macOS moves the file it is given: a copy)
+                let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".png")
+                if (try? FileManager.default.copyItem(at: URL(fileURLWithPath: img), to: tmp)) != nil,
+                   let a = try? UNNotificationAttachment(identifier: "picture", url: tmp, options: nil) {
+                    c.attachments = [a]
+                }
+            }
         case .decision(let d):
             let choices = Presenter.choices(d).prefix(3)
             let cat = "decision-" + Notifier.stableId(d.path ?? "")

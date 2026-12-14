@@ -16,9 +16,8 @@ def done(result, why):
     sys.exit({"PASS": 0, "SKIP": 3}.get(result, 1))
 
 
-node = shutil.which("node")
-if not node:
-    done("SKIP", "Node.js not installed (need 18+; then organism browser setup)")
+# Node.js and playwright-core are found by the `browser` wrapper (pinned install in the data folder, or PATH)
+wrapper = Path(__file__).resolve().parent / "browser"
 common = (Path(__file__).resolve().parent / "lib" / "common.mjs").as_uri()
 js = f"""
 import {{ withBrowser, NoBrowser }} from "{common}";
@@ -30,9 +29,15 @@ try {{
 }} catch (e) {{ console.log((e instanceof NoBrowser ? "SKIP " : "FAIL ") + String(e.message).split("\\n")[0]); }}
 """
 try:
-    cp = subprocess.run([node, "--input-type=module", "-e", js], capture_output=True, text=True, timeout=80)
+    bash = shutil.which("bash") or ("/bin/bash" if Path("/bin/bash").is_file() else None)
+    if not bash:
+        done("SKIP", "bash not found")
+    cp = subprocess.run([bash, str(wrapper), "__node", "--input-type=module", "-e", js], capture_output=True,
+                        text=True, timeout=80)
 except subprocess.TimeoutExpired:
     done("FAIL", "Chromium did not start within 80 s")
+if cp.returncode == 5 and not cp.stdout.strip():
+    done("SKIP", "Node.js not installed (organism browser setup installs a pinned one)")
 line = (cp.stdout.strip().splitlines() or [""])[-1]
 result, _, why = line.partition(" ")
 if result not in ("PASS", "SKIP", "FAIL"):

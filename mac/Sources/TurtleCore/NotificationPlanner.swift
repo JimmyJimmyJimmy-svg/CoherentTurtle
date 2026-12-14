@@ -76,6 +76,10 @@ public enum NotificationPlanner {
     public static func words(_ p: Post) -> (title: String, body: String) {
         switch p {
         case .finished(let r):
+            if r.kind == "image" {
+                return (Presenter.isGood(r.outcome) ? "Turtle made a picture" : "Turtle couldn't make a picture",
+                        r.title ?? r.asked ?? "")
+            }
             let head = Presenter.isGood(r.outcome) ? "Turtle finished" : "Turtle: " + Presenter.outcomeText(r.outcome)
             return (head, r.title ?? r.asked ?? "")
         case .decision(let d):

@@ -10,7 +10,7 @@ person.
 It is one module, `integrations/browser/`, with one command:
 
 ```bash
-organism browser setup                     # once: playwright-core (npm) + Chromium (~150 MB)
+organism browser setup                     # once: Chromium for the checks (~160 MB; no Node.js needed on a Mac)
 organism browser doctor
 organism browser check   URL ...           # broken layout and legibility, 5 widths, screenshots
 organism browser capture --routes FILE     # every screen x state x width x theme, for review
@@ -31,7 +31,7 @@ Try everything on the bundled fixture site first (a small fictional workshop sit
 broken on purpose):
 
 ```bash
-node integrations/browser/fixtures/serve.mjs 8123 &          # http://127.0.0.1:8123
+organism browser fixture 8123 &                               # http://127.0.0.1:8123
 organism browser check   --base http://127.0.0.1:8123 / /broken.html /broken-mobile.html
 organism browser runtime --base http://127.0.0.1:8123 / /broken.html /boom
 organism browser flow    integrations/browser/templates/flow.example.json --base http://127.0.0.1:8123
@@ -180,8 +180,12 @@ refuses to start a second server on a port that already answers.
 
 ## What is not here
 
-- No browser binaries in the repository. `organism browser setup` installs `playwright-core` from npm and downloads
-  Chromium with Playwright's own installer. `BROWSER_CHROMIUM_PATH` uses a system Chromium/Chrome instead.
+- No browser binaries in the repository or the Mac app. `organism browser setup` downloads them on first use. On a
+  Mac (and on Linux without Node.js, or with `--pinned`) it fetches Node.js, `playwright-core` and Chrome Headless
+  Shell itself, each refused unless its sha256 matches `lib/install/browser.lock`, into the data folder
+  (`~/.local/share/seedling/browser`); no Node.js, npm or Homebrew needed. On Linux with Node.js it runs `npm ci`
+  (`package-lock.json`, integrity-checked) and Playwright's own installer. `BROWSER_CHROMIUM_PATH` uses a system
+  Chromium/Chrome instead. What works on a Mac: [MAC_CAPABILITIES.md](MAC_CAPABILITIES.md).
 - No site URLs, accounts or saved sessions. Route lists, flows and storage states are yours and stay in your
   organism.
 - Server-side checks (database rows, email delivery) are your `--after` command: they depend on your stack.

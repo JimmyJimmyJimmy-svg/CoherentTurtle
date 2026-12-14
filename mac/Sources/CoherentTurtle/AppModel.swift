@@ -30,6 +30,9 @@ final class AppModel: ObservableObject {
     @Published var recommendation: Recommendation?
     @Published var models: [ModelRow] = []
     @Published var foundModels: [FoundModel] = []
+    @Published var roster: Roster?
+    @Published var imageModels: [ImageModels.Row] = []
+    @Published var imageModelsNote: String? = "Looking for picture models..."
     @Published var live: LiveState?
     private var liveTimer: Timer?
     private var liveBusy = false
@@ -402,6 +405,55 @@ final class AppModel: ObservableObject {
         if r.ok, let rows = try? JSONDecoder().decode([ModelRow].self, from: Data(r.out.utf8)) { models = rows }
         let rec = await toolkit.run(["model", "recommend", "--json"], timeout: 60)
         if rec.ok { recommendation = try? JSONDecoder().decode(Recommendation.self, from: Data(rec.out.utf8)) }
+        await loadRoster()
+    }
+
+    // MARK: models Turtle can use (organism model roster / organism image models)
+
+    func loadRoster() async {
+        guard !preview else { return }
+        let r = await toolkit.run(["model", "roster", "--json"], timeout: 60)
+        if r.ok { roster = try? JSONDecoder().decode(Roster.self, from: Data(r.out.utf8)) }
+        let i = await toolkit.run(["image", "models", "--json"], timeout: 120)
+        if i.ok, let rows = try? JSONDecoder().decode(ImageModels.self, from: Data(i.out.utf8)) {
+            imageModels = rows.models
+            imageModelsNote = rows.models.isEmpty ? "No picture models are listed in this version." : nil
+        } else {
+            imageModelsNote = "Picture models couldn't be listed: \(i.message)"
+        }
+    }
+
+    func rosterChange(_ args: [String]) async {
+        guard !preview else { return }
+        error = nil
+        let r = await toolkit.run(["model", "roster"] + args, timeout: 60)
+        if !r.ok { error = "That change didn't work: \(r.message)" }
+        await loadRoster()
+    }
+
+    /// Let Turtle use another model on this Mac too (it switches between them per step).
+    func addToRoster(_ id: String, role: String = "general") async { await rosterChange(["add", id, role]) }
+
+    /// Get the missing parts of an image model (downloaded pinned; parts already here are used in place), then
+    /// let Turtle use it.
+    func getImageModel(_ id: String) async {
+        guard !preview else { return }
+        error = nil
+        download = nil
+        downloadGeneration += 1
+        let gen = downloadGeneration
+        let r = await toolkit.run(["image", "get", id], timeout: 6 * 3600, env: ["SEEDLING_PROGRESS": "json"],
+                                  onLine: { line in
+                                      if let p = DownloadProgress.parse(line: line) {
+                                          Task { @MainActor in if self.downloadGeneration == gen { self.download = p } }
+                                      }
+                                  })
+        downloadGeneration += 1
+        download = nil
+        if r.ok { await rosterChange(["add", id, "image"]) } else {
+            error = "The picture model could not be set up: \(r.message)"
+            await loadRoster()
+        }
     }
 
     /// Download (when needed) and use a model: `organism model use <id>`, progress read from its JSON lines.

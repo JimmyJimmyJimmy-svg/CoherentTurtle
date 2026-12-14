@@ -345,4 +345,43 @@ final class AgentPlanTests: XCTestCase {
         XCTAssertEqual(Migration.keepLabel("custom"), "Keep It This Way")
         XCTAssertEqual(Migration.keepLabel("lm-studio"), "Keep Using LM Studio")
     }
+
+    func testRosterAndPictures() throws {
+        // shapes printed by organism turtle app-state / model roster --json / image models --json
+        let st = try AppState.decode(Data("""
+        {"v":1,"roster":[{"id":"gen","role":"general","loaded":true},{"id":"qwen-image-2.1-turbo","role":"image",
+         "loaded":false}],"images_waiting":1,
+         "now":{"member":"root","asked":"a picture","kind":"image","minutes":0.5},
+         "results":[{"turn_id":"img_1","kind":"image","image":"/tmp/x.png","open":"/tmp/x.png","outcome":"ok",
+          "title":"Picture: a red boat"}],
+         "requests":[{"id":"r1","asked":"make me a boat","state":"working","detail":"making the picture"},
+                     {"id":"r2","asked":"another","state":"done","image":"/tmp/y.png"}]}
+        """.utf8))
+        XCTAssertEqual(st.roster?.count, 2)
+        XCTAssertEqual(st.imagesWaiting, 1)
+        XCTAssertEqual(st.now?.kind, "image")
+        XCTAssertEqual(st.results?.first?.image, "/tmp/x.png")
+        XCTAssertEqual(Presenter.requestMeta(st.requests![0], waitingOn: nil).hasPrefix("Making the picture"), true)
+        XCTAssertEqual(Presenter.requestMeta(st.requests![1], waitingOn: nil).hasPrefix("Done, with a picture"), true)
+        XCTAssertEqual(NotificationPlanner.words(.finished(st.results![0])).title, "Turtle made a picture")
+        let ro = try JSONDecoder().decode(Roster.self, from: Data("""
+        {"models":[{"id":"gen","role":"general","present":true,"path":"/m/a.gguf","mem_mb":6200,"loaded":true},
+         {"id":"coder","role":"coding","present":true,"mem_mb":9000,"loaded":false,"members":["dev"]},
+         {"id":"qwen-image-2.1-turbo","role":"image","present":true,"mem_mb":null,"loaded":false}],
+         "max_loaded":1,"loaded":"gen","memory":{"total_mb":32768,"available_mb":20000},"swaps":{"n":3,"median_sec":21.5}}
+        """.utf8))
+        XCTAssertEqual(ro.textModels.map { $0.id }, ["gen", "coder"])
+        XCTAssertTrue(ro.has("qwen-image-2.1-turbo"))
+        XCTAssertEqual(ro.swaps?.medianSec, 21.5)
+        XCTAssertEqual(Presenter.memory(ro.models[0].memMb), "~6.1 GB")
+        XCTAssertEqual(Presenter.roleName("coding"), "Coding")
+        let im = try JSONDecoder().decode(ImageModels.self, from: Data("""
+        {"models":[{"id":"qwen-image-2.1-turbo","name":"Qwen-Image 2.1 Turbo (Q4_K_M)","licence":"Qwen Research",
+         "for":"x","mem_mb":12000,"parts":{"diffusion":{"path":"/a","source":"Hugging Face","size":1},"llm":null,
+         "vae":null},"missing":["llm","vae"],"missing_mb":5554,"ready":false,"engine_installed":false,
+         "cannot_run":null,"params":{"steps":8}}]}
+        """.utf8))
+        XCTAssertEqual(im.models.first?.missing ?? [], ["llm", "vae"])
+        XCTAssertEqual(im.models.first?.ready, false)
+    }
 }

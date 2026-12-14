@@ -11,6 +11,12 @@
   organism model use <id> [--context N] [--port N]
                                            this organism's open pipe runs on that model: installs the engine it needs,
                                            records the endpoint 'engine' (made the default) and lets the turtle start it
+  organism model roster [add <id> [general|coding|image] | remove <id> | role <id> <role> | for <id> <member>...
+                         | max-loaded N]
+                                           the models the turtle may use: it picks one per step (by member and role)
+                                           and switches between steps (one text model runs at a time); image models
+                                           are made as their own step; max-loaded 1 (default) unloads the text model
+                                           for every picture, 2 keeps it loaded when free memory allows
   organism model start | stop | status     start the engine now (waits until it answers) / stop it / what runs
   organism model serve                     run the engine in the foreground (what the turtle starts; replaces itself)
   organism model engines [install llama.cpp|mlx-lm]
@@ -91,6 +97,10 @@ def plat() -> str:
         return os.environ["SEEDLING_ENGINE_PLATFORM"]
     s = "darwin" if sys.platform == "darwin" else "linux" if sys.platform.startswith("linux") else sys.platform
     m = platform.machine().lower()
+    if s == "darwin" and m == "x86_64":      # an Intel Python under Rosetta on Apple silicon: the Mac is arm64 (D-M1)
+        r = subprocess.run(["sysctl", "-n", "hw.optional.arm64"], capture_output=True, text=True)
+        if r.stdout.strip() == "1":
+            m = "arm64"
     return f"{s}-{'arm64' if m in ('arm64', 'aarch64') else 'x64' if m in ('x86_64', 'amd64') else m}"
 
 
@@ -244,8 +254,13 @@ def engine_home(engine: str) -> Path:
     return engines_dir() / engine / vers.get(engine, "unknown")
 
 
+SD = "stable-diffusion.cpp"        # image models (organism image ...): sd-cli, run once per image
+
+
 def engine_bin(engine: str) -> Path:
     h = engine_home(engine)
+    if engine == SD:
+        return h / "sd-cli"
     return h / "llama-server" if engine == "llama.cpp" else h / "python" / "bin" / "python3"
 
 
@@ -279,6 +294,29 @@ def _untar(tgz: Path, into: Path, strip: int = 1) -> None:
         t.extractall(into, members=members, **kw)
 
 
+def _unzip(zp: Path, into: Path) -> None:
+    """Unpack a release zip below `into` only: no absolute or '..' names, no links (the sd.cpp zips have none), the
+    owner's execute bits kept (zipfile drops them)."""
+    import stat
+    import zipfile
+    with zipfile.ZipFile(zp) as z:
+        for i in z.infolist():
+            parts = Path(i.filename).parts
+            mode = (i.external_attr >> 16) & 0o177777
+            if i.filename.startswith("/") or ".." in parts or stat.S_ISLNK(mode):
+                raise SystemExit(f"REFUSED: the archive holds an unsafe entry ({i.filename}); nothing installed")
+        for i in z.infolist():
+            out = into / i.filename
+            if i.is_dir():
+                out.mkdir(parents=True, exist_ok=True)
+                continue
+            out.parent.mkdir(parents=True, exist_ok=True)
+            with z.open(i) as src, open(out, "wb") as dst:
+                shutil.copyfileobj(src, dst, 1 << 20)
+            mode = (i.external_attr >> 16) & 0o777
+            os.chmod(out, 0o755 if mode & 0o100 or out.name in ("sd-cli", "sd-server") else 0o644)
+
+
 def install_engine(engine: str) -> Path:
     if engine_ok(engine):
         return engine_bin(engine)
@@ -290,7 +328,20 @@ def install_engine(engine: str) -> Path:
     vers, rows = lock("engines.lock")
     tmpd = Path(tempfile.mkdtemp(prefix=".engine-", dir=engines_dir()))
     try:
-        if engine == "llama.cpp":
+        if engine == SD:
+            if (SD, pl) not in rows:
+                raise SystemExit(f"no pinned stable-diffusion.cpp build for {pl}: image models do not run on this "
+                                 "machine (see lib/install/engines.lock)")
+            sha, url = rows[(SD, pl)]
+            print(f"model: installing stable-diffusion.cpp {vers.get(SD)} ({pl}) into {home} (sha256 checked)")
+            zp = tmpd / "engine.zip"
+            download(url, zp, sha)
+            stage = tmpd / "x"
+            stage.mkdir()
+            _unzip(zp, stage)
+            if not (stage / "sd-cli").is_file():
+                raise SystemExit("the stable-diffusion.cpp download has no sd-cli; nothing installed")
+        elif engine == "llama.cpp":
             if ("llama.cpp", pl) not in rows:
                 raise SystemExit(f"no pinned llama.cpp build for {pl}; see lib/install/engines.lock")
             sha, url = rows[("llama.cpp", pl)]
@@ -526,6 +577,15 @@ def _stop_pids(pids: list[int], root: Path, ch: dict) -> None:
 
 def cmd_use(root: Path, mid: str, context: int | None, port: int | None) -> int:
     owner_only("use")
+    activate(root, mid, context, port)
+    roster_add(root, mid, None, context, front=True)   # the model you choose is the main one (first in the roster)
+    print("  the turtle starts it before the next turn on the open pipe; to start it now: organism model start")
+    return 0
+
+
+def activate(root: Path, mid: str, context: int | None = None, port: int | None = None, say=print) -> dict:
+    """Make `mid` the model this organism's engine runs (stops the one running now; same port and key). Used by
+    `organism model use` and by the turtle when the next step needs another model from the roster."""
     have = present()
     cat = {c["id"]: c for c in catalog()}
     if mid not in have:
@@ -567,9 +627,178 @@ def cmd_use(root: Path, mid: str, context: int | None, port: int | None) -> int:
     tmp.write_text(json.dumps(ch, indent=1) + "\n")
     os.replace(tmp, choice_path(root))
     turtle_set_start(root, serve_command(root))
-    print(f"model: {root.name} now uses {mid} on {eng} at {base} (endpoint '{EP}', the default for the open pipe)")
-    print("  the turtle starts it before the next turn on the open pipe; to start it now: organism model start")
+    say(f"model: {root.name} now uses {mid} on {eng} at {base} (endpoint '{EP}', the default for the open pipe)")
+    return ch
+
+
+def stop_ours(root: Path) -> list[int]:
+    """Stop this organism's engine if it runs (before an image step, or a model switch). The pids stopped."""
+    ch = choice(root) or {}
+    if not ch.get("port"):
+        return []
+    ours, _ = holders(root, ch)
+    if ours:
+        _stop_pids(ours, root, ch)
+    return ours
+
+
+# ------------------------------------------------------------------ the roster: models the turtle may use
+ROLES = ("general", "coding", "image")
+CODING = re.compile(r"(dev|code|coder|coding|build|engineer|test|fix|frontend|backend)", re.I)
+
+
+def roster_path(root: Path) -> Path:
+    return slotmod.state_dir(root) / "roster.json"
+
+
+def roster(root: Path) -> dict:
+    """{models: [{id, role, context?, members?}], max_loaded}. Without a roster file: the model in use, as 'general'."""
+    try:
+        r = json.loads(roster_path(root).read_text())
+        if isinstance(r, dict) and isinstance(r.get("models"), list):
+            r.setdefault("max_loaded", 1)
+            return r
+    except (OSError, ValueError):
+        pass
+    ch = choice(root)
+    return {"models": [{"id": ch["model"], "role": "general"}] if ch else [], "max_loaded": 1}
+
+
+def save_roster(root: Path, r: dict) -> None:
+    r["updated_at"] = oc.utc_now()
+    tmp = roster_path(root).with_suffix(".tmp")
+    tmp.write_text(json.dumps(r, indent=1) + "\n")
+    os.replace(tmp, roster_path(root))
+
+
+def roster_add(root: Path, mid: str, role: str | None, context: int | None = None, front: bool = False) -> dict:
+    """Add (or update) a roster entry. front=True (organism model use): it becomes the main model, the first one
+    pick_for gives members without a more specific choice (review M2: 'use' must not be undone by the roster)."""
+    r = roster(root)
+    e = next((m for m in r["models"] if m.get("id") == mid), None)
+    if e is None:
+        e = {"id": mid, "role": role or "general"}
+        r["models"].append(e)
+    elif role:
+        e["role"] = role
+    if front:        # its role stays (review N-M2): a coding model you use stays the coding model
+        r["models"] = [e] + [m for m in r["models"] if m is not e]
+    if context:
+        e["context"] = int(context)
+    save_roster(root, r)
+    return r
+
+
+def mem_need_mb(path: str | None, context: int | None) -> int | None:
+    """Rough memory a text model needs loaded: its weights, the KV cache (q8_0) and the server (starting values)."""
+    try:
+        p = Path(path or "")
+        size = p.stat().st_size if p.is_file() else sum(f.stat().st_size for f in p.rglob("*") if f.is_file())
+    except OSError:
+        return None
+    return int(size / 1048576 * 1.05 + (context or 32768) / 1024 * 40 + 600)
+
+
+def text_models(root: Path) -> list[dict]:
+    return [m for m in roster(root)["models"] if m.get("role") != "image"]
+
+
+def pick_for(root: Path, member: str, mtext: str = "") -> str | None:
+    """The roster model a member's next step runs on, or None when there is nothing to choose (0-1 text models).
+    A model the owner named for the member wins; then 'coding' models for members whose name or role is about
+    building or fixing; then the first 'general' model; then the first one."""
+    have = present()
+    ms = [m for m in text_models(root) if m.get("id") in have        # models this machine can run (review m2)
+          and (have[m["id"]].get("format") == "gguf" or plat() == "darwin-arm64")]
+    if len(ms) <= 1:
+        return None
+    for m in ms:
+        if member in (m.get("members") or []):
+            return m["id"]
+    if CODING.search(f"{member} {mtext}"):
+        for m in ms:
+            if m.get("role") == "coding":
+                return m["id"]
+    for m in ms:
+        if m.get("role") == "general":
+            return m["id"]
+    return ms[0]["id"]
+
+
+def cmd_roster(root: Path, a: list[str], context: int | None, as_json: bool) -> int:
+    """organism model roster [add <id> [general|coding|image] | remove <id> | role <id> <role> | for <id> <member>...
+    | max-loaded N]"""
+    if a:
+        owner_only("roster " + a[0])
+    r = roster(root)
+    if a[:1] == ["add"] and len(a) in (2, 3):
+        role = a[2] if len(a) == 3 else None
+        if role and role not in ROLES:
+            raise SystemExit(f"role must be one of {', '.join(ROLES)}")
+        if role == "image":
+            import image as imagemod
+            if a[1] not in {e["id"] for e in imagemod.image_catalog()}:
+                raise SystemExit(f"no image model '{a[1]}' (organism image models)")
+        elif a[1] not in present():
+            raise SystemExit(f"no model '{a[1]}' on this machine (organism model list; get or import it first)")
+        roster_add(root, a[1], role, context)
+    elif a[:1] == ["remove"] and len(a) == 2:
+        r["models"] = [m for m in r["models"] if m.get("id") != a[1]]
+        save_roster(root, r)
+    elif a[:1] == ["role"] and len(a) == 3:
+        if a[2] not in ROLES:
+            raise SystemExit(f"role must be one of {', '.join(ROLES)}")
+        roster_add(root, a[1], a[2])
+    elif a[:1] == ["for"] and len(a) >= 2:
+        e = next((m for m in r["models"] if m.get("id") == a[1]), None)
+        if not e:
+            raise SystemExit(f"'{a[1]}' is not in the roster (organism model roster add {a[1]})")
+        e["members"] = a[2:]
+        save_roster(root, r)
+    elif a[:1] == ["max-loaded"] and len(a) == 2 and a[1].isdigit() and int(a[1]) >= 1:
+        r["max_loaded"] = int(a[1])
+        save_roster(root, r)
+    elif a:
+        raise SystemExit("usage: organism model roster [add <id> [general|coding|image] | remove <id> | role <id> "
+                         "<role> | for <id> [member ...] | max-loaded N]")
+    r = roster(root)
+    have = present()
+    ch = choice(root) or {}
+    loaded = ch.get("model") if ch.get("port") and holders(root, ch)[0] else None
+    rows = []
+    for m in r["models"]:
+        e = have.get(m["id"]) or {}
+        rows.append(dict(m, present=bool(e) or m.get("role") == "image", path=e.get("path"),
+                         mem_mb=mem_need_mb(e.get("path"), m.get("context") or e.get("context"))
+                         if m.get("role") != "image" else None, loaded=m["id"] == loaded))
+    mem = proc.memory()
+    out = {"models": rows, "max_loaded": r["max_loaded"], "loaded": loaded,
+           "memory": {k: mem.get(k) for k in ("total_mb", "available_mb")},
+           "swaps": _swap_stats(root)}
+    if as_json:
+        print(json.dumps(out, indent=1))
+        return 0
+    if not rows:
+        print("model: no models in the roster yet (organism model roster add <id> [general|coding|image])")
+    for m in rows:
+        print(f"  {m['id']:<28} {m.get('role', 'general'):<8}"
+              + (f" ~{m['mem_mb'] / 1024:.1f} GB" if m.get("mem_mb") else "")
+              + (" loaded" if m["loaded"] else "") + ("" if m["present"] else " (file missing)")
+              + (f" for {', '.join(m['members'])}" if m.get("members") else ""))
+    print(f"  at most {r['max_loaded']} loaded at once (only one engine runs; the turtle switches between steps)")
+    sw = out["swaps"]
+    if sw.get("n"):
+        print(f"  switches measured: {sw['n']}, median {sw['median_sec']} s")
     return 0
+
+
+def _swap_stats(root: Path) -> dict:
+    try:
+        st = json.loads((slotmod.state_dir(root) / "stats.json").read_text())
+    except (OSError, ValueError):
+        return {}
+    xs = sorted(float(x.get("seconds") or 0) for x in st.get("model_swaps") or [] if isinstance(x, dict))
+    return {"n": len(xs), "median_sec": round(xs[len(xs) // 2], 1) if xs else None}
 
 
 def _key_file(root: Path) -> Path:
@@ -690,7 +919,7 @@ def cmd_stop(root: Path | None, port: int | None) -> int:
 
 
 def cmd_status(root: Path | None, as_json: bool) -> int:
-    out: dict = {"engines": {e: engine_ok(e) for e in ("llama.cpp", "mlx-lm")}, "data_home": str(data_home())}
+    out: dict = {"engines": {e: engine_ok(e) for e in ("llama.cpp", "mlx-lm", SD)}, "data_home": str(data_home())}
     ch = choice(root) if root else None
     if ch:
         base = f"http://127.0.0.1:{ch['port']}/v1"
@@ -935,14 +1164,14 @@ def cmd_bench(root: Path | None, url: str | None, key_env: str | None, model: st
 
 def cmd_engines(a: list[str]) -> int:
     if a[:1] == ["install"]:
-        if len(a) != 2 or a[1] not in ("llama.cpp", "mlx-lm", "mlx"):
-            raise SystemExit("usage: organism model engines install llama.cpp|mlx-lm")
+        if len(a) != 2 or a[1] not in ("llama.cpp", "mlx-lm", "mlx", SD):
+            raise SystemExit("usage: organism model engines install llama.cpp|mlx-lm|stable-diffusion.cpp")
         install_engine("mlx-lm" if a[1] == "mlx" else a[1])
         return 0
     vers, rows = lock("engines.lock")
-    for e in ("llama.cpp", "mlx-lm"):
+    for e in ("llama.cpp", "mlx-lm", SD):
         ok = engine_ok(e)
-        avail = e == "llama.cpp" and (e, plat()) in rows or e == "mlx-lm" and plat() == "darwin-arm64"
+        avail = e in ("llama.cpp", SD) and (e, plat()) in rows or e == "mlx-lm" and plat() == "darwin-arm64"
         print(f"  {e:<10} {vers.get(e, '?'):<8} {'installed at ' + str(engine_home(e)) if ok else 'not installed'}"
               + ("" if ok or avail else f" (none for {plat()})"))
     return 0
@@ -997,6 +1226,8 @@ def main(argv: list[str]) -> int:
         return cmd_import(rest[0], name)
     if cmd == "use" and len(rest) == 1:
         return cmd_use(need_root(), rest[0], ctx, port)
+    if cmd == "roster":
+        return cmd_roster(need_root(), rest, ctx, as_json)
     if cmd == "serve":
         return cmd_serve(need_root())
     if cmd == "start":

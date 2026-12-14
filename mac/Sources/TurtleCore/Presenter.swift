@@ -71,8 +71,8 @@ public enum Presenter {
     public static func requestMeta(_ r: AppState.Request, waitingOn: AppState.WaitingOn?, now: Date = Date()) -> String {
         var parts: [String] = []
         switch r.state ?? "" {
-        case "working": parts.append("Working on it")
-        case "done": parts.append("Done")
+        case "working": parts.append(r.detail == "making the picture" ? "Making the picture" : "Working on it")
+        case "done": parts.append(r.image != nil ? "Done, with a picture" : "Done")
         case "stopped": parts.append(outcomeText(r.outcome) == "Stopped" ? "Stopped" : outcomeText(r.outcome))
         default:
             switch r.reasonKind ?? waitingOn?.kind ?? "" {
@@ -100,6 +100,21 @@ public enum Presenter {
                     + "after \(duration(seconds: Double(limit))), or you can stop it now.", true)
         }
         return ("Last activity " + ago, false)
+    }
+
+    /// A role in plain words (Settings > Models Turtle can use).
+    public static func roleName(_ role: String?) -> String {
+        switch role ?? "general" {
+        case "coding": return "Coding"
+        case "image": return "Pictures"
+        default: return "Thinking and writing"
+        }
+    }
+
+    /// "~6.2 GB" for a model's memory need, nil when unknown.
+    public static func memory(_ mb: Int?) -> String? {
+        guard let m = mb, m > 0 else { return nil }
+        return String(format: "~%.1f GB", Double(m) / 1024)
     }
 
     /// Whether choosing a model is the way out.

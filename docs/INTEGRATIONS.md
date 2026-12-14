@@ -25,7 +25,9 @@ An integration connects the organism to an outside service with YOUR key. Each o
 | google | `GOOGLE_APPLICATION_CREDENTIALS` (service-account JSON path) | token + Search Console sites | `token` |
 | cloudflare-tunnel | none (`cloudflared tunnel login`) | version + config validate | `tunnel-setup` |
 | github | `GITHUB_TOKEN` (fine-grained) | GET /user | (checks the token agents use with git/gh) |
-| browser | none (Node.js 18+; `organism browser setup` installs playwright-core + Chromium) | Chromium renders a local page | `organism browser` check, capture, runtime, flow, review, slot ([BROWSER.md](BROWSER.md)) |
+| browser | none (`organism browser setup` downloads pinned Node.js, playwright-core and Chromium when needed) | Chromium renders a local page | `organism browser` check, capture, runtime, flow, review, slot ([BROWSER.md](BROWSER.md)) |
+
+What works on a Mac (the Coherent Turtle app included): [MAC_CAPABILITIES.md](MAC_CAPABILITIES.md).
 
 ## Day one
 

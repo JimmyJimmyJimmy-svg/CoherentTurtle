@@ -270,6 +270,29 @@ before a turn that needs it and keeps it warm. On a Mac, when macOS reports memo
 stops the engine it started (never a server you run yourself) and starts it again for the next turn. Other formats are
 named plainly as not supported. `bash tests/mac/engine_check.sh` compares the engine with the server you use today.
 
+## Several models, and pictures
+
+`organism model roster` lists the models the turtle may use. With more than one text model (`organism model roster
+add <id> general|coding`), the turtle picks one per step: a model named for the member (`roster for <id>
+<member>...`), else a `coding` model for members whose name or role is about building or fixing, else the first
+`general` one. One text model is loaded at a time; the turtle switches between steps and lets a step on the loaded
+model go first when its value is within `model_swap_penalty` (default 0.3) of the best step (never ahead of your own
+requests). Switch times are recorded (`organism model roster --json`, `swaps`).
+
+Pictures are their own step. With a picture model turned on (`organism model roster add qwen-image-2.1-turbo image`;
+`organism image models` shows its parts found on this machine, `organism image get <id>` downloads what is missing),
+members are told they can ask: `organism image ask --prompt "..." [--width --height --seed --negative --cfg
+--model --name]` (`--steps` too, except for models with a fixed step schedule such as the Turbo one). The turtle makes
+waiting pictures when nothing else is ready, when the next step needs another model anyway or does not run on this
+machine's model, when the asking member is next, or after `image_max_wait_min` (default 10). Job files are checked
+before they run (a model the owner did not turn on, a malformed file: marked FAILED, never retried); `organism image
+make` and `get` are owner-only. **Stop this task** (`organism turtle stop-turn`) also stops a picture being made. For each one it unloads the text model (unless
+`max-loaded 2` and memory allows), runs stable-diffusion.cpp's `sd-cli` once, saves `images/<UTC>-<words>.png` (+
+`.json`) in the asking member's folder, records it in `logs/turns.jsonl` (kind `image`, no cost; not counted as a
+turn; a failed attempt that is tried once more is not recorded), and gives the member a turn with the file. Time and peak memory of each run are kept (`stats.json`,
+`image_runs`). The image engine is pinned in `lib/install/engines.lock` (macOS 26+ on Apple silicon; Linux x64 needs
+glibc 2.38+ and libgomp).
+
 ## Turning it off
 
 `organism turtle uninstall` stops the service; `organism turtle off` returns the organism to normal (several sessions

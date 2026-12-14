@@ -39,6 +39,25 @@ nothing is copied and the other app's folder is not changed. **Look in a Folder.
 on a real Mac: where TensorFold keeps models outside the Hugging Face cache (the app also looks in ~/.tensorfold and
 ~/Library/Application Support/TensorFold).
 
+**Models Turtle can use** (Settings). Turn on more than one model and give each a use: *Thinking and writing* or
+*Coding*. Turtle picks one for each step (coding models for members that build or fix things; a model you name for a
+member wins), keeps one model in memory at a time, and switches between steps. It groups steps that use the model
+already loaded, unless a step on another model is clearly more valuable or is something you asked for. Each model
+shows about how much memory it needs, and after a few switches Settings shows how long a switch takes on your Mac.
+From Terminal: `organism model roster [add <id> general|coding|image | remove <id> | for <id> <member>... |
+max-loaded 1|2]`.
+
+**Pictures.** Turn on a picture model in Settings > Pictures (Qwen-Image 2.1 Turbo; parts Unsloth or another app
+already downloaded are found in the Hugging Face cache and used in place, missing parts are downloaded once, pinned
+and checked). Ask for a picture in plain words. Turtle's model writes the description and settings, then Turtle makes
+the picture as its own step: it unloads the text model, runs the picture model, saves the picture in the asking
+member's `images/` folder (with a `.json` beside it: description, settings, time, memory), unloads it, and loads the
+text model for the next step. The picture shows in the panel and in the notification. **Keep the main model loaded
+while making a picture** skips the unload when there is enough free memory. The picture engine is
+stable-diffusion.cpp (Metal), downloaded the first time a picture is made (about 46 MB). It needs macOS 26 or later.
+The model's own licence applies to what you make (Qwen Research License for Qwen-Image 2.1 Turbo: read it before
+commercial use). From Terminal: `organism image models | get <id> | jobs | make --prompt "..."`.
+
 The turtle icon shows the state: outline = resting, filled = working, orange = needs you, triangle = problem.
 
 Notifications: when a task finishes (Show result / New task), when a decision is needed (answer from the
@@ -51,7 +70,13 @@ its limit). Each problem is shown at most once an hour.
   writes stays there.
 - Models: `~/.local/share/seedling/models` (shared with the command-line toolkit, so nothing is downloaded twice).
 - The app's own settings: `~/Library/Application Support/Coherent Turtle/`.
-- The toolkit, Python, the model engine (llama.cpp) and OpenCode are inside the app. Nothing is installed elsewhere.
+- Pictures: in the asking member's `images/` folder inside your Turtle folder (the organism's root folder for your
+  own requests).
+- The toolkit, Python, the model engine (llama.cpp) and OpenCode are inside the app. The picture engine
+  (stable-diffusion.cpp) is downloaded into `~/.local/share/seedling/engines/` the first time a picture is made.
+- The browser checks (`organism browser`): not in the app. `organism browser setup` downloads Node.js, playwright-core
+  and Chrome Headless Shell (about 150 MB, each sha256-checked) into `~/.local/share/seedling/browser` the first time;
+  no Homebrew or Node.js needed. What else works on a Mac: [MAC_CAPABILITIES.md](MAC_CAPABILITIES.md).
 
 ## Already using the turtle from Terminal?
 

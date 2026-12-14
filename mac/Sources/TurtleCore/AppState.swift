@@ -21,11 +21,23 @@ public struct AppState: Decodable, Equatable {
     public var model: Model?
     public var waitingOn: WaitingOn?
     public var requests: [Request]?
+    public var roster: [RosterEntry]?
+    public var imagesWaiting: Int?
 
     enum CodingKeys: String, CodingKey {
-        case v, at, organism, name, mode, now, waiting, spend, results, decisions, notices, model, paused
+        case v, at, organism, name, mode, now, waiting, spend, results, decisions, notices, model, paused, roster
         case loopRunning = "loop_running", parkedReason = "parked_reason", defaultPipe = "default_pipe"
-        case waitingOn = "waiting_on", requests
+        case waitingOn = "waiting_on", requests, imagesWaiting = "images_waiting"
+    }
+
+    /// A model Turtle may use (organism model roster), as app-state lists it.
+    public struct RosterEntry: Decodable, Equatable, Identifiable {
+        public var id: String
+        public var role: String?          // general | coding | image
+        public var loaded: Bool?
+        public init(id: String, role: String? = "general", loaded: Bool? = false) {
+            self.id = id; self.role = role; self.loaded = loaded
+        }
     }
 
     /// Something you asked for, from the turtle's own request record (core/turtle/turtle.py feed).
@@ -38,14 +50,18 @@ public struct AppState: Decodable, Equatable {
         public var outcome: String?
         public var turnId: String?
         public var endedAt: String?
+        public var image: String?          // a picture made for this request
+        public var detail: String?         // e.g. "making the picture"
         enum CodingKeys: String, CodingKey {
-            case id, asked, at, state, outcome
+            case id, asked, at, state, outcome, image, detail
             case reasonKind = "reason_kind", turnId = "turn_id", endedAt = "ended_at"
         }
         public init(id: String, asked: String?, at: String? = nil, state: String?, reasonKind: String? = nil,
-                    outcome: String? = nil, turnId: String? = nil, endedAt: String? = nil) {
+                    outcome: String? = nil, turnId: String? = nil, endedAt: String? = nil, image: String? = nil,
+                    detail: String? = nil) {
             self.id = id; self.asked = asked; self.at = at; self.state = state; self.reasonKind = reasonKind
-            self.outcome = outcome; self.turnId = turnId; self.endedAt = endedAt
+            self.outcome = outcome; self.turnId = turnId; self.endedAt = endedAt; self.image = image
+            self.detail = detail
         }
     }
 
@@ -69,7 +85,8 @@ public struct AppState: Decodable, Equatable {
         public var asked: String?
         public var startedAt: String?
         public var minutes: Double?
-        enum CodingKeys: String, CodingKey { case member, asked, minutes; case startedAt = "started_at" }
+        public var kind: String?           // turn | image
+        enum CodingKeys: String, CodingKey { case member, asked, minutes, kind; case startedAt = "started_at" }
         public init(member: String? = nil, asked: String? = nil, startedAt: String? = nil, minutes: Double? = nil) {
             self.member = member; self.asked = asked; self.startedAt = startedAt; self.minutes = minutes
         }
@@ -97,17 +114,19 @@ public struct AppState: Decodable, Equatable {
         public var title: String?
         public var changed: [String]?
         public var open: String?
+        public var kind: String?           // nil (a turn) | image
+        public var image: String?          // the picture's path, for a picture step
         public var id: String { turnId }
         enum CodingKeys: String, CodingKey {
-            case member, outcome, seconds, asked, summary, title, changed, open
+            case member, outcome, seconds, asked, summary, title, changed, open, kind, image
             case turnId = "turn_id", endedAt = "ended_at", costUsd = "cost_usd"
         }
         public init(turnId: String, member: String? = "root", outcome: String? = "ok", endedAt: String? = nil,
                     seconds: Double? = nil, asked: String? = nil, summary: String? = nil, title: String? = nil,
-                    changed: [String]? = nil, open: String? = nil) {
+                    changed: [String]? = nil, open: String? = nil, kind: String? = nil, image: String? = nil) {
             self.turnId = turnId; self.member = member; self.outcome = outcome; self.endedAt = endedAt
             self.seconds = seconds; self.asked = asked; self.summary = summary; self.title = title
-            self.changed = changed; self.open = open
+            self.changed = changed; self.open = open; self.kind = kind; self.image = image
         }
     }
 
@@ -264,6 +283,7 @@ public struct LiveState: Decodable, Equatable {
     public var steps: Int?
     public var lastActivitySec: Int?
     public var stallAfterSec: Int?
+    public var kind: String?          // nil (a turn) | image
     public var events: [Event]?
     public struct Event: Decodable, Equatable {
         public var kind: String?      // action | said
@@ -271,8 +291,59 @@ public struct LiveState: Decodable, Equatable {
         public var at: Double?
     }
     enum CodingKeys: String, CodingKey {
-        case running, asked, minutes, steps, events
+        case running, asked, minutes, steps, events, kind
         case startedAt = "started_at", lastActivitySec = "last_activity_sec", stallAfterSec = "stall_after_sec"
     }
     public init() {}
+}
+
+/// `organism model roster --json`: the models Turtle may use, which one is loaded, measured switch times.
+public struct Roster: Decodable, Equatable {
+    public var models: [Row]
+    public var maxLoaded: Int?
+    public var loaded: String?
+    public var swaps: Swaps?
+    public struct Row: Decodable, Equatable, Identifiable {
+        public var id: String
+        public var role: String?
+        public var present: Bool?
+        public var memMb: Int?
+        public var loaded: Bool?
+        public var members: [String]?
+        enum CodingKeys: String, CodingKey { case id, role, present, loaded, members; case memMb = "mem_mb" }
+        public init(id: String, role: String? = "general", memMb: Int? = nil, loaded: Bool? = false) {
+            self.id = id; self.role = role; self.memMb = memMb; self.loaded = loaded; self.present = true
+        }
+    }
+    public struct Swaps: Decodable, Equatable {
+        public var n: Int?
+        public var medianSec: Double?
+        enum CodingKeys: String, CodingKey { case n; case medianSec = "median_sec" }
+    }
+    enum CodingKeys: String, CodingKey { case models, loaded, swaps; case maxLoaded = "max_loaded" }
+    public init(models: [Row], maxLoaded: Int? = 1) { self.models = models; self.maxLoaded = maxLoaded }
+    public var textModels: [Row] { models.filter { $0.role != "image" } }
+    public func has(_ id: String) -> Bool { models.contains { $0.id == id } }
+}
+
+/// `organism image models --json`: image models, their parts on this Mac, what is missing.
+public struct ImageModels: Decodable, Equatable {
+    public var models: [Row]
+    public struct Row: Decodable, Equatable, Identifiable {
+        public var id: String
+        public var name: String?
+        public var licence: String?
+        public var memMb: Int?
+        public var missing: [String]?
+        public var missingMb: Int?
+        public var ready: Bool?
+        public var cannotRun: String?
+        enum CodingKeys: String, CodingKey {
+            case id, name, licence, missing, ready
+            case memMb = "mem_mb", missingMb = "missing_mb", cannotRun = "cannot_run"
+        }
+        public init(id: String, name: String?, ready: Bool?, missingMb: Int? = 0, cannotRun: String? = nil) {
+            self.id = id; self.name = name; self.ready = ready; self.missingMb = missingMb; self.cannotRun = cannotRun
+        }
+    }
 }

@@ -7,8 +7,12 @@ import { UsageError, NoBrowser, MODULE_DIR, EXIT, withBrowser, slotDir, memAvail
 
 const HELP = `usage: organism browser <command> [args]      (every command takes --help)
 
-  setup [--with-deps]          install playwright-core (npm) and Chromium for it (one-time, ~150 MB download)
+  setup [--pinned|--npm]       one-time install of Chromium for the checks. Mac (and Linux without Node.js): pinned
+                               Node.js + playwright-core + Chrome Headless Shell, sha256-checked (~160 MB), into the
+                               data folder. Linux with Node.js: npm ci (package-lock.json) + Playwright's installer
+                               (--with-deps adds system libraries via sudo/apt). lib/install/browser.lock
   doctor                       show what is installed and whether Chromium starts
+  fixture [PORT]               serve the bundled fixture site on 127.0.0.1 (default 8123) to try the commands on
   check URL|PATH ...           layout + legibility checks at 5 widths, screenshots, REPORT.md   (exit 1 on FAIL)
   capture --routes FILE        screenshot every route x state x width x theme, overflow + action checks
   runtime URL|PATH ...         script errors, console errors, failed requests, error screens   (exit 1 on FAIL)
@@ -28,9 +32,11 @@ function fileHelp(file) {
   return out.join("\n");
 }
 
+// The npm path (the wrapper sends Macs, and boxes without Node.js, to lib/pinned.py instead). `npm ci` installs exactly
+// package-lock.json and checks each package's sha512 integrity.
 function setup(argv) {
-  const npm = spawnSync("npm", ["install", "--no-audit", "--no-fund", "--omit=dev", "--loglevel=error"], { cwd: MODULE_DIR, stdio: "inherit" });
-  if (npm.status !== 0) { console.error("browser setup: npm install failed (is Node.js 18+ with npm installed?)"); return 1; }
+  const npm = spawnSync("npm", ["ci", "--no-audit", "--no-fund", "--omit=dev", "--loglevel=error"], { cwd: MODULE_DIR, stdio: "inherit" });
+  if (npm.status !== 0) { console.error("browser setup: npm ci failed (is Node.js 18+ with npm installed?). Without npm: organism browser setup --pinned"); return 1; }
   const cli = path.join(MODULE_DIR, "node_modules", "playwright-core", "cli.js");
   const args = [cli, "install", ...(argv.includes("--with-deps") ? ["--with-deps"] : []), "chromium"];
   const inst = spawnSync(process.execPath, args, { stdio: "inherit" });
@@ -49,7 +55,10 @@ async function doctor() {
     const pj = process.env.BROWSER_PLAYWRIGHT ? path.join(path.resolve(process.env.BROWSER_PLAYWRIGHT), "package.json") : path.join(MODULE_DIR, "node_modules", "playwright-core", "package.json");
     version = JSON.parse(fs.readFileSync(pj, "utf8")).version;
   } catch { /* missing */ }
-  say(!!version, version ? `playwright-core ${version}${process.env.BROWSER_PLAYWRIGHT ? " (BROWSER_PLAYWRIGHT)" : ""}` : "playwright-core not installed: run organism browser setup");
+  const where = process.env.BROWSER_PINNED === "1" ? " (pinned, organism browser setup)" : process.env.BROWSER_PLAYWRIGHT ? " (BROWSER_PLAYWRIGHT)" : "";
+  say(!!version, version ? `playwright-core ${version}${where}` : "playwright-core not installed: run organism browser setup");
+  console.log(`info node ${process.execPath}`);
+  if (process.env.PLAYWRIGHT_BROWSERS_PATH) console.log(`info browsers ${process.env.PLAYWRIGHT_BROWSERS_PATH}`);
   if (version) {
     try { await withBrowser(async (b) => say(true, `Chromium starts (${b.version()})`)); }
     catch (e) { say(false, String(e.message).split("\n")[0]); }

@@ -77,7 +77,7 @@ T="$C/Resources/toolkit"
 mkdir -p "$T"
 # the toolkit as released, without this app's sources, the tests and CI files
 rsync -a --delete --exclude /mac/ --exclude /tests/ --exclude /.github/ --exclude /.git/ --exclude '__pycache__/' \
-  --exclude '*.pyc' --exclude /.tools/ --exclude /.engines/ --exclude /browser-capture/ "$KIT/" "$T/"
+  --exclude '*.pyc' --exclude /.tools/ --exclude /.engines/ --exclude /browser-capture/ --exclude 'browser-capture/' --exclude 'node_modules/' "$KIT/" "$T/"
 test ! -e "$T/mac" && test ! -e "$T/tests" && test ! -e "$T/.github"     # (macOS 15.4+ rsync is openrsync)
 /usr/bin/python3 -I "$MAC/build/fetch_pinned.py" "$T" --cache "${FETCH_CACHE:-$HOME/.cache/coherent-turtle-build}"
 find "$T" -name '__pycache__' -type d -prune -exec rm -rf {} +

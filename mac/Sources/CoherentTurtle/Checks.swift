@@ -128,6 +128,42 @@ enum Checks {
         }
         shots.append(("setup-6b-done-needs-approval", model(state(), step: .done, approval: true), 1))
         shots.append(("settings", model(state()), 2))
+        // P2.5 B/C: several models + a picture model; a picture in the panel; the live view while a picture is made
+        let rm = model(state())
+        rm.models = [ModelRow(id: "qwen3.5-9b", name: "Qwen3.5 9B", here: true),
+                     ModelRow(id: "qwen3-coder-30b", name: "Qwen3 Coder 30B-A3B", here: true),
+                     ModelRow(id: "llama3.2-3b", name: "Llama 3.2 3B", here: true)]
+        rm.roster = Roster(models: [Roster.Row(id: "qwen3.5-9b", role: "general", memMb: 7400, loaded: true),
+                                    Roster.Row(id: "qwen3-coder-30b", role: "coding", memMb: 19500),
+                                    Roster.Row(id: "qwen-image-2.1-turbo", role: "image")])
+        rm.imageModels = [ImageModels.Row(id: "qwen-image-2.1-turbo", name: "Qwen-Image 2.1 Turbo (Q4_K_M)", ready: true)]
+        rm.imageModels[0].licence = "Qwen Research License (read it before commercial use)"
+        shots.append(("settings-models", rm, 2))
+        let gm = model(state())
+        gm.roster = Roster(models: [Roster.Row(id: "qwen3.5-9b", role: "general", memMb: 7400, loaded: true)])
+        gm.imageModels = [ImageModels.Row(id: "qwen-image-2.1-turbo", name: "Qwen-Image 2.1 Turbo (Q4_K_M)",
+                                          ready: false, missingMb: 5554)]
+        shots.append(("settings-picture-missing-parts", gm, 2))
+        let pic = dir.appendingPathComponent("sample-picture.png")
+        Checks.writeSamplePicture(to: pic)
+        do {
+            var ps = state(feed: true)
+            ps.results = [AppState.TurnResult(turnId: "img_1", endedAt: iso(-2), seconds: 64,
+                                              asked: "a picture: a red boat at dawn, film photo",
+                                              title: "Picture: a red boat at dawn, film photo", changed: [pic.path],
+                                              open: pic.path, kind: "image", image: pic.path)] + (ps.results ?? [])
+            ps.requests = [AppState.Request(id: "r9", asked: "Make a poster picture for the bake sale", at: iso(-6),
+                                            state: "done", turnId: "t9", endedAt: iso(-2), image: pic.path)]
+                + (ps.requests ?? [])
+            shots.append(("panel-picture", model(ps), 0))
+        }
+        let lp = model(state(now: true))
+        lp.live = try? JSONDecoder().decode(LiveState.self, from: Data("""
+        {"running": true, "kind": "image", "asked": "a picture: a red boat at dawn, film photo", "minutes": 0.8,
+         "last_activity_sec": 2, "stall_after_sec": 720,
+         "events": [{"kind": "action", "text": "making the picture: step 5 of 8"}]}
+        """.utf8))
+        shots.append(("live-picture", lp, 3))
         let lm = model(state(now: true))
         lm.live = try? JSONDecoder().decode(LiveState.self, from: Data("""
         {"running": true, "asked": "Sort the receipts in Downloads into a spending table", "minutes": 12, "steps": 9,
@@ -152,7 +188,7 @@ enum Checks {
                 case 1: shot = await Snapshot.png(SetupView().background(Color(nsColor: .windowBackgroundColor)),
                                                              model: m, dark: dark, size: CGSize(width: 540, height: 520))
                 case 2: shot = await Snapshot.png(SettingsView().background(Color(nsColor: .windowBackgroundColor)),
-                                                             model: m, dark: dark, size: CGSize(width: 460, height: 520))
+                                                             model: m, dark: dark, size: CGSize(width: 480, height: 620))
                 case 3: shot = await Snapshot.png(LiveView().background(Color(nsColor: .windowBackgroundColor)),
                                                   model: m, dark: dark, size: CGSize(width: 480, height: 460))
                 default: shot = await Snapshot.png(PanelView().background(Color(nsColor: .windowBackgroundColor)),
@@ -166,6 +202,19 @@ enum Checks {
         }
         if let j = try? JSONSerialization.data(withJSONObject: index, options: [.prettyPrinted]) {
             try? j.write(to: dir.appendingPathComponent("index.json"))
+        }
+    }
+
+    /// A small gradient picture for the render-states screenshots (no image model on the CI runner).
+    static func writeSamplePicture(to url: URL) {
+        let img = NSImage(size: NSSize(width: 128, height: 128))
+        img.lockFocus()
+        NSGradient(starting: .systemOrange, ending: .systemBlue)?.draw(in: NSRect(x: 0, y: 0, width: 128, height: 128),
+                                                                        angle: 45)
+        img.unlockFocus()
+        if let t = img.tiffRepresentation, let r = NSBitmapImageRep(data: t),
+           let png = r.representation(using: .png, properties: [:]) {
+            try? png.write(to: url)
         }
     }
 
