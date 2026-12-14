@@ -921,7 +921,7 @@ def ended_why(root: Path, cur: dict, outcome: str, rc, log: str | None, t0: floa
     if nf:
         out["needs_folder"] = nf
     if str(cur.get("pipe") or "").startswith("open") and not stop and outcome in ("ok", "crash", "unknown") \
-            and cut_off(log):
+            and cut_off(log) and not engine_failure(root, cur, outcome, log, t0):
         cap = answer_cap(root, str(cur.get("pipe")))
         out.update(cut_off=True, cap=cap, waiting_on="continue",
                    reason=f"The model's answer reached its length limit ({'about ' + str(cap) + ' tokens' if cap else 'its output limit'}) "
@@ -2394,6 +2394,7 @@ class Loop:
             ms["crashes"] = 0
             ms["last_outcome"] = "cut_off"
             ms["last_stop"] = ""
+            ms["cut_streak"] = int(ms.get("cut_streak", 0)) + 1       # continuations without an owner request
             left = []
             for r in cur.get("refs", []):
                 if not sense.is_request_ref(r):
@@ -2414,6 +2415,13 @@ class Loop:
                     left.append(r)
                 else:
                     q.pop("waiting_on", None)
+                    for f2, q2 in sense.open_requests(root):      # its continuation job is not needed any more
+                        if q2.get("kind") == "again" and q2.get("member") == mid and q2.get("continuation"):
+                            try:
+                                no_links(f2)
+                                f2.unlink()
+                            except OSError:
+                                pass
                     q.update(outcome="cut_off", turn_id=cur.get("turn_id"), ended_at=rec.get("ended_at"),
                              reason=f"The model's answers kept reaching its length limit ({CUT_MAX} continuations); "
                                     "the work is not finished. Ask again in smaller steps, or choose a model with "
@@ -2426,7 +2434,8 @@ class Loop:
                         tree_move(src, dst)
                     except OSError:
                         pass
-            if left or not any(sense.is_request_ref(r) for r in cur.get("refs", [])):
+            if left or not any(sense.is_request_ref(r) for r in cur.get("refs", [])) and \
+                    int(ms.get("cut_streak", 0)) < CUT_MAX:
                 cap = rec.get("cap")
                 enqueue(root, mid, "again", by="turtle",
                         why="your last answer was cut off at the model's length limit"
@@ -2436,6 +2445,7 @@ class Loop:
                         extra={"turn": cur.get("turn_id"), "continuation": True})
         else:
             holds.pop(cred, None)
+            ms.pop("cut_streak", None)
             if out == "ok":
                 st.pop("engine_broken", None)
             ms["needs_recovery"] = out in ("crash", "unknown") or bool(rec.get("crashed_loop")) or bool(rec.get("stop_reason"))
@@ -3520,7 +3530,8 @@ def feed(root: Path, st: dict, wait: dict | None, limit: int = 10) -> list[dict]
                 row.update({"state": "done" if ok else "stopped" if by_you else "failed", "outcome": q.get("outcome"),
                             "turn_id": q.get("turn_id"), "ended_at": q.get("ended_at")})
                 if not ok:
-                    row["reason"] = tr.get("reason") or _old_reason(tr)
+                    row["reason"] = ((q.get("reason") if q.get("outcome") == "cut_off" else None)
+                                     or tr.get("reason") or _old_reason(tr))
                 if tr.get("needs_folder"):      # it was refused a folder: the app offers "Allow <folder>"
                     row["reason_kind"], row["needs_folder"] = "folder_not_granted", tr["needs_folder"]
                     if ok:

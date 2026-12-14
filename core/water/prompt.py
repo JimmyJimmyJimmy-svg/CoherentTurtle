@@ -76,8 +76,7 @@ def parts_line(cap: int | None) -> list[str]:
     if not cap:
         return []
     return [f"- One answer of this model stops at about {cap} tokens. Write a long file in parts: create it with the "
-            "first part, then add the rest with further edits, each part well under that. If an answer is cut off, "
-            "you are started again to continue."]
+            "first part, then add the rest with further edits, each part well under that."]
 
 
 def build_lean(root: Path, mid: str, task: str, pipe: str | None = None) -> str:

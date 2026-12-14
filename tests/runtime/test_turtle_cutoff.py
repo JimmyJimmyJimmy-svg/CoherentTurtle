@@ -66,6 +66,15 @@ def main() -> int:
                        capture_output=True, text=True, env=env)
     lim = json.loads(r.stdout.splitlines()[1])["provider"]["organism-engine"]["models"]["m"]["limit"]
     check("open_config: OpenCode is given the larger cap", lim["output"] == 16384 and lim["context"] == 32768, lim)
+    cfgj = json.loads(r.stdout.splitlines()[1])
+    check("open_config: OpenCode still compacts where it did before (limit.input = context, reserved = old output)",
+          lim.get("input") == 32768 and (cfgj.get("compaction") or {}).get("reserved") == 8192, (lim, cfgj.get("compaction")))
+    r2 = subprocess.run([sys.executable, "-B", str(KIT / "lib" / "pipes" / "open_config.py"), "hosted", "", str(root)],
+                        capture_output=True, text=True, env=dict(env, HOSTED_KEY="x"))
+    c2 = json.loads(r2.stdout.splitlines()[1]) if r2.returncode == 0 else {}
+    check("open_config: a hosted endpoint is unchanged (no input limit, no compaction setting)",
+          "compaction" not in c2 and "input" not in c2.get("provider", {}).get("organism-hosted", {}).get("models", {})
+          .get("m", {}).get("limit", {}), r2.stdout[-300:] + r2.stderr[-300:])
 
     # the prompt (both run modes, by the model)
     task = W / "t.txt"
@@ -81,6 +90,7 @@ def main() -> int:
                              text=True, cwd=str(root)).stdout
         check(f"prompt ({mode}): long files are written in parts, with the model's limit",
               "about 16384 tokens" in out and "Write a long file in parts" in out, out[-500:])
+        check(f"prompt ({mode}): no promise only the turtle keeps", "started again to continue" not in out)
     out = subprocess.run([sys.executable, "-B", str(KIT / "core" / "water" / "prompt.py"), "root", str(task), "--pipe",
                           "claude"], env=dict(env, ORGANISM_ROOT=str(root)), capture_output=True, text=True,
                          cwd=str(root)).stdout
@@ -142,6 +152,18 @@ def main() -> int:
     q = T.rj(done, {})
     check("after 8 continuations the request ends with a plain reason (no endless loop)",
           not p.exists() and q.get("outcome") == "cut_off" and "kept reaching" in (q.get("reason") or ""), q)
+    row = next((x for x in T.app_state(root)["requests"] if x["id"] == p.stem), {})
+    check("feed: the ended request shows that final plain reason (check snake Major 1)",
+          row.get("state") == "failed" and "kept reaching" in (row.get("reason") or ""), row)
+    again = [q2 for f2, q2 in sense.open_requests(root) if q2.get("kind") == "again" and q2.get("continuation")]
+    check("no continuation job is left once the request has ended (check snake m5)", not again, again)
+    # an engine that died after a cut step is an engine problem, not a cut (check snake m3)
+    dead = logs / "root-20261214T201000Z.jsonl"
+    dead.write_text(step("length") + "\n" + json.dumps({"type": "error", "error": {"name": "APIError", "data": {
+        "message": "connect ECONNREFUSED 127.0.0.1:8481"}}}) + "\n")
+    w = T.ended_why(root, {"pipe": "open:engine"}, "crash", 1, str(dead), t0)
+    check("an engine that stopped after a cut step is an engine problem first", w.get("engine_problem") is True
+          and not w.get("cut_off"), w)
     print(f"{N - len(FAILS)}/{N} passed")
     return 1 if FAILS else 0
 

@@ -52,6 +52,13 @@ cfg = {"$schema": "https://opencode.ai/config.json", "autoupdate": False, "share
                           "models": {model: {"name": model, "limit": {"context": ep.get("context", 32768),
                                                                       "output": out_cap}}}}},
        "model": f"{pid}/{model}", "small_model": f"{pid}/{model}"}
+own_out = int(ep.get("output") or 8192)
+if out_cap > own_out:
+    # A longer answer must not make OpenCode compact the conversation earlier: OpenCode 1.19.6 compacts at
+    # limit.input - compaction.reserved when limit.input is set (else at context - output). Keep the point where it
+    # compacted before (context - the endpoint's own output setting).
+    cfg["provider"][pid]["models"][model]["limit"]["input"] = int(ep.get("context", 32768))
+    cfg["compaction"] = {"reserved": min(own_out, 32000)}
 # Small local models: every tool definition costs prompt tokens (and minutes of prefill on a CPU). Members need read,
 # write, edit, bash, grep and glob; the rest is off (`question` would wait for a person who is not there).
 cfg["tools"] = {t: False for t in ("todowrite", "todoread", "webfetch", "websearch", "codesearch", "task", "skill",
