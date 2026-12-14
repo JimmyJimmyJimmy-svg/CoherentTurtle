@@ -20,6 +20,9 @@
   organism turtle retry-pipe [credential]  lift a provider hold
   organism turtle again --why "..."        (member) ask for another turn after this one; prints the request id
   organism turtle enqueue <member> --task-file F [--by ID]   what `organism water` does in turtle mode
+  organism turtle start-fresh --dry-run|--go [--include-models] [--org DIR]   stop everything and MOVE the organisms,
+                                           their private state and the app's folder to ~/turtle-reset-<UTC>/ (fresh.py)
+  organism turtle engines [--stop-orphans]  the toolkit's model engines running (orphan = its organism is gone)
 
 State: loop-private $XDG_STATE_HOME/organism/<org-id>/turtle/ (control, stats, ledger, loop lock, heartbeat);
 in the organism: .organism/turtle/{requests/, current.json, status.json, tasks/}, logs/turns.jsonl.
@@ -746,6 +749,114 @@ def _tail_lines(path: Path | str | None, n: int = 14, width: int = 220, root: Pa
     return [ln[:width] for ln in out]
 
 
+# ------------------------------------------------------------------ the model engine is broken (engine fit 2, C1/C3)
+# A turn that fails because the local model engine cannot run its model is not the member's failure: no recovery
+# turns, no crash count, no breaker; the owner's request waits on the model with the engine's own line as the reason
+# (owner 2026-12-14: an MLX server answered /v1/models while every chat request 404'd 'generation thread died: Model
+# type qwen4_moe not supported'; two automatic 'recover' turns 3 s apart crashed the same way).
+ENGINE_HOLD_KIND = "model"
+ENGINE_HOLD_MIN = (30, 60, 120, 240, 360)       # minutes before trying the same broken model again (doubling)
+# the engine's own words in its log: the most telling line first
+ENGINE_LOG_LINES = (r"not supported", r"unknown model architecture|unknown pre-tokenizer", r"ModuleNotFoundError",
+                    r"generation thread died", r"error loading model|failed to load model|out of memory|"
+                    r"failed to allocate|cannot allocate")
+# an OpenCode API error that says the engine / its model is broken (not a request error such as a full context)
+ENGINE_API_BROKEN = re.compile(r"generation thread died|not supported|not found|failed to load|error loading|"
+                               r"econnrefused|connection refused|unable to connect|socket hang up|model .{0,40}not loaded|"
+                               r"out of memory|internal server error|\b500\b|\b502\b", re.I)
+REQUEST_ERRORS = re.compile(r"context (size|length|window)|too many tokens|exceeds|maximum context", re.I)
+
+
+def engine_problem(root: Path) -> dict | None:
+    """The engine problem record (C1: <turtle private state>/engine_problem.json, written by the model module when the
+    engine cannot run its model; removed when it next becomes ready), or None."""
+    try:
+        mm = _modelmod()
+        if hasattr(mm, "engine_problem"):
+            p = mm.engine_problem(root)
+            return p if isinstance(p, dict) and p.get("line") else None
+    except (Exception, SystemExit):     # noqa: BLE001  (read the file directly below)
+        pass
+    p = rj(slotmod.state_dir(root) / "engine_problem.json", None)
+    return p if isinstance(p, dict) and p.get("line") else None
+
+
+def _choice_mtime(root: Path) -> float | None:
+    """When the owner last chose the model (the engine choice file): a new choice lifts a broken-engine hold."""
+    try:
+        return (slotmod.state_dir(root) / "engine.json").stat().st_mtime
+    except OSError:
+        return None
+
+
+def _clip(s, n: int = 300) -> str:
+    s = " ".join(str(s or "").split())
+    return s if len(s) <= n else s[:n - 3] + "..."
+
+
+def engine_api_error(log: str | None) -> str | None:
+    """The engine's error as the agent program reported it (OpenCode: an 'error' event named APIError, e.g. 'APIError
+    Not Found: generation thread died'), when it says the engine or its model is broken; else None."""
+    if not log:
+        return None
+    hits = []
+    for s in session_outcome._tail(Path(log)).splitlines():
+        s = s.strip()
+        line = None
+        if s.startswith("{") and s.endswith("}"):
+            try:
+                o = json.loads(s)
+            except ValueError:
+                o = None
+            e = o.get("error") if isinstance(o, dict) else None
+            if isinstance(e, dict) and ("APIError" in str(e.get("name") or "") or o.get("type") == "error"):
+                d = e.get("data") if isinstance(e.get("data"), dict) else {}
+                msg = d.get("message") or e.get("message") or ""
+                line = f"{e.get('name') or 'Error'} {msg}".strip()
+        elif "APIError" in s:
+            line = s
+        if line and ENGINE_API_BROKEN.search(line) and not REQUEST_ERRORS.search(line):
+            hits.append(_clip(line))
+    return hits[-1] if hits else None
+
+
+def engine_log_line(root: Path, since: float) -> str | None:
+    """The engine's own most telling error line from its logs written since `since` (logs/model-*.log)."""
+    lines: list[str] = []
+    try:
+        for mlog in sorted((root / "logs").glob("model-*.log")):
+            if mlog.stat().st_mtime >= since - 2:
+                lines += [x.strip() for x in session_outcome._tail(mlog, 131072).splitlines() if x.strip()][-200:]
+    except OSError:
+        return None
+    for pat in ENGINE_LOG_LINES:
+        hit = [x for x in lines if re.search(pat, x, re.I)]
+        if hit:
+            return _clip(hit[-1])
+    return None
+
+
+def engine_failure(root: Path, cur: dict, outcome: str, log: str | None, t0: float) -> str | None:
+    """The engine's line when this local-model turn failed because the engine / its model is broken, else None.
+    C1 present -> its line; the session's own API error from the engine -> the engine log's line when it has one
+    (more exact: 'Model type qwen4_moe not supported'), else the API error."""
+    if not str(cur.get("pipe") or "").startswith("open") or cur.get("stop_reason"):
+        return None
+    if outcome not in ("crash", "unknown"):
+        return None
+    c1 = engine_problem(root)
+    if c1:
+        return _clip(c1.get("line"))
+    api = engine_api_error(log)
+    if api:
+        return engine_log_line(root, t0) or api
+    return None
+
+
+def engine_reason(line: str) -> str:
+    return "The AI model could not run: " + line
+
+
 def ended_why(root: Path, cur: dict, outcome: str, rc, log: str | None, t0: float) -> dict:
     """{reason, stopped_by_you, log_tail, model_log_tail?} for a finished turn: the plain reason it ended (the line
     that says why, not 'Stopped'), whether the owner stopped it, and the last log lines (owner's report 2026-12: turns
@@ -765,7 +876,17 @@ def ended_why(root: Path, cur: dict, outcome: str, rc, log: str | None, t0: floa
     elif stop:
         reason = "You stopped it." if stop == "stopped by you" else "You sent urgent input, so it wrapped up early."
     pipe = str(cur.get("pipe") or "")
-    if not stop and pipe.startswith("open"):      # a local model: when its engine fell over during the turn, say so
+    eline = engine_failure(root, cur, outcome, log, t0)
+    if eline:     # the engine / its model is broken: its own line is the reason, the request waits on the model (C3)
+        reason = engine_reason(eline)
+        out.update(engine_problem=True, engine_line=eline, waiting_on="model")
+        try:
+            mlogs = [m for m in sorted((root / "logs").glob("model-*.log")) if m.stat().st_mtime >= t0 - 2]
+            if mlogs:
+                out["model_log_tail"] = _tail_lines(mlogs[-1], 10, root=root)
+        except OSError:
+            pass
+    if not stop and not eline and pipe.startswith("open"):    # a local model: when its engine fell over, say so
         try:
             for mlog in sorted((root / "logs").glob("model-*.log")):
                 if mlog.stat().st_mtime >= t0 - 2:
@@ -781,6 +902,8 @@ def ended_why(root: Path, cur: dict, outcome: str, rc, log: str | None, t0: floa
                     if why:
                         reason = "The AI model engine stopped: " + why
                         out["model_log_tail"] = _tail_lines(mlog, 10, root=root)
+                        if outcome in ("crash", "unknown"):     # a broken engine is not the member's crash (C3)
+                            out.update(engine_problem=True, engine_line=_clip(why), waiting_on="model")
                         break
         except Exception:      # noqa: BLE001
             pass
@@ -931,12 +1054,52 @@ def ensure_model(root: Path, pipe: str, env: dict, cfg: dict, tick=None) -> str 
             fh = f"cannot check the model engine's port ({type(e).__name__})"
         if fh:
             return fh
+        if ch and ch.get("engine") == "unsloth":
+            # Unsloth Studio's own server: it may have stopped, or restarted on a new port with a new key. check_ready
+            # finds it again (refresh) or writes the Unsloth line (C1); no start command and no hold (check M1)
+            try:
+                prob = modelmod.check_ready(root, timeout=min(60.0, float(cfg["model_start_timeout"])), tick=tick)
+            except Exception as e:      # noqa: BLE001
+                return f"cannot check Unsloth Studio's model server ({type(e).__name__}: {e})"
+            return engine_reason(_clip(prob.get("line"))) if prob else None
+        c1 = engine_problem(root)
+        # the engine could not run this model a short while ago (C1): do not start it again for every turn; a new
+        # choice of model, or the engine's next ready start, removes the record
+        if c1 and (not c1.get("model") or not ch or c1.get("model") == ch.get("model")) \
+                and time.time() - (sense._ts(c1.get("at")) or 0) < ENGINE_HOLD_MIN[0] * 60:
+            return engine_reason(_clip(c1.get("line")))
 
     def up() -> bool:      # with the endpoint's key: a keyed server answers 401 without it (first real Mac run)
         last["st"] = model_probe.models(url, key or None)[0]
         return last["st"] == 200
+
+    def ready(started=None) -> str | None:
+        """C2: the toolkit's own engine counts as up only when a real 1-token completion works (an MLX server answers
+        /v1/models while its model never loaded: owner's Mac 2026-12-14)."""
+        if name != "engine":
+            return None
+        try:
+            prob = modelmod.check_ready(root, timeout=float(cfg["model_start_timeout"]), started=started, tick=tick)
+        except Exception as e:      # noqa: BLE001
+            return f"cannot check the model engine ({type(e).__name__}: {e})"
+        return engine_reason(_clip(prob.get("line"))) if prob else None
+
+    if name == "engine" and ch and not loading:
+        try:              # an engine of an older build kept warm across an app update: stop it, start the pinned one
+            old = [p for p in modelmod.stale_engine(root, ch) if p > 1]
+            for pid in old:
+                try:
+                    os.killpg(os.getpgid(pid), signal.SIGTERM)
+                except OSError:
+                    pass
+            for _ in range(20 if old else 0):
+                if not any(proc.alive(p) for p in old):
+                    break
+                time.sleep(0.25)
+        except Exception:      # noqa: BLE001
+            pass
     if up():
-        return None
+        return ready()
     if model_probe.state(last["st"]) == "refused the key":     # it is running: starting it again would not help
         return (f"the local model server for '{name}' at {url} refused the key"
                 + (f" in .env ({kenv})" if key else " (it wants one: run ./install.sh --org " + str(root) + " again)")
@@ -967,7 +1130,7 @@ def ensure_model(root: Path, pipe: str, env: dict, cfg: dict, tick=None) -> str 
         if up():
             if pp is not None:
                 MODEL_ARGV[pp.pid] = proc.argv(pp.pid) or []
-            return None
+            return ready(pp)
         if model_probe.state(last["st"]) == "refused the key":
             return f"the local model server for '{name}' started but refused the key ({kenv or 'none set'})"
         if pp is not None and pp.poll() is not None:      # the start command ended: waiting the full timeout would not help (P1 m8)
@@ -1434,6 +1597,19 @@ class Loop:
                 st2["model_swaps"] = (st2.get("model_swaps") or [])[-29:] + [swap]
                 self.save_stats(st2)
             if prob:
+                c1 = engine_problem(root)
+                if c1:      # the engine cannot run the chosen model (C1): wait on the model, not on a server (C3)
+                    st.setdefault("holds", {})[c["credential"]] = {
+                        "until": time.time() + 600, "kind": ENGINE_HOLD_KIND, "engine_problem": True, "c1": True,
+                        "line": _clip(c1.get("line")), "fix": c1.get("fix") or "choose_model",
+                        "choice_mtime": _choice_mtime(root), "since": oc.utc_now(),
+                        "why": engine_reason(_clip(c1.get("line"))) + ". Choose another model, or it is tried again "
+                               "in 10 min"}
+                    self.save_stats(st)
+                    if (self.__dict__.get("c1_told") != c1.get("line")):
+                        self.c1_told = c1.get("line")
+                        notice(root, engine_reason(_clip(c1.get("line"))), "model")
+                    return False
                 st.setdefault("holds", {})[c["credential"]] = {"until": time.time() + 600, "kind": "model_down",
                                                                "since": oc.utc_now(),
                                                                "why": prob + "; trying again in 10 min"}
@@ -1666,6 +1842,13 @@ class Loop:
             if h.get("until") is not None and h["until"] <= time.time():
                 del st["holds"][k]
                 changed = True
+        for k, h in list((st.get("holds") or {}).items()):     # the model engine was broken (C3)
+            if not h.get("engine_problem"):
+                continue
+            if _choice_mtime(self.root) != h.get("choice_mtime") or (h.get("c1") and not engine_problem(self.root)):
+                del st["holds"][k]
+                changed = True
+                notice(self.root, "the model changed or its engine is ready again: your requests run again", "model")
         for k, h in list((st.get("holds") or {}).items()):
             if h.get("until") is None and (newest > (h.get("files_mtime") or 0)
                                            or time.time() - (sense._ts(h.get("since")) or 0) > 6 * 3600):
@@ -2128,8 +2311,14 @@ class Loop:
             if worked:
                 ms["needs_recovery"] = True
                 ms["last_outcome"] = out
+        elif rec.get("engine_problem"):
+            self._engine_broken(st, rec, cur, cred)
+            ms["last_outcome"] = out
+            ms["last_engine_problem"] = rec.get("engine_line")
         else:
             holds.pop(cred, None)
+            if out == "ok":
+                st.pop("engine_broken", None)
             ms["needs_recovery"] = out in ("crash", "unknown") or bool(rec.get("crashed_loop")) or bool(rec.get("stop_reason"))
             ms["last_outcome"] = out
             ms["last_stop"] = rec.get("stop_reason") or ""
@@ -2164,6 +2353,8 @@ class Loop:
                         dst.parent.mkdir(parents=True, exist_ok=True)
                         q = rj(src, {})
                         if q:       # the request remembers the turn that answered it (app feed)
+                            for k in ("waiting_on", "reason"):      # an earlier wait on the model is over
+                                q.pop(k, None)
                             q.update({"turn_id": cur.get("turn_id"), "outcome": out, "ended_at": rec.get("ended_at")})
                             wj(src, q)
                         tree_move(src, dst)
@@ -2171,7 +2362,7 @@ class Loop:
                         pass
         ms["last_ended_at"] = rec["ended_at"]
         ms["turns"] = int(ms.get("turns", 0)) + 1
-        if out not in PROVIDER_KINDS and out != "refused" and rec.get("seconds"):
+        if out not in PROVIDER_KINDS and out != "refused" and rec.get("seconds") and not rec.get("engine_problem"):
             hist = (ms.get("minutes_hist", []) + [round(rec["seconds"] / 60, 2)])[-9:]
             ms["minutes_hist"] = hist
             ms["median_minutes"] = round(statistics.median(hist), 1)
@@ -2180,10 +2371,12 @@ class Loop:
             st["last_member"] = mid
             st["last_ended_at"] = rec["ended_at"]
             st["member_turns_since_root"] = 0 if mid == "root" else int(st.get("member_turns_since_root", 0)) + 1
-        fails = (st.get("fail_run", []) + [mid])[-int(cfg["breaker_failures"]):] if out in ("crash", "unknown") else []
+        broke = bool(rec.get("engine_problem"))      # the engine's failure is not a session's: no breaker count (C3)
+        fails = (st.get("fail_run", []) if broke else
+                 (st.get("fail_run", []) + [mid])[-int(cfg["breaker_failures"]):] if out in ("crash", "unknown") else [])
         st["fail_run"] = fails
         ctl = control(root)
-        if len(fails) >= int(cfg["breaker_failures"]) and len(set(fails)) >= 2:
+        if not broke and len(fails) >= int(cfg["breaker_failures"]) and len(set(fails)) >= 2:
             ctl["parked_reason"] = f"{len(fails)} sessions in a row ended with an error; paused so nothing more is spent"
             save_control(root, ctl)
             notice(root, ctl["parked_reason"] + ". Look at the last sessions, then resume.", "breaker")
@@ -2197,6 +2390,41 @@ class Loop:
         st["accounted"] = (st.get("accounted", []) + [rec.get("turn_id")])[-50:]
         self.save_stats(st)
 
+    def _engine_broken(self, st: dict, rec: dict, cur: dict, cred: str) -> None:
+        """A turn failed because the model engine is broken (C3): hold work on that model until the owner picks another
+        model, the engine becomes ready again, or the hold's time is up (30 min, doubling); put the requests it served
+        back as waiting on the model, with the engine's own line; tell the owner once per problem."""
+        root, line = self.root, rec.get("engine_line") or ""
+        holds = st.setdefault("holds", {})
+        for k in cur.get("given_keys", []):     # not a hand-over: the member could not work on them
+            if st.get("given", {}).get(k):
+                st["given"][k] -= 1
+        prev = st.get("engine_broken") or {}      # kept apart from the hold, which is removed when its time is up
+        step = int(prev.get("step", -1)) + 1 if prev.get("line") == line else 0
+        st["engine_broken"] = {"line": line, "step": step, "at": oc.utc_now()}
+        mins = ENGINE_HOLD_MIN[min(step, len(ENGINE_HOLD_MIN) - 1)]
+        c1 = engine_problem(root)
+        holds[cred] = {"until": time.time() + mins * 60, "step": step, "kind": ENGINE_HOLD_KIND, "engine_problem": True,
+                       "since": oc.utc_now(), "line": line, "c1": bool(c1), "fix": (c1 or {}).get("fix") or "choose_model",
+                       "choice_mtime": _choice_mtime(root),
+                       "why": f"{engine_reason(line)}. Choose another model, or it is tried again in {mins} min"}
+        for r in cur.get("refs", []):
+            if not sense.is_request_ref(r):
+                continue
+            src = sense.ref_file(root, r)
+            try:
+                no_links(src)
+                q = rj(src, {}) if src.is_file() else {}
+                if q:
+                    q.update({"waiting_on": "model", "reason": engine_reason(line), "last_turn_id": rec.get("turn_id"),
+                              "last_outcome": rec.get("outcome")})
+                    wj(src, q)
+            except OSError:
+                pass
+        if prev.get("line") != line:
+            notice(root, f"{engine_reason(line)}. Your requests wait until a model that runs here is chosen "
+                         "(Settings > Model).", "model")
+
     def _tell(self, mid: str, text: str) -> None:
         if mid != "root":
             enqueue(self.root, "root", "notice", why=text, by="turtle")
@@ -2204,7 +2432,7 @@ class Loop:
 
     def _circles(self, st: dict, rec: dict) -> None:
         """Last 8 turns with no work changed and no request closed -> hold those members, tell root once (F8)."""
-        if rec["outcome"] in PROVIDER_KINDS or rec["outcome"] == "refused":
+        if rec["outcome"] in PROVIDER_KINDS or rec["outcome"] == "refused" or rec.get("engine_problem"):
             return
         p = rec.get("progress") or {}
         work = bool(p.get("work_files_changed") or p.get("requests_closed") or p.get("members_added")
@@ -2846,7 +3074,10 @@ def results(root: Path, limit: int = 10) -> list[dict]:
                     "stopped_by_you": bool(t.get("stopped_by_you")) or legacy_stop,
                     "details": None if ok else (t.get("model_log_tail") or []) + (t.get("log_tail") or []),
                     "needs_folder": t.get("needs_folder"),
-                    "reason_kind": "folder_not_granted" if t.get("needs_folder") else None,
+                    "reason_kind": "folder_not_granted" if t.get("needs_folder") else
+                    "engine_problem" if t.get("engine_problem") else None,
+                    "engine_problem": bool(t.get("engine_problem")),
+                    "waiting_on": t.get("waiting_on"),
                     "log": u.get("log") if isinstance(u.get("log"), str) else None,
                     "changed": changed, "open": changed[0] if changed else str(mdir),
                     "loop_id": lids[0] if lids else None,
@@ -2877,8 +3108,12 @@ def waiting_on(root: Path, st: dict) -> dict | None:
     if holds:
         h = max(holds, key=lambda x: float(x.get("until") or 0))
         m = re.search(r"for '([^']{1,64})'", str(h.get("why") or ""))
-        return {"kind": str(h.get("kind") or "hold"), "why": str(h.get("why") or "")[:300], "requests": reqs,
-                "retry_in_sec": int(float(h.get("until")) - now), "server": m.group(1) if m else None}
+        out = {"kind": str(h.get("kind") or "hold"), "why": str(h.get("why") or "")[:300], "requests": reqs,
+               "retry_in_sec": int(float(h.get("until")) - now), "server": m.group(1) if m else None}
+        if h.get("engine_problem"):     # the model engine is broken (C3): the app offers "Choose another model"
+            out.update(waiting_on="model", line=h.get("line"), fix=h.get("fix") or "choose_model",
+                       reason=engine_reason(str(h.get("line") or "")))
+        return out
     if st.get("parked_reason"):
         return {"kind": "parked", "why": str(st["parked_reason"])[:300], "requests": reqs, "retry_in_sec": None}
     for b in st.get("blocked") or []:
@@ -3065,6 +3300,10 @@ def feed(root: Path, st: dict, wait: dict | None, limit: int = 10) -> list[dict]
                     row["state"] = "waiting"
                     if wait:
                         row["reason_kind"] = wait.get("kind")
+                    if wait and wait.get("waiting_on") == "model":      # the engine is broken: its own line (C3)
+                        row.update(waiting_on="model", reason=wait.get("reason"), fix=wait.get("fix"))
+                    elif q.get("waiting_on") == "model" and q.get("reason"):    # tried again soon; this was why
+                        row.update(waiting_on="model", reason=str(q["reason"])[:400])
             else:
                 ok = q.get("outcome") in ("ok", None)       # answered before turns were recorded here: done
                 tr = ended.get(q.get("turn_id")) or {}
@@ -3169,7 +3408,8 @@ def app_state(root: Path) -> dict:
                     "steps": (cur.get("live") or {}).get("steps")} if cur else None,
             "waiting": len(st["next"]), "default_pipe": reg.default_pipe(r),
             "spend": {"spent_usd": st["spent_usd"], "cap_usd": st["spend_cap_usd"], "period": st["spend_period"]},
-            "results": results(root, 10), "decisions": decisions, "notices": notices, "model": model}
+            "results": results(root, 10), "decisions": decisions, "notices": notices, "model": model,
+            "engine_problem": engine_problem(root)}
 
 
 def _same_kit(recorded) -> bool:
@@ -3385,6 +3625,9 @@ def main(argv: list[str]) -> int:
         print(__doc__)
         return 0 if argv else 2
     cmd, a = argv[0], argv[1:]
+    if cmd in ("start-fresh", "engines"):     # also outside any organism (the Mac app's Start Fresh)
+        import fresh
+        return fresh.main(argv)
     root = oc.org_root()
     if cmd == "gate":
         return gate(root, a)

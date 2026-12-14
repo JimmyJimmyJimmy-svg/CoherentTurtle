@@ -73,9 +73,29 @@ def org_id(root: Path) -> str:
         if isinstance(pinned, str) and re.fullmatch(ID_RE, pinned):
             return pinned
     oid = _file_id(Path(root))
+    if copied_from(root, oid, pins):     # a copy of another organism that still exists: never share its state
+        import hashlib
+        oid = "c" + hashlib.sha256(key.encode()).hexdigest()[:11]
     if os.environ.get(MARK) or oc.member_session():
         return oid                       # never pinned from inside a session
     return pin(root, oid, force=False)
+
+
+def copied_from(root: Path, oid: str, pins: dict) -> str | None:
+    """The other organism folder this one was copied from (engine fit 2: a copied organism.json carries the original's
+    id; pinning it would give the copy the original's private state, engine key, spend ledger and loop lock), else None.
+    A moved folder is not a copy: the folder its id is pinned to no longer exists (or is this one)."""
+    me = ino_key(root)
+    here = str(Path(root).resolve())
+    for k, v in pins.items():
+        if v != oid or k.startswith("ino:") or k == here:
+            continue
+        try:
+            if (Path(k) / ".organism" / "organism.json").is_file() and ino_key(Path(k)) != me:
+                return k
+        except OSError:
+            continue
+    return None
 
 
 def pin(root: Path, oid: str, force: bool = True) -> str:

@@ -136,6 +136,18 @@ final class AppModel: ObservableObject {
     static let tabPollSeconds: TimeInterval = 30
     /// why the name typed was not saved (shown under the name field)
     @Published var nameError: String?
+    // engine fit 2: Unsloth Studio's server when one answers here (for "Use My Unsloth Server"); Start Fresh
+    @Published var unslothServers: [UnslothServer] = []
+    private var unslothCheckedFor: String?
+    /// what Start Fresh would move (`turtle start-fresh --dry-run`), for its confirm sheet
+    @Published var freshPlan: FreshPlan?
+    @Published var freshNote: String?
+    @Published var freshBusy = false
+    /// shown on the first setup screen after Start Fresh (where the old things are now)
+    @Published var freshDone: String?
+    private var freshGeneration = 0
+    /// render-states only: draw the found-models list expanded
+    var previewFoundExpanded = false
 
     let places: Places
     let toolkit: Toolkit
@@ -284,6 +296,15 @@ final class AppModel: ObservableObject {
         }
         stateError = err ?? adoptProblem
         error = stateError
+        // an engine problem: look once per problem for Unsloth Studio's server (offered as a fix)
+        if let i = Presenter.engineIssue(s) {
+            if i.line != unslothCheckedFor {
+                unslothCheckedFor = i.line
+                Task { await self.loadUnsloth() }
+            }
+        } else if s != nil {
+            unslothCheckedFor = nil
+        }
         if config.filesSeen == nil, let t = s?.filesTotal {
             config.filesSeen = Presenter.seedFilesSeen(seen: config.filesSeen, total: t)     // review m9
         }
@@ -1102,6 +1123,7 @@ final class AppModel: ObservableObject {
     /// Use a model where it is (linked, never copied; the other app's folder is not changed).
     func useFound(_ f: FoundModel) async -> Bool {
         error = nil
+        if let id = f.useId, !id.isEmpty { return await useModel(id) }      // a server already running (Unsloth Studio's)
         if let id = f.importedAs { return await useModel(id) }
         return await importModel(URL(fileURLWithPath: f.path), name: f.name)
     }
@@ -1175,10 +1197,11 @@ final class AppModel: ObservableObject {
         return !(r.out.contains("\"model\""))
     }
 
-    /// A new organism in ~/Turtle, in turtle mode on the local model.
-    func createFresh() async {
-        // set up by this app before and left before a model was chosen: carry on with that folder
-        if config.createdByApp, let p = config.organismPath,
+    /// A new organism in ~/Turtle, in turtle mode on the local model. carryOn: a setup this app began and left before
+    /// a model was chosen continues with that folder (Continue on the welcome step only; never after Start Fresh,
+    /// where the saved folder is the one being left behind).
+    func createFresh(carryOn: Bool = true) async {
+        if carryOn, !config.firstRunDone, config.createdByApp, let p = config.organismPath,
            FileManager.default.fileExists(atPath: p + "/.organism/organism.json") {
             toolkit.organism = URL(fileURLWithPath: p)
             step = .model
@@ -1237,6 +1260,134 @@ final class AppModel: ObservableObject {
         await ensureLoopRuns()
         step = .done
         startPolling()
+    }
+
+    // MARK: engine problem (DESIGN_ENGINE_FIT_2 C1/C3/C5)
+
+    /// Unsloth Studio's model servers answering on this Mac (`organism model unsloth --json`).
+    func loadUnsloth() async {
+        guard !preview else { return }
+        let r = await toolkit.run(["model", "unsloth", "--json"], timeout: 30)
+        unslothServers = r.ok ? UnslothServer.parse(r.out) : []
+    }
+
+    func engineFix(_ f: EngineFix) async {
+        switch f {
+        case .chooseModel: windows.showSettings()
+        case .useUnsloth: await useUnsloth()
+        case .freeMemory: await retryEngine()
+        }
+    }
+
+    /// Turtle uses the model Unsloth Studio is serving now (it starts no engine of its own).
+    func useUnsloth() async {
+        guard !preview, busy == nil else { return }
+        busy = "Switching to your Unsloth server..."
+        let r = await toolkit.run(["model", "use", "unsloth"], timeout: 120)
+        busy = nil
+        if r.ok {
+            error = nil
+            showFlash("\(turtleName) now uses the model in Unsloth Studio. Keep Unsloth Studio open.")
+        } else {
+            error = "That didn't work: \(r.message)"
+        }
+        await poll()
+        Task { await self.loadModels() }
+    }
+
+    /// Memory was freed: forget the engine problem so Turtle tries the model again now (not after its wait).
+    func retryEngine() async {
+        guard !preview else { return }
+        let r = await toolkit.run(["model", "problem", "clear"], timeout: 30)
+        if r.ok { showFlash("\(turtleName) tries the model again.") } else { error = "That didn't work: \(r.message)" }
+        await poll()
+    }
+
+    // MARK: start fresh (core/turtle/fresh.py: moves, never deletes, into ~/turtle-reset-<UTC>/)
+
+    var homeURL: URL { URL(fileURLWithPath: NSHomeDirectory()) }
+
+    /// What Start Fresh would move, for the confirm sheet.
+    func prepareFresh(includeModels: Bool) async {
+        guard !preview else { return }
+        freshGeneration += 1
+        let gen = freshGeneration
+        freshPlan = nil
+        freshNote = nil
+        let r = await toolkit.run(FreshPlan.arguments(go: false, includeModels: includeModels), timeout: 120, cwd: homeURL)
+        guard gen == freshGeneration else { return }       // the models box was changed again meanwhile
+        if r.ok, let p = FreshPlan.parse(r.out) { freshPlan = p } else {
+            freshNote = "Turtle couldn't list what would move: \(r.message.isEmpty ? "no answer" : r.message)"
+        }
+    }
+
+    /// Stop everything and move it into one backup folder, then show first-run setup. The app's own login item is
+    /// unregistered first (the toolkit cannot do that); the toolkit then boots out its agents, stops the loop, the
+    /// turn and the engines, and moves the folders. True when the move ran (even if some item could not be moved).
+    func startFresh(includeModels: Bool, resetPermissions: Bool) async -> Bool {
+        guard !preview, !freshBusy else { return false }
+        freshBusy = true
+        freshNote = nil
+        defer { freshBusy = false }
+        timer?.invalidate()
+        timer = nil
+        stopLive()
+        console?.terminate()
+        console = nil
+        let li = await service.unregisterLoginItem()
+        let r = await toolkit.run(FreshPlan.arguments(go: true, includeModels: includeModels), timeout: 900, cwd: homeURL)
+        guard let out = FreshPlan.parse(r.out), out.moved != nil || out.ok != nil else {
+            freshNote = "Start Fresh didn't work: \(r.timedOut ? "it took too long" : r.message.isEmpty ? "no answer" : r.message)"
+            // nothing was moved: put the background run back as it was
+            if config.firstRunDone {
+                if config.startAtLogin { apply(await service.enable(toolkit: toolkit, places: places)) }
+                startPolling()
+            }
+            config.serviceDetail = "start fresh failed; login item: \(li)"
+            saveConfig()
+            return false
+        }
+        if resetPermissions, let id = Bundle.main.bundleIdentifier {
+            _ = await Toolkit.exec(URL(fileURLWithPath: "/usr/bin/tccutil"), FreshPlan.permissionsResetArguments(bundleId: id),
+                                   env: [:], cwd: homeURL, timeout: 30)
+        }
+        // app.json moved with the app's folder; the saved organism is forgotten so first-run setup shows (and
+        // createFresh does not carry on with the folder just moved away)
+        config = AppConfig()
+        lastSaved = nil
+        toolkit.organism = nil
+        state = nil
+        stateError = nil
+        adoptProblem = nil
+        error = nil
+        flash = nil
+        pendingTask = nil
+        models = []
+        foundModels = []
+        roster = nil
+        recommendation = nil
+        loops = nil
+        fileGroups = nil
+        folders = nil
+        capabilities = nil
+        unslothServers = []
+        unslothCheckedFor = nil
+        savedName = nil
+        nameDraft = ""
+        needsApproval = false
+        serviceNote = ""
+        tab = .now
+        saveConfig()
+        freshDone = out.outcome(home: homeURL)
+        freshPlan = nil
+        return true
+    }
+
+    /// After the confirm sheet has closed: close Settings and show first-run setup.
+    func showSetupAfterFresh() async {
+        try? await Task.sleep(nanoseconds: 300_000_000)
+        windows.closeSettings()
+        await beginSetup()
     }
 
     // MARK: remove

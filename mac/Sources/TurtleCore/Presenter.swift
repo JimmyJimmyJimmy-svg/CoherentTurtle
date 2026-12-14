@@ -64,6 +64,7 @@ public enum Presenter {
         }
         if s.paused == true { return "Paused. \(name) starts nothing new until you resume." }
         if let w = s.waitingOn { return waitingText(w, name: name) }
+        if let i = engineIssue(s) { return engineHeadline(i, name: name) }    // the engine is broken, nothing waits on it
         if let r = s.parkedReason, !r.isEmpty { return "Resting: \(r)" }
         let w = s.waiting ?? 0
         return w > 0 ? "Getting ready for the next step." : "Resting. Tell \(name) what to do."
@@ -75,6 +76,11 @@ public enum Presenter {
         let head = n > 1 ? "Your \(n) tasks are waiting: " : "Your task is waiting: "
         var again = ""
         if let sec = w.retryInSec, sec > 0 { again = " \(name) checks again in \(max(1, (sec + 59) / 60)) min." }
+        if waitsOnEngine(w) {       // the model engine could not run the model (C3): its own line, said plainly
+            let lead = n > 1 ? "Your \(n) tasks are waiting" : "Your task is waiting"
+            let line = nonEmpty(w.line) ?? engineLine(fromReason: w.reason)
+            return lead + " because \(name)'s AI model could not run." + (line.map { " The model engine said: \($0)" } ?? "")
+        }
         switch w.kind ?? "" {
         case "model_down":
             if let srv = w.server, srv != "engine" {
@@ -110,7 +116,9 @@ public enum Presenter {
         case "stopped": parts.append("Stopped")                // only when you stopped it
         case "failed": parts.append("Did not finish")           // the reason is shown on its own line
         default:
-            switch r.reasonKind ?? waitingOn?.kind ?? "" {
+            let onEngine = r.waitingOn == "model" || (r.reasonKind ?? waitingOn?.kind) == "model"
+            switch onEngine ? "model" : r.reasonKind ?? waitingOn?.kind ?? "" {
+            case "model": parts.append("Waiting: the AI model could not run")
             case "model_down": parts.append("Waiting: the AI model isn't answering")
             case "not_installed": parts.append("Waiting: no AI model set up")
             case "rate_limit", "overloaded": parts.append("Waiting: the online AI is busy")
@@ -212,7 +220,7 @@ public enum Presenter {
 
     /// Whether choosing a model is the way out.
     public static func needsModel(_ w: AppState.WaitingOn?) -> Bool {
-        ["model_down", "not_installed"].contains(w?.kind ?? "")
+        ["model_down", "not_installed", "model"].contains(w?.kind ?? "") || w?.waitingOn == "model"
     }
 
     /// "for 12 min" under the current task.

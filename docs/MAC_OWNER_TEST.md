@@ -19,6 +19,19 @@ Before you start: note your macOS version (Apple menu > About This Mac) and your
 5. Optional: open the app straight from the disk image instead. Expected: "Move Turtle to Applications" with a
    **Move to Applications** button; it copies itself, opens the copy and closes.
 
+## 1b. Start Fresh (only if you want a clean start; nothing is deleted)
+
+1. Settings > **Start Fresh...** (or, on a first-run screen that says "Turtle is already set up", **Start Fresh...**
+   next to **Keep This Folder**).
+   - [ ] The sheet lists what moves (your Turtle folder, Turtle's records, background start-up files, this app's
+     settings) and the backup folder `~/turtle-reset-<date>`. Downloaded models stay unless you tick **Also move
+     downloaded models and engines**; ticking it adds them to the list.
+   - [ ] **Also reset macOS permissions** says what it does (macOS asks again for folders such as Documents).
+2. Click **Start Fresh**. Expected: after up to a minute, first-run setup shows "Welcome" with a line saying where
+   everything was moved. Continue makes a new, empty `~/Turtle` (not the old one), with no old requests.
+   - [ ] In Finder, `~/turtle-reset-<date>` holds the old folder; System Settings > General > Login Items no longer
+     lists an old Turtle agent; Activity Monitor shows no `llama-server` or `mlx` process left from before.
+
 ## 2. Models found on your Mac
 
 1. Click the turtle > `...` > **Settings**. Under **Models Turtle uses**:
@@ -29,12 +42,30 @@ Before you start: note your macOS version (Apple menu > About This Mac) and your
    - [ ] Your Qwen4 (Unsloth's Qwen4-35B-A3B, two parts in the Hugging Face cache) is listed once with the size of
      both parts and can be used (Turtle's engine is now llama.cpp b13171, which knows it). If a model needs a newer
      engine than Turtle's and Unsloth's own engine knows it, its row says "runs on Unsloth's engine <version>".
+   - [ ] **Show All** on the first-run model step: the step scrolls; the last model and the buttons under the list
+     are reachable (nothing cut off).
+   - [ ] Only chat models are listed (no MTP/draft or embedding files). A copy that cannot run here says why and, when
+     another copy of the same model can, names it with **Use the GGUF copy instead**. A big MoE model that fits by
+     reading parts from disk says "slower".
+   - [ ] If Unsloth Studio is running a model, it is listed first ("running now in Unsloth Studio") with **Use**.
 2. Click **Use as Main** on one. Expected: it becomes the first model in the list with a **Main** badge; nothing is
    copied (the other app's folder is unchanged).
 3. If you download a model (the **Download ...** button): the bar shows "x of y GB · About n minutes left" and a
    **Cancel** button.
    - [ ] **Cancel** stops it at once with "Download stopped. What was downloaded is kept"; downloading again
      continues from there (it does not start from zero).
+
+## 2b. A model the engine cannot run (owner 2026-12-14: MLX Qwen4)
+
+1. Pick a model copy that Turtle's engine cannot run (for example the MLX copy of Qwen4, if the list still lets
+   you), or one too big for memory, and send a task.
+   - [ ] Within seconds the panel says your task is waiting because the AI model could not run, followed by the
+     engine's own words (for example "Model type qwen4_moe not supported"), not "The session ended with an error".
+   - [ ] No new "recover" tasks start by themselves; the request stays under "You asked" as waiting, with the same
+     line and **Choose Another Model...** (opens Settings). With Unsloth Studio running a model, **Use My Unsloth
+     Server** is there too and switches Turtle to it. For an out-of-memory line: a hint to quit large apps and
+     **Try Again Now**.
+2. Choose a model that runs. Expected: the waiting task starts on its own.
 
 ## 3. Several models (the roster)
 

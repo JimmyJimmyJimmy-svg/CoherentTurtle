@@ -201,6 +201,7 @@ enum Checks {
         dm.downloadFor = "model"
         shots.append(("settings-downloading", dm, 2))
         shots += p26States(picture: pic)
+        shots += engineFit2States()
         var index: [[String: Any]] = []
         for (name, m, kind) in shots {
             for dark in [false, true] {
@@ -217,6 +218,9 @@ enum Checks {
                                                   model: m, dark: dark, size: CGSize(width: 480, height: 460))
                 case 5: shot = await Snapshot.png(AccessSettings().background(Color(nsColor: .windowBackgroundColor)),
                                                   model: m, dark: dark, size: CGSize(width: 480, height: 680))
+                case 7: shot = await Snapshot.png(StartFreshSheet(shown: .constant(true))
+                                                    .background(Color(nsColor: .windowBackgroundColor)),
+                                                  model: m, dark: dark)
                 case 6: shot = await Snapshot.png(PanelView().environment(\.inPanelWindow, true)
                                                     .background(Color(nsColor: .windowBackgroundColor)),
                                                   model: m, dark: dark)
@@ -389,6 +393,82 @@ enum Checks {
         an.capabilities = []
         an.foldersNote = "Turtle can't be given your whole home folder. Pick a folder inside it."
         out.append(("settings-folders-empty-refused", an, 5))
+        return out
+    }
+
+    // MARK: engine fit 2: the model step's expanded list, an engine problem, Start Fresh
+
+    static let engineLine = "generation thread died: Model type qwen4_moe not supported"
+
+    static func engineProblemState(memory: Bool = false, waiting: Bool = true) -> AppState {
+        let fix = memory ? "free_memory" : "choose_model"
+        let line = memory ? "ggml_metal: failed to allocate buffer of size 18.2 GB (out of memory)" : engineLine
+        var j = "{\"v\": 1, \"name\": \"Turtle\", \"mode\": \"turtle\", \"loop_running\": true, \"paused\": false,"
+        j += "\"model\": {\"model\": \"qwen4-35b-a3b-mlx\", \"engine\": \"mlx-lm\"},"
+        j += "\"engine_problem\": {\"at\": \"\(iso(-3))\", \"model\": \"qwen4-35b-a3b-mlx\", \"engine\": \"mlx-lm\","
+        j += "\"line\": \"\(line)\", \"kind\": \"\(memory ? "out_of_memory" : "unsupported_model")\", \"fix\": \"\(fix)\"},"
+        if waiting {
+            j += "\"waiting_on\": {\"kind\": \"model\", \"waiting_on\": \"model\", \"requests\": 1, \"retry_in_sec\": 1700,"
+            j += "\"line\": \"\(line)\", \"fix\": \"\(fix)\", \"reason\": \"The AI model could not run: \(line)\"},"
+            j += "\"requests\": [{\"id\": \"r5\", \"asked\": \"Summarise the PDFs in Downloads\", \"at\": \"\(iso(-4))\","
+            j += "\"state\": \"waiting\", \"reason_kind\": \"model\", \"waiting_on\": \"model\", \"fix\": \"\(fix)\","
+            j += "\"reason\": \"The AI model could not run: \(line)\"}],"
+        }
+        j += "\"results\": [{\"turn_id\": \"t9\", \"member\": \"root\", \"outcome\": \"crash\", \"ended_at\": \"\(iso(-4))\","
+        j += "\"asked\": \"Rename the photos by date\", \"title\": \"Did not finish: Rename the photos by date\","
+        j += "\"reason\": \"The AI model could not run: \(line)\", \"reason_kind\": \"engine_problem\","
+        j += "\"engine_problem\": true, \"waiting_on\": \"model\"}]}"
+        return fixture(j)
+    }
+
+    static func engineFit2States() -> [(String, AppModel, Int)] {
+        var out: [(String, AppModel, Int)] = []
+        // the first-run model step with Show All open and more models than fit: the step scrolls, nothing is cut off
+        let mm = model(state(), step: .model)
+        mm.config.firstRunDone = false
+        mm.previewFoundExpanded = true
+        for i in 1...9 {
+            mm.foundModels.append(FoundModel(path: "/hf/extra-\(i).gguf", source: i % 2 == 0 ? "LM Studio" : "Hugging Face",
+                                             name: "Example-Model-\(i * 2)B-Instruct-Q4_K_M", sizeGb: Double(i) * 1.3))
+        }
+        mm.foundModels.append(FoundModel(path: "/hf/qwen4-mlx", format: "safetensors", source: "Hugging Face",
+                                         name: "mlx-community/Qwen4-35B-A3B-4bit", sizeGb: 19.8, runsHere: false,
+                                         why: "this copy of Qwen4 can't run on Turtle's MLX engine yet; the GGUF copy can run: "
+                                             + "unsloth/Qwen4-35B-A3B-GGUF · Qwen4-35B-A3B-UD-IQ2_M"))
+        mm.foundModels[mm.foundModels.count - 1].alternative = "/hf/qwen4-gguf"
+        mm.foundModels.append(FoundModel(path: "/hf/qwen4-gguf", source: "Hugging Face",
+                                         name: "unsloth/Qwen4-35B-A3B-GGUF · Qwen4-35B-A3B-UD-IQ2_M", sizeGb: 24.8))
+        mm.foundModels[mm.foundModels.count - 1].note = "slower: parts of the model are read from disk"
+        var draft = FoundModel(path: "/hf/qwen4-mtp.gguf", source: "Hugging Face", name: "Qwen4-35B-A3B-MTP-Q8_0",
+                               sizeGb: 0.9, runsHere: false, why: "a draft model, used to speed up another model")
+        draft.kind = "draft"       // not listed for Main or Coding
+        mm.foundModels.append(draft)
+        out.append(("setup-3b-model-more", mm, 1))
+        // the engine could not run the model: its own line on Now and on the waiting task, with the fixes
+        let ep = model(engineProblemState())
+        ep.unslothServers = [UnslothServer(name: "Qwen4-35B-A3B-UD-IQ2_M", port: 8888)]
+        out.append(("panel-engine-problem", ep, 0))
+        out.append(("panel-engine-problem-memory", model(engineProblemState(memory: true, waiting: false)), 0))
+        let es = model(engineProblemState())
+        es.unslothServers = ep.unslothServers
+        out.append(("settings-engine-problem", es, 2))
+        // Start Fresh: the confirm sheet with what moves
+        let fm = model(state())
+        let home = NSHomeDirectory()
+        fm.freshPlan = FreshPlan.parse("""
+        {"dry_run": true, "backup": "\(home)/turtle-reset-20261214T160000Z",
+         "organisms": [{"organism": "\(home)/Turtle", "id": "a1b2c3d4e5f6"}],
+         "moves": [{"what": "organism", "from": "\(home)/Turtle", "to": "\(home)/turtle-reset-20261214T160000Z/organisms/Turtle"},
+                   {"what": "turtle private state", "from": "\(home)/.local/state/organism/a1b2c3d4e5f6",
+                    "to": "\(home)/turtle-reset-20261214T160000Z/turtle-state/a1b2c3d4e5f6"},
+                   {"what": "service file", "from": "\(home)/Library/LaunchAgents/to.organism.turtle.a1b2c3d4e5f6.plist",
+                    "to": "\(home)/turtle-reset-20261214T160000Z/services/to.organism.turtle.a1b2c3d4e5f6.plist"},
+                   {"what": "app support folder", "from": "\(home)/Library/Application Support/Coherent Turtle",
+                    "to": "\(home)/turtle-reset-20261214T160000Z/app-support/Coherent Turtle"}],
+         "refused": [], "engines_to_stop": [{"pid": 4242, "organism_id": "f8e277d26f02", "orphan": true}],
+         "include_models": false, "kept": ["\(home)/.local/share/seedling"]}
+        """)
+        out.append(("sheet-start-fresh", fm, 7))
         return out
     }
 

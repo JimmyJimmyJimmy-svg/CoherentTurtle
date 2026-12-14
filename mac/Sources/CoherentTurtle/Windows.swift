@@ -52,6 +52,8 @@ final class Windows {
 
     func closeSetup() { setup?.close() }
 
+    func closeSettings() { settings?.close() }
+
     func showSettings() {
         if settings == nil { settings = make("Settings", SettingsView()) }
         show(settings!)

@@ -237,6 +237,139 @@ def kind_of(p: Path) -> str | None:
     return i["kind"] if i else None
 
 
+# ------------------------------------------------------------------ what a language-model GGUF is for (C4)
+# Not every 'text' GGUF is a model to talk to: Unsloth and others ship small draft / MTP heads (speculative decoding
+# helpers, e.g. MTP/dflash-<model>-Q8_0.gguf) and embedding models (bge, nomic-embed, ...) beside chat models. Only
+# 'chat' is offered for Main / Coding.
+EMBED_ARCH = {"bert", "nomic-bert", "nomic-bert-moe", "jina-bert-v2", "jina-bert-v3", "neo-bert", "modern-bert",
+              "eurobert", "t5encoder"}
+DRAFT_WORD = re.compile(r"(^|[^a-z0-9])(mtp|dflash|draft|eagle3?|nextn|medusa)([^a-z0-9]|$)", re.I)
+DRAFT_ARCH = re.compile(r"(_mtp|-mtp|mtp$|dflash|eagle|nextn|medusa|draft)", re.I)
+SMALL_BYTES = 3 << 30         # draft heads and embedding models are small; a full chat model with MTP layers is not
+EMBED_WORD = re.compile(r"(^|[^a-z0-9])(bge|e5|gte|embed|embedding|embeddings|minilm|reranker|rerank)([^a-z0-9]|$)",
+                        re.I)
+
+
+def gguf_use(p: Path, info: dict | None = None) -> str:
+    """'chat' | 'draft' | 'embedding' | 'projector' | 'image' | 'other' for a GGUF: from its header (architecture,
+    general.type, pooling) and, for draft heads, the names its makers give them (MTP/dflash/draft folders)."""
+    i = info if info is not None else gguf_info(p)
+    low = str(p).lower()
+    if "mmproj" in p.name.lower():
+        return "projector"
+    small = sum(_size(x) for x in split_parts(p)) < SMALL_BYTES       # a name alone never demotes a big model
+    named_draft = bool(DRAFT_WORD.search(p.name) or DRAFT_WORD.search(p.parent.name))
+    if not i:
+        return "draft" if named_draft and small else "chat"
+    if i["kind"] == "image":
+        return "image"
+    if i["kind"] == "other":
+        return "projector" if (i.get("arch") or "").lower() in ("clip", "clip_vision", "mmproj") else "other"
+    kv = i.get("kv") or {}
+    arch = (i.get("arch") or "").lower()
+    gtype = str(kv.get("general.type") or "").lower()
+    if gtype in ("mmproj", "projector"):
+        return "projector"
+    if gtype in ("adapter", "imatrix", "draft", "mtp"):
+        return "draft" if gtype in ("draft", "mtp") else "other"
+    blocks = kv.get(f"{i.get('arch')}.block_count")
+    if DRAFT_ARCH.search(arch) or (named_draft and (small or (isinstance(blocks, int) and blocks <= 4))):
+        return "draft"
+    if arch in EMBED_ARCH or f"{i.get('arch')}.pooling_type" in kv or (
+            small and EMBED_WORD.search(p.name) and "instruct" not in low and "chat" not in low):
+        return "embedding"
+    return "chat"
+
+
+USE_WHY = {
+    "draft": "this is a draft / MTP head (a helper that speeds up its big model), not a model to talk to; use the "
+             "big model it belongs to",
+    "embedding": "this is an embedding model (it turns text into numbers for search), not a model to talk to",
+    "projector": "this is a vision projector (mmproj), not a model to talk to; use the model file next to it",
+    "image": "this is a picture model, listed under Settings > Pictures",
+    "other": "this file is a part of another model, not a model to talk to",
+}
+
+
+# ------------------------------------------------------------------ will it fit: how llama.cpp actually loads
+# llama.cpp maps the file (mmap: the weights are file pages the system can drop and read back, not copied memory) and,
+# with --fit (on by default in the pinned b13171, used by Turtle's launch), places as many layers / experts on the GPU
+# as fit and leaves the rest mapped for the CPU. So the limit is the Mac's memory minus what macOS and apps keep, not
+# 75% of it. A mixture-of-experts model touches only its active experts per token: when the whole file is a little
+# bigger than that budget, the experts it does not use stay on disk until needed (slower, still runs).
+# bytes per block, elements per block (ggml-common.h)
+GGML_BLOCK = {0: (4, 1), 1: (2, 1), 30: (2, 1), 2: (18, 32), 3: (20, 32), 6: (22, 32), 7: (24, 32), 8: (34, 32),
+              9: (36, 32), 10: (84, 256), 11: (110, 256), 12: (144, 256), 13: (176, 256), 14: (210, 256),
+              15: (292, 256), 16: (66, 256), 17: (74, 256), 18: (98, 256), 19: (50, 256), 20: (18, 32), 21: (110, 256),
+              22: (82, 256), 23: (136, 256), 29: (56, 256), 34: (54, 256), 35: (66, 256), 39: (17, 32)}
+EXPERT_TENSOR = re.compile(r"\.ffn_(gate|up|down|gate_up)_exps\.")
+OS_RESERVE_MB = 4096           # macOS + the owner's apps (at least; 15% of memory on bigger machines)
+KV_MB_PER_1K = 40              # the KV cache (q8_0) per 1024 tokens of context: a starting value (as mem_need_mb)
+MIN_CTX = 8192                 # the smallest context a turn can work with
+LAUNCH_CTX = 32768             # the context the engine is started with (model.py use: -c default); --fit does not
+                               # shrink a context set on the command line, so the fit rule budgets this (check m4)
+
+
+def tensor_bytes(dims: tuple, t: int) -> int | None:
+    b = GGML_BLOCK.get(t)
+    if not b:
+        return None
+    n = 1
+    for d in dims:
+        n *= int(d)
+    return n * b[0] // b[1]
+
+
+def moe_split(p: Path) -> dict | None:
+    """{experts, used, total_bytes, expert_bytes, active_bytes} for a mixture-of-experts GGUF (all parts of a split),
+    from the tensor list; None for a dense model or when the header cannot tell."""
+    i = gguf_info(p)
+    if not i or i.get("kind") != "text":
+        return None
+    kv = i.get("kv") or {}
+    a = i.get("arch") or ""
+    n, used = kv.get(f"{a}.expert_count"), kv.get(f"{a}.expert_used_count")
+    if not (isinstance(n, int) and isinstance(used, int) and n > 1 and 0 < used < n):
+        return None
+    tot = exp = 0
+    for part in split_parts(p):
+        j = gguf_info(part, tensors=True)
+        if not j:
+            return None
+        for name, (dims, t) in (j.get("tensors") or {}).items():
+            b = tensor_bytes(dims, t)
+            if b is None:
+                return None
+            tot += b
+            if EXPERT_TENSOR.search("." + name):
+                exp += b
+    if not tot or not exp:
+        return None
+    return {"experts": n, "used": used, "total_bytes": tot, "expert_bytes": exp,
+            "active_bytes": tot - exp + exp * used // n}
+
+
+def gguf_fit(p: Path, size: int, ram_mb: int) -> dict:
+    """{ok, how: 'fits'|'moe'|'too_big'|'unknown', why, need_mb, budget_mb} for a GGUF on a machine with ram_mb of
+    memory, as llama.cpp loads it (mmap + --fit; MoE active experts). ram_mb 0 = unknown machine: ok."""
+    if not ram_mb:
+        return {"ok": True, "how": "unknown", "why": "", "need_mb": None, "budget_mb": None}
+    budget = int(ram_mb - max(OS_RESERVE_MB, ram_mb * 0.15))
+    w = size // (1 << 20)
+    kv = LAUNCH_CTX // 1024 * KV_MB_PER_1K + 600
+    need = w + kv
+    if need <= budget:
+        return {"ok": True, "how": "fits", "why": "", "need_mb": need, "budget_mb": budget}
+    m = moe_split(p) if p.is_file() else None
+    if m and w <= ram_mb * 0.95 and m["active_bytes"] // (1 << 20) + kv <= budget:
+        return {"ok": True, "how": "moe", "need_mb": need, "budget_mb": budget,
+                "why": (f"runs: a mixture-of-experts model ({m['used']} of {m['experts']} experts per word); the parts "
+                        "it is not using are read from disk when needed, so it is slower than a model that fits")}
+    return {"ok": False, "how": "too_big", "need_mb": need, "budget_mb": budget,
+            "why": f"needs about {need // 1024 + 1} GB of memory and this machine has about {budget // 1024} GB for "
+                   "models; too big for this machine"}
+
+
 def split_parts(p: Path) -> list[Path]:
     """All parts of a split GGUF (name-00001-of-0000N.gguf ...) beside p, named as llama.cpp looks for them; [p] when
     p is not split."""
@@ -302,11 +435,14 @@ def _gguf_entry(p: Path, label: str, name: str | None = None) -> dict | None:
         size = sum(_size(x) for x in split_parts(p))
     if size < MIN_BYTES or not _is_gguf(p):
         return None
-    kind = kind_of(p)
-    if kind in ("image", "other"):
+    use = gguf_use(p)
+    if use in ("image", "projector", "other"):
         return None       # a picture model's part or a projector: never offered as a model to talk to (Pictures lists it)
-    return {"path": str(p), "format": "gguf", "source": label, "name": name or re.sub(r"\.gguf$", "", p.name, flags=re.I),
-            "size_bytes": size}
+    e = {"path": str(p), "format": "gguf", "source": label, "name": name or re.sub(r"\.gguf$", "", p.name, flags=re.I),
+         "size_bytes": size, "kind": use}
+    if use != "chat":
+        e["blocked_why"] = USE_WHY[use]       # listed (the owner sees what it is), never offered for Main / Coding
+    return e
 
 
 def _hf_name(p: Path) -> str | None:
@@ -340,9 +476,27 @@ def _st_entry(d: Path, label: str) -> dict | None:
         return None
     name = _hf_name(d) or d.name
     e = {"path": str(d), "format": "safetensors", "source": label, "name": name, "size_bytes": size}
+    e["kind"] = "chat"
+    e["model_type"] = cfg.get("model_type") if isinstance(cfg.get("model_type"), str) else None
+    tc = cfg.get("text_config") if isinstance(cfg.get("text_config"), dict) else {}
+    e["text_model_type"] = tc.get("model_type") if isinstance(tc.get("model_type"), str) else None
     if qm in CUDA_ONLY or (qm and qm != "mlx" and "bnb" in name.lower()):
         e["blocked_why"] = "this model's compression only runs on NVIDIA graphics cards"
+    elif is_tfq(d, cfg):
+        e["blocked_why"] = TFQ_WHY
     return e
+
+
+# TensorFold's own quantization ('TFQ', e.g. Qwen4-35B-A3B-TFQ-4.60): its weights are packed for TensorFold's engine
+# (tensorfold serve); mlx-lm and llama.cpp, the engines Turtle ships, cannot load them.
+TFQ_WHY = ("this copy uses TensorFold's own compression (TFQ), which only TensorFold's engine runs; Turtle's engines "
+           "cannot load it (use a GGUF or MLX copy of the same model)")
+
+
+def is_tfq(d: Path, cfg: dict) -> bool:
+    qc = cfg.get("quantization_config") if isinstance(cfg.get("quantization_config"), dict) else {}
+    qm = str(qc.get("quant_method") or qc.get("format") or "").lower()
+    return bool(re.search(r"(^|[^a-z])tfq([^a-z]|$)", d.name.lower()) or "tfq" in qm or "tensorfold" in qm)
 
 
 def _ollama(root: Path) -> list[dict]:
@@ -414,10 +568,12 @@ def _walk(root: Path, label: str) -> list[dict]:
 
 
 def found(extra: list[str] | None = None, ram_mb: int = 0, apple_silicon: bool = False,
-          engine_cannot_run=None) -> list[dict]:
+          engine_cannot_run=None, mlx_cannot_run=None) -> list[dict]:
     """Every language model found, newest places first by source order; with whether this machine can run it
-    (engine_cannot_run(path) -> reason, for a GGUF the pinned engine is too old for). Picture-model parts and
-    projectors are not listed: they are told apart by their headers (organism image models lists picture models)."""
+    (engine_cannot_run(path) -> reason, for a GGUF the pinned engine is too old for; mlx_cannot_run(folder) -> reason,
+    for an MLX folder whose model_type the pinned mlx-lm has no code for). Picture-model parts and projectors are not
+    listed: they are told apart by their headers (organism image models lists picture models). Draft / MTP heads and
+    embedding models are listed with their kind and never as runnable (C4)."""
     out, seen = [], set()
     for label, root in places(extra):
         try:
@@ -432,6 +588,7 @@ def found(extra: list[str] | None = None, ram_mb: int = 0, apple_silicon: bool =
             if key in seen:
                 continue
             seen.add(key)
+            e.setdefault("kind", "chat")
             need_mb = int(e["size_bytes"] * 1.2 / (1 << 20))
             if e.get("blocked_why"):
                 e["runs_here"], e["why"] = False, e.pop("blocked_why")
@@ -439,10 +596,37 @@ def found(extra: list[str] | None = None, ram_mb: int = 0, apple_silicon: bool =
                 e["runs_here"], e["why"] = False, ecr
             elif e["format"] == "safetensors" and not apple_silicon:
                 e["runs_here"], e["why"] = False, "this format runs on Apple silicon Macs only"
-            elif ram_mb and need_mb > ram_mb * 0.75:
+            elif e["format"] == "safetensors" and mlx_cannot_run and (mcr := mlx_cannot_run(Path(e["path"]))):
+                e["runs_here"], e["why"] = False, mcr
+            elif e["format"] == "gguf":
+                fit = gguf_fit(Path(e["path"]), e["size_bytes"], ram_mb)
+                e["runs_here"], e["fit"] = fit["ok"], fit["how"]
+                e["why"] = fit["why"] if not fit["ok"] else ""
+                if fit["ok"] and fit["how"] == "moe":
+                    e["note"] = fit["why"]
+            elif ram_mb and need_mb > ram_mb * 0.75:        # MLX loads all weights into GPU memory (wired limit ~75%)
                 e["runs_here"], e["why"] = False, f"needs about {need_mb // 1024 + 1} GB of memory; too big for this machine"
             else:
                 e["runs_here"], e["why"] = True, ""
             e["size_gb"] = round(e["size_bytes"] / (1 << 30), 1)
             out.append(e)
+    for e in out:          # an MLX copy that cannot run: point at a copy of the same model that can (owner 2026-12-14)
+        if not e["runs_here"] and e.get("kind") == "chat":
+            k = family(e["name"])
+            alt = next((x for x in out if x is not e and x["runs_here"] and x.get("kind") == "chat" and k
+                        and family(x["name"]) == k), None)
+            if alt:
+                e["alternative"] = alt["path"]
+                e["why"] += f"; the {alt['format'].upper()} copy can run: {alt['name']}"
     return out
+
+
+FAMILY = re.compile(r"([a-z][a-z0-9.]*?-?\d+(?:\.\d+)?b(?:-a\d+(?:\.\d+)?b)?)(?![a-z0-9])", re.I)
+
+
+def family(name: str) -> str | None:
+    """'qwen4-35b-a3b' from 'unsloth/Qwen4-35B-A3B-GGUF · Qwen4-35B-A3B-UD-IQ2_M' or 'Qwen4-35B-A3B-TFQ-4.60': the same
+    model in another format or compression."""
+    base = name.split("·")[-1].split("/")[-1].strip().lower()
+    m = FAMILY.search(base)
+    return m.group(1) if m else None

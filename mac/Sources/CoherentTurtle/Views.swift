@@ -268,6 +268,11 @@ struct PanelView: View {
                 }
             } else if m.mood == .problem && m.state?.loopRunning == false {
                 Button("Start \(m.turtleName)") { Task { await m.startTurtle() } }.buttonStyle(.borderedProminent).controlSize(.small)
+            } else if let issue = Presenter.engineIssue(m.state) {
+                // the engine's own line is in the headline; its fixes here unless a waiting task shows them (C3)
+                if !m.feed.contains(where: { $0.waitingOn == "model" && $0.state == "waiting" }) {
+                    EngineFixButtons(issue: issue)
+                }
             } else if Presenter.needsModel(m.state?.waitingOn) {
                 Button("Choose a Model...") { m.windows.showSettings() }.buttonStyle(.borderedProminent).controlSize(.small)
             }
@@ -369,6 +374,15 @@ struct RequestRow: View {
                     FailureDetails(reason: r.reason ?? res?.reason, details: res?.details, log: res?.log,
                                    again: r.asked, reasonKind: r.reasonKind ?? res?.reasonKind,
                                    needsFolder: r.needsFolder ?? res?.needsFolder)
+                } else if r.state == "waiting", r.waitingOn == "model" {
+                    // waiting because the model engine could not run: its own line and what helps (C3)
+                    let line = Presenter.engineLine(fromReason: r.reason) ?? Presenter.engineIssue(m.state)?.line
+                    if let reason = r.reason ?? line.map({ Presenter.engineReasonPrefix + $0 }) {
+                        Text(reason).font(.caption).foregroundColor(.primary)
+                            .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                    }
+                    EngineFixButtons(issue: EngineIssue(line: line ?? "", fix: r.fix ?? Presenter.engineIssue(m.state)?.fix,
+                                                        kind: m.state?.engineProblem?.kind), compact: true)
                 } else if r.state == "done", let f = Presenter.wantedFolder(r.needsFolder) {
                     // it finished but was refused a folder: Allow, no Try Again (review M7)
                     FailureDetails(reason: nil, details: nil, log: nil, again: nil, needsFolder: f, finished: true)
@@ -428,6 +442,9 @@ struct FailureDetails: View {
                         .help(again.map { _ in "Let \(m.turtleName) use \(Presenter.tilde(f)), then try the task again" }
                               ?? "Let \(m.turtleName) use \(Presenter.tilde(f))")
                     if working { ProgressView().controlSize(.small) }
+                }
+                if reasonKind == "engine_problem" {       // the model engine could not run the model (C3)
+                    Button(Presenter.engineFixLabel(.chooseModel)) { m.windows.showSettings() }
                 }
                 if !(details ?? []).isEmpty {
                     Button(open ? "Hide Details" : "Show Details") { open.toggle() }
@@ -580,6 +597,7 @@ struct FlowButtons: View {
 
 struct SetupView: View {
     @EnvironmentObject var m: AppModel
+    @State private var confirmFresh = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
@@ -592,12 +610,19 @@ struct SetupView: View {
         }
         .padding(28)
         .frame(width: 540, height: 520, alignment: .topLeading)
+        .sheet(isPresented: $confirmFresh) {
+            StartFreshSheet(shown: $confirmFresh).environmentObject(m)
+        }
     }
 
     @ViewBuilder var content: some View {
         switch m.step {
         case .welcome:
             Text("Welcome").font(.headline)
+            if let d = m.freshDone {
+                Text(d).font(.callout).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+            }
             Text("Turtle works for you in the background, one task at a time, with an AI model that runs on this Mac. "
                  + "Nothing you write leaves your Mac unless you connect an online AI yourself.")
                 .fixedSize(horizontal: false, vertical: true)
@@ -605,24 +630,36 @@ struct SetupView: View {
             HStack { Spacer(); Button("Continue") { Task { await m.createFresh() } }.keyboardShortcut(.defaultAction) }
         case .existing(let orgs):
             Text("Turtle is already set up on this Mac.").font(.headline)
-            Text("Keep using it: your folder, notes and settings stay exactly as they are. From now on this app keeps Turtle running.")
+            Text("Keep it: your folder, tasks and settings stay exactly as they are, and this app keeps Turtle running. "
+                 + "Or start fresh: everything from before moves into one backup folder (nothing is deleted) and setup "
+                 + "starts as on a new Mac.")
                 .foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
-            ForEach(orgs, id: \.path) { o in
-                Card {
-                    HStack {
-                        Image(systemName: "folder.fill").foregroundColor(.accentColor)
-                        Text(Migration.tilde(o))
-                        Spacer()
-                        Button("Keep This Folder") { Task { await m.adopt(o) } }.keyboardShortcut(.defaultAction)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(orgs, id: \.path) { o in
+                        Card {
+                            HStack {
+                                Image(systemName: "folder.fill").foregroundColor(.accentColor)
+                                Text(Migration.tilde(o)).lineLimit(1).truncationMode(.middle)
+                                Spacer()
+                                if orgs.count > 1 { Button("Keep This Folder") { Task { await m.adopt(o) } } }
+                            }
+                        }
                     }
                 }
             }
+            .frame(maxHeight: 200)
+            if let n = m.freshNote, !confirmFresh {
+                Text(n).font(.callout).foregroundColor(.red).fixedSize(horizontal: false, vertical: true)
+            }
             Spacer()
             HStack {
-                Text("Starting fresh creates a new, empty Turtle folder. Your current folder is not touched.")
-                    .font(.callout).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
                 Spacer()
-                Button("Start Fresh") { Task { await m.createFresh() } }
+                Button("Start Fresh...") { confirmFresh = true }
+                if orgs.count == 1, let o = orgs.first {
+                    Button("Keep This Folder") { Task { await m.adopt(o) } }
+                        .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+                }
             }
         case .model:
             modelChoice
@@ -721,7 +758,17 @@ struct SetupView: View {
         }
     }
 
-    @ViewBuilder var modelChoice: some View {
+    /// Scrolls inside the fixed setup window: with Show All the found list is longer than the window (owner
+    /// 2026-12-14: "clicking 'More' expands the model list but it is cut off").
+    var modelChoice: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) { modelChoiceRows }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.trailing, 12)         // clear of the scroll bar
+        }
+    }
+
+    @ViewBuilder var modelChoiceRows: some View {
         Text("Choose \(m.turtleName)'s AI model").font(.headline)
         if let r = m.recommendation {
             Card {
@@ -734,7 +781,7 @@ struct SetupView: View {
         } else {
             ProgressView().controlSize(.small)
         }
-        FoundModelsList(useLabel: "Use") { f in Task { await m.setupFound(f) } }
+        FoundModelsList(useLabel: "Use", expanded: m.previewFoundExpanded) { f in Task { await m.setupFound(f) } }
         HStack(spacing: 14) {
             Button("Look in a Folder...") { Task { await m.lookInFolder() } }.buttonStyle(.link)
             Button("Choose a File...") { Task { await m.setupImport() } }.buttonStyle(.link)
@@ -911,11 +958,20 @@ struct FoundModelsList: View {
     @EnvironmentObject var m: AppModel
     var useLabel = "Use"
     let use: (FoundModel) -> Void
-    @State private var all = false
+    @State private var all: Bool
+
+    init(useLabel: String = "Use", expanded: Bool = false, use: @escaping (FoundModel) -> Void) {
+        self.useLabel = useLabel
+        self.use = use
+        _all = State(initialValue: expanded)
+    }
+
     var body: some View {
+        // chat models only: draft, embedding and other helper files cannot be Main or Coding (C4)
+        let found = FoundModel.chatOnly(m.foundModels)
         VStack(alignment: .leading, spacing: 6) {
             Text("Found on this Mac").font(.caption).foregroundColor(.secondary)
-            if m.foundModels.isEmpty {
+            if found.isEmpty {
                 if m.lookingForModels {
                     HStack(spacing: 6) {
                         ProgressView().controlSize(.small)
@@ -926,16 +982,22 @@ struct FoundModelsList: View {
                         .font(.callout).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
             } else {
-                let rows = all ? m.foundModels : Array(m.foundModels.prefix(3))
+                let rows = all ? found : Array(found.prefix(3))
                 ForEach(rows) { f in
-                    HStack {
+                    HStack(alignment: .top) {
                         VStack(alignment: .leading, spacing: 1) {
                             Text(f.displayName).font(.callout).lineLimit(1).truncationMode(.middle)
                             Text(f.detail).font(.caption).foregroundColor(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                            if let alt = f.runnableAlternative(in: found) {     // a copy of the same model that runs here
+                                Button("Use the \(alt.format?.uppercased() ?? "other") copy instead") { use(alt) }
+                                    .buttonStyle(.link).font(.caption).disabled(m.downloadCancel != nil)
+                                    .help(alt.rawName)
+                            }
                         }
                         .help(f.rawName)
                         Spacer()
-                        if f.inUse(m.state?.model?.model) {
+                        if f.inUse(m.state?.model?.model) || (f.isServer && m.state?.model?.engine == "unsloth") {
                             Text("In use").font(.caption).foregroundColor(.secondary)
                         } else {
                             Button(useLabel) { use(f) }.controlSize(.small)
@@ -943,8 +1005,8 @@ struct FoundModelsList: View {
                         }
                     }
                 }
-                if m.foundModels.count > 3 {
-                    Button(all ? "Show Fewer" : "Show All (\(m.foundModels.count))") { all.toggle() }
+                if found.count > 3 {
+                    Button(all ? "Show Fewer" : "Show All (\(found.count))") { all.toggle() }
                         .buttonStyle(.link).font(.callout)
                 }
             }
@@ -958,6 +1020,7 @@ struct SettingsView: View {
     @EnvironmentObject var m: AppModel
     @State private var cap = ""
     @State private var confirmRemove = false
+    @State private var confirmFresh = false
 
     var body: some View {
         Form {
@@ -978,6 +1041,13 @@ struct SettingsView: View {
             FoldersSection()
             CapabilitiesSection()
             Section("Models \(m.turtleName) uses") {
+                if let issue = Presenter.engineIssue(m.state) {
+                    // the chosen model could not run: the engine's own words, and the fixes besides choosing below
+                    Text("The model could not run. The model engine said: \(issue.line)")
+                        .font(.caption).foregroundColor(.orange).fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                    EngineFixButtons(issue: issue, compact: true, inSettings: true)
+                }
                 RosterList()
                 FoundModelsList(useLabel: "Use as Main") { f in Task { _ = await m.useFound(f) } }
                 if let r = m.recommendation, r.model.id != m.state?.model?.model {
@@ -1019,12 +1089,22 @@ struct SettingsView: View {
                 }
             }
             Section {
+                Button("Start Fresh...") { confirmFresh = true }
+                Text("Moves \(m.turtleName)'s folder, tasks, history and this app's settings into one backup folder "
+                     + "(nothing is deleted), then setup starts as on a new Mac.")
+                    .font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+                if let n = m.freshNote, !confirmFresh {
+                    Text(n).font(.caption).foregroundColor(.red).fixedSize(horizontal: false, vertical: true)
+                }
                 Button("Remove Coherent Turtle...", role: .destructive) { confirmRemove = true }
             }
         }
         .formStyle(.grouped)
         .frame(width: 480, height: 680)
         .task { await m.loadName(reset: true); await m.loadAccess(); await m.loadModels() }
+        .sheet(isPresented: $confirmFresh) {
+            StartFreshSheet(shown: $confirmFresh).environmentObject(m)
+        }
         .confirmationDialog("Remove Coherent Turtle?", isPresented: $confirmRemove) {
             Button("Remove App, Keep Models and Folder") { Task { await m.remove(deleteModels: false, deleteOrganism: false) } }
             Button("Remove App and Move Models to Trash", role: .destructive) {
@@ -1078,12 +1158,22 @@ struct RosterList: View {
                     }
                 }
             }
-            let addable = m.models.filter { $0.here == true && !(m.roster?.has($0.id) ?? false) }
+            // chat models that run here (C4); a chat model that cannot run is listed with why, not offered
+            let addable = m.models.filter { $0.offerable && !(m.roster?.has($0.id) ?? false) }
+            let cannot = m.models.filter { $0.here == true && $0.isChat && $0.runsHere == false && !(m.roster?.has($0.id) ?? false) }
             Menu("Add a Model") {
                 if !addable.isEmpty {
                     Section("On this Mac") {
                         ForEach(addable) { x in
                             Button(Presenter.friendlyName(x.name ?? x.id)) { Task { await m.addToRoster(x.id) } }
+                        }
+                    }
+                }
+                if !cannot.isEmpty {
+                    Section("Can't run here") {
+                        ForEach(cannot) { x in
+                            Button(Presenter.friendlyName(x.name ?? x.id) + ": " + (x.why ?? "not on this Mac's engine")) {}
+                                .disabled(true)
                         }
                     }
                 }
@@ -1215,6 +1305,139 @@ struct PicturesSection: View {
                     .font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
             }
         }
+    }
+}
+
+// MARK: - engine problem fixes (DESIGN_ENGINE_FIT_2 C1/C3/C5)
+
+/// What helps when the model engine could not run the model: Choose Another Model, Use My Unsloth Server (when
+/// Unsloth Studio's server answers here), and the free-memory hint with Try Again Now.
+struct EngineFixButtons: View {
+    @EnvironmentObject var m: AppModel
+    let issue: EngineIssue
+    var compact = false
+    /// in Settings the model list is right there: no Choose Another Model button
+    var inSettings = false
+
+    var body: some View {
+        let fixes = Presenter.engineFixes(fix: issue.fix, kind: issue.kind, unslothAvailable: !m.unslothServers.isEmpty,
+                                          usingUnsloth: m.state?.model?.engine == "unsloth")
+            .filter { !(inSettings && $0 == .chooseModel) }
+        VStack(alignment: .leading, spacing: 4) {
+            if fixes.contains(.freeMemory) {
+                Text(Presenter.freeMemoryHint(name: m.turtleName)).font(.caption).foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if compact {
+                HStack(spacing: 10) {
+                    ForEach(fixes, id: \.self) { f in
+                        Button(Presenter.engineFixLabel(f)) { Task { await m.engineFix(f) } }.disabled(m.busy != nil)
+                    }
+                }
+                .font(.caption).buttonStyle(.link)
+            } else {
+                HStack(spacing: 8) {
+                    ForEach(fixes, id: \.self) { f in
+                        if f == fixes.first {
+                            Button(Presenter.engineFixLabel(f)) { Task { await m.engineFix(f) } }
+                                .buttonStyle(.borderedProminent).disabled(m.busy != nil)
+                        } else {
+                            Button(Presenter.engineFixLabel(f)) { Task { await m.engineFix(f) } }.disabled(m.busy != nil)
+                        }
+                    }
+                }
+                .controlSize(.small)
+            }
+            if let b = m.busy, b.contains("Unsloth") { Text(b).font(.caption).foregroundColor(.secondary) }
+        }
+    }
+}
+
+// MARK: - start fresh
+
+/// Start Fresh's confirm sheet: what moves (from `turtle start-fresh --dry-run`), models kept unless the box is
+/// ticked, an optional reset of the app's macOS permissions, then the move and first-run setup.
+struct StartFreshSheet: View {
+    @EnvironmentObject var m: AppModel
+    @Binding var shown: Bool
+    // not private: the sheet is also built in Checks.swift (render-states), and a private stored property would make
+    // the memberwise initializer private (as FailureDetails)
+    @State var includeModels = false
+    @State var resetPermissions = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Start Fresh?").font(.headline)
+            Text("\(m.turtleName) stops, and everything listed here moves into one backup folder in your home folder. "
+                 + "Nothing is deleted: move things back from there to undo. Then setup starts as on a new Mac.")
+                .fixedSize(horizontal: false, vertical: true)
+            if let p = m.freshPlan {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 3) {
+                        ForEach(p.lines(home: m.homeURL), id: \.self) { line in
+                            Text("• " + line).font(.callout).textSelection(.enabled)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        if p.lines(home: m.homeURL).isEmpty {
+                            Text("Nothing from an earlier setup was found.").font(.callout).foregroundColor(.secondary)
+                        }
+                        if p.engineCount > 0 {
+                            Text("• Model engines still running are stopped (\(p.engineCount))").font(.callout)
+                        }
+                        ForEach(p.refusedLines(home: m.homeURL), id: \.self) { line in
+                            Text(line).font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(maxHeight: 170)
+                if let b = p.backup {
+                    Text("Into a new folder like \(Migration.tilde(URL(fileURLWithPath: b), home: m.homeURL)) (the exact name is shown when it is done)")
+                        .font(.caption).foregroundColor(.secondary).textSelection(.enabled)
+                }
+            } else if let n = m.freshNote {
+                Text(n).font(.callout).foregroundColor(.red).fixedSize(horizontal: false, vertical: true)
+            } else {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.small)
+                    Text("Looking for what would move...").font(.callout).foregroundColor(.secondary)
+                }
+            }
+            Toggle("Also move downloaded models and engines", isOn: $includeModels).disabled(m.freshBusy)
+            Text(FreshPlan.modelsLine(moved: includeModels, kept: m.freshPlan?.keptModels(home: m.homeURL), name: m.turtleName))
+                .font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+            Toggle("Also reset macOS permissions for \(Brand.name)", isOn: $resetPermissions).disabled(m.freshBusy)
+            Text("macOS forgets the permissions you gave \(Brand.name) under System Settings > Privacy & Security "
+                 + "(for example access to Documents or Desktop) and asks again the next time they are needed.")
+                .font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+            if m.freshBusy {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.small)
+                    Text("Stopping \(m.turtleName) and moving things. This can take a minute.").font(.callout)
+                }
+            } else if m.freshPlan != nil, let n = m.freshNote {
+                Text(n).font(.callout).foregroundColor(.red).fixedSize(horizontal: false, vertical: true)
+            }
+            HStack {
+                Spacer()
+                Button("Cancel") { shown = false }.keyboardShortcut(.cancelAction).disabled(m.freshBusy)
+                Button("Start Fresh") {
+                    Task {
+                        let moved = await m.startFresh(includeModels: includeModels, resetPermissions: resetPermissions)
+                        if moved {
+                            shown = false
+                            await m.showSetupAfterFresh()
+                        }
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(m.freshPlan == nil || m.freshBusy)
+            }
+        }
+        .padding(20)
+        .frame(width: 460)
+        .task { await m.prepareFresh(includeModels: false) }
+        .onChangeOf(includeModels) { v in Task { await m.prepareFresh(includeModels: v) } }
     }
 }
 

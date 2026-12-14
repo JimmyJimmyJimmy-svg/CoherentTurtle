@@ -49,6 +49,8 @@ def main(a: list[str]) -> int:
     http.server.ThreadingHTTPServer.allow_reuse_address = True
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", listen), None)     # bound before the server starts (N4)
     srv.daemon_threads = True
+    # a start marker for the engine log: model.py reads only the last start's lines for the engine's error (C1)
+    print(f"keyed_proxy: starting {os.path.basename(cmd[0]) if cmd else '?'} {' '.join(cmd[1:3])}", flush=True)
     child = subprocess.Popen(cmd)          # same process group: stopping the group stops both
 
     def stop(*_):

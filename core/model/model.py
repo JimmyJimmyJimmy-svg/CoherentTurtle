@@ -23,6 +23,13 @@
                                            installed engines; install one now
   organism model bench [--url URL] [--key-env VAR] [--model ID] [--runs N] [--json]
                                            tokens per second of a server (default: this organism's engine)
+  organism model ready [--timeout N] [--json]
+                                           does this organism's model really answer: one tiny completion (not just
+                                           /v1/models); records or clears the engine problem
+  organism model problem [--json] | problem clear
+                                           the engine's last problem (its own error line, kind, fix) or nothing
+  organism model unsloth [--json]          Unsloth Studio's model server when it runs on this Mac (port, model);
+                                           'organism model use unsloth' makes the turtle use it (nothing else started)
 
 Engines (lib/install/engines.lock, sha256-pinned, never self-updating): llama.cpp llama-server for GGUF (Metal on
 Apple silicon), mlx-lm for safetensors on Apple silicon (own Python from tools.lock, pip --require-hashes mlx.lock).
@@ -426,6 +433,9 @@ def _detect(path: Path) -> dict:
                                       "Supported: GGUF files, and safetensors folders on Apple silicon"}
     st = sorted(p.glob("*.safetensors"))
     if st and (p / "config.json").is_file():
+        why = mlx_cannot_run(p)
+        if why:
+            return {"format": None, "why": why}
         return {"format": "safetensors", "path": str(p.resolve())}
     def runnable(g: Path) -> bool:
         m = re.search(r"-(\d{5})-of-\d{5}\.gguf$", g.name)
@@ -455,6 +465,101 @@ def not_a_text_model(p: Path) -> str | None:
                 "Settings > Pictures (organism image models)")
     if k == "other":
         return "this file is a part of another model (a vision projector or an encoder), not a model to talk to"
+    use = foundmod.gguf_use(p)
+    if use in ("draft", "embedding"):
+        return foundmod.USE_WHY[use]
+    return None
+
+
+def model_kind(e: dict) -> str:
+    """'chat' | 'draft' | 'embedding' | ... for a present() entry (C4): only 'chat' is offered for Main / Coding."""
+    if e.get("format") == "gguf" and e.get("path") and Path(e["path"]).is_file():
+        here = str(Path(__file__).resolve().parent)
+        if here not in sys.path:
+            sys.path.insert(0, here)
+        import found as foundmod
+        return foundmod.gguf_use(Path(e["path"]))
+    return e.get("kind") or "chat"
+
+
+# ------------------------------------------------------------------ MLX: which model types the pinned mlx-lm has code for
+# mlx-lm picks its model code by config.json "model_type" (mlx_lm/utils.py _get_classes: MODEL_REMAPPING, then
+# import mlx_lm.models.<type>; a missing module is "Model type X not supported."). A copy whose type has no module
+# loads nothing: mlx_lm.server still answers /v1/models but every request fails ('generation thread died', owner's
+# Mac 2026-12-14, qwen4_moe). The list below is the module list of the pinned wheel (mlx_lm-0.32.2-py3-none-any.whl,
+# sha256 5c0991248cfff5872503d74f466d2532dd8cb7fb3670cb9be7a06d7305dadc04, = mlx.lock); an installed engine's own
+# folder is read first. Checked 2026-12-14: 0.32.2 is the newest mlx-lm on PyPI; mlx-lm main has 'qwen4_exp' (not
+# released) and no 'qwen4_moe', so no newer pin runs Qwen4 as MLX. Regenerate on any mlx-lm pin move
+# (tests/runtime/test_engine_fit2.py checks the version matches engines.lock).
+MLX_LM_LIST_VERSION = "0.32.2"
+MLX_LM_MODELS = frozenset("""Klear afm7 afmoe apertus baichuan_m1 bailing_hybrid bailing_moe bailing_moe_linear
+bailing_moe_v3 bitnet cohere cohere2 dbrx deepseek deepseek_v2 deepseek_v3 deepseek_v32 deepseek_v41 dots1 ernie4_5
+ernie4_5_moe exaone exaone4 exaone_moe falcon_h1 gemma gemma2 gemma3 gemma3_text gemma3n gemma4 gemma4_text glm glm4
+glm4_moe glm4_moe_lite glm_moe_dsa gpt2 gpt_bigcode gpt_neox gpt_oss gptj granite granitemoe granitemoehybrid helium
+hunyuan hunyuan_v1_dense internlm2 internlm3 iquestloopcoder jamba kimi_k25 kimi_k3 kimi_linear kimi_vl laguna lfm2-vl
+lfm2 lfm2_moe lille-130m llama llama4 llama4_text longcat_flash longcat_flash_ngram mamba mamba2 mellum mimo
+mimo_v2_flash minicpm minicpm3 minimax minimax_m3_vl ministral3 mistral3 mistral4 mixtral nanbeige nanochat
+nemotron-nas nemotron nemotron_h olmo olmo2 olmo3 olmo_hybrid olmoe openelm phi phi3 phi3small phimoe phixtral pixtral
+plamo plamo2 plamo3 prism_hadamard_qwen35 qwen qwen2 qwen2_moe qwen2_vl qwen3 qwen3_5 qwen3_5_moe qwen3_moe qwen3_next
+qwen3_vl qwen3_vl_moe recurrent_gemma rwkv7 seed_oss smollm3 solar_open spark2_5 stablelm starcoder2 step3p5 talkie
+telechat3 youtu_llm""".split())
+MLX_REMAP = {"mistral": "llama", "llava": "mistral3", "phi-msft": "phixtral", "falcon_mamba": "mamba",
+             "joyai_llm_flash": "deepseek_v3", "kimi_k2": "deepseek_v3", "qwen2_5_vl": "qwen2_vl",
+             "minimax_m2": "minimax", "iquestcoder": "llama", "xverse": "llama", "gemma4_unified": "gemma4",
+             "deepseek_v41_text": "deepseek_v41"}
+MLX_ARCH_REMAP = {("bailing_hybrid", "BailingMoeV3ForCausalLM"): "bailing_moe_v3"}
+
+
+def mlx_model_types() -> tuple[str, frozenset]:
+    """(mlx-lm version, model types it has code for): the installed engine's own models folder when there is one
+    (ground truth), else the list of the pinned wheel above."""
+    try:
+        h = engine_home("mlx-lm")
+        for d in sorted((h / "python" / "lib").glob("python3*/site-packages/mlx_lm/models")):
+            names = {x.stem for x in d.glob("*.py")} | {x.name for x in d.iterdir() if (x / "__init__.py").is_file()}
+            names -= {"__init__", "base", "cache", "rope_utils", "switch_layers", "activations"}
+            if len(names) > 20:
+                return lock("engines.lock")[0].get("mlx-lm", "?"), frozenset(names)
+    except OSError:
+        pass
+    return MLX_LM_LIST_VERSION, MLX_LM_MODELS
+
+
+def mlx_type(cfg: dict) -> str | None:
+    """The module mlx-lm would import for this config.json (its own rule), or None without a model_type."""
+    t = cfg.get("model_type")
+    if not isinstance(t, str) or not t:
+        return None
+    arch = cfg.get("architectures") or ()
+    for a in ([arch] if isinstance(arch, str) else arch):
+        if (t, a) in MLX_ARCH_REMAP:
+            return MLX_ARCH_REMAP[(t, a)]
+    return MLX_REMAP.get(t, t)
+
+
+def mlx_cannot_run(d: Path) -> str | None:
+    """Why the pinned mlx-lm cannot load this safetensors folder (its model_type has no code there, or it is a TFQ
+    copy), or None."""
+    here = str(Path(__file__).resolve().parent)
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    import found as foundmod
+    try:
+        cfg = json.loads((Path(d) / "config.json").read_text(errors="replace"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(cfg, dict):
+        return None
+    if foundmod.is_tfq(Path(d), cfg):
+        return foundmod.TFQ_WHY
+    t = mlx_type(cfg)
+    ver, have = mlx_model_types()
+    if t and t not in have:
+        tc = cfg.get("text_config") if isinstance(cfg.get("text_config"), dict) else {}
+        inner = tc.get("model_type")
+        more = f" (its text part is '{inner}')" if isinstance(inner, str) and inner and inner != t else ""
+        return (f"this copy is model type '{t}'{more}, which Turtle's MLX engine (mlx-lm {ver}) cannot run yet "
+                "(\"Model type " + t + " not supported\"); a GGUF copy of the same model runs on llama.cpp")
     return None
 
 
@@ -651,8 +756,10 @@ PRE_RE = re.compile(r"unknown pre-tokenizer type: '([^']+)'")
 # lines that mean the engine could not load the model and stopped (not a request error on a running engine)
 FATAL = re.compile(r"(unknown model architecture|unknown pre-tokenizer|error loading model|failed to load model|unable to load model|"
                    r"exiting due to model loading error|out of memory|failed to allocate|wrong number of tensors|"
-                   r"invalid magic|missing tensor|has wrong shape|key not found in model)", re.I)
-START = re.compile(r"(^main: loading model|^build: \d+|^system info:|starting the server)", re.I)
+                   r"invalid magic|missing tensor|has wrong shape|key not found in model|"
+                   # mlx-lm (engine fit 2): its model code missing, or its generation thread gone
+                   r"Model type \S+ not supported|generation thread died|insufficient memory)", re.I)
+START = re.compile(r"(^main: loading model|^build: \d+|^system info:|starting the server|^keyed_proxy: starting)", re.I)
 LOAD_ERR = FATAL
 
 
@@ -681,6 +788,10 @@ def load_failure(log: Path, n: int = 80) -> str | None:
         m = PRE_RE.search(ln)
         if m:
             return f"the model uses the '{m.group(1)}' tokenizer, which {eng} does not know yet; it needs a newer engine"
+        m = MLX_TYPE_RE.search(ln)
+        if m:
+            return (f"the model is model type '{m.group(1)}', which Turtle's MLX engine (mlx-lm "
+                    f"{lock('engines.lock')[0].get('mlx-lm')}) cannot run yet; use a GGUF copy of the same model")
     hits = [ln for ln in lines if FATAL.search(ln)]
     return hits[0] if hits else None
 
@@ -700,7 +811,12 @@ def slug(s: str) -> str:
 
 # ------------------------------------------------------------------ models on this machine
 def present() -> dict:
-    """id -> entry for every model on this machine (downloaded catalog models + imports), files that still exist."""
+    """id -> entry for every model on this machine (downloaded catalog models + imports), files that still exist.
+    Entries that are not chat models carry kind ('draft', 'embedding'); they are never used (C4)."""
+    here = str(Path(__file__).resolve().parent)
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    import found as foundmod
     out = {}
     for c in catalog():
         f = models_dir() / c["file"]
@@ -710,8 +826,12 @@ def present() -> dict:
     for mid, e in index()["models"].items():
         pe = Path(e.get("path", ""))
         if pe.exists():
-            if e.get("format") == "gguf" and pe.is_file() and not_a_text_model(pe):
-                continue        # imported before picture models were told apart: never offered as a text model
+            if e.get("format") == "gguf" and pe.is_file():
+                use = foundmod.gguf_use(pe)
+                if use in ("image", "projector", "other"):
+                    continue    # imported before picture models were told apart: never offered as a text model
+                if use != "chat":
+                    e = dict(e, kind=use)       # a draft head / embedding model imported earlier: shown, never used
             out.setdefault(mid, dict(e, id=mid))
     return out
 
@@ -808,7 +928,7 @@ def foreign_holder(root: Path) -> str | None:
     """A sentence when the port of this organism's engine is held by a program that is not its engine (the turtle
     then neither uses nor stops it), else None."""
     ch = choice(root)
-    if not ch:
+    if not ch or ch.get("engine") == "unsloth":      # Unsloth Studio's server is used as it is, never ours
         return None
     ours, others = holders(root, ch)
     if ours:
@@ -853,8 +973,17 @@ def cmd_use(root: Path, mid: str, context: int | None, port: int | None) -> int:
 def activate(root: Path, mid: str, context: int | None = None, port: int | None = None, say=print) -> dict:
     """Make `mid` the model this organism's engine runs (stops the one running now; same port and key). Used by
     `organism model use` and by the turtle when the next step needs another model from the roster."""
+    if mid == UNSLOTH_ID:
+        return activate_unsloth(root, say=say)
     have = present()
     cat = {c["id"]: c for c in catalog()}
+    if mid in have and model_kind(have[mid]) != "chat":
+        import found as foundmod
+        raise SystemExit(f"model: cannot use {mid}: " + foundmod.USE_WHY.get(model_kind(have[mid]), "not a chat model"))
+    if mid in have and have[mid].get("format") == "safetensors":
+        why = mlx_cannot_run(Path(have[mid]["path"]))
+        if why:
+            raise SystemExit(f"model: cannot use {mid}: {why}")
     if mid not in have:
         if mid in cat:
             cmd_get(mid)
@@ -998,7 +1127,8 @@ def pick_for(root: Path, member: str, mtext: str = "") -> str | None:
     building or fixing; then the first 'general' model; then the first one."""
     have = present()
     ms = [m for m in text_models(root) if m.get("id") in have        # models this machine can run (review m2)
-          and (have[m["id"]].get("format") == "gguf" or plat() == "darwin-arm64")]
+          and (have[m["id"]].get("format") == "gguf" or plat() == "darwin-arm64")
+          and model_kind(have[m["id"]]) == "chat"]                    # never a draft head or embedding model (C4)
     if len(ms) <= 1:
         return None
     for m in ms:
@@ -1129,9 +1259,18 @@ def serve_argv(root: Path, ch: dict) -> list[str]:
     eng = ch["engine"]
     kf = _key_file(root)
     extra = shlex.split(os.environ.get("SEEDLING_ENGINE_ARGS", ""))
+    if eng == "unsloth":
+        raise SystemExit(f"model: {ch.get('model')} is Unsloth Studio's server; Turtle does not start it (start the "
+                         "model in Unsloth Studio)")
     if eng == "llama.cpp":
-        return [str(choice_bin(ch)), "-m", ch["path"], "--host", "127.0.0.1", "--port", str(ch["port"]),
-                "-c", str(ch["context"]), "-ngl", "99", "--jinja", "-a", ch["model"], "--no-webui",
+        b = choice_bin(ch)
+        # how llama.cpp loads big models (engine fit 2): with --fit it puts as many layers / experts on the GPU as fit
+        # and leaves the rest mapped from the file; a fixed -ngl 99 makes --fit give up ("n_gpu_layers already set by
+        # user", common/fit.cpp b13171), so a model a little bigger than GPU memory failed. Engines without --fit
+        # (older builds) keep -ngl 99.
+        place = ["--fit", "on"] if engine_has_fit(b) else ["-ngl", "99"]
+        return [str(b), "-m", ch["path"], "--host", "127.0.0.1", "--port", str(ch["port"]),
+                "-c", str(ch["context"])] + place + ["--jinja", "-a", ch["model"], "--no-webui",
                 "-ctk", "q8_0", "-ctv", "q8_0", "--api-key-file", str(kf)] + extra
     # mlx_lm.server has no key: the toolkit's keyed proxy owns the public port and starts it on a private one
     up = free_port(int(ch["port"]) + 1000)
@@ -1141,10 +1280,18 @@ def serve_argv(root: Path, ch: dict) -> list[str]:
             "--port", str(up), "--allowed-origins", "http://127.0.0.1:1"] + extra
 
 
+def engine_has_fit(b: Path) -> bool:
+    """Whether this llama-server build has --fit (the option's name is in its common library or the binary; b13171
+    ships it in libllama-common, verified 2026-12-14). A hint read from the files, cached by their mtimes."""
+    return _binary_knows(Path(b).parent, ["--fit-target"])
+
+
 def _need_choice(root: Path) -> dict:
     ch = choice(root)
     if not ch:
         raise SystemExit("this organism has no model of its own yet: organism model recommend, then organism model use <id>")
+    if ch.get("engine") == "unsloth":
+        return ch
     if not Path(ch["path"]).exists():
         raise SystemExit(f"the model file is gone: {ch['path']} (organism model use <id> picks another)")
     if ch.get("engine_bin"):
@@ -1172,18 +1319,222 @@ def _key(root: Path, ch: dict) -> str | None:
 
 
 def engine_pids(root: Path, ch: dict) -> list[int]:
+    if ch.get("engine") == "unsloth":
+        return []                   # not Turtle's process: never waited on as loading, never stopped
     return holders(root, ch)[0]
+
+
+# ------------------------------------------------------------------ C1: the engine's problem, in its own words
+# <turtle private state>/engine_problem.json {at, model, engine, line, kind, fix}; written when the engine cannot
+# serve the model (readiness failed), removed when it next answers a real completion. The turtle (C3) and the app read
+# it: a turn failing while it exists is the model's problem, not a crash of the member.
+KINDS = ("unsupported_model", "load_failed", "out_of_memory", "not_ready")
+FIXES = ("choose_model", "use_unsloth", "free_memory")
+UNSUPPORTED_RE = re.compile(r"(not supported|unknown model architecture|unknown pre-tokenizer|does not know)", re.I)
+OOM_RE = re.compile(r"(out of memory|failed to allocate|insufficient memory|outofmemory|cannot allocate|"
+                    r"unable to allocate)", re.I)
+
+
+def problem_path(root: Path) -> Path:
+    return slotmod.state_dir(root) / "engine_problem.json"
+
+
+def engine_problem(root: Path) -> dict | None:
+    try:
+        j = json.loads(problem_path(root).read_text())
+        return j if isinstance(j, dict) and j.get("line") is not None else None
+    except (OSError, ValueError):
+        return None
+
+
+def set_engine_problem(root: Path, *, model: str | None = None, engine: str | None = None, line: str = "",
+                       kind: str | None = None, fix: str | None = None) -> dict:
+    """Record the engine's problem (C1). kind/fix are worked out from the line when not given."""
+    line = " ".join(str(line or "").split())[:300]
+    kind = kind if kind in KINDS else classify(line)
+    if fix not in FIXES:
+        fix = "free_memory" if kind == "out_of_memory" else (
+            "use_unsloth" if kind == "unsupported_model" and unsloth_servers(reachable=True) else "choose_model")
+    if engine not in ("llama.cpp", "mlx-lm", "unsloth"):
+        engine = "llama.cpp"
+    j = {"at": oc.utc_now(), "model": model, "engine": engine, "line": line, "kind": kind, "fix": fix}
+    oc.atomic_write(problem_path(root), json.dumps(j, indent=1) + "\n")
+    return j
+
+
+def clear_engine_problem(root: Path) -> None:
+    try:
+        problem_path(root).unlink()
+    except OSError:
+        pass
+
+
+def classify(line: str) -> str:
+    if OOM_RE.search(line or ""):
+        return "out_of_memory"
+    if UNSUPPORTED_RE.search(line or ""):
+        return "unsupported_model"
+    return "load_failed" if line else "not_ready"
+
+
+MLX_TYPE_RE = re.compile(r"Model type (\S+?)\.? not supported", re.I)
+
+
+def engine_error_line(log: Path, n: int = 120) -> str | None:
+    """The engine's own error line from its last start in the log (C1 'line'): an unsupported model type or
+    architecture first, then the first fatal line; None when that start shows none."""
+    try:
+        with open(log, "rb") as fh:
+            fh.seek(max(0, os.path.getsize(log) - 131072))
+            lines = [x.strip() for x in fh.read().decode("utf-8", "replace").splitlines() if x.strip()][-n:]
+    except OSError:
+        return None
+    starts = [i for i, ln in enumerate(lines) if START.search(ln)]
+    lines = lines[starts[-1]:] if starts else lines
+    for rx in (MLX_TYPE_RE, ARCH_RE, PRE_RE):
+        for ln in lines:
+            if rx.search(ln):
+                return ln[:300]
+    hits = [ln for ln in lines if FATAL.search(ln)]
+    return hits[0][:300] if hits else None
+
+
+def probe_completion(base: str, key: str | None, model: str | None, timeout: float = 120.0) -> tuple[int, str | None]:
+    """One real 1-token completion (C2): (200, None) when the model answered; else (HTTP status or 0, the server's
+    own message). A server whose /v1/models answers but whose model never loaded fails here (mlx: 404 'generation
+    thread died'; llama.cpp: 503 while loading)."""
+    body = {"model": model or "default_model", "max_tokens": 1, "temperature": 0, "stream": False,
+            "messages": [{"role": "user", "content": "Say OK."}]}
+    req = urllib.request.Request(base.rstrip("/") + "/chat/completions", data=json.dumps(body).encode(), method="POST",
+                                 headers={**model_probe.headers(key, ua=UA), "Content-Type": "application/json"})
+    try:
+        with model_probe.urlopen(req, timeout=timeout) as r:
+            raw = r.read(1_000_000)
+        try:
+            j = json.loads(raw)
+        except ValueError:
+            return 502, "the model server answered with something that is not JSON"
+        if isinstance(j, dict) and isinstance(j.get("choices"), list) and j["choices"]:
+            return 200, None
+        return 502, _msg(j) or "the model server answered without a completion"
+    except urllib.error.HTTPError as e:
+        try:
+            raw = e.read(20_000)
+        except Exception:      # noqa: BLE001
+            raw = b""
+        try:
+            m = _msg(json.loads(raw))
+        except ValueError:
+            m = raw.decode("utf-8", "replace").strip()
+        return e.code, (m or f"HTTP {e.code}")[:300]
+    except Exception as e:      # noqa: BLE001  (refused, reset, timeout)
+        return 0, f"no answer ({type(e).__name__})"
+
+
+def _msg(j) -> str | None:
+    if isinstance(j, dict):
+        e = j.get("error")
+        if isinstance(e, dict):
+            return str(e.get("message") or e.get("type") or "")[:300] or None
+        if isinstance(e, str):
+            return e[:300]
+        if j.get("detail") or j.get("message"):
+            return str(j.get("detail") or j.get("message"))[:300]
+    return None
+
+
+def endpoint_of(root: Path, ch: dict) -> tuple[str, str | None, str]:
+    """(base URL, key, model name requests carry) of the organism's engine choice."""
+    if ch.get("engine") == "unsloth":
+        return ch["base_url"], unsloth_key(ch), ch.get("api_model") or ch["model"]
+    return f"http://127.0.0.1:{ch['port']}/v1", _key(root, ch), ch.get("api_model") or ch["model"]
+
+
+def check_ready(root: Path, timeout: float = 120.0, poll: float = 2.0, started=None, tick=None) -> dict | None:
+    """C2: the organism's engine is ready only when a real 1-token completion succeeded. Waits while it is loading
+    (503, nothing listening yet) up to timeout. None = ready (and C1 cleared); else the C1 problem it wrote.
+    started: the Popen of a start command just launched (its exit ends the wait). For the turtle's ensure_model."""
+    ch = choice(root)
+    if not ch:
+        return None
+    eng = ch.get("engine") or "llama.cpp"
+    if eng == "unsloth":
+        ch = refresh_unsloth(root, ch) or ch
+    base, key, api = endpoint_of(root, ch)
+    log = root / "logs" / f"model-{EP}.log"
+    end = time.time() + timeout
+    st, msg = 0, None
+    while True:
+        if tick:
+            tick()
+        st, msg = probe_completion(base, key, api, timeout=max(5.0, min(120.0, end - time.time())))
+        if st == 200:
+            clear_engine_problem(root)
+            return None
+        if st in (401, 403):
+            return set_engine_problem(root, model=ch.get("model"), engine=eng, kind="not_ready", fix="choose_model",
+                                      line=f"the model server refused the key ({msg})")
+        loading = st in (0, 503)
+        if loading and eng == "unsloth" and not unsloth_servers(reachable=False):
+            return set_engine_problem(root, model=ch.get("model"), engine=eng, kind="not_ready", fix="choose_model",
+                                      line="Unsloth Studio's model server is not running (start the model in Unsloth "
+                                           "Studio, or choose another model)")
+        gone = loading and eng != "unsloth" and (
+            (started is not None and started.poll() is not None) or (started is None and not engine_pids(root, ch)))
+        if not loading or gone or time.time() >= end:
+            line = (engine_error_line(log) if eng != "unsloth" else None) or (
+                msg if not loading else None)
+            if gone and not line:
+                line = "the model engine stopped while loading"
+            if not line:
+                return set_engine_problem(root, model=ch.get("model"), engine=eng, kind="not_ready",
+                                          line=f"the model did not answer within {timeout:.0f} s ({msg})")
+            return set_engine_problem(root, model=ch.get("model"), engine=eng, line=line)
+        time.sleep(poll)
+
+
+def stale_engine(root: Path, ch: dict) -> list[int]:
+    """This organism's engine processes that run another build than the one the choice runs now (an engine started
+    by an older Turtle and kept warm across an app update: the owner's Mac ran b12815 after b13171 was pinned). The
+    caller stops them so the next start runs the pinned build."""
+    if ch.get("engine") != "llama.cpp":
+        return []
+    try:
+        want = os.path.realpath(choice_bin(ch))
+    except SystemExit:
+        return []
+    out = []
+    for p in holders(root, ch)[0]:
+        exe = proc.exe(p) or ""
+        exe = exe[:-len(" (deleted)")] if exe.endswith(" (deleted)") else exe
+        if os.environ.get("SEEDLING_TEST_ENGINE_INTERPRETER"):          # tests: the engine is a script under Python
+            av = proc.argv(p) or []
+            exe = av[1] if len(av) > 1 else exe
+        if exe and os.path.realpath(exe) != want:
+            out.append(p)
+    return out
 
 
 def cmd_start(root: Path, timeout: float) -> int:
     ch = _need_choice(root)
+    if ch.get("engine") == "unsloth":
+        prob = check_ready(root, timeout=min(timeout, 60))
+        if prob:
+            print(f"model: {prob['line']}", file=sys.stderr)
+            return 1
+        print(f"model: {ch['model']} answers at {ch['base_url']} (Unsloth Studio's server)")
+        return 0
     base = f"http://127.0.0.1:{ch['port']}/v1"
     fh = foreign_holder(root)
     if fh:
         print("model: " + fh, file=sys.stderr)
         return 1
+    old = stale_engine(root, ch)
+    if old:
+        _stop_pids(old, root, ch)
+        print(f"model: stopped an engine of another build (pid {', '.join(map(str, old))}); starting the current one")
     loading = bool(engine_pids(root, ch))
-    if loading and model_probe.models(base, _key(root, ch))[0] == 200:
+    if loading and model_probe.models(base, _key(root, ch))[0] == 200 and not check_ready(root, timeout=30):
         print(f"model: {ch['model']} already answers at {base}")
         return 0
     (root / "logs").mkdir(exist_ok=True)
@@ -1196,24 +1547,173 @@ def cmd_start(root: Path, timeout: float) -> int:
             sp = subprocess.Popen(["bash", "-c", serve_command(root)], cwd=str(root), stdout=lf,
                                   stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
         print(f"model: starting {ch['model']} on {ch['engine']} (log: logs/model-{EP}.log) ...", flush=True)
-    while time.time() < t0 + timeout:
-        st = model_probe.models(base, _key(root, ch))[0]
-        if st == 200 and engine_pids(root, ch):
-            print(f"model: {ch['model']} answers at {base} ({time.time() - t0:.0f} s)")
-            return 0
-        if model_probe.state(st) == "refused the key":
-            print("model: the engine refused the key in .env (organism model use <id> again resets it)", file=sys.stderr)
-            return 1
-        if (sp is not None and sp.poll() is not None) or (sp is None and not engine_pids(root, ch)):
-            lg = root / "logs" / f"model-{EP}.log"
-            tail = lg.read_text(errors="replace").splitlines()[-8:]
-            why = load_failure(lg)
-            print("model: the engine stopped while loading" + (f": {why}" if why else "") + "\nlast log lines:\n  "
-                  + "\n  ".join(tail), file=sys.stderr)
-            return 1
-        time.sleep(2)
-    print(f"model: not answering after {timeout:.0f} s (organism model status; logs/model-{EP}.log)", file=sys.stderr)
+    prob = check_ready(root, timeout=timeout, started=sp)
+    if prob is None:
+        print(f"model: {ch['model']} answers at {base} ({time.time() - t0:.0f} s; a real completion succeeded)")
+        return 0
+    lg = root / "logs" / f"model-{EP}.log"
+    try:
+        tail = lg.read_text(errors="replace").splitlines()[-8:]
+    except OSError:
+        tail = []
+    why = load_failure(lg)
+    print(f"model: {ch['model']} is not ready: {prob['line']}" + (f"\n  ({why})" if why and why != prob["line"] else "")
+          + "\nlast log lines:\n  " + "\n  ".join(tail), file=sys.stderr)
     return 1
+
+
+def cmd_ready(root: Path, timeout: float, as_json: bool) -> int:
+    prob = check_ready(root, timeout=timeout)
+    if as_json:
+        print(json.dumps({"ready": prob is None, "engine_problem": prob}))
+    else:
+        print("model: ready (a real completion succeeded)" if prob is None else f"model: not ready: {prob['line']}")
+    return 0 if prob is None else 1
+
+
+def cmd_problem(root: Path, a: list[str], as_json: bool) -> int:
+    if a[:1] == ["clear"]:
+        owner_only("problem clear")
+        clear_engine_problem(root)
+        print("model: engine problem cleared")
+        return 0
+    p = engine_problem(root)
+    if as_json:
+        print(json.dumps(p))
+    else:
+        print("model: no engine problem" if not p else f"model: {p['engine']} ({p['model']}): {p['line']} "
+              f"[{p['kind']}; fix: {p['fix']}]")
+    return 0
+
+
+# ------------------------------------------------------------------ C5: Unsloth Studio's own running server
+# Unsloth Studio starts its llama.cpp build (~/.unsloth/llama.cpp/build/bin/llama-server) as an OpenAI-compatible
+# server on a port of its choosing, keyed by a file under ~/.unsloth/studio/auth/. When the owner already runs a model
+# there, Turtle can use that server as it is: engine 'unsloth', nothing started, stopped or changed by Turtle. Found
+# from the process list (its command line names port, alias, model and key file); its key is read from that file at
+# each use (never copied into the organism's files).
+UNSLOTH_ID = "unsloth"
+
+
+def unsloth_servers(reachable: bool = True) -> list[dict]:
+    """[{pid, port, base_url, alias, model_path, key_file, context}] for Unsloth's llama-servers running on this Mac
+    (reachable=True: only those that answer /v1/models with their key)."""
+    home = os.path.realpath(Path.home() / ".unsloth")
+    auth = os.path.join(home, "studio", "auth")
+    out = []
+    try:
+        pids = proc.pids()
+    except Exception:      # noqa: BLE001
+        return out
+    for pid in pids:
+        av = proc.argv(pid) or []
+        if not av:
+            continue
+        b = av[0]
+        if os.environ.get("SEEDLING_TEST_ENGINE_INTERPRETER") and len(av) > 1 and av[1].endswith("llama-server"):
+            b, av = av[1], av[1:]               # tests: the stand-in server is a script run by Python
+        if os.path.basename(b) != "llama-server" or not os.path.realpath(b).startswith(home + os.sep):
+            continue
+
+        def opt(*names):
+            for n in names:
+                if n in av and av.index(n) + 1 < len(av):
+                    return av[av.index(n) + 1]
+            return None
+        port, kf = opt("--port"), opt("--api-key-file")
+        if not (port and port.isdigit()):
+            continue
+        if kf and not os.path.realpath(kf).startswith(auth + os.sep):
+            continue                            # a key file outside Unsloth's auth folder: not Unsloth Studio's
+        host = opt("--host") or "127.0.0.1"
+        if host in ("0.0.0.0", "::", "localhost"):
+            host = "127.0.0.1"
+        r = {"pid": pid, "port": int(port), "base_url": f"http://{host}:{port}/v1", "alias": opt("-a", "--alias"),
+             "model_path": opt("-m", "--model"), "key_file": kf, "context": int(opt("-c", "--ctx-size") or 0) or None}
+        if not model_probe.is_local(r["base_url"]):
+            continue
+        if reachable and model_probe.models(r["base_url"], _read_key(kf))[0] != 200:
+            continue
+        out.append(r)
+    return out
+
+
+def _read_key(kf: str | None) -> str | None:
+    if not kf:
+        return None
+    try:
+        k = Path(kf).read_text().strip()
+        return k or None
+    except OSError:
+        return None
+
+
+def unsloth_key(ch: dict) -> str | None:
+    return _read_key(ch.get("key_file"))
+
+
+def refresh_unsloth(root: Path, ch: dict) -> dict | None:
+    """Unsloth Studio picks a new port and key file each time it starts a model: follow the running server that
+    serves the same model (or the only one), update the choice and the organism's endpoint. None when none runs."""
+    sv = unsloth_servers(reachable=True)
+    if not sv:
+        return None
+    s = next((x for x in sv if x["alias"] == ch.get("api_model") or x["model_path"] == ch.get("path")), None) or (
+        sv[0] if len(sv) == 1 else None)
+    if not s:
+        return None
+    if s["base_url"] == ch.get("base_url") and s["key_file"] == ch.get("key_file"):
+        return ch
+    return _write_unsloth_choice(root, s)
+
+
+def _write_unsloth_choice(root: Path, s: dict) -> dict:
+    ctx = int(s.get("context") or 32768)
+    api = s.get("alias") or Path(s.get("model_path") or "model").stem
+    # the session (OpenCode) and the turtle read an endpoint's key from the organism's .env, as for Turtle's own
+    # engine (ORGANISM_ENGINE_KEY): Unsloth's current key goes there, refreshed when Unsloth starts with a new one
+    k = _read_key(s.get("key_file"))
+    if k and model_probe.key_ok(k) and local_model.getenv(root, UNSLOTH_KEY_ENV) != k:
+        local_model.setenv(root, UNSLOTH_KEY_ENV, k)
+    local_model.write(root, EP, s["base_url"], api, ctx, UNSLOTH_KEY_ENV,
+                      where="Unsloth Studio's own model server on this Mac (" + api + "); Turtle does not start or "
+                      "stop it (organism model unsloth)")
+    ch = {"model": UNSLOTH_ID, "api_model": api, "path": s.get("model_path") or "", "format": "gguf",
+          "engine": "unsloth", "port": s["port"], "base_url": s["base_url"], "key_file": s.get("key_file"),
+          "context": ctx, "set_at": oc.utc_now()}
+    oc.atomic_write(choice_path(root), json.dumps(ch, indent=1) + "\n")
+    return ch
+
+
+UNSLOTH_KEY_ENV = "ORGANISM_UNSLOTH_KEY"
+
+
+def activate_unsloth(root: Path, say=print) -> dict:
+    sv = unsloth_servers(reachable=True)
+    if not sv:
+        raise SystemExit("model: Unsloth Studio's model server is not running on this Mac (load a model in Unsloth "
+                         "Studio first; organism model unsloth shows what is found)")
+    stop_ours(root)                 # one model at a time: Turtle's own engine gives its memory back
+    ch = _write_unsloth_choice(root, sv[0])
+    turtle_set_start(root, None)    # nothing for the turtle to start
+    say(f"model: {root.name} now uses Unsloth Studio's server ({ch['api_model']}) at {ch['base_url']}; Turtle does "
+        "not start, stop or change it")
+    return ch
+
+
+def cmd_unsloth(as_json: bool) -> int:
+    sv = unsloth_servers(reachable=True)
+    rows = [{"id": UNSLOTH_ID, "engine": "unsloth", "name": s["alias"] or Path(s["model_path"] or "").name,
+             "base_url": s["base_url"], "port": s["port"], "model_path": s["model_path"], "context": s["context"],
+             "kind": "chat", "runs_here": True, "why": ""} for s in sv]
+    if as_json:
+        print(json.dumps(rows, indent=1))
+        return 0
+    if not rows:
+        print("model: Unsloth Studio's model server is not running here")
+    for r in rows:
+        print(f"  unsloth  {r['name']}  at {r['base_url']}  (use it: organism model use unsloth)")
+    return 0
 
 
 def cmd_stop(root: Path | None, port: int | None) -> int:
@@ -1238,6 +1738,17 @@ def cmd_stop(root: Path | None, port: int | None) -> int:
 def cmd_status(root: Path | None, as_json: bool) -> int:
     out: dict = {"engines": {e: engine_ok(e) for e in ("llama.cpp", "mlx-lm", SD)}, "data_home": str(data_home())}
     ch = choice(root) if root else None
+    if ch and ch.get("engine") == "unsloth":
+        sv = unsloth_servers(reachable=True)
+        out.update({"organism": str(root), "model": ch["api_model"], "engine": "unsloth", "base_url": ch["base_url"],
+                    "state": "answering" if sv else "not running", "pids": [], "model_path": ch.get("path"),
+                    "context": ch.get("context"), "engine_version": "Unsloth Studio", "engine_bin": ""})
+        out["engine_problem"] = engine_problem(root)
+        if as_json:
+            print(json.dumps(out, indent=1))
+        else:
+            print(f"model: {ch['api_model']} on Unsloth Studio's server at {ch['base_url']}: {out['state']}")
+        return 0
     if ch:
         base = f"http://127.0.0.1:{ch['port']}/v1"
         st = model_probe.models(base, _key(root, ch))[0] if engine_pids(root, ch) else 0
@@ -1251,6 +1762,7 @@ def cmd_status(root: Path | None, as_json: bool) -> int:
                     "engine_bin": ch.get("engine_bin") or ""})
     mem = proc.memory()
     out["memory"] = {k: mem.get(k) for k in ("total_mb", "available_mb", "pressure")}
+    out["engine_problem"] = engine_problem(root) if root else None
     if as_json:
         print(json.dumps(out, indent=1))
         return 0
@@ -1347,13 +1859,23 @@ def cmd_list(root: Path | None, as_json: bool) -> int:
     rows = []
     for c in catalog():
         rows.append({"id": c["id"], "name": c["name"], "format": c["format"], "size_gb": round(c["size"] / (1 << 30), 1),
-                     "here": c["id"] in have, "recommended": c["id"] == rec, "for": c["for"]})
+                     "here": c["id"] in have, "recommended": c["id"] == rec, "for": c["for"], "kind": "chat"})
+    import found as foundmod
     for mid, e in have.items():
         if e.get("source") == "imported":
-            why = engine_cannot_run(Path(e["path"]), other_ok=True) if e["format"] == "gguf" else None
+            kind = model_kind(e)
+            if kind != "chat":
+                why = foundmod.USE_WHY.get(kind, "not a model to talk to")
+            elif e["format"] == "gguf":
+                why = engine_cannot_run(Path(e["path"]), other_ok=True)
+            else:
+                why = mlx_cannot_run(Path(e["path"]))
             rows.append({"id": mid, "name": e.get("name"), "format": e["format"], "here": True, "imported": True,
-                         "path": e["path"], "runs_here": not why, "why": why or "",
+                         "path": e["path"], "runs_here": not why, "why": why or "", "kind": kind,
                          "engine": "" if why or e["format"] != "gguf" else engine_label(Path(e["path"]))})
+    if ch and ch.get("engine") == "unsloth":
+        rows.append({"id": UNSLOTH_ID, "name": ch.get("api_model"), "format": "server", "here": True, "kind": "chat",
+                     "engine": "unsloth", "runs_here": True, "why": "", "path": ch.get("path")})
     for r in rows:
         r["in_use"] = bool(ch and ch.get("model") == r["id"])
     if as_json:
@@ -1373,7 +1895,12 @@ def cmd_found(extra: str | None, as_json: bool) -> int:
     import found as foundmod
     r = recommend()
     rows = foundmod.found([extra] if extra else None, r.get("total_mb") or 0, bool(r.get("apple_silicon")),
-                          lambda q: engine_cannot_run(q, other_ok=True))
+                          lambda q: engine_cannot_run(q, other_ok=True), mlx_cannot_run)
+    for s in unsloth_servers(reachable=True):        # C5: a model Unsloth Studio is serving right now
+        rows.insert(0, {"path": f"unsloth:{s['port']}", "format": "server", "source": "Unsloth Studio (running)",
+                        "name": s["alias"] or Path(s["model_path"] or "").name, "engine": "unsloth", "kind": "chat",
+                        "size_bytes": 0, "size_gb": 0, "runs_here": True, "why": "", "use_id": UNSLOTH_ID,
+                        "model_path": s["model_path"], "base_url": s["base_url"]})
     for e in rows:
         if e.get("runs_here") and e.get("format") == "gguf":
             e["engine"] = engine_label(Path(e["path"]))
@@ -1485,9 +2012,8 @@ def cmd_bench(root: Path | None, url: str | None, key_env: str | None, model: st
         if not root:
             raise SystemExit("not inside an organism: give --url (and --key-env) or --org")
         ch = _need_choice(root)
-        base = f"http://127.0.0.1:{ch['port']}/v1"
-        key = _key(root, ch)
-        model = model or ch.get("api_model") or ch["model"]
+        base, key, api = endpoint_of(root, ch)
+        model = model or api
     r = bench(base, key, model, runs)
     if as_json:
         print(json.dumps(r))
@@ -1578,6 +2104,12 @@ def main(argv: list[str]) -> int:
         return cmd_engines(rest)
     if cmd == "bench":
         return cmd_bench(root, url, kenv, model, runs or 3, as_json)
+    if cmd == "ready":
+        return cmd_ready(need_root(), timeout or 120, as_json)
+    if cmd == "problem":
+        return cmd_problem(need_root(), rest, as_json)
+    if cmd == "unsloth":
+        return cmd_unsloth(as_json)
     print(__doc__, file=sys.stderr)
     return 2
 

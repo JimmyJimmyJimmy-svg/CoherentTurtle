@@ -29,12 +29,14 @@ public struct AppState: Decodable, Equatable {
     public var loopsOn: Int?
     /// How many files Turtle has recorded as made or changed (the Files tab; "new" is counted by the app).
     public var filesTotal: Int?
+    /// The model engine could not run the chosen model (C1 engine_problem.json; null when the engine is fine).
+    public var engineProblem: EngineProblem?
 
     enum CodingKeys: String, CodingKey {
         case v, at, organism, name, mode, now, waiting, spend, results, decisions, notices, model, paused, roster
         case loopRunning = "loop_running", parkedReason = "parked_reason", defaultPipe = "default_pipe"
         case waitingOn = "waiting_on", requests, imagesWaiting = "images_waiting", turtleName = "turtle_name"
-        case loopsOn = "loops_on", filesTotal = "files_total"
+        case loopsOn = "loops_on", filesTotal = "files_total", engineProblem = "engine_problem"
     }
 
     /// A model Turtle may use (organism model roster), as app-state lists it.
@@ -63,10 +65,12 @@ public struct AppState: Decodable, Equatable {
         public var needsFolder: String?    // reason_kind folder_not_granted: the folder it wanted (Allow <folder>)
         public var loopId: String?         // asked by a loop (not typed by the person)
         public var loopName: String?
+        public var waitingOn: String?      // "model": waiting because the model engine could not run (reason = its line)
+        public var fix: String?            // choose_model | use_unsloth | free_memory
         enum CodingKeys: String, CodingKey {
-            case id, asked, at, state, outcome, image, detail, reason
+            case id, asked, at, state, outcome, image, detail, reason, fix
             case reasonKind = "reason_kind", turnId = "turn_id", endedAt = "ended_at", needsFolder = "needs_folder"
-            case loopId = "loop_id", loopName = "loop_name"
+            case loopId = "loop_id", loopName = "loop_name", waitingOn = "waiting_on"
         }
         public init(id: String, asked: String?, at: String? = nil, state: String?, reasonKind: String? = nil,
                     outcome: String? = nil, turnId: String? = nil, endedAt: String? = nil, image: String? = nil,
@@ -86,7 +90,15 @@ public struct AppState: Decodable, Equatable {
         public var requests: Int?
         public var retryInSec: Int?
         public var server: String?
-        enum CodingKeys: String, CodingKey { case kind, why, requests, server; case retryInSec = "retry_in_sec" }
+        /// "model" when the model engine could not run (kind "model"): line = the engine's own line, fix = what helps
+        public var waitingOn: String?
+        public var line: String?
+        public var reason: String?
+        public var fix: String?
+        enum CodingKeys: String, CodingKey {
+            case kind, why, requests, server, line, reason, fix
+            case retryInSec = "retry_in_sec", waitingOn = "waiting_on"
+        }
         public init(kind: String?, why: String? = nil, requests: Int? = 1, retryInSec: Int? = nil, server: String? = nil) {
             self.kind = kind; self.why = why; self.requests = requests; self.retryInSec = retryInSec; self.server = server
         }
@@ -137,11 +149,14 @@ public struct AppState: Decodable, Equatable {
         public var needsFolder: String?    // the folder it wanted, for reason_kind folder_not_granted
         public var loopId: String?         // the loop that asked for it
         public var loopName: String?
+        public var engineProblem: Bool?    // it failed because the model engine could not run (reason = its line)
+        public var waitingOn: String?
         public var id: String { turnId }
         enum CodingKeys: String, CodingKey {
             case member, outcome, seconds, asked, summary, title, changed, open, kind, image, prompt, reason, details, log
             case turnId = "turn_id", endedAt = "ended_at", costUsd = "cost_usd", stoppedByYou = "stopped_by_you"
             case reasonKind = "reason_kind", needsFolder = "needs_folder", loopId = "loop_id", loopName = "loop_name"
+            case engineProblem = "engine_problem", waitingOn = "waiting_on"
         }
         /// Did not finish (and the owner did not stop it): show why, the details and Try Again.
         public var failed: Bool { reason != nil && stoppedByYou != true }
@@ -216,15 +231,23 @@ public struct ModelRow: Decodable, Equatable, Identifiable {
     public var inUse: Bool?
     public var path: String?
     public var forWhat: String?
+    /// chat | draft | embedding | ... (only chat models can be Main or Coding); nil from an older toolkit = chat
+    public var kind: String?
+    public var runsHere: Bool?
+    public var why: String?
     enum CodingKeys: String, CodingKey {
-        case id, name, format, here, recommended, imported, path
-        case sizeGb = "size_gb", inUse = "in_use", forWhat = "for"
+        case id, name, format, here, recommended, imported, path, kind, why
+        case sizeGb = "size_gb", inUse = "in_use", forWhat = "for", runsHere = "runs_here"
     }
     public init(id: String, name: String?, format: String? = "gguf", sizeGb: Double? = nil, here: Bool? = false,
                 recommended: Bool? = false) {
         self.id = id; self.name = name; self.format = format; self.sizeGb = sizeGb; self.here = here
         self.recommended = recommended
     }
+
+    public var isChat: Bool { kind == nil || kind == "chat" }
+    /// A model on this Mac that can be added for Main or Coding (a chat model that runs here).
+    public var offerable: Bool { here == true && isChat && runsHere != false }
 }
 
 public struct Recommendation: Decodable, Equatable {
@@ -297,10 +320,19 @@ public struct FoundModel: Decodable, Equatable, Identifiable {
     public var importedAs: String?
     /// "" when Turtle's own engine runs it; "Unsloth's engine <version>" when only Unsloth's engine on this Mac does.
     public var engine: String?
+    /// chat | draft | embedding | projector | image | ... (C4); nil from an older toolkit = chat
+    public var kind: String?
+    /// fits | moe | too_big | unknown, and a note for a fit that works with a cost ("slower, parts are read from disk")
+    public var fit: String?
+    public var note: String?
+    /// the path of a copy of the same model that runs here, for a copy that cannot
+    public var alternative: String?
+    /// set on a model server already running (Unsloth Studio's): `organism model use <useId>` instead of importing
+    public var useId: String?
     public var id: String { path }
     enum CodingKeys: String, CodingKey {
-        case path, format, source, name, why, engine
-        case sizeGb = "size_gb", runsHere = "runs_here", importedAs = "imported_as"
+        case path, format, source, name, why, engine, kind, fit, note, alternative
+        case sizeGb = "size_gb", runsHere = "runs_here", importedAs = "imported_as", useId = "use_id"
     }
     public init(path: String, format: String? = "gguf", source: String, name: String?, sizeGb: Double? = nil,
                 runsHere: Bool? = true, why: String? = nil, importedAs: String? = nil, engine: String? = nil) {
@@ -313,12 +345,26 @@ public struct FoundModel: Decodable, Equatable, Identifiable {
     /// "Qwen3 8B" from "unsloth/Qwen3-8B-GGUF · Qwen3-8B-Q4_K_M" (UX round 3 M1).
     public var displayName: String { Presenter.friendlyName(rawName) }
 
-    /// "4.7 GB · from Ollama" or, when this Mac cannot run it, why.
+    public var isChat: Bool { kind == nil || kind == "chat" }
+    public var isServer: Bool { format == "server" || useId != nil }
+
+    /// "4.7 GB · from Ollama" or, when this Mac cannot run it, why (which names a copy that can, when there is one).
     public var detail: String {
         if runsHere == false, let w = why, !w.isEmpty { return w }
+        if isServer { return "running now in " + source.replacingOccurrences(of: " (running)", with: "") }
         let eng: String? = (engine ?? "").isEmpty ? nil : "runs on " + (engine ?? "")
-        return ([sizeGb.map { String(format: "%.1f GB", $0) }, "from " + source, eng] as [String?])
+        let n: String? = (note ?? "").isEmpty ? nil : note
+        return ([sizeGb.map { String(format: "%.1f GB", $0) }, "from " + source, eng, n] as [String?])
             .compactMap { $0 }.joined(separator: " · ")
+    }
+
+    /// Only chat models are offered for Main and Coding (draft, embedding and other helper files are left out; C4).
+    public static func chatOnly(_ all: [FoundModel]) -> [FoundModel] { all.filter { $0.isChat } }
+
+    /// The copy that can run, for a row that cannot (nil when there is none, or it is not in the list).
+    public func runnableAlternative(in all: [FoundModel]) -> FoundModel? {
+        guard runsHere == false, let a = alternative, !a.isEmpty else { return nil }
+        return all.first { $0.path == a && $0.runsHere != false }
     }
 
     public func inUse(_ modelId: String?) -> Bool { importedAs != nil && importedAs == modelId }

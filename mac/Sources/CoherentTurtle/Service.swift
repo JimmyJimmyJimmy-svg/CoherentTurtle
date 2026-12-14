@@ -86,6 +86,18 @@ final class BackgroundService {
         return out.joined(separator: "; ")
     }
 
+    /// Start Fresh: the app's own login item (both SMAppService agents) goes first, whatever the saved mode says;
+    /// the toolkit's own agents are booted out by `turtle start-fresh --go`.
+    func unregisterLoginItem() async -> String {
+        var out: [String] = []
+        for (name, s) in [("loop", loop), ("ensure", ensure)] where s.status != .notRegistered {
+            do { try await s.unregister(); out.append("\(name) login item removed") } catch {
+                out.append("\(name) login item: \(error.localizedDescription)")
+            }
+        }
+        return out.isEmpty ? "no login item" : out.joined(separator: "; ")
+    }
+
     /// Start the loop now (after setup, or from "Start Turtle").
     func kick(mode: String?, toolkit: Toolkit) async -> CommandResult {
         if mode == "login-item" {

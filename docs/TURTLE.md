@@ -283,6 +283,15 @@ engine stays the default for every other model. If Unsloth later moves or remove
 does not fall back to another program. Split models (`name-00001-of-00003.gguf`) are used from the folder that holds
 all parts, including the Hugging Face cache; one with a part still downloading is not listed.
 
+**When the model cannot run.** A task that fails because the engine cannot run the chosen model (the engine's
+problem record, `engine_problem.json` in the turtle's private state, or the engine's own error in the task's log, such
+as OpenCode's `APIError Not Found: generation thread died` from an MLX server whose model never loaded) is not counted
+as the member's crash: no automatic "recover" tasks, no crash count, no pause after repeated errors. Your request goes
+back to waiting on the model, with the engine's own line as the reason (`app-state`: `engine_problem`, `waiting_on`
+with `"waiting_on": "model"` and `fix`; the request's row and the Results row carry the line). Work on that model
+waits until you choose another model, the engine becomes ready again, or 30 minutes pass (then 1, 2, 4, 6 hours).
+A request error on a working engine (a full context) still counts as the task's own failure.
+
 ## Several models, and pictures
 
 `organism model roster` lists the models the turtle may use. With more than one text model (`organism model roster
@@ -364,3 +373,13 @@ Ideas not built yet: docs/ROADMAP.md.
 
 `organism turtle uninstall` stops the service; `organism turtle off` returns the organism to normal (several sessions
 at once). Everything the swarms wrote stays.
+
+**Start fresh.** `organism turtle start-fresh --dry-run` prints (JSON) what a fresh start would stop and move;
+`--go` does it: it stops each organism's loop, its running task and its model engine (and any toolkit engine whose
+organism is gone, which a reset by hand leaves running with the old organism's key file), removes the launchd agents
+or systemd unit the turtle installed, and MOVES, never deletes, into `~/turtle-reset-<UTC>/` the organisms (the one in
+use, the one the Mac app points at, each one with a turtle service here, any `--org DIR`), their private turtle state,
+the agents' files and the Mac app's support folder. Downloaded models and engines stay unless `--include-models`.
+`manifest.json` there lists every move; move each back to undo. The Mac app unregisters its own login item first.
+Owner only. `organism turtle engines [--stop-orphans]` lists the toolkit engines running. A copied organism folder
+gets its own id, so it never shares the original's private state, engine key or spend record.
