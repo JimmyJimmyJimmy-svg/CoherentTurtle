@@ -5,7 +5,6 @@ __pycache__/
 .env.*
 !env.example
 integrations/browser/node_modules/
-integrations/browser/package-lock.json
 browser-check/
 browser-capture/
 browser-runtime/
