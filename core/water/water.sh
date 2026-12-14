@@ -151,9 +151,10 @@ e = {"ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "event": ev, "mem
      "model": model or None, "log": log}
 if pid: e["pid"] = int(pid)
 if rc: e["rc"] = int(rc)
-open(f, "a").write(json.dumps(e) + "\n")
 sys.path.insert(0, lib)
 import organism_events as events
+with events.open_append(f) as fh:          # never through a link a task left in logs/ (review M10 recheck)
+    fh.write(json.dumps(e) + "\n")
 kind = {"launched": "watered", "forced_stop": "stopped"}.get(ev, "water_refused" if ev.startswith("refused") else None)
 if kind:
     events.emit(root, kind, member=mem, pipe=pipe, pid=int(pid) if pid else None,

@@ -29,18 +29,89 @@ import organism_proc as proc  # noqa: E402
 MARK = "ORGANISM_TURN"
 
 
-def org_id(root: Path) -> str:
-    """Stable id of this organism for markers (two organisms on one machine have independent slots)."""
+def _file_id(root: Path) -> str:
     try:
         o = json.loads((root / ".organism" / "organism.json").read_text())
         # the id names a folder of the turtle's private state: only a plain name is accepted, so a file in the organism
         # tree cannot point the turtle at a folder of the writer's choosing (P1 review M1); anything else -> path hash
-        if isinstance(o, dict) and isinstance(o.get("id"), str) and re.fullmatch(r"[A-Za-z0-9_-]{1,64}", o["id"]):
+        if isinstance(o, dict) and isinstance(o.get("id"), str) and re.fullmatch(ID_RE, o["id"]):
             return o["id"]
     except (OSError, ValueError):
         pass
     import hashlib
     return hashlib.sha256(str(root.resolve()).encode()).hexdigest()[:12]
+
+
+ID_RE = r"[A-Za-z0-9_-]{1,64}"
+PINS = "organism_ids.json"
+
+
+def ino_key(root: Path) -> str | None:
+    try:
+        st = os.stat(root)
+        return f"ino:{st.st_dev}:{st.st_ino}"
+    except OSError:
+        return None
+PINS_MAX = 500
+
+
+def org_id(root: Path) -> str:
+    """Stable id of this organism for markers and private state (two organisms on one machine are independent).
+    The id is read from .organism/organism.json once and then pinned per organism folder in the machine dir, which a
+    turn cannot write (macOS sandbox): a turn that edits organism.json can no longer move the turtle to an empty
+    private state, where the owner's spend cap, loops and capabilities would be gone (review M10 recheck B1)."""
+    key = str(Path(root).resolve())
+    keys = [key] + ([ino_key(root)] if ino_key(root) else [])     # a moved folder keeps its inode (same disk)
+    pins_p = machine_dir() / PINS
+    try:
+        pins = json.loads(pins_p.read_text())
+        pins = pins if isinstance(pins, dict) else {}
+    except (OSError, ValueError):
+        pins = {}
+    for k in keys:
+        pinned = pins.get(k)
+        if isinstance(pinned, str) and re.fullmatch(ID_RE, pinned):
+            return pinned
+    oid = _file_id(Path(root))
+    if os.environ.get(MARK) or oc.member_session():
+        return oid                       # never pinned from inside a session
+    return pin(root, oid, force=False)
+
+
+def pin(root: Path, oid: str, force: bool = True) -> str:
+    """Record oid for this organism folder (path and inode). force: `organism init` made a new organism here (a reset
+    into the same folder), so its new id replaces an earlier pin. Not from inside a session."""
+    key = str(Path(root).resolve())
+    keys = [key] + ([ino_key(root)] if ino_key(root) else [])
+    pins_p = machine_dir() / PINS
+    if os.environ.get(MARK) or oc.member_session() or not re.fullmatch(ID_RE, oid):
+        return oid
+    try:
+        fd = os.open(machine_dir() / f".{PINS}.lock", os.O_WRONLY | os.O_CREAT, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            try:
+                pins = json.loads(pins_p.read_text())
+                pins = pins if isinstance(pins, dict) else {}
+            except (OSError, ValueError):
+                pins = {}
+            for k in keys:
+                if not force and isinstance(pins.get(k), str) and re.fullmatch(ID_RE, pins[k]):
+                    return pins[k]
+            for k in keys:
+                pins[k] = oid
+            if len(pins) > PINS_MAX:      # forget folders that no longer hold an organism (test dirs, deleted ones)
+                pins = {k: v for k, v in pins.items() if k.startswith("ino:") or (Path(k) / ".organism").is_dir()}
+                pins = dict(list(pins.items())[-PINS_MAX:])
+            tmp = pins_p.with_name(f"{PINS}.tmp.{os.getpid()}")
+            with open(tmp, "w") as fh:
+                fh.write(json.dumps(pins, indent=1) + "\n")
+            os.replace(tmp, pins_p)
+        finally:
+            os.close(fd)
+    except OSError:
+        pass
+    return oid
 
 
 def state_base() -> Path:

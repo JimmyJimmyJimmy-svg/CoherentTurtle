@@ -32,6 +32,9 @@ def write_wall(root: Path, src: str, dst: str, typ: str, payload: dict, citation
             oc.die(f"unknown wall endpoint '{e}' (members: {', '.join(sorted(eps))})")
     if src == dst:
         oc.die("a wall needs two different endpoints")
+    if src == "owner":
+        _owner_seal().in_session() and oc.die("a wall from the owner is written from the owner's own shell or the app, "
+                                              "not from inside a member session or turn", 3)
     if not pil.TYPE_RX.match(typ):
         oc.die(f"type must be UPPER_SNAKE (got {typ!r})")
     if not citations:
@@ -55,10 +58,20 @@ def write_wall(root: Path, src: str, dst: str, typ: str, payload: dict, citation
          "history": [{"status": status, "at": now, "by": src, **_via()}]}
     if extra:
         w.update(extra)
+    if src == "owner":       # sealed before the file appears, so the turtle never reads it unsealed (review M10)
+        if not _owner_seal().seal_wall(root, p, w):
+            print("organism wall: warning: this wall could not be recorded as yours (private state not writable); "
+                  "the turtle will treat it as an ordinary message", file=sys.stderr)
     pil.write_json(p, w)
     events.emit(root, "wall_written", path=str(p.relative_to(root)), source=src, target=dst, type=typ, status=status,
                 urgency=(payload.get("urgency") if typ == "OWNER_ADJUDICATION" else None))
     return p
+
+
+def _owner_seal():
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "turtle"))
+    import owner_seal
+    return owner_seal
 
 
 def _via() -> dict:

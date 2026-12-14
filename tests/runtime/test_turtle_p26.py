@@ -209,7 +209,9 @@ def main() -> int:
           and q1.get("name") == "-quiet one" and q1.get("notify") is False, r.stdout + r.stderr)
     r = org("turtle", "loops", "remove", q1.get("id", "?"))
     check("loops: removed", r.returncode == 0 and js(r).get("removed") == q1.get("id"), r.stdout + r.stderr)
-    reqs = lambda: sorted((root / ".organism" / "turtle" / "requests").glob("*.json"))      # noqa: E731
+    oid = json.loads((root / ".organism" / "organism.json").read_text())["id"]
+    owner_q = W / "state" / "organism" / oid / "turtle" / "requests"      # the owner's private queue (review M10)
+    reqs = lambda: sorted(owner_q.glob("*.json"))      # noqa: E731
     n0 = len(reqs())
     r = org("turtle", "loops", "run-now", lid)
     after = reqs()
@@ -245,14 +247,14 @@ def main() -> int:
           not [x for x in st0.get("requests", []) if x.get("loop_id") == lid], st0.get("requests"))
     qq2 = dict(qq, outcome="stopped", turn_id="t2")
     (f.parent / "done" / f.name).write_text(json.dumps(qq2))
-    with open(root / "logs" / "turns.jsonl", "a") as fh:
+    with open(owner_q.parent / "turns.jsonl", "a") as fh:
         fh.write(json.dumps({"turn_id": "t2", "outcome": "stopped", "stopped_by_you": True, "reason": "You stopped it."}) + "\n")
     rows = {x["id"]: x for x in js(org("turtle", "loops", "--json")).get("loops", [])}
     check("loops: a run you stopped shows 'stopped', not 'failed'", rows.get(lid, {}).get("last_result") == "stopped",
           rows.get(lid))
     qq3 = dict(qq, outcome="failed", turn_id="t3")
     (f.parent / "done" / f.name).write_text(json.dumps(qq3))
-    with open(root / "logs" / "turns.jsonl", "a") as fh:
+    with open(owner_q.parent / "turns.jsonl", "a") as fh:
         fh.write(json.dumps({"turn_id": "t3", "outcome": "failed", "reason": "The model stopped answering.",
                              "log_tail": ["line a"], "needs_folder": str(home / "Desktop")}) + "\n")
     rows = {x["id"]: x for x in js(org("turtle", "loops", "--json")).get("loops", [])}

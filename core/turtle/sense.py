@@ -19,6 +19,8 @@ KIT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(KIT / "lib"), str(KIT / "core" / "registry"), str(KIT / "core" / "pillars")]
 import reg  # noqa: E402
 import pil  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import owner_seal  # noqa: E402
 
 BASE = {"owner": 100, "notice": 45, "inbox": 40, "scheduled": 38, "recover": 35, "request": 30, "loop_due": 25,
         "reports": 20, "root_plan": 50}       # scheduled: a run of the owner's loop (below your own tasks and inbox)
@@ -35,17 +37,62 @@ def _ts(s) -> float | None:
 
 
 def requests_dir(root: Path) -> Path:
+    """Requests from members and the turtle itself (the organism tree: a turn can write here)."""
     return root / ".organism" / "turtle" / "requests"
 
 
+def owner_requests_dir(root: Path) -> Path:
+    """The owner's own requests (the task box, urgent messages, loop runs) live in the turtle's private state, where a
+    turn cannot write (macOS: the turn sandbox denies it; review M10). Refs to them are OWNER_REF + file name."""
+    return owner_seal.private_base(root) / "turtle" / "requests"
+
+
+OWNER_REF = "owner-requests/"
+REQ_REF = ".organism/turtle/requests/"
+OWNER_KINDS = ("owner_input", "owner_loop")
+
+
+def is_request_ref(r) -> bool:
+    return isinstance(r, str) and (r.startswith(REQ_REF) or r.startswith(OWNER_REF)) and ".." not in r
+
+
+def ref_file(root: Path, r: str) -> Path:
+    """The file behind a request ref (organism queue or the owner's private queue)."""
+    if r.startswith(OWNER_REF):
+        return owner_requests_dir(root) / Path(r).name
+    return root / r
+
+
+def as_trusted(q: dict, owner: bool) -> dict:
+    """A request as the turtle may believe it. Only the owner's private queue speaks for the owner: anything in the
+    organism tree that claims to (by "owner", an owner kind, pinned or critical) is read as a plain request from an
+    unverified sender, so a prompt-injected turn cannot queue work as the owner (review M10)."""
+    if owner or not isinstance(q, dict):
+        return q
+    claims = q.get("by") == "owner" or q.get("kind") in OWNER_KINDS
+    if not claims:
+        return q
+    return {**q, "by": "unverified", "kind": "request" if q.get("kind") in OWNER_KINDS else q.get("kind"),
+            "urgency": None, "pin": False, "loop_id": None, "loop_name": None}
+
+
 def open_requests(root: Path) -> list[tuple[Path, dict]]:
+    """Every open request, the owner's private ones marked owner=True; ref(root, f) gives the ref for a file."""
     out = []
-    d = requests_dir(root)
-    for f in sorted(d.glob("*.json")) if d.is_dir() else []:
-        o = pil.read_json(f)
-        if isinstance(o, dict) and o.get("member"):
-            out.append((f, o))
+    for d, owner in ((requests_dir(root), False), (owner_requests_dir(root), True)):
+        for f in sorted(d.glob("*.json")) if d.is_dir() else []:
+            o = pil.read_json(f)
+            if isinstance(o, dict) and o.get("member"):
+                if owner and o.get("by") != "owner":
+                    continue
+                out.append((f, as_trusted(o, owner)))
     return out
+
+
+def ref(root: Path, f: Path) -> str:
+    if f.parent == owner_requests_dir(root):
+        return OWNER_REF + f.name
+    return str(f.relative_to(root))
 
 
 def open_decisions(root: Path) -> dict[str, list[dict]]:
@@ -59,14 +106,17 @@ def open_decisions(root: Path) -> dict[str, list[dict]]:
 
 
 def wall_key(rel: str, w: dict) -> str:
+    if rel.startswith("walls/owner-to-"):    # the owner's walls: counted per wall, so a turn that reopens one (new
+        return rel                           # status or history) gets it at most max_gives times (M10 recheck 2)
     return f"{rel}|{w.get('status')}|{len(w.get('history') or [])}"
 
 
-def _by_owner(w: dict) -> bool:
-    """An owner reason only when the kit wrote the wall as the owner (first history entry by owner, not from inside a
-    member session). Same-user agents could still forge a file; this stops the casual path (review F17)."""
+def _by_owner(root: Path, rel: str, w: dict) -> bool:
+    """An owner reason only when the kit wrote the wall as the owner from outside any session, which leaves its seal in
+    the private ledger (owner_seal.py). A wall a turn wrote, or an owner wall a turn edited, is a plain message
+    (review F17, M10)."""
     h = w.get("history") or []
-    return bool(h) and isinstance(h[0], dict) and h[0].get("by") == "owner"
+    return bool(h) and isinstance(h[0], dict) and h[0].get("by") == "owner" and owner_seal.is_owner_wall(root, rel, w)
 
 
 def _loops_due(root: Path, m: dict, fired: dict) -> list[dict]:
@@ -116,6 +166,8 @@ def candidates(root: Path, cfg: dict, stats: dict) -> tuple[list[dict], list[str
         e["pin"] = e["pin"] or pin
 
     for ch, f, w in pil.iter_walls(root):
+        if isinstance(w, dict) and ch.startswith("owner-to-") and w.get("status") in owner_seal.DONE_STATUSES:
+            owner_seal.note_closed(root, str(f.relative_to(root)), w)     # a finished owner wall is never replayed
         if not isinstance(w, dict) or w.get("status") not in ("PENDING", "RETRY"):
             continue
         src, _, dst = ch.partition("-to-")
@@ -129,7 +181,7 @@ def candidates(root: Path, cfg: dict, stats: dict) -> tuple[list[dict], list[str
         urg = w.get("urgency") or pl.get("urgency")
         since = _ts(w.get("created_at"))
         typ = str(w.get("type", "")).upper()
-        if src == "owner" and _by_owner(w):
+        if src == "owner" and _by_owner(root, rel, w):
             what = "your answer" if "RESPONSE" in typ else "your message"
             add(dst, "owner", since, f"{what} is waiting", urg, rel, pin=bool(pl.get("now") or pl.get("pin")))
         elif any(t in typ for t in REPORT_TYPES):
@@ -138,13 +190,14 @@ def candidates(root: Path, cfg: dict, stats: dict) -> tuple[list[dict], list[str
             e["reports"] += 1
             e["oldest_report"] = min(e["oldest_report"], since or now)
         else:
-            add(dst, "inbox", since, f"a message from {src}", urg, rel)
+            who = "someone who says they are the owner (not verified)" if src == "owner" else src
+            add(dst, "inbox", since, f"a message from {who}", urg, rel)
             c[dst]["senders"].add(src)
 
     waiting = open_decisions(root)
     for f, q in open_requests(root):
         mid, kind = q.get("member"), q.get("kind", "request")
-        rel = str(f.relative_to(root))
+        rel = ref(root, f)
         if kind == "again" and waiting.get(mid):
             ids = {x for w in waiting[mid] for x in ((w.get("payload") or {}).get("blocked_requests") or [])}
             if not ids or f.stem in ids or rel in ids:

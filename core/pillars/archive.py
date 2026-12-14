@@ -62,7 +62,7 @@ def snapshot(root: Path, only: str | None = None) -> list[dict]:
         e = {"member": m["id"], "stamp": stamp, "sha256": sha, "lines": len(text.splitlines()),
              "lines_added": added, "lines_removed": removed, "rule_citations": cites,
              "rule_citation_delta": cites - (prev or {}).get("rule_citations", 0)}
-        with open(root / "archive" / "index.jsonl", "a") as fh:
+        with oc.open_append(root / "archive" / "index.jsonl") as fh:
             fh.write(json.dumps(e) + "\n")
         made.append(e)
     return made

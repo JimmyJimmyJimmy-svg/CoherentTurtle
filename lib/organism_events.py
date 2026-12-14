@@ -12,9 +12,11 @@ Stdlib only.
 """
 from __future__ import annotations
 
+import errno
 import fcntl
 import json
 import os
+import stat
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -25,6 +27,52 @@ KINDS = {
     "turn_started", "turn_ended", "turn_queued", "turtle_notice", "turtle_control", "turtle_mode", "turtle_started",
     "turtle_stopped",
 }
+
+
+PLUMBING = (".organism", "logs", "walls", "patches", "surprises", "archive")
+
+
+def unlink_dir_links(path) -> None:
+    """Remove symlinks at the folders between the organism root and `path` when `path` is in the organism's own
+    plumbing (.organism, logs, walls, patches, surprises, archive), so a write there cannot land elsewhere (review M10
+    recheck). Member folders are never touched (an owner may link those on purpose)."""
+    p = Path(os.path.abspath(path))
+    root = next((a for a in p.parents if os.path.lexists(a / ".organism")), None)
+    if root is None:
+        return
+    parts = p.relative_to(root).parts
+    if not parts or parts[0] not in PLUMBING:
+        return
+    cur = root
+    for part in parts[:-1]:
+        cur = cur / part
+        if cur.is_symlink():
+            os.unlink(cur)
+
+
+def open_append(path, mode: int = 0o644):
+    """Open a file in an organism folder for appending, never through a link a task left there (review M10 recheck).
+    Tasks can write the organism folder; the processes that append here (the turtle, the kit's commands, the service)
+    run outside the task sandbox, so a symlink or hard link here could make them write into the turtle's private state.
+    A symlink at the file or at a folder between the organism root and it is removed; a file with more than one hard
+    link is replaced by a new one. Text mode, utf-8."""
+    p = Path(os.path.abspath(path))
+    unlink_dir_links(p)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    for _ in range(3):
+        try:
+            fd = os.open(p, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, mode)
+        except OSError as e:
+            if e.errno in (errno.ELOOP, errno.EMLINK) and os.path.islink(p):
+                os.unlink(p)
+                continue
+            raise
+        st = os.fstat(fd)
+        if stat.S_ISREG(st.st_mode) and st.st_nlink <= 1:
+            return os.fdopen(fd, "a", encoding="utf-8")
+        os.close(fd)
+        os.unlink(p)
+    raise OSError(f"cannot open {p} for appending without a link")
 
 
 def journal_path(root: Path) -> Path:
@@ -43,8 +91,7 @@ def emit(root: Path, kind: str, **fields) -> dict:
     line = json.dumps(ev, ensure_ascii=False, separators=(",", ":")) + "\n"
     p = journal_path(root)
     try:
-        p.parent.mkdir(parents=True, exist_ok=True)
-        with open(p, "a", encoding="utf-8") as fh:
+        with open_append(p) as fh:
             fcntl.flock(fh, fcntl.LOCK_EX)
             fh.write(line)
             fh.flush()

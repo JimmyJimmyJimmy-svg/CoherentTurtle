@@ -33,7 +33,7 @@ import sessions  # noqa: E402
 
 def _audit(root: Path, member: str, outcome: str, pids: list) -> None:
     (root / "logs").mkdir(exist_ok=True)
-    with open(root / "logs" / "water_audit.jsonl", "a") as fh:
+    with oc.open_append(root / "logs" / "water_audit.jsonl") as fh:
         fh.write(json.dumps({"ts": oc.utc_now(), "event": "stopped", "member": member, "outcome": outcome,
                              "pids": pids, "by": events.actor(), "via": os.environ.get("ORGANISM_VIA", "cli")}) + "\n")
 
@@ -76,7 +76,7 @@ def _close_records(root: Path, member: str, pid: int) -> None:
     if cur.get("running") and cur.get("pid") == pid:
         cur.update(running=False, ended_at=now, rc=137, last_pulse=now)
         oc.atomic_write(hb, json.dumps(cur) + "\n")
-        with open(root / "logs" / "usage.jsonl", "a") as fh:
+        with oc.open_append(root / "logs" / "usage.jsonl") as fh:
             fh.write(json.dumps({"ts": now, "member": member, "pipe": cur.get("pipe"), "started_at":
                                  cur.get("started_at"), "ended_at": now, "seconds": None, "rc": 137,
                                  "usage_source": None, "note": "killed by organism stop; runner killed too"}) + "\n")

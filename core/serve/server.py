@@ -276,7 +276,7 @@ class Gateway:
     def audit(self, **kw) -> None:
         kw = {"ts": oc.utc_now(), **kw}
         (self.root / "logs").mkdir(exist_ok=True)
-        with open(self.root / "logs" / "serve_audit.jsonl", "a") as fh:
+        with oc.open_append(self.root / "logs" / "serve_audit.jsonl") as fh:
             fh.write(json.dumps(kw) + "\n")
 
     def ticket(self, tok: dict) -> str:

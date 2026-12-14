@@ -73,14 +73,17 @@ def main() -> int:
     line(logs / "usage.jsonl", {"turn": "t2", "member": "root", "log": "logs/root-2026-12-14T02-00-00Z.jsonl"})
     line(logs / "usage.jsonl", {"turn": "t9", "member": "root", "log": "logs/../../etc/passwd"})
     base = {"member": "root", "seconds": 60}
-    line(logs / "turns.jsonl", {**base, "turn_id": "t1", "outcome": "ok", "ended_at": "2026-12-14T01:05:00Z",
+    oid = json.loads((root / ".organism" / "organism.json").read_text())["id"]
+    tpriv = W / "state" / "organism" / oid / "turtle" / "turns.jsonl"     # the turtle's own records (review M10)
+    tpriv.parent.mkdir(parents=True, exist_ok=True)
+    line(tpriv, {**base, "turn_id": "t1", "outcome": "ok", "ended_at": "2026-12-14T01:05:00Z",
                                 "why": "root — Write a greeting; marked urgent; you asked for it next",
                                 "changed_sample": ["NOTES/hello.md", "NOTES/gone.md", "../outside.txt"]})
-    line(logs / "turns.jsonl", {**base, "turn_id": "t2", "outcome": "stopped", "ended_at": "2026-12-14T02:05:00Z",
+    line(tpriv, {**base, "turn_id": "t2", "outcome": "stopped", "ended_at": "2026-12-14T02:05:00Z",
                                 "why": "root — Tidy the folder", "changed_sample": []})
-    line(logs / "turns.jsonl", {**base, "turn_id": "t3", "outcome": "refused", "ended_at": "2026-12-14T02:06:00Z",
+    line(tpriv, {**base, "turn_id": "t3", "outcome": "refused", "ended_at": "2026-12-14T02:06:00Z",
                                 "why": "root — x"})
-    line(logs / "turns.jsonl", {**base, "turn_id": "t9", "outcome": "ok", "ended_at": "2026-12-14T02:07:00Z",
+    line(tpriv, {**base, "turn_id": "t9", "outcome": "ok", "ended_at": "2026-12-14T02:07:00Z",
                                 "why": "root — Escape", "changed_sample": []})
     (W / "outside.txt").write_text("not the organism's\n")
     r = org("turtle", "results", "--json")
@@ -114,7 +117,9 @@ def main() -> int:
     check("setup: a decision wall", w.returncode == 0, w.stderr[-300:])
     org("wall", "write", "--from", "root", "--to", "owner", "--type", "REPORT", "--message", "fyi", *ab)
     (root / ".organism" / "turtle").mkdir(parents=True, exist_ok=True)
-    line(root / ".organism" / "turtle" / "notices.jsonl", {"ts": "2026-12-14T02:00:00Z", "kind": "held", "text": "root is held"})
+    oidn = json.loads((root / ".organism" / "organism.json").read_text())["id"]
+    line(W / "state" / "organism" / oidn / "turtle" / "notices.jsonl",       # the turtle's own notices are private
+         {"ts": "2026-12-14T02:00:00Z", "kind": "held", "text": "root is held"})
     r = org("turtle", "app-state")
     st = json.loads(r.stdout) if r.returncode == 0 else {}
     check("app-state: answers JSON", r.returncode == 0 and st.get("v") == 1, r.stderr[-400:])
@@ -216,7 +221,7 @@ def main() -> int:
     fd = json.loads(org("turtle", "app-state").stdout).get("requests") or []
     check("feed: what you asked shows, waiting, with the reason", bool(fd) and fd[0].get("asked") == "Summarise the notes"
           and fd[0].get("state") == "waiting" and fd[0].get("reason_kind") == "model_down", str(fd)[:300])
-    rq = sorted((root / ".organism" / "turtle" / "requests").glob("*.json"))[-1]
+    rq = sorted((tpriv.parent / "requests").glob("*.json"))[-1]      # the owner's private queue (review M10)
     dn = rq.parent / "done" / rq.name
     dn.parent.mkdir(exist_ok=True)
     qd = json.loads(rq.read_text())
@@ -234,7 +239,7 @@ def main() -> int:
     # ---- live view of the running task: last actions in plain words, and how long since the last one
     import datetime
     now_iso = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    curf = root / ".organism" / "turtle" / "current.json"
+    curf = tpriv.parent / "current.json"      # the turtle's private copy of the running turn (review M10)
     curf.write_text(json.dumps({"status": "RUNNING", "turn_id": "t-live", "member": "root",
                                 "why": "Sort the receipts", "started_at": now_iso}))
     (root / "logs").mkdir(exist_ok=True)
@@ -260,13 +265,13 @@ def main() -> int:
     check("live: shell runs are marked as technical steps (kept behind a disclosure in the app)",
           [e["kind"] for e in lv.get("events", [])] == ["action", "command", "said", "action"], str(lv)[:400])
     # your own words as the title when the running step is for something you asked (UX round 3 M4)
-    rq = root / ".organism" / "turtle" / "requests"
+    rq = tpriv.parent / "requests"
     rq.mkdir(parents=True, exist_ok=True)
     rf = rq / "20261214T060000Z_request_root_live.json"
     rf.write_text(json.dumps({"member": "root", "kind": "owner_input", "by": "owner",
                               "why": "Sort the receipts in Downloads", "created_at": now_iso}))
     curf.write_text(json.dumps({"status": "RUNNING", "turn_id": "t-live", "member": "root", "why": "Sort the receipts",
-                                "started_at": now_iso, "refs": [str(rf.relative_to(root))]}))
+                                "started_at": now_iso, "refs": ["owner-requests/" + rf.name]}))
     lv2 = json.loads(org("turtle", "live").stdout or "{}")
     check("live: the request you made is the title", lv2.get("request") == "Sort the receipts in Downloads", str(lv2)[:300])
     rf.unlink()

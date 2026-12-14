@@ -166,7 +166,7 @@ struct PanelView: View {
         .onAppear {
             if m.focusTask { m.tab = .now; taskFocused = true; m.focusTask = false }
         }
-        .onChange(of: m.focusTask) { v in if v { m.tab = .now; taskFocused = true; m.focusTask = false } }
+        .onChangeOf(m.focusTask) { v in if v { m.tab = .now; taskFocused = true; m.focusTask = false } }
     }
 
     /// Now · Loops · Files (P2.6). Files says how many are new since it was last opened.
@@ -216,7 +216,7 @@ struct PanelView: View {
                 } label: {
                     Image(systemName: "repeat").font(.system(size: 17))
                 }
-                .menuStyle(.borderlessButton)
+                .menuStyle(.button).buttonStyle(.borderless)
                 .menuIndicator(.hidden)
                 .fixedSize()
                 .padding(.bottom, 5)
@@ -329,7 +329,7 @@ struct PanelView: View {
                 Divider()
                 Button("Quit \(Brand.name)") { m.quit() }
             } label: { Image(systemName: "ellipsis.circle") }
-            .menuStyle(.borderlessButton)
+            .menuStyle(.button).buttonStyle(.borderless)
             .menuIndicator(.hidden)
             .fixedSize()
             .accessibilityLabel("More")
@@ -893,7 +893,7 @@ struct LiveSteps: View {
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .onChange(of: shown.count) { n in if n > 0 { proxy.scrollTo(n - 1, anchor: .bottom) } }
+                .onChangeOf(shown.count) { n in if n > 0 { proxy.scrollTo(n - 1, anchor: .bottom) } }
             }
             if hidden > 0 {
                 Toggle(technical ? "Show Technical Steps" : "Show Technical Steps (\(hidden))", isOn: $technical)
@@ -1222,5 +1222,17 @@ extension AppModel {
     func importOrPick() async -> Bool {
         guard let u = chooseModelFile() else { return false }
         return await importModel(u)
+    }
+}
+
+extension View {
+    /// onChange that runs on macOS 13 and uses the two-value form where it exists (the one-value form is deprecated
+    /// on macOS 14).
+    @ViewBuilder func onChangeOf<V: Equatable>(_ value: V, perform: @escaping (V) -> Void) -> some View {
+        if #available(macOS 14.0, *) {
+            onChange(of: value) { _, new in perform(new) }
+        } else {
+            onChange(of: value, perform: perform)
+        }
     }
 }

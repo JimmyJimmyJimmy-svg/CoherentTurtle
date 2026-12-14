@@ -227,6 +227,10 @@ def _write_response(root: Path, src: str, rel: str, w: dict, response: dict) -> 
                             "resurrection_condition": "an explicit, scoped, revocable owner policy delegating this kind "
                                                       "of decision"},
             "history": [{"status": "PENDING", "at": now, "by": response["decided_by"], "via": response["via"]}]}
+    import wall
+    if not wall._owner_seal().seal_wall(root, p, body):     # the owner's answer, sealed before the file appears (M10)
+        print("organism decide: warning: this answer could not be recorded as yours (private state not writable); "
+              "the turtle will treat it as an ordinary message", file=sys.stderr)
     pil.write_json(p, body)
     events.emit(root, "wall_written", path=str(p.relative_to(root)), source="owner", target=src,
                 type="OWNER_ADJUDICATION_RESPONSE", status="PENDING", by=response["decided_by"])

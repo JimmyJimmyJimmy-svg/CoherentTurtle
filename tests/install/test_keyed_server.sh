@@ -288,7 +288,7 @@ penv=(env -i HOME="$H4" PATH="$KIT/bin:$TB" LANG=C.UTF-8 ORGANISM_ROOT="$ORG4" O
 (cd "$ORG4" && "${penv[@]}" organism turtle set idle_max_sec 1 >/dev/null && "${penv[@]}" organism turtle urgent "Hello." >/dev/null)
 (cd "$ORG4" && timeout 20 "${penv[@]}" organism turtle run > "$T/claude.log" 2>&1)
 [[ ! -s "$ORG4/logs/turns.jsonl" ]] && pass "turtle mode on the claude pipe without claude installed: no turn started" || failt "a turn started: $(tail -1 "$ORG4/logs/turns.jsonl" | cut -c1-300)"
-ck "$(cat "$ORG4/.organism/turtle/notices.jsonl" 2>/dev/null)" "is not installed on this machine: no session started" "notice says the program is missing"
+ck "$(cat "$H4"/.local/state/organism/*/turtle/notices.jsonl 2>/dev/null)" "is not installed on this machine: no session started" "notice says the program is missing"
 
 echo "the failover switch counts: ORGANISM_PIPE_OVERRIDE=open on a claude organism is not 'claude missing'"
 r="$(cd "$KIT/core/turtle" && env -i HOME="$H4" PATH="$TB" ORGANISM_PIPE_OVERRIDE=open python3 -B -c 'import sys, turtle

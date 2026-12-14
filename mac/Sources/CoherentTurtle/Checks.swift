@@ -459,13 +459,12 @@ enum Checks {
 
         m.taskText = "Write one sentence about turtles into NOTES/turtle.md."
         await m.send()
-        let reqs = (try? FileManager.default.contentsOfDirectory(atPath: (m.config.organismPath ?? "") + "/.organism/turtle/requests")) ?? []
         let waiting = m.state?.waiting ?? 0
         let done = m.state?.results?.count ?? 0
         let working = m.state?.now != nil
-        let reached: Bool = working || !reqs.isEmpty || waiting > 0 || done > 0
+        let reached: Bool = working || waiting > 0 || done > 0      // the owner's requests live in private state (M10)
         rec("a task from the box reaches the turtle", m.taskText.isEmpty && reached,
-            "requests \(reqs.count), now \(m.state?.now?.asked ?? "-"), error \(m.error ?? "-")")
+            "waiting \(waiting), now \(m.state?.now?.asked ?? "-"), error \(m.error ?? "-")")
 
         await m.togglePause()
         let paused = m.state?.paused == true

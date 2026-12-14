@@ -221,10 +221,13 @@ def main() -> int:
     # ---- ask (inside a turn) -> job; the owner's request it answers is remembered
     tdir = org / ".organism" / "turtle"
     (tdir / "requests").mkdir(parents=True, exist_ok=True)
-    req = tdir / "requests" / "20261214T050000Z_request_root_abc.json"
+    # the owner's request and the running turn as the turtle records them, in its private state (review M10)
+    priv = W / "state" / "organism" / json.loads((org / ".organism" / "organism.json").read_text())["id"] / "turtle"
+    (priv / "requests").mkdir(parents=True, exist_ok=True)
+    req = priv / "requests" / "20261214T050000Z_request_root_abc.json"
     req.write_text(json.dumps({"member": "root", "kind": "request", "task": "make me a picture of a boat",
                                "by": "owner", "created_at": "2026-12-14T05:00:00Z"}))
-    (tdir / "current.json").write_text(json.dumps({"status": "RUNNING", "refs": [str(req.relative_to(org))]}))
+    (priv / "current.json").write_text(json.dumps({"status": "RUNNING", "refs": ["owner-requests/" + req.name]}))
     r = run("image", "ask", "--prompt", "a boat", ORGANISM_MEMBER="root")
     check("ask: refused until the owner turns a picture model on", r.returncode != 0 and "turned on" in r.stderr,
           r.stderr)
@@ -238,7 +241,7 @@ def main() -> int:
     check("ask: remembers the owner's request it answers", js and js[0][1]["for_requests"] == [req.stem])
     r = run("image", "ask", "--prompt", "", ORGANISM_MEMBER="root")
     check("ask: empty prompt refused", r.returncode != 0 and "prompt" in r.stderr)
-    (tdir / "current.json").write_text(json.dumps({"status": "DONE"}))
+    (priv / "current.json").write_text(json.dumps({"status": "DONE"}))
 
     # ---- the turtle's picture step
     sys.path.insert(0, str(KIT / "core" / "turtle"))
@@ -262,14 +265,14 @@ def main() -> int:
     _orig_run = L._image_run
 
     def _boom(f, j, cfg_, im, mm):
-        T.wj(L.o / "image_current.json", {"status": "RUNNING", "kind": "image", "turn_id": "img_x_1",
+        T.wj(L.s / "image_current.json", {"status": "RUNNING", "kind": "image", "turn_id": "img_x_1",
                                           "job": str(f.relative_to(org))})
         L.set_state(status="working", why="making a picture")
         raise RuntimeError("engine vanished")
     L._image_run = _boom
     L.image_step(job, cfg)
     L._image_run = _orig_run
-    icur = json.loads((L.o / "image_current.json").read_text())
+    icur = json.loads((L.s / "image_current.json").read_text())
     check("loop: an error mid-picture clears 'making a picture' (N-m2)",
           icur.get("status") == "FAILED" and L.state.get("status") == "resting", json.dumps([icur, L.state]))
     jb = json.loads(job[0].read_text())
@@ -296,8 +299,8 @@ def main() -> int:
     check("loop: time and memory of the run kept (measured, not assumed)", (st.get("image_runs") or [{}])[-1].get("ok")
           and "peak_mb" in st["image_runs"][-1])
     import shutil
-    (tdir / "requests" / "done").mkdir(exist_ok=True)
-    shutil.move(str(req), str(tdir / "requests" / "done" / req.name))
+    (priv / "requests" / "done").mkdir(exist_ok=True)
+    shutil.move(str(req), str(priv / "requests" / "done" / req.name))
     fd = T.feed(org, {"now": None}, None)
     row = next((x for x in fd if x["id"] == req.stem), {})
     check("feed: your request shows the picture made for it", row.get("image") == img, json.dumps(fd)[:500])

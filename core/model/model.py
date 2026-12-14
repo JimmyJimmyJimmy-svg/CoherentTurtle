@@ -1192,7 +1192,7 @@ def cmd_start(root: Path, timeout: float) -> int:
     if loading:                    # still loading (recheck N7): wait for it, do not start a second one
         print(f"model: {ch['model']} is loading; waiting ...", flush=True)
     else:
-        with open(root / "logs" / f"model-{EP}.log", "a") as lf:
+        with oc.open_append(root / "logs" / f"model-{EP}.log") as lf:
             sp = subprocess.Popen(["bash", "-c", serve_command(root)], cwd=str(root), stdout=lf,
                                   stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
         print(f"model: starting {ch['model']} on {ch['engine']} (log: logs/model-{EP}.log) ...", flush=True)

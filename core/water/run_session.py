@@ -187,9 +187,9 @@ def main(argv: list[str]) -> int:
         outcome = {"kind": "unknown", "text": "the session ended", "next": "", "detail": ""}
     usage["outcome"] = outcome
     (root / "logs").mkdir(exist_ok=True)
-    with open(root / "logs" / "usage.jsonl", "a") as fh:
+    with oc.open_append(root / "logs" / "usage.jsonl") as fh:
         fh.write(json.dumps(usage) + "\n")
-    with open(root / "logs" / "water_audit.jsonl", "a") as fh:
+    with oc.open_append(root / "logs" / "water_audit.jsonl") as fh:
         fh.write(json.dumps({"ts": ended, "event": "exited", "member": member, "pipe": pipe, "model": model,
                              "log": log, "pid": me, "rc": rc}) + "\n")
     events.emit(root, "session_exited", member=member, pid=me, rc=rc, seconds=secs, pipe=pipe,

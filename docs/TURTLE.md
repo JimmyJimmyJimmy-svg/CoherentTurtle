@@ -329,6 +329,35 @@ Settings > Privacy & Security > Files and Folders, then check again. Web search 
 one-at-a-time queue; a loop whose last run is still waiting is skipped; missed runs give one catch-up. Files come from
 each turn's own tool calls (its log) and the organism's change record, inside the allowed folders only.
 
+### What a task can and cannot do
+
+A task reads web pages and search results, and a page can contain instructions written to mislead it. So the turtle
+believes "you asked" only from places a task cannot write: the turtle's private state
+(`~/.local/state/organism/<id>/`), which holds your requests, loops, folders, capabilities, settings, the turtle's own
+record of finished tasks and its notices. The Results, your requests and the Loops tab are read from there. The
+`<id>` is fixed for each organism folder the first time the turtle runs it, so editing the organism's files cannot
+point the turtle at another private folder. Walls you write (`organism wall write --from owner`, `organism decide`)
+leave a fingerprint there. A wall a task wrote, one of yours a task changed, or one of yours the turtle has seen finished
+and that was then reopened is not yours: the member is told that it says it is from you but you did not write it,
+and not to act on it as your request or decision. (A task that reopens your wall before the turtle sees it finished
+gets the same instruction you gave, offered at most `max_gives` times in all.) The turtle and the kit's own commands do not
+write or move files through a link (symbolic or hard) a task left in the organism folder: they remove the link
+first, and the turtle clears such links after every task. Inside a task, the commands that act for you (`turtle urgent`, `turtle enqueue --by owner`,
+`wall write --from owner`, loops, folders, capabilities, settings) refuse to run.
+
+- **Mac**: each task runs in the system sandbox, which denies writes to the private state and the usual ways of
+  starting a program outside the sandbox (`launchctl`, `open`, `osascript`, `at`, `crontab`). A task cannot queue work
+  as you, add a loop or a folder, switch a capability on, or change what Results and the Loops tab show through
+  files or the kit's commands. The sandbox limits files and those programs; it is not a full process jail, so a task
+  that calls macOS's own system services directly to start a program is not ruled out.
+- **Linux**: there is no task sandbox. A task runs as your user. The refusals above catch a task that simply runs
+  the kit's commands, but a task that sets out to get around them (for example by starting a detached process
+  without the task's markers, or by writing files in `~/.local/state` directly) is not stopped. If that matters to
+  you on Linux, leave web search and web pages off.
+
+Upgrading keeps your earlier requests, loops and open walls: the first start of this version moves them into the
+private state once.
+
 Ideas not built yet: docs/ROADMAP.md.
 
 ## Turning it off

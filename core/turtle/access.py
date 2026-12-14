@@ -275,6 +275,15 @@ def sandbox_profile(state_dir: Path, org_root: Path, kit: Path) -> str:
     lines = ["(version 1)", "(allow default)",
              f"(deny file-write* (require-not (require-any {w} (subpath {_q(str(data / 'browser'))}))))",
              f"(deny file-write* (subpath {_q(str(own_state))}))"]
+    # the machine dir (slot lock, the pinned organism ids that name the private state) is fixed from HOME and can
+    # differ from the state base when XDG_STATE_HOME is set: denied too (review M10 recheck B1)
+    mdir = Path(os.environ.get("ORGANISM_MACHINE_DIR") or home / ".local" / "state" / "organism").resolve()
+    if mdir != own_state and own_state not in mdir.parents:
+        lines.append(f"(deny file-write* (subpath {_q(str(mdir))}))")
+    # a program started through launchd, Launch Services or AppleScript runs outside this sandbox and without the
+    # task's markers, so it could act as the owner (M10 recheck 2): the usual tools for that are not run from a task
+    lines.append('(deny process-exec (require-any (literal "/bin/launchctl") (literal "/usr/bin/open") '
+                 '(literal "/usr/bin/osascript") (literal "/usr/bin/at") (literal "/usr/bin/crontab")))')
     if priv:
         lines.append(f"(deny file-read* file-write* (require-any {' '.join(priv)}))")
     return "\n".join(lines) + "\n"

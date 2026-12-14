@@ -6,8 +6,25 @@ final class LoopsFilesAccessTests: XCTestCase {
     static let utc: Calendar = {
         var c = Calendar(identifier: .gregorian)
         c.timeZone = TimeZone(identifier: "UTC")!
+        c.locale = Locale(identifier: "en_GB")      // 24-hour times (the 12-hour form: testTwelveHourTimes)
         return c
     }()
+
+    func testTwelveHourTimes() {
+        var us = Self.utc
+        us.locale = Locale(identifier: "en_US")
+        XCTAssertTrue(Presenter.twelveHour(us))
+        XCTAssertFalse(Presenter.twelveHour(Self.utc))
+        XCTAssertEqual(Presenter.shownClock(hour: 8, minute: 5, calendar: us), "8:05 AM")
+        XCTAssertEqual(Presenter.shownClock(hour: 0, minute: 0, calendar: us), "12:00 AM")
+        XCTAssertEqual(Presenter.shownClock(hour: 12, minute: 30, calendar: us), "12:30 PM")
+        XCTAssertEqual(Presenter.shownClock(hour: 18, minute: 30, calendar: us), "6:30 PM")
+        XCTAssertEqual(Presenter.shownClock(hour: 18, minute: 30, calendar: Self.utc), "18:30")
+        XCTAssertEqual(Presenter.shownSchedule("Every day at 18:30", calendar: us), "Every day at 6:30 PM")
+        XCTAssertEqual(Presenter.shownSchedule("Weekdays at 08:00", calendar: Self.utc), "Weekdays at 08:00")
+        XCTAssertEqual(Presenter.shownSchedule("Every 30 minutes", calendar: us), "Every 30 minutes")
+        XCTAssertEqual(Presenter.clock(hour: 18, minute: 30), "18:30")       // the toolkit's form never changes
+    }
     // Monday 2026-12-14 10:00 UTC
     static let now = Presenter.date("2026-12-14T10:00:00Z")!
 

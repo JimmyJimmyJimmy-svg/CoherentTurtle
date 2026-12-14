@@ -229,8 +229,35 @@ public struct ArtifactList: Decodable, Equatable {
 }
 
 extension Presenter {
-    /// "08:05" from an hour and minute.
+    /// "08:05" from an hour and minute (the toolkit's form: daily@08:00).
     public static func clock(hour: Int, minute: Int) -> String { String(format: "%02d:%02d", hour, minute) }
+
+    /// Whether times show as 12-hour for this calendar's locale (on a Mac it follows Language & Region and the
+    /// 24-hour time switch in Date & Time).
+    public static func twelveHour(_ calendar: Calendar = .current) -> Bool {
+        (DateFormatter.dateFormat(fromTemplate: "j", options: 0, locale: calendar.locale ?? .current) ?? "")
+            .contains("a")
+    }
+
+    /// A time as this Mac shows times: "8:05 AM" (12-hour) or "08:05".
+    public static func shownClock(hour: Int, minute: Int, calendar: Calendar = .current) -> String {
+        guard twelveHour(calendar) else { return clock(hour: hour, minute: minute) }
+        let h = hour % 12 == 0 ? 12 : hour % 12
+        return "\(h):" + String(format: "%02d", minute) + (hour < 12 ? " AM" : " PM")
+    }
+
+    /// Schedule words with their times as this Mac shows times ("Every day at 18:30" -> "Every day at 6:30 PM").
+    public static func shownSchedule(_ words: String, calendar: Calendar = .current) -> String {
+        guard twelveHour(calendar),
+              let rx = try? NSRegularExpression(pattern: "\\b([01]?[0-9]|2[0-3]):([0-5][0-9])\\b") else { return words }
+        var out = words
+        for m in rx.matches(in: words, range: NSRange(words.startIndex..., in: words)).reversed() {
+            guard let r = Range(m.range, in: words), let (h, mi) = parseClock(String(words[r])),
+                  let ro = Range(m.range, in: out) else { continue }
+            out.replaceSubrange(ro, with: shownClock(hour: h, minute: mi, calendar: calendar))
+        }
+        return out
+    }
 
     /// (8, 5) from "08:05"; nil when it is not a time of day.
     public static func parseClock(_ s: String) -> (hour: Int, minute: Int)? {
@@ -284,7 +311,7 @@ extension Presenter {
     /// "10:42" today, "yesterday 10:42", "Mon 10:42" this week, "12 Dec" before.
     public static func shortWhen(_ d: Date, now: Date = Date(), calendar: Calendar = .current) -> String {
         let hm = calendar.dateComponents([.hour, .minute], from: d)
-        let time = clock(hour: hm.hour ?? 0, minute: hm.minute ?? 0)
+        let time = shownClock(hour: hm.hour ?? 0, minute: hm.minute ?? 0, calendar: calendar)
         if calendar.isDate(d, inSameDayAs: now) { return time }
         if let y = calendar.date(byAdding: .day, value: -1, to: now), calendar.isDate(d, inSameDayAs: y) {
             return "yesterday " + time
@@ -304,7 +331,7 @@ extension Presenter {
     /// "today at 08:00", "tomorrow at 08:00", "Monday at 08:00" (a run more than 12 hours away).
     public static func dayAndTime(_ d: Date, now: Date = Date(), calendar: Calendar = .current) -> String {
         let hm = calendar.dateComponents([.hour, .minute], from: d)
-        let time = clock(hour: hm.hour ?? 0, minute: hm.minute ?? 0)
+        let time = shownClock(hour: hm.hour ?? 0, minute: hm.minute ?? 0, calendar: calendar)
         if calendar.isDate(d, inSameDayAs: now) { return "today at " + time }
         if let t = calendar.date(byAdding: .day, value: 1, to: now), calendar.isDate(d, inSameDayAs: t) {
             return "tomorrow at " + time

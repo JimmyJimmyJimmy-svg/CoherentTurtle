@@ -60,9 +60,13 @@ def main(argv: list[str]) -> int:
     for d in ("walls/root-to-owner", "walls/owner-to-root", "stewards", "logs"):
         (root / d / ".keep").touch()
 
+    new_id = secrets.token_hex(6)
     oc.atomic_write(root / ".organism" / "organism.json",
-                    json.dumps({"name": name, "id": secrets.token_hex(6), "kit": str(KIT), "created_at": now, "schema": 1},
+                    json.dumps({"name": name, "id": new_id, "kit": str(KIT), "created_at": now, "schema": 1},
                                indent=2) + "\n")
+    sys.path.insert(0, str(KIT / "core" / "turtle"))
+    import slot                  # a new organism in this folder (also a reset): its id is the pinned one (M10)
+    slot.pin(root, new_id)
     rootm = {"id": "root", "kind": "root", "dir": ".", "parent": None, "level": 0, "pipe": "default",
              "binder": a.binder, "owns": ["**"], "created_at": now, "status": "ACTIVE", "certification": None}
     oc.atomic_write(root / ".organism" / "registry.json", json.dumps({"schema": 1, "default_pipe": a.pipe, "members": [rootm]}, indent=2) + "\n")

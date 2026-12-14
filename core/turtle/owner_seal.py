@@ -1,0 +1,136 @@
+"""owner_seal.py — what speaks for the owner (review M10). Stdlib only.
+
+A turn reads web pages and search results, so a turn can be talked into anything a page says. The turtle therefore
+believes "the owner asked" only from places a turn cannot write:
+  * the turtle's private state (~/.local/state/organism/<id>/): the owner's request queue, loops, folders,
+    capabilities, the turtle's own turn records. On macOS every turn runs in a sandbox that denies writes there.
+  * walls the owner wrote: the organism tree is writable by turns, so `organism wall write --from owner` and
+    `organism decide` (run outside any session) record a digest of the wall in a private ledger here. sense counts an
+    owner wall only when its digest matches; a wall a turn wrote or edited is a plain message.
+
+Linux has no turn sandbox: a turn runs as the same user and can write the private state too. There these checks stop
+a turn that follows the kit's own commands (they refuse to act as the owner inside a session) and casual file edits,
+not a turn that sets out to forge files. See docs/TURTLE.md "What a task can and cannot do".
+"""
+from __future__ import annotations
+
+import contextlib
+import fcntl
+import hashlib
+import json
+import os
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+LEDGER = "owner_walls.json"
+LEDGER_MAX = 3000
+
+
+def private_base(root: Path) -> Path:
+    """~/.local/state/organism/<organism id> (the parent of the turtle's private state dir)."""
+    sys.path.insert(0, str(HERE))
+    import slot
+    return slot.state_base() / slot.org_id(root)
+
+
+def in_session() -> bool:
+    """True inside any member session or turn (its environment or an ancestor's carries the markers)."""
+    if os.environ.get("ORGANISM_TURN"):
+        return True
+    sys.path.insert(0, str(HERE.parents[1] / "lib"))
+    import organism_common as oc
+    if oc.member_session():
+        return True
+    import organism_proc as proc
+    pid = os.getpid()
+    for _ in range(64):
+        pid = proc.ppid(pid)
+        if pid is None or pid <= 1:
+            return False
+        env = proc.environ(pid)
+        if env is None:
+            return False
+        if b"ORGANISM_TURN=" in env:
+            return True
+    return False
+
+
+def digest(w: dict) -> str:
+    """The parts of a wall that carry what the owner said (status and history change as members work on it)."""
+    keep = {k: w.get(k) for k in ("id", "source", "target", "type", "created_at", "payload", "in_reply_to", "urgency")}
+    return hashlib.sha256(json.dumps(keep, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+
+@contextlib.contextmanager
+def _locked(base: Path):
+    base.mkdir(parents=True, exist_ok=True)
+    fd = os.open(base / f".{LEDGER}.lock", os.O_WRONLY | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
+def _load(base: Path) -> dict:
+    try:
+        d = json.loads((base / LEDGER).read_text())
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def seal_wall(root: Path, path: Path, w: dict) -> bool:
+    """Record a wall the owner just wrote. Never from inside a session; never raises (False = not sealed)."""
+    if in_session():
+        return False
+    try:
+        rel = str(Path(path).resolve().relative_to(Path(root).resolve()))
+        base = private_base(root)
+        with _locked(base):
+            d = _load(base)
+            d[rel] = digest(w)
+            _save(base, d)
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+def _save(base: Path, d: dict) -> None:
+    if len(d) > LEDGER_MAX:          # closed walls go first, then the oldest (review M10 recheck m3)
+        closed = [k for k, v in d.items() if str(v).startswith(CLOSED)]
+        for k in closed[:len(d) - LEDGER_MAX]:
+            d.pop(k)
+        if len(d) > LEDGER_MAX:
+            d = dict(list(d.items())[-LEDGER_MAX:])
+    tmp = base / f"{LEDGER}.tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(json.dumps(d) + "\n")
+    os.replace(tmp, base / LEDGER)
+
+
+CLOSED = "closed:"
+DONE_STATUSES = ("COMPLETED", "DECIDED")
+
+
+def is_owner_wall(root: Path, rel: str, w: dict) -> bool:
+    """The owner wrote this wall, unchanged, and it has not been seen closed: an owner wall a member finished and a
+    turn set back to PENDING is not the owner's again (review M10 recheck M2)."""
+    return _load(private_base(root)).get(rel) == digest(w)
+
+
+def note_closed(root: Path, rel: str, w: dict) -> None:
+    """Called by sense for a sealed owner wall seen COMPLETED/DECIDED: its seal is retired. Outside sessions only."""
+    try:
+        base = private_base(root)
+        if _load(base).get(rel) != digest(w) or in_session():
+            return
+        with _locked(base):
+            d = _load(base)
+            if d.get(rel) == digest(w):
+                d[rel] = CLOSED + d[rel]
+                _save(base, d)
+    except (OSError, ValueError):
+        pass

@@ -82,7 +82,7 @@ def main() -> int:
             **T.ended_why(root, {"pipe": "open:engine"}, "crash", 1, str(slog), t0)}
     stop = {"turn_id": "t-stop", "member": "root", "outcome": "stopped", "why": "root — write notes", "ended_at": "x",
             **T.ended_why(root, {"pipe": "claude", "stop_reason": "stopped by you"}, "stopped", 143, str(slog), t0)}
-    with open(logs / "turns.jsonl", "a") as fh:
+    with open(T.turns_path(root), "a") as fh:
         for x in (fail, stop):
             fh.write(json.dumps(x) + "\n")
     rs = {x["turn_id"]: x for x in T.results(root)}
@@ -92,7 +92,7 @@ def main() -> int:
           and f.get("details"), f)
     check("results: a task you stopped says Stopped", s.get("title", "").startswith("Stopped: ")
           and s.get("stopped_by_you") is True, s)
-    done = root / ".organism" / "turtle" / "requests" / "done"
+    done = T.sdir(root) / "requests" / "done"      # the owner's private queue (review M10)
     done.mkdir(parents=True, exist_ok=True)
     for rid, tid, out in (("r1", "t-fail", "crash"), ("r2", "t-stop", "stopped")):
         (done / f"{rid}.json").write_text(json.dumps({"by": "owner", "why": "x", "created_at": "2026-12-14T07:00:00Z",
@@ -121,7 +121,7 @@ def main() -> int:
     # review M3: a picture that was not made says why, in the results and on your request
     ilog = logs / "image-x.log"
     ilog.write_text("[ERROR] stable-diffusion.cpp: out of memory\n")
-    with open(logs / "turns.jsonl", "a") as fh:
+    with open(T.turns_path(root), "a") as fh:
         fh.write(json.dumps({"turn_id": "t-pic", "member": "root", "kind": "image", "outcome": "failed",
                              "why": "root — a picture: a cat", "ended_at": "x", "image": None, "log": "logs/image-x.log",
                              "error": "SystemExit: the picture model 'here-x' is no longer on this machine"}) + "\n")

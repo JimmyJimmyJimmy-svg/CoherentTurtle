@@ -66,6 +66,8 @@ def write_json(p: Path, obj) -> None:
 
 
 def unique_path(d: Path, stem: str, suffix: str = ".json") -> Path:
+    import organism_events
+    organism_events.unlink_dir_links(Path(d) / f"{stem}{suffix}")    # not into a link a task left (review M10)
     d.mkdir(parents=True, exist_ok=True)
     p, n = d / f"{stem}{suffix}", 2
     while p.exists():

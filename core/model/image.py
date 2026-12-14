@@ -648,7 +648,7 @@ def make(prompt: str, mid: str | None, given: dict, out: Path, log: Path, timeou
     env = dict(os.environ)
     t0 = time.time()
     peak = 0
-    with open(log, "a") as lf:
+    with oc.open_append(log) as lf:
         lf.write(f"\n== {oc.utc_now()} {e['id']} {p['width']}x{p['height']} steps {p['steps']} seed {p['seed']}\n")
         lf.flush()
         pp = subprocess.Popen(a, stdout=lf, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=env,
@@ -766,13 +766,23 @@ def save_job(f: Path, j: dict) -> None:
 def _running_owner_requests(root: Path) -> list[str]:
     """The owner's requests the current turn answers (so the owner's feed shows the picture under what they asked)."""
     try:
-        cur = json.loads((root / ".organism" / "turtle" / "current.json").read_text())
+        cur = json.loads(_cur_path(root).read_text())
     except (OSError, ValueError):
         return []
     if cur.get("status") != "RUNNING":
         return []
     return [Path(r).stem for r in cur.get("refs") or [] if isinstance(r, str)
-            and r.startswith(".organism/turtle/requests/")]
+            and r.startswith("owner-requests/")]
+
+
+def _cur_path(root: Path) -> Path:
+    """The turtle's private copy of the running turn (a turn can write the organism copy; review M10)."""
+    sys.path.insert(0, str(KIT / "core" / "turtle"))
+    import owner_seal
+    d = owner_seal.private_base(root) / "turtle"
+    if (d / "current.json").exists() or (d / "owner_private_v1.json").exists():
+        return d / "current.json"
+    return root / ".organism" / "turtle" / "current.json"
 
 
 def enabled(root: Path) -> list[str]:

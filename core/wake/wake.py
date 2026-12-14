@@ -84,7 +84,7 @@ def main(argv: list[str]) -> int:
             ev["out"] = (rc.stdout + rc.stderr).strip()[-300:]
             if rc.returncode == 0:
                 state["last_wake"][t["member"]] = time.time()
-        with open(root / "logs" / "wake.jsonl", "a") as fh:
+        with oc.open_append(root / "logs" / "wake.jsonl") as fh:
             fh.write(json.dumps(ev) + "\n")
         print(f"wake: {'started' if apply else 'would start'} {t['member']} ({len(t['walls'])} wall(s))")
     if apply:

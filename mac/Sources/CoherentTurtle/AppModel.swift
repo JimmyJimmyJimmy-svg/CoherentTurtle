@@ -587,7 +587,7 @@ final class AppModel: ObservableObject {
         } else {
             // one call, notify included (review m2)
             let r = await toolkit.addLoop(every: sched.every, name: name, task: task, notify: d.notify)
-            guard await applyLoop(r, ok: Presenter.loopMade(sched.words, name: turtleName)) else { return }
+            guard await applyLoop(r, ok: Presenter.loopMade(Presenter.shownSchedule(sched.words), name: turtleName)) else { return }
             loopDraft = nil
         }
     }
@@ -662,7 +662,7 @@ final class AppModel: ObservableObject {
         if let e = r.1 { error = "The loop wasn't made: \(e)"; return }
         error = nil
         taskText = ""
-        flash = Presenter.loopMade(s.words, name: turtleName)
+        flash = Presenter.loopMade(Presenter.shownSchedule(s.words), name: turtleName)
         Task { try? await Task.sleep(nanoseconds: 6_000_000_000); self.flash = nil }
         await poll()
     }

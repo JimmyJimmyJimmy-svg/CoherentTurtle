@@ -67,7 +67,7 @@ struct LoopRow: View {
             HStack(alignment: .top, spacing: 8) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(l.title).font(.callout.weight(.medium)).lineLimit(1).help(l.task ?? "")
-                    Text(l.scheduleWords + " · " + Presenter.loopNext(l)).font(.caption).foregroundColor(.secondary)
+                    Text(Presenter.shownSchedule(l.scheduleWords) + " · " + Presenter.loopNext(l)).font(.caption).foregroundColor(.secondary)
                     HStack(spacing: 4) {
                         if bad { Image(systemName: "exclamationmark.circle.fill").foregroundColor(.orange) }
                         if running { TurtleMark(name: "turtle-small", size: 12).accessibilityHidden(true) }
@@ -141,7 +141,7 @@ struct LoopEditor: View {
             Picker("Repeat", selection: d.choice) {
                 if let k = d.wrappedValue.keep {
                     // the toolkit's words, as the Loops row says it (review m8)
-                    Text((d.wrappedValue.keepWords ?? k.words) + " (as now)").tag(LoopSchedule.Choice?.none)
+                    Text(Presenter.shownSchedule(d.wrappedValue.keepWords ?? k.words) + " (as now)").tag(LoopSchedule.Choice?.none)
                 }
                 ForEach(LoopSchedule.Choice.allCases) { c in Text(c.title).tag(Optional(c)) }
             }

@@ -358,7 +358,7 @@ def main() -> int:
     time.sleep(1.5)
     check("pressure warn lasting the set time: the turtle's engine stopped, notice written", set(gone) == started and
           not models_listening(18481) and "memory pressure warn" in
-          (org / ".organism" / "turtle" / "notices.jsonl").read_text())
+          (TT.sdir(org) / "notices.jsonl").read_text())
     TT.proc.memory = real
     prob = TT.ensure_model(org, "open", TT.env_values(org), cfg)
     check("next turn starts it again", prob is None and models_listening(18481), str(prob))

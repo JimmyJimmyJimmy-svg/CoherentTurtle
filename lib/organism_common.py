@@ -143,6 +143,9 @@ def json_get(path: Path, dotted: str, default=None):
 
 def atomic_write(path: Path, text: str) -> None:
     path = Path(path)
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import organism_events
+    organism_events.unlink_dir_links(path)      # never into a folder link a task left in walls/, logs/ ... (M10)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f"{path.name}.tmp.{os.getpid()}.{os.urandom(3).hex()}")
     with open(tmp, "w") as fh:   # fsync file then directory: a power cut leaves the old or the new file, never empty
@@ -247,3 +250,10 @@ if __name__ == "__main__" and sys.argv[1:] == ["known"]:
 if __name__ == "__main__" and sys.argv[1:] == ["stale"]:
     for _r in stale_registrations():
         print(_r)
+
+
+def open_append(path, mode: int = 0o644):
+    """Append to a file in an organism folder without following a link a task left there (organism_events.open_append)."""
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import organism_events
+    return organism_events.open_append(path, mode)
