@@ -187,6 +187,7 @@ Every finished turn is one line in `logs/turns.jsonl`: who, why, what it changed
 | a spending limit | `organism turtle set spend_cap_usd 50` (`spend_period`: day, week, month (default), total) |
 | longer or shorter turns | `organism turtle set turn_minutes_local 90`, `turn_steps_local 80` |
 | root after every turn | `organism turtle set root_cadence every` (default `needed`) |
+| call your turtle something else | `organism turtle set name "Shelly"` (1-24 characters, one line; `none` goes back to Turtle; the app, its notifications and `status` use it) |
 | try a provider again after fixing it | `organism turtle retry-pipe` |
 
 In the console the same box has buttons for these: **pause** / **resume**, **stop this turn** (it asks first; the

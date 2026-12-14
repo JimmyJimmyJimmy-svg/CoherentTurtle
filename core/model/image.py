@@ -109,6 +109,327 @@ def find_parts(e: dict, extra: list[str] | None = None) -> dict:
     return out
 
 
+# ------------------------------------------------------------------ picture models already on this machine
+# The owner's own picture-model files come first: every diffusion file found (by its header, not its name) is a model
+# to choose, named by what tells it apart (quant, size, where it is). Its text encoder and VAE are taken from this
+# machine when compatible (the encoder's width must equal what the diffusion model reads; the VAE's latent channels
+# must match its version). A pinned download is offered only for a family/version with nothing found here.
+HUB = re.compile(r"models--([^/]+)--([^/]+)/snapshots/")
+
+
+def _family(e: dict) -> dict:
+    return e.get("family") or {}
+
+
+def _strip(name: str) -> str:
+    return re.sub(r"^(model\.diffusion_model\.|diffusion_model\.|transformer\.|model\.)", "", name)
+
+
+def _where(f: Path, label: str) -> str:
+    m = HUB.search(str(f).replace("\\", "/"))
+    if m:
+        return f"{label} ({m.group(1)}/{m.group(2)})"
+    try:
+        rel = "~/" + str(f.parent.relative_to(foundmod._home()))
+    except ValueError:
+        rel = str(f.parent)
+    return f"{label} ({rel})"
+
+
+def _txt_dim(tensors: dict, torch_order: bool) -> int | None:
+    """Width of the text features a diffusion model reads (its txt_in input), from tensor shapes."""
+    for k, v in tensors.items():
+        dims = v[0] if isinstance(v, tuple) else v
+        if _strip(k) in ("txt_in.weight", "txt_in.in_layer.weight") and len(dims) == 2:
+            return int(dims[1] if torch_order else dims[0])     # GGUF lists the input dimension first
+    return None
+
+
+def _vae_z(h: dict) -> int | None:
+    for k in ("decoder.conv_in.weight", "decoder.conv1.weight", "first_stage_model.decoder.conv_in.weight"):
+        sh = h[k].get("shape") if isinstance(h.get(k), dict) else None
+        if isinstance(sh, list) and len(sh) >= 2:
+            return int(sh[1])
+    return None
+
+
+def _match_family(arch: str | None, names: list[str]) -> dict | None:
+    """The catalog entry whose family this diffusion model belongs to (architecture, else its tensor names)."""
+    stripped = {_strip(n) for n in names}
+    for e in image_catalog():
+        fam = _family(e)
+        if arch:          # the header names its architecture: that alone decides (a 'flux' file is never Qwen-Image)
+            if arch.lower() in [a.lower() for a in fam.get("gguf_arch") or []]:
+                return e
+            continue
+        want, some, none = fam.get("tensors") or [], fam.get("tensors_any") or [], fam.get("tensors_none") or []
+        if not want or not all(any(s.startswith(w) for s in stripped) for w in want):
+            continue
+        if some and not any(w in s for s in stripped for w in some):
+            continue
+        if any(w in s for s in stripped for w in none):
+            continue
+        return e
+    return None
+
+
+def _generation(e: dict, dim: int | None) -> dict | None:
+    for g in _family(e).get("generations") or []:
+        if dim is not None and g.get("txt_dim") == dim:
+            return g
+    return None
+
+
+def _old_snapshot(f: Path, cache: dict) -> bool:
+    """True for a file in an older revision of a Hugging Face repo (only the newest is listed, as found.py does)."""
+    parts = f.parts
+    if "snapshots" not in parts:
+        return False
+    i = len(parts) - 1 - parts[::-1].index("snapshots")
+    if i + 1 >= len(parts):
+        return False
+    snaps = Path(*parts[:i + 1])
+    if snaps not in cache:
+        try:
+            cache[snaps] = max(snaps.iterdir(), key=lambda x: x.stat().st_mtime if x.exists() else 0).name
+        except (OSError, ValueError):
+            cache[snaps] = parts[i + 1]
+    return parts[i + 1] != cache[snaps]
+
+
+def _files(places: list):
+    newest: dict = {}
+    for label, top in places:
+        if not top.is_dir():
+            continue
+        for f in _walk(top):
+            if any(x.startswith(("datasets--", "spaces--", ".")) for x in f.relative_to(top).parts[:-1]) \
+                    or _old_snapshot(f, newest):
+                continue
+            low = f.name.lower()
+            if (low.endswith((".gguf", ".safetensors")) and "mmproj" not in low) or low == "model_index.json":
+                yield label, f
+
+
+def scan(extra: list[str] | None = None) -> dict:
+    """{diffusion: [...], llm: [...], vae: [...]} found on this machine; each {path, source, where, size, ...}."""
+    out: dict = {"diffusion": [], "llm": [], "vae": []}
+    seen: set = set()
+    places = [("Downloaded by Turtle", modelmod.models_dir() / "images")] + foundmod.places(extra)
+    llm_arch = {a for e in image_catalog() for g in _family(e).get("generations") or [] for a in g.get("llm_arch") or []}
+    for label, f in _files(places):
+        try:
+            rp = str(f.resolve())
+            size = f.stat().st_size
+        except OSError:
+            continue
+        if rp in seen:
+            continue
+        low = f.name.lower()
+        if low == "model_index.json":       # a diffusers folder (another app's layout): listed, but not runnable here
+            try:
+                cls = str(json.loads(f.read_text(errors="replace")).get("_class_name") or "")
+            except (OSError, ValueError, AttributeError):
+                continue
+            for e in image_catalog():
+                dc = _family(e).get("diffusers_class")
+                if dc and cls.startswith(dc) and "edit" not in cls.lower():
+                    seen.add(rp)
+                    d = f.parent
+                    sz = sum(foundmod._size(x) for x in (d / "transformer").glob("*.safetensors"))
+                    if sz >= MIN_PART:
+                        out["diffusion"].append({
+                            "path": str(d), "source": label, "where": _where(f, label), "size": sz,
+                            "format": "diffusers", "entry": e["id"], "txt_dim": None, "quant": None, "file": d.name,
+                            "blocked": "this copy is in a folder layout the picture engine cannot load (it needs "
+                                       "one .gguf or .safetensors file)"})
+                    break
+            continue
+        m = foundmod.SPLIT.search(f.name)
+        if (m and m[1] != "00001") or low.endswith((".part", ".incomplete", ".tmp")):
+            continue
+        if low.endswith(".gguf"):
+            if size < MIN_PART:
+                continue
+            info = foundmod.gguf_info(f)
+            if not info:
+                continue
+            if info["kind"] == "image":
+                full = foundmod.gguf_info(f, True) or info
+                e = _match_family(full.get("arch"), list(full["tensors"]))
+                if e:
+                    seen.add(rp)
+                    d = {"path": str(f), "source": label, "where": _where(f, label), "size": size, "format": "gguf",
+                         "entry": e["id"], "txt_dim": _txt_dim(full["tensors"], False),
+                         "quant": foundmod.quant_of(f, full), "file": f.name}
+                    if m:
+                        d["blocked"] = "it is split into several files; the picture engine needs it as one file"
+                    elif re.search(r"(^|[-_ .])edit([-_ .]|$)", f.name.lower()):
+                        d["blocked"] = ("it is an editing model (it changes a picture you give it); Turtle makes "
+                                        "pictures from a description")
+                    out["diffusion"].append(d)
+            elif info["kind"] == "text" and (info.get("arch") or "").lower() in llm_arch:
+                seen.add(rp)
+                a = info["arch"]
+                out["llm"].append({"path": str(f), "source": label, "where": _where(f, label), "size": size,
+                                   "arch": a.lower(), "dim": info["kv"].get(f"{a}.embedding_length"),
+                                   "quant": foundmod.quant_of(f, info), "file": f.name})
+            continue
+        # .safetensors: a single-file diffusion model, or a VAE
+        if size < 10 * 1024 * 1024 or f.parent.name == "transformer":    # diffusers shards: listed with their folder
+            continue
+        h = foundmod.safetensors_header(f)
+        if not h:
+            continue
+        names = [k for k in h if k != "__metadata__"]
+        shapes = {k: (h[k].get("shape") or []) for k in names if isinstance(h[k], dict)}
+        e = _match_family(None, names) if size >= MIN_PART else None
+        if e:
+            seen.add(rp)
+            dt = sorted({str(h[k].get("dtype")) for k in names if isinstance(h[k], dict)})
+            out["diffusion"].append({"path": str(f), "source": label, "where": _where(f, label), "size": size,
+                                     "format": "safetensors", "entry": e["id"], "txt_dim": _txt_dim(shapes, True),
+                                     "quant": foundmod.quant_of(f) or ("FP8" if any("F8" in x for x in dt) else
+                                                                      "/".join(dt)[:12]), "file": f.name})
+            continue
+        z = _vae_z(h)
+        if z and any(k.startswith("encoder.") for k in names) and not any("transformer_blocks" in k for k in names):
+            seen.add(rp)
+            out["vae"].append({"path": str(f), "source": label, "where": _where(f, label), "size": size, "z": z,
+                               "file": f.name})
+    return out
+
+
+def _pick(cands: list, pin: str | None) -> dict | None:
+    if not cands:
+        return None
+    return sorted(cands, key=lambda c: (c["file"] != pin, c["size"], c["path"]))[0]
+
+
+def _vid(d: dict) -> str:
+    import hashlib
+    stem = re.sub(r"\.(gguf|safetensors)$", "", Path(d["path"]).name, flags=re.I)
+    return "here-" + modelmod.slug(stem)[:40] + "-" + hashlib.sha1(d["path"].encode()).hexdigest()[:6]
+
+
+def _part(c: dict | None) -> dict | None:
+    if not c:
+        return None
+    return {"path": c["path"], "source": c["source"], "where": c["where"], "size": c["size"],
+            "size_gb": round(c["size"] / (1 << 30), 1), "quant": c.get("quant"), "file": c["file"]}
+
+
+def _base_name(d: dict) -> str:
+    m = HUB.search(d["path"].replace("\\", "/"))
+    raw = m.group(2) if m else re.sub(r"\.(gguf|safetensors)$", "", d["file"], flags=re.I)
+    if d.get("quant"):
+        raw = re.sub(r"[-_.]?" + re.escape(d["quant"]) + "$", "", raw, flags=re.I)
+    raw = re.sub(r"[-_.]?(GGUF|FP8|BF16|FP16)$", "", raw, flags=re.I)
+    return raw.replace("_", " ").replace("-", " ").strip() or d["file"]
+
+
+def entry_catalog(mid: str) -> dict:
+    for e in image_catalog():
+        if e["id"] == mid:
+            return e
+    raise SystemExit(f"no image model '{mid}' (organism image models)")
+
+
+def local_models(extra: list[str] | None = None, found: dict | None = None) -> list[dict]:
+    """Every picture model whose diffusion part is on this machine, with the parts it would use."""
+    s = found if found is not None else scan(extra)
+    rows = []
+    for d in s["diffusion"]:
+        e = entry_catalog(d["entry"])
+        fam = _family(e)
+        gen = _generation(e, d.get("txt_dim"))
+        pins = e["parts"]
+        llm = vae = None
+        need: dict = {"llm": "a text encoder", "vae": "a VAE"}
+        if gen:
+            llm = _pick([c for c in s["llm"] if c["arch"] in gen.get("llm_arch", []) and c.get("dim") == gen["txt_dim"]],
+                        pins["llm"]["file"] if pins["llm"].get("txt_dim") == gen["txt_dim"] else None)
+            vrx = re.compile(fam.get("vae_match") or "vae", re.I)
+            vae = _pick([c for c in s["vae"] if c["z"] == gen["vae_z"] and vrx.search(c["path"])],
+                        pins["vae"]["file"] if pins["vae"].get("vae_z") == gen["vae_z"] else None)
+            need = {"llm": gen.get("llm_words") or "text encoder", "vae": gen.get("vae_words") or "VAE"}
+        turbo = bool(gen and gen.get("label") == e.get("generation")
+                     and re.search(fam.get("turbo_match") or pins["diffusion"]["match"], d["file"].lower()))
+        params = dict((e.get("params") if turbo else (gen or {}).get("params") or fam.get("base_params"))
+                      or e.get("params") or {})
+        extra_args = (e.get("extra_args") if turbo else ((gen or {}).get("extra_args") or fam.get("base_extra_args"))) \
+            or []
+        parts = {"diffusion": _part(d), "llm": _part(llm), "vae": _part(vae)}
+        missing = [k for k in ("llm", "vae") if not parts[k]]
+        can_get = [k for k in missing if gen and (pins[k].get("txt_dim") == gen["txt_dim"] if k == "llm"
+                                                 else pins[k].get("vae_z") == gen["vae_z"])]
+        vid = _vid(d)
+        try:
+            if Path(d["path"]).resolve() == (own_dir(e["id"]) / pins["diffusion"]["file"]).resolve():
+                vid = e["id"]           # what organism image get <catalog id> downloaded keeps its id
+        except OSError:
+            pass
+        blocked = d.get("blocked")
+        if not blocked and gen is None:
+            blocked = ("a version of this model Turtle cannot pair with a text encoder yet"
+                       + (f" (it reads {d['txt_dim']}-wide text features)" if d.get("txt_dim") else ""))
+        tot = sum(p["size"] for p in parts.values() if p)
+        rows.append({
+            "id": vid, "local": True, "family": fam.get("label"), "generation": (gen or {}).get("label"),
+            "name": _base_name(d), "quant": d.get("quant"), "turbo": turbo, "format": d["format"],
+            "path": d["path"], "source": d["source"], "where": d["where"], "size_gb": round(d["size"] / (1 << 30), 1),
+            "licence": e.get("licence"), "for": e.get("for") if turbo else "pictures from a written description",
+            "mem_mb": int(tot / 1048576 * 1.15 + 1500) if tot else e.get("mem_mb"),
+            "parts": parts, "missing": missing, "missing_words": {k: need[k] for k in missing},
+            "can_get": can_get, "missing_mb": sum(pins[k]["size"] for k in can_get) // 1048576,
+            "ready": not missing and not blocked, "blocked": blocked, "params": params, "extra_args": extra_args,
+            "catalog": e["id"], "engine_installed": modelmod.engine_ok(SD), "cannot_run": can_run()})
+    # names must tell variants apart: name, quant and size; where it is when two still look the same
+    for r in rows:
+        r["label"] = " · ".join(x for x in (r["name"], r.get("quant"), f"{r['size_gb']} GB") if x)
+    labels = [r["label"].lower() for r in rows]
+    for r in rows:
+        if labels.count(r["label"].lower()) > 1:
+            r["label"] += " · " + r["where"]
+    return rows
+
+
+def all_models(extra: list[str] | None = None) -> list[dict]:
+    """The owner's picture models found here, then a pinned download for each family/version with none here."""
+    s = scan(extra)
+    rows = local_models(extra, s)
+    for e in image_catalog():
+        usable = any(r["catalog"] == e["id"] and r["generation"] == e.get("generation") and not r.get("blocked")
+                     and set(r["missing"]) <= set(r["can_get"]) for r in rows)
+        if any(r["id"] == e["id"] for r in rows):
+            continue          # downloaded by Turtle: listed above under its own id
+        rows.append(dict(describe(e, s), offer=not usable))
+    return rows
+
+
+def resolve(mid: str | None, extra: list[str] | None = None) -> dict:
+    """A picture model to run, by id: one found here (here-...), or a catalog id (its parts found or downloaded)."""
+    if mid:
+        rows = local_models(extra)
+        for r in rows:
+            if r["id"] == mid:
+                return r
+        if mid.startswith("here-"):
+            raise SystemExit(f"the picture model '{mid}' is no longer on this machine (organism image models)")
+    e = entry(mid)
+    d = describe(e, scan(extra))
+    d["extra_args"] = e.get("extra_args") or []
+    return d
+
+
+def known(mid: str) -> bool:
+    try:
+        resolve(mid)
+        return True
+    except SystemExit:
+        return False
+
+
 def can_run() -> str | None:
     """None when image models can run here, else why not."""
     pl = modelmod.plat()
@@ -132,45 +453,85 @@ def can_run() -> str | None:
     return None
 
 
-def describe(e: dict) -> dict:
+def describe(e: dict, found: dict | None = None) -> dict:
+    """The pinned (downloadable) catalog model: its parts here (shared parts by header when found) or to download."""
     parts = find_parts(e)
+    if found is not None:
+        for k, key, attr in (("llm", "txt_dim", "dim"), ("vae", "vae_z", "z")):
+            if not parts.get(k) and e["parts"][k].get(key):
+                c = _pick([c for c in found[k] if c.get(attr) == e["parts"][k][key]
+                           and (k == "llm" or re.search(_family(e).get("vae_match") or "vae", c["path"], re.I))],
+                          e["parts"][k]["file"])
+                if c:
+                    parts[k] = {"path": c["path"], "source": c["source"], "size": c["size"]}
+    for v in parts.values():
+        if v:
+            v.setdefault("size_gb", round(v["size"] / (1 << 30), 1))
     missing = [k for k, v in parts.items() if not v]
-    return {"id": e["id"], "name": e["name"], "licence": e.get("licence"), "for": e.get("for"),
+    words = {"diffusion": "the picture model itself", "llm": "text encoder", "vae": "VAE"}
+    return {"id": e["id"], "local": False, "offer": True, "name": e["name"], "label": e["name"] + " · download",
+            "family": _family(e).get("label"), "generation": e.get("generation"),
+            "quant": foundmod.quant_of(Path(e["parts"]["diffusion"]["file"])),
+            "size_gb": round(e["parts"]["diffusion"]["size"] / (1 << 30), 1), "where": "download (pinned)",
+            "licence": e.get("licence"), "for": e.get("for"),
             "mem_mb": e.get("mem_mb"), "parts": parts, "missing": missing,
+            "missing_words": {k: words[k] for k in missing}, "can_get": missing,
             "missing_mb": sum(e["parts"][k]["size"] for k in missing) // 1048576,
-            "ready": not missing, "engine_installed": modelmod.engine_ok(SD), "cannot_run": can_run(),
-            "params": e.get("params")}
+            "ready": not missing, "blocked": None, "engine_installed": modelmod.engine_ok(SD), "cannot_run": can_run(),
+            "params": e.get("params"), "catalog": e["id"]}
 
 
-def cmd_models(as_json: bool) -> int:
-    rows = [describe(e) for e in image_catalog()]
+def cmd_models(as_json: bool, extra: list[str] | None = None) -> int:
+    rows = all_models(extra)
     if as_json:
-        print(json.dumps({"models": rows}, indent=1))
+        print(json.dumps({"models": rows, "cannot_run": can_run()}, indent=1))
         return 0
+    rows = [r for r in rows if r["local"] or r.get("offer")]
+    if not any(r["local"] for r in rows):
+        print("image: no picture models found on this machine; one can be downloaded:")
+    words = {"diffusion": "model", "llm": "text enc.", "vae": "VAE"}
     for r in rows:
-        print(f"  {r['id']:<24} {r['name']}")
+        print(f"  {r['label']}\n    id: {r['id']}" + ("" if r["local"] else "  (download)"))
+        if r["local"]:
+            print(f"    where: {r['where']}")
         for k, v in r["parts"].items():
-            print(f"    {k:<9} " + (f"{v['path']} ({v['source']})" if v else "missing"))
-        if r["missing"]:
+            if k == "diffusion" and r["local"]:
+                continue
+            print(f"    {words[k]:<9} " + (f"{v['path']} ({v['source']}, {v['size_gb']} GB)" if v else
+                                         "missing (needs " + r["missing_words"].get(k, k) + ")"))
+        if r.get("blocked"):
+            print(f"    cannot be used: {r['blocked']}")
+        elif r["can_get"]:
             print(f"    get the missing parts ({r['missing_mb']} MB): organism image get {r['id']}")
-        if r["cannot_run"]:
-            print(f"    {r['cannot_run']}")
+        elif r["missing"]:
+            print("    this version cannot download the missing part; get it with the app that downloaded this model "
+                  "(e.g. Unsloth) or put it in any folder and look again: organism image models --in DIR")
         print(f"    licence: {r['licence']}")
+    why = can_run()
+    if why:
+        print(f"  {why}")
     return 0
 
 
 def cmd_get(mid: str) -> int:
-    e = entry(mid)
+    """Download what a picture model is missing (pinned, sha256 checked); parts on this machine are used in place.
+    For a model found here only parts the pinned set has in a compatible version are downloaded."""
     why = can_run()
     if why:
         raise SystemExit(why)
-    parts = find_parts(e)
-    d = own_dir(mid)
+    r = resolve(mid)
+    if r.get("blocked"):
+        raise SystemExit(f"image: {r['label']} cannot be used: {r['blocked']}")
+    e = entry_catalog(r["catalog"])
+    d = own_dir(e["id"])
     d.mkdir(parents=True, exist_ok=True)
-    for k, v in parts.items():
+    for k, v in r["parts"].items():
         if v:
             print(f"image: {k}: using {v['path']} ({v['source']})")
             continue
+        if k not in r["can_get"]:
+            raise SystemExit(f"image: {r['missing_words'].get(k, k)} is missing and this version cannot download a "
+                             f"compatible one; put it on this machine and look again")
         p = e["parts"][k]
         print(f"image: downloading {k} {p['file']} ({p['size'] >> 20} MB, sha256 checked)", flush=True)
         modelmod.download(p["url"], d / p["file"], p["sha256"], p["size"])
@@ -244,14 +605,19 @@ def make(prompt: str, mid: str | None, given: dict, out: Path, log: Path, timeou
          tick=None, on_start=None, should_stop=None) -> dict:
     """Make one picture (foreground). Returns {ok, path, seconds, peak_mb, settings, model, error?}; never raises for
     a failed run (the caller records it)."""
-    e = entry(mid)
+    try:
+        e = resolve(mid)
+    except SystemExit as x:
+        return {"ok": False, "model": mid, "error": str(x)}
     prompt = (prompt or "").strip()[:PROMPT_MAX]
     if not prompt:
         return {"ok": False, "error": "no prompt"}
     why = can_run()
     if why:
         return {"ok": False, "error": why, "model": e["id"]}
-    parts = find_parts(e)
+    if e.get("blocked"):
+        return {"ok": False, "model": e["id"], "error": e["blocked"]}
+    parts = e["parts"]
     missing = [k for k, v in parts.items() if not v]
     if missing:
         return {"ok": False, "model": e["id"], "error": f"parts missing: {', '.join(missing)} (organism image get "
@@ -424,7 +790,7 @@ def ask(root: Path, prompt: str, mid: str | None, given: dict, name: str | None)
                          "Pictures in the app, or organism model roster add <id> image)")
     if mid and mid not in on:
         raise SystemExit(f"'{mid}' is not a picture model this organism may use ({', '.join(on)})")
-    e = entry(mid or on[0])
+    e = {"id": mid or on[0]}          # turned on = known; whether it still runs is checked when it is made
     prompt = (prompt or "").strip()
     if not prompt:
         raise SystemExit("--prompt is required: describe the picture (what, style, light, framing)")
@@ -493,7 +859,8 @@ def main(argv: list[str]) -> int:
         print(__doc__)
         return 0
     if cmd == "models":
-        return cmd_models(as_json)
+        look = opt("--in")
+        return cmd_models(as_json, [look] if look else None)
     if cmd == "get" and len(rest) == 1:
         modelmod.owner_only("image get")
         return cmd_get(rest[0])

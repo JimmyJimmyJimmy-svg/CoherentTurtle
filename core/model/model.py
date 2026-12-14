@@ -411,6 +411,9 @@ def _detect(path: Path) -> dict:
             if m and m[1] != "00001":
                 first = p.with_name(p.name[:m.start()] + f"-00001-of-{m[2]}.gguf")
                 return {"format": None, "why": f"this is part {int(m[1])} of a split model; import {first.name}"}
+            why = not_a_text_model(p) or engine_cannot_run(p)
+            if why:
+                return {"format": None, "why": why}
             return {"format": "gguf", "path": str(p.resolve())}
         if p.suffix == ".safetensors":
             return {"format": None, "why": "a single .safetensors file is only the weights; import the folder that "
@@ -436,6 +439,82 @@ def _detect(path: Path) -> dict:
                                    "no files") + "). Supported: GGUF files, and safetensors folders on Apple silicon"}
 
 
+def not_a_text_model(p: Path) -> str | None:
+    """Why a GGUF is not a language model, from its own header (general.architecture + tensors), or None."""
+    here = str(Path(__file__).resolve().parent)
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    import found as foundmod
+    k = foundmod.kind_of(p)
+    if k == "image":
+        return ("this is a picture model (the part that draws), not a model to talk to; it is listed under "
+                "Settings > Pictures (organism image models)")
+    if k == "other":
+        return "this file is a part of another model (a vision projector or an encoder), not a model to talk to"
+    return None
+
+
+def engine_archs() -> tuple[str, set]:
+    """(llama.cpp tag, architectures it loads) from lib/install/llama_archs.txt."""
+    tag, names = "", set()
+    try:
+        for ln in (KIT / "lib" / "install" / "llama_archs.txt").read_text().splitlines():
+            ln = ln.strip()
+            if ln.startswith("tag "):
+                tag = ln[4:].strip()
+            elif ln and not ln.startswith("#"):
+                names.add(ln)
+    except OSError:
+        pass
+    return tag, names
+
+
+def engine_cannot_run(p: Path) -> str | None:
+    """Why the pinned llama.cpp cannot load this GGUF (its architecture is newer than the engine), from the file's own
+    header; None when it can, or when the header cannot tell (the engine then says)."""
+    here = str(Path(__file__).resolve().parent)
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    import found as foundmod
+    i = foundmod.gguf_info(p)
+    tag, names = engine_archs()
+    arch = (i or {}).get("arch")
+    if not i or i.get("kind") != "text" or not arch or not names or arch in names:
+        return None
+    return (f"this model is built on '{arch}', which Turtle's model engine (llama.cpp {tag}) does not know yet; "
+            f"it needs a newer engine")
+
+
+ARCH_RE = re.compile(r"unknown model architecture: '([^']+)'")
+# lines that mean the engine could not load the model and stopped (not a request error on a running engine)
+FATAL = re.compile(r"(unknown model architecture|error loading model|failed to load model|unable to load model|"
+                   r"exiting due to model loading error|out of memory|failed to allocate|wrong number of tensors|"
+                   r"invalid magic|missing tensor|has wrong shape|key not found in model)", re.I)
+START = re.compile(r"(^main: loading model|^build: \d+|^system info:|starting the server)", re.I)
+LOAD_ERR = FATAL
+
+
+def load_failure(log: Path, n: int = 80) -> str | None:
+    """Why the engine stopped while loading, from the last start in its log (an earlier run's error never counts),
+    in plain words when known; None when that start shows no load failure."""
+    try:
+        with open(log, "rb") as fh:
+            fh.seek(max(0, os.path.getsize(log) - 131072))
+            lines = [x.strip() for x in fh.read().decode("utf-8", "replace").splitlines() if x.strip()][-n:]
+    except OSError:
+        return None
+    starts = [i for i, ln in enumerate(lines) if START.search(ln)]
+    lines = lines[starts[-1]:] if starts else lines
+    for ln in lines:
+        m = ARCH_RE.search(ln)
+        if m:
+            tag, _ = engine_archs()
+            return (f"the model is built on '{m.group(1)}', which Turtle's model engine (llama.cpp {tag}) does not "
+                    f"know yet; it needs a newer engine")
+    hits = [ln for ln in lines if FATAL.search(ln)]
+    return hits[0] if hits else None
+
+
 def slug(s: str) -> str:
     s = re.sub(r"\.gguf$", "", s, flags=re.I)
     return re.sub(r"[^a-z0-9.]+", "-", s.lower()).strip("-")[:60] or "model"
@@ -451,7 +530,10 @@ def present() -> dict:
             out[c["id"]] = {"id": c["id"], "path": str(f), "format": c["format"], "source": "downloaded",
                             "context": c["context"], "name": c["name"]}
     for mid, e in index()["models"].items():
-        if Path(e.get("path", "")).exists():
+        pe = Path(e.get("path", ""))
+        if pe.exists():
+            if e.get("format") == "gguf" and pe.is_file() and not_a_text_model(pe):
+                continue        # imported before picture models were told apart: never offered as a text model
             out.setdefault(mid, dict(e, id=mid))
     return out
 
@@ -595,6 +677,10 @@ def activate(root: Path, mid: str, context: int | None = None, port: int | None 
         else:
             raise SystemExit(f"no model '{mid}' here (organism model list; organism model import <path>)")
     e = have[mid]
+    if e["format"] == "gguf":
+        why = engine_cannot_run(Path(e["path"]))
+        if why:
+            raise SystemExit(f"model: cannot use {mid}: {why}")
     eng = engine_for(e["format"])
     install_engine(eng)
     old = choice(root) or {}
@@ -737,7 +823,7 @@ def cmd_roster(root: Path, a: list[str], context: int | None, as_json: bool) -> 
             raise SystemExit(f"role must be one of {', '.join(ROLES)}")
         if role == "image":
             import image as imagemod
-            if a[1] not in {e["id"] for e in imagemod.image_catalog()}:
+            if not imagemod.known(a[1]):
                 raise SystemExit(f"no image model '{a[1]}' (organism image models)")
         elif a[1] not in present():
             raise SystemExit(f"no model '{a[1]}' on this machine (organism model list; get or import it first)")
@@ -891,8 +977,11 @@ def cmd_start(root: Path, timeout: float) -> int:
             print("model: the engine refused the key in .env (organism model use <id> again resets it)", file=sys.stderr)
             return 1
         if (sp is not None and sp.poll() is not None) or (sp is None and not engine_pids(root, ch)):
-            tail = (root / "logs" / f"model-{EP}.log").read_text(errors="replace").splitlines()[-8:]
-            print("model: the engine stopped while loading; last log lines:\n  " + "\n  ".join(tail), file=sys.stderr)
+            lg = root / "logs" / f"model-{EP}.log"
+            tail = lg.read_text(errors="replace").splitlines()[-8:]
+            why = load_failure(lg)
+            print("model: the engine stopped while loading" + (f": {why}" if why else "") + "\nlast log lines:\n  "
+                  + "\n  ".join(tail), file=sys.stderr)
             return 1
         time.sleep(2)
     print(f"model: not answering after {timeout:.0f} s (organism model status; logs/model-{EP}.log)", file=sys.stderr)
@@ -1018,8 +1107,9 @@ def cmd_list(root: Path | None, as_json: bool) -> int:
                      "here": c["id"] in have, "recommended": c["id"] == rec, "for": c["for"]})
     for mid, e in have.items():
         if e.get("source") == "imported":
+            why = engine_cannot_run(Path(e["path"])) if e["format"] == "gguf" else None
             rows.append({"id": mid, "name": e.get("name"), "format": e["format"], "here": True, "imported": True,
-                         "path": e["path"]})
+                         "path": e["path"], "runs_here": not why, "why": why or ""})
     for r in rows:
         r["in_use"] = bool(ch and ch.get("model") == r["id"])
     if as_json:
@@ -1038,7 +1128,8 @@ def cmd_found(extra: str | None, as_json: bool) -> int:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import found as foundmod
     r = recommend()
-    rows = foundmod.found([extra] if extra else None, r.get("total_mb") or 0, bool(r.get("apple_silicon")))
+    rows = foundmod.found([extra] if extra else None, r.get("total_mb") or 0, bool(r.get("apple_silicon")),
+                          engine_cannot_run)
     have = {e.get("path"): mid for mid, e in index()["models"].items()}
     for e in rows:
         try:

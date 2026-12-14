@@ -89,6 +89,14 @@ if ls "$MB"/*.png >/dev/null 2>&1; then
 else
   echo "no menu-bar pictures in $MB: the app will use the system turtle symbol"
 fi
+# the turtle inside the windows (panel header, task list, the crawl while a task runs): <name>.png + <name>-2x.png,
+# loaded by name from Resources/Turtle; the app falls back to the system symbol without them
+if ls "$MAC/Resources/Turtle"/*.png >/dev/null 2>&1; then
+  mkdir -p "$C/Resources/Turtle"
+  cp "$MAC/Resources/Turtle"/*.png "$C/Resources/Turtle/"
+else
+  echo "no in-app turtle pictures in Resources/Turtle: the app will use the system turtle symbol"
+fi
 
 echo "== toolkit (+ pinned Python, jq, llama.cpp, OpenCode)"
 T="$C/Resources/toolkit"

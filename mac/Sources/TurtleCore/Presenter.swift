@@ -7,6 +7,35 @@ public enum Mood: String, Equatable {
 
 /// Plain words for what the turtle is doing. Pure functions (tested on Linux): the views only lay them out.
 public enum Presenter {
+    /// The turtle's name when the person has not given it one.
+    public static let defaultName = "Turtle"
+    public static let nameMaxLength = 24
+
+    /// A name the person typed, made showable, or nil when it cannot be one (the toolkit checks the same and has the
+    /// last word): surrounding space trimmed, inner runs of space made one; control characters (newlines, tabs,
+    /// escapes) and direction overrides refused; 1-24 characters as a person counts them.
+    public static func cleanName(_ raw: String?) -> String? {
+        guard let raw = raw else { return nil }
+        for u in raw.unicodeScalars {
+            switch u.properties.generalCategory {
+            case .control, .surrogate, .lineSeparator, .paragraphSeparator: return nil
+            case .format where u.value != 0x200D: return nil
+            default: continue
+            }
+        }
+        let s = raw.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+        return (1...nameMaxLength).contains(s.count) ? s : nil
+    }
+
+    /// What the person calls their turtle ("Turtle" until they name it).
+    public static func turtleName(_ s: AppState?) -> String { cleanName(s?.turtleName) ?? defaultName }
+
+    /// What a name may be, said to the person when a name they typed can't be used.
+    public static let nameRule = "A name has 1 to \(nameMaxLength) characters, on one line."
+
+    /// The task box's placeholder.
+    public static func taskPrompt(_ name: String) -> String { "What should \(name) do?" }
+
     public static func mood(_ s: AppState?, error: String?) -> Mood {
         // a failed send or button is said under the task box; the look shows the turtle's own state (UX round 3 M5)
         guard let s = s else { return error == nil ? .resting : .problem }
@@ -25,70 +54,74 @@ public enum Presenter {
     public static func headline(_ s: AppState?, error: String?) -> String {
         if let e = error { return e }
         guard let s = s else { return "Starting..." }
+        let name = turtleName(s)
         if s.mode == "turtle" && s.loopRunning == false && s.paused != true {
-            return "Turtle isn't running, so new tasks will wait."
+            return "\(name) isn't running, so new tasks will wait."
         }
         if let n = s.now {
             let what = n.asked.flatMap { $0.isEmpty ? nil : $0 } ?? "the next step"
             return "Working on: \(what)"
         }
-        if s.paused == true { return "Paused. Turtle starts nothing new until you resume." }
-        if let w = s.waitingOn { return waitingText(w) }
+        if s.paused == true { return "Paused. \(name) starts nothing new until you resume." }
+        if let w = s.waitingOn { return waitingText(w, name: name) }
         if let r = s.parkedReason, !r.isEmpty { return "Resting: \(r)" }
         let w = s.waiting ?? 0
-        return w > 0 ? "Getting ready for the next step." : "Resting. Tell Turtle what to do."
+        return w > 0 ? "Getting ready for the next step." : "Resting. Tell \(name) what to do."
     }
 
     /// Why a task you sent has not started, in plain words.
-    public static func waitingText(_ w: AppState.WaitingOn) -> String {
+    public static func waitingText(_ w: AppState.WaitingOn, name: String = defaultName) -> String {
         let n = w.requests ?? 1
         let head = n > 1 ? "Your \(n) tasks are waiting: " : "Your task is waiting: "
         var again = ""
-        if let sec = w.retryInSec, sec > 0 { again = " Turtle checks again in \(max(1, (sec + 59) / 60)) min." }
+        if let sec = w.retryInSec, sec > 0 { again = " \(name) checks again in \(max(1, (sec + 59) / 60)) min." }
         switch w.kind ?? "" {
         case "model_down":
             if let srv = w.server, srv != "engine" {
                 let app = Migration.appName(srv)
                 if app == "your model server" {
-                    return head + "the app Turtle uses to think isn't open. Open it, or switch Turtle to a model on "
+                    return head + "the app \(name) uses to think isn't open. Open it, or switch \(name) to a model on "
                         + "this Mac." + again
                 }
                 let lead = n > 1 ? "Your \(n) tasks are waiting for \(app)" : "Your task is waiting for \(app)"
-                return lead + ", which Turtle uses to think. Open \(app), or switch Turtle to a model on this Mac." + again
+                return lead + ", which \(name) uses to think. Open \(app), or switch \(name) to a model on this Mac." + again
             }
-            return head + "Turtle's AI model isn't answering. Choose a model in Settings." + again
+            return head + "\(name)'s AI model isn't answering. Choose a model in Settings." + again
         case "not_installed":
-            return head + "the AI Turtle is set to use isn't on this Mac. Choose a model in Settings." + again
+            return head + "the AI \(name) is set to use isn't on this Mac. Choose a model in Settings." + again
         case "rate_limit", "overloaded":
             return head + "the online AI is busy or at its limit." + again
         case "credit", "no_credential":
             return head + "the online AI needs you to sign in or add credit." + again
         case "parked":
-            return head + "Turtle paused itself after repeated problems. Open Advanced to see why, then resume."
+            return head + "\(name) paused itself after repeated problems. Open Advanced to see why, then resume."
         default:
-            return head + "Turtle can't start it yet." + again
+            return head + "\(name) can't start it yet." + again
         }
     }
 
     /// The line under a request in the feed: its state in plain words, why it waits, and when.
-    public static func requestMeta(_ r: AppState.Request, waitingOn: AppState.WaitingOn?, now: Date = Date()) -> String {
+    public static func requestMeta(_ r: AppState.Request, waitingOn: AppState.WaitingOn?, now: Date = Date(),
+                                   name: String = defaultName) -> String {
         var parts: [String] = []
         switch r.state ?? "" {
         case "working": parts.append(r.detail == "making the picture" ? "Making the picture" : "Working on it")
         case "done": if r.image != nil { parts.append("Picture ready") }     // done is the tick; only extras are said
-        case "stopped": parts.append(outcomeText(r.outcome) == "Stopped" ? "Stopped" : outcomeText(r.outcome))
+        case "stopped": parts.append("Stopped")                // only when you stopped it
+        case "failed": parts.append("Did not finish")           // the reason is shown on its own line
         default:
             switch r.reasonKind ?? waitingOn?.kind ?? "" {
             case "model_down": parts.append("Waiting: the AI model isn't answering")
             case "not_installed": parts.append("Waiting: no AI model set up")
             case "rate_limit", "overloaded": parts.append("Waiting: the online AI is busy")
             case "credit", "no_credential": parts.append("Waiting: the online AI needs sign-in or credit")
-            case "parked": parts.append("Waiting: Turtle paused itself")
+            case "parked": parts.append("Waiting: \(name) paused itself")
             case "": parts.append("Waiting to start")
-            default: parts.append("Waiting: Turtle can't start it yet")
+            default: parts.append("Waiting: \(name) can't start it yet")
             }
         }
-        let when = ago(r.state == "done" || r.state == "stopped" ? (r.endedAt ?? r.at) : r.at, now: now)
+        let ended = ["done", "stopped", "failed"].contains(r.state ?? "")
+        let when = ago(ended ? (r.endedAt ?? r.at) : r.at, now: now)
         if !when.isEmpty { parts.append(when) }
         return parts.isEmpty && r.state == "done" ? "Done" : parts.joined(separator: " · ")
     }
@@ -151,12 +184,12 @@ public enum Presenter {
     }
 
     /// "Last activity 4 s ago", and whether that is long enough to look stuck (the loop's own stall limit, or 5 min).
-    public static func activity(_ l: LiveState) -> (text: String, stalled: Bool) {
+    public static func activity(_ l: LiveState, name: String = defaultName) -> (text: String, stalled: Bool) {
         guard let s = l.lastActivitySec else { return ("Starting up...", false) }
         let limit = l.stallAfterSec ?? 300
         let ago = s < 60 ? "\(s) s ago" : duration(seconds: Double(s)) + " ago"
         if s >= max(120, limit / 2) {
-            return ("No activity for \(duration(seconds: Double(s))). Turtle may be stuck; it stops a stuck task by itself "
+            return ("No activity for \(duration(seconds: Double(s))). \(name) may be stuck; it stops a stuck task by itself "
                     + "after \(duration(seconds: Double(limit))), or you can stop it now.", true)
         }
         return ("Last activity " + ago, false)

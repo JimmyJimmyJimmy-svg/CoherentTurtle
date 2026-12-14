@@ -40,8 +40,8 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         center.setNotificationCategories(Set(baseCategories() + Array(decisionCategories.values)))
     }
 
-    func post(_ p: Post) {
-        let w = NotificationPlanner.words(p)
+    func post(_ p: Post, name: String = Presenter.defaultName) {
+        let w = NotificationPlanner.words(p, name: name)
         let c = UNMutableNotificationContent()
         c.title = w.title
         c.body = String(w.body.prefix(240))

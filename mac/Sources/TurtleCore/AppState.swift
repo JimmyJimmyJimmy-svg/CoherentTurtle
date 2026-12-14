@@ -7,6 +7,8 @@ public struct AppState: Decodable, Equatable {
     public var at: String?
     public var organism: String?
     public var name: String?
+    /// What the person calls their turtle (`organism turtle set name`); show it with Presenter.turtleName(_:).
+    public var turtleName: String?
     public var mode: String?
     public var loopRunning: Bool?
     public var paused: Bool?
@@ -27,7 +29,7 @@ public struct AppState: Decodable, Equatable {
     enum CodingKeys: String, CodingKey {
         case v, at, organism, name, mode, now, waiting, spend, results, decisions, notices, model, paused, roster
         case loopRunning = "loop_running", parkedReason = "parked_reason", defaultPipe = "default_pipe"
-        case waitingOn = "waiting_on", requests, imagesWaiting = "images_waiting"
+        case waitingOn = "waiting_on", requests, imagesWaiting = "images_waiting", turtleName = "turtle_name"
     }
 
     /// A model Turtle may use (organism model roster), as app-state lists it.
@@ -45,15 +47,16 @@ public struct AppState: Decodable, Equatable {
         public var id: String
         public var asked: String?
         public var at: String?
-        public var state: String?          // waiting | working | done | stopped
+        public var state: String?          // waiting | working | done | failed (with reason) | stopped (by you)
         public var reasonKind: String?
+        public var reason: String?         // why it did not finish, in plain words
         public var outcome: String?
         public var turnId: String?
         public var endedAt: String?
         public var image: String?          // a picture made for this request
         public var detail: String?         // e.g. "making the picture"
         enum CodingKeys: String, CodingKey {
-            case id, asked, at, state, outcome, image, detail
+            case id, asked, at, state, outcome, image, detail, reason
             case reasonKind = "reason_kind", turnId = "turn_id", endedAt = "ended_at"
         }
         public init(id: String, asked: String?, at: String? = nil, state: String?, reasonKind: String? = nil,
@@ -117,11 +120,17 @@ public struct AppState: Decodable, Equatable {
         public var kind: String?           // nil (a turn) | image
         public var image: String?          // the picture's path, for a picture step
         public var prompt: String?         // a picture's description (shown as its tooltip)
+        public var reason: String?         // why it did not finish (nil when it did)
+        public var stoppedByYou: Bool?
+        public var details: [String]?      // the last log lines, for Show Details
+        public var log: String?            // the session's log file
         public var id: String { turnId }
         enum CodingKeys: String, CodingKey {
-            case member, outcome, seconds, asked, summary, title, changed, open, kind, image, prompt
-            case turnId = "turn_id", endedAt = "ended_at", costUsd = "cost_usd"
+            case member, outcome, seconds, asked, summary, title, changed, open, kind, image, prompt, reason, details, log
+            case turnId = "turn_id", endedAt = "ended_at", costUsd = "cost_usd", stoppedByYou = "stopped_by_you"
         }
+        /// Did not finish (and the owner did not stop it): show why, the details and Try Again.
+        public var failed: Bool { reason != nil && stoppedByYou != true }
         public init(turnId: String, member: String? = "root", outcome: String? = "ok", endedAt: String? = nil,
                     seconds: Double? = nil, asked: String? = nil, summary: String? = nil, title: String? = nil,
                     changed: [String]? = nil, open: String? = nil, kind: String? = nil, image: String? = nil) {
@@ -369,24 +378,77 @@ public struct Roster: Decodable, Equatable {
     public func has(_ id: String) -> Bool { models.contains { $0.id == id } }
 }
 
-/// `organism image models --json`: image models, their parts on this Mac, what is missing.
+/// `organism image models --json`: picture models found on this Mac (the owner's own files, by header), the parts
+/// each would use (text encoder, VAE: from this Mac when compatible) and what is missing; a pinned download only for a
+/// model with nothing found here.
 public struct ImageModels: Decodable, Equatable {
     public var models: [Row]
+    public var cannotRun: String?
+    enum CodingKeys: String, CodingKey { case models; case cannotRun = "cannot_run" }
+    public init(models: [Row], cannotRun: String? = nil) { self.models = models; self.cannotRun = cannotRun }
+
+    public struct Part: Decodable, Equatable {
+        public var path: String
+        public var where_: String?
+        public var source: String?
+        public var sizeGb: Double?
+        enum CodingKeys: String, CodingKey { case path, source; case where_ = "where"; case sizeGb = "size_gb" }
+        public init(path: String, where_: String? = nil, sizeGb: Double? = nil) {
+            self.path = path; self.where_ = where_; self.sizeGb = sizeGb
+        }
+        public var fileName: String { (path as NSString).lastPathComponent }
+    }
+
     public struct Row: Decodable, Equatable, Identifiable {
         public var id: String
         public var name: String?
+        public var label: String?
+        public var local: Bool?
+        public var quant: String?
+        public var sizeGb: Double?
+        public var where_: String?
+        public var path: String?
         public var licence: String?
         public var memMb: Int?
+        public var parts: [String: Part?]?
         public var missing: [String]?
+        public var missingWords: [String: String]?
+        public var canGet: [String]?
         public var missingMb: Int?
         public var ready: Bool?
+        public var blocked: String?
         public var cannotRun: String?
+        public var offer: Bool?           // a pinned download: offered only when no usable copy is on this Mac
         enum CodingKeys: String, CodingKey {
-            case id, name, licence, missing, ready
-            case memMb = "mem_mb", missingMb = "missing_mb", cannotRun = "cannot_run"
+            case id, name, label, local, quant, path, licence, parts, missing, ready, blocked, offer
+            case sizeGb = "size_gb", where_ = "where", memMb = "mem_mb", missingWords = "missing_words",
+                 canGet = "can_get", missingMb = "missing_mb", cannotRun = "cannot_run"
         }
-        public init(id: String, name: String?, ready: Bool?, missingMb: Int? = 0, cannotRun: String? = nil) {
+        public init(id: String, name: String?, ready: Bool?, missingMb: Int? = 0, cannotRun: String? = nil,
+                    local: Bool? = false, label: String? = nil, missing: [String]? = nil, canGet: [String]? = nil) {
             self.id = id; self.name = name; self.ready = ready; self.missingMb = missingMb; self.cannotRun = cannotRun
+            self.local = local; self.label = label; self.missing = missing; self.canGet = canGet
+        }
+
+        /// What tells this copy apart: name · quant · size (· where, when two look the same).
+        public var title: String { label ?? name ?? id }
+        public var isLocal: Bool { local == true }
+        /// Missing parts this version can download (the pinned set, in a compatible version).
+        public var gettable: Bool { !(canGet ?? []).isEmpty && blocked == nil }
+
+        /// One plain line per shared part: "Text encoder: Qwen3-VL-8B-Instruct-UD-Q4_K_XL.gguf, Hugging Face (...)",
+        /// or "Text encoder: missing (...)".
+        public var partLines: [String] {
+            let words = [("llm", "Text encoder"), ("vae", "VAE")]
+            return words.map { key, title in
+                if let p = parts?[key] ?? nil {
+                    return "\(title): \(p.fileName)" + (p.where_.map { ", " + $0 } ?? "")
+                }
+                return "\(title): missing" + (missingWords?[key].map { " — needs " + $0 } ?? "")
+            }
         }
     }
+
+    public var local: [Row] { models.filter { $0.isLocal } }
+    public var downloads: [Row] { models.filter { !$0.isLocal && $0.offer != false } }
 }

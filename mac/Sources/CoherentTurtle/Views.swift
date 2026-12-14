@@ -124,10 +124,10 @@ struct PanelView: View {
 
     var header: some View {
         HStack(alignment: .center) {
-            Image(systemName: "tortoise.fill").font(.title2).foregroundColor(Brand.teal)
+            TurtleMark(size: 30).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 1) {
-                Text("Turtle").font(.headline)
-                if let n = m.state?.name, n != "Turtle" { Text(n).font(.caption).foregroundColor(.secondary) }
+                Text(m.turtleName).font(.headline)
+                if let n = m.state?.name, n != "Turtle", n != m.turtleName { Text(n).font(.caption).foregroundColor(.secondary) }
             }
             Spacer()
             MoodPill(mood: m.mood, paused: m.state?.paused == true)
@@ -137,7 +137,7 @@ struct PanelView: View {
     var taskBox: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .bottom, spacing: 8) {
-                TextField("What should Turtle do?", text: $m.taskText, axis: .vertical)
+                TextField(Presenter.taskPrompt(m.turtleName), text: $m.taskText, axis: .vertical)
                     .textFieldStyle(.plain)
                     .lineLimit(1...5)
                     .focused($taskFocused)
@@ -189,7 +189,7 @@ struct PanelView: View {
                     Button("Stop Task") { Task { await m.stopTask() } }.controlSize(.small)
                 }
             } else if m.mood == .problem && m.state?.loopRunning == false {
-                Button("Start Turtle") { Task { await m.startTurtle() } }.buttonStyle(.borderedProminent).controlSize(.small)
+                Button("Start \(m.turtleName)") { Task { await m.startTurtle() } }.buttonStyle(.borderedProminent).controlSize(.small)
             } else if Presenter.needsModel(m.state?.waitingOn) {
                 Button("Choose a Model...") { m.windows.showSettings() }.buttonStyle(.borderedProminent).controlSize(.small)
             }
@@ -269,15 +269,25 @@ struct RequestRow: View {
         case "working": return ("tortoise.fill", .green)
         case "done": return ("checkmark.circle.fill", .green)
         case "stopped": return ("minus.circle.fill", .secondary)
+        case "failed": return ("exclamationmark.circle.fill", .orange)
         default: return ("clock", m.state?.waitingOn != nil ? .orange : .secondary)
         }
     }
     var body: some View {
         HStack(alignment: .top, spacing: 8) {
-            Image(systemName: icon.0).foregroundColor(icon.1).padding(.top, 1)
+            if r.state == "working" {
+                TurtleMark(name: "turtle-small", size: 16).padding(.top, 1).accessibilityLabel("Working")
+            } else {
+                Image(systemName: icon.0).foregroundColor(icon.1).padding(.top, 1)
+            }
             VStack(alignment: .leading, spacing: 2) {
                 Text(r.asked ?? "").font(.callout).lineLimit(2)
-                Text(Presenter.requestMeta(r, waitingOn: m.state?.waitingOn)).font(.caption).foregroundColor(.secondary)
+                Text(Presenter.requestMeta(r, waitingOn: m.state?.waitingOn, name: m.turtleName)).font(.caption).foregroundColor(.secondary)
+                if r.state == "failed" {
+                    let res = m.state?.results?.first(where: { $0.turnId == r.turnId })
+                    FailureDetails(reason: r.reason ?? res?.reason, details: res?.details, log: res?.log,
+                                   again: r.asked)
+                }
             }
             Spacer(minLength: 4)
             if let img = r.image {
@@ -287,7 +297,7 @@ struct RequestRow: View {
             }
             if r.state == "working" {
                 Button { m.windows.showLive() } label: { Image(systemName: "eye") }
-                    .buttonStyle(.borderless).help("Watch Turtle at work").accessibilityLabel("Watch Turtle at work")
+                    .buttonStyle(.borderless).help("Watch \(m.turtleName) at work").accessibilityLabel("Watch \(m.turtleName) at work")
             }
             if let t = r.turnId, let res = m.state?.results?.first(where: { $0.turnId == t }), let o = res.open {
                 Button { m.open(path: o) } label: { Image(systemName: "arrow.up.forward.square") }
@@ -298,6 +308,44 @@ struct RequestRow: View {
     }
 }
 
+/// Why a task did not finish, in plain words, then Show Details (the last log lines), Try Again and the log file.
+struct FailureDetails: View {
+    @EnvironmentObject var m: AppModel
+    let reason: String?
+    let details: [String]?
+    let log: String?
+    let again: String?
+    @State private var open = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(reason ?? "It ended without saying why.")
+                .font(.caption).foregroundColor(.primary).fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+            HStack(spacing: 10) {
+                if !(details ?? []).isEmpty {
+                    Button(open ? "Hide Details" : "Show Details") { open.toggle() }
+                }
+                if let a = again, !a.isEmpty {
+                    Button("Try Again") { Task { await m.tryAgain(a) } }
+                }
+                if let l = log {
+                    Button("Open Log") { m.open(path: l) }
+                }
+            }
+            .font(.caption).buttonStyle(.link)
+            if open, let d = details {
+                ScrollView {
+                    Text(d.joined(separator: "\n")).font(.system(size: 10, design: .monospaced))
+                        .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(maxHeight: 140).padding(6)
+                .background(RoundedRectangle(cornerRadius: 5).fill(Color.primary.opacity(0.05)))
+            }
+        }
+    }
+}
+
 struct ResultRow: View {
     @EnvironmentObject var m: AppModel
     let r: AppState.TurnResult
@@ -305,7 +353,7 @@ struct ResultRow: View {
 
     var meta: String {
         var parts: [String] = []
-        let word = Presenter.outcomeText(r.outcome)
+        let word = r.failed ? "Did not finish" : Presenter.outcomeText(r.outcome)
         if !Presenter.isGood(r.outcome) && !(r.title ?? "").hasPrefix(word) { parts.append(word) }
         let ago = Presenter.ago(r.endedAt)
         if !ago.isEmpty { parts.append(ago) }
@@ -314,12 +362,14 @@ struct ResultRow: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 8) {
-            Image(systemName: Presenter.isGood(r.outcome) ? "checkmark.circle.fill" : "minus.circle.fill")
-                .foregroundColor(Presenter.isGood(r.outcome) ? .green : .secondary)
+            Image(systemName: Presenter.isGood(r.outcome) ? "checkmark.circle.fill"
+                  : r.failed ? "exclamationmark.circle.fill" : "minus.circle.fill")
+                .foregroundColor(Presenter.isGood(r.outcome) ? .green : r.failed ? .orange : .secondary)
                 .padding(.top, 1)
             VStack(alignment: .leading, spacing: 2) {
                 Text(r.title ?? r.asked ?? "").font(.callout).lineLimit(2)
                 Text(meta).font(.caption).foregroundColor(.secondary)
+                if r.failed { FailureDetails(reason: r.reason, details: r.details, log: r.log, again: r.asked) }
             }
             Spacer(minLength: 4)
             if let img = r.image {
@@ -369,7 +419,7 @@ struct DecisionCard: View {
     let d: AppState.Decision
     var body: some View {
         Card(tint: .orange) {
-            Label { Text("Turtle needs your decision").foregroundStyle(.primary) } icon: {
+            Label { Text("\(m.turtleName) needs your decision").foregroundStyle(.primary) } icon: {
                 Image(systemName: "questionmark.bubble.fill").foregroundColor(.orange)
             }
             .font(.caption.weight(.semibold))
@@ -455,9 +505,10 @@ struct SetupView: View {
         case .model:
             modelChoice
         case .ownServer(let name, _):
-            Text("Turtle is using a model from another app").font(.headline)
-            Text("Right now Turtle's AI model runs in \(Migration.appName(name)), which has to be open for Turtle to work. "
-                 + "Turtle can run a model itself instead, including ones you already have on this Mac.")
+            let t = m.turtleName
+            Text("\(t) is using a model from another app").font(.headline)
+            Text("Right now \(t)'s AI model runs in \(Migration.appName(name)), which has to be open for \(t) to work. "
+                 + "\(t) can run a model itself instead, including ones you already have on this Mac.")
                 .foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
             Spacer()
             HStack {
@@ -475,17 +526,34 @@ struct SetupView: View {
                 ProgressView().controlSize(.small)
             }
         case .background:
+            let typed = m.nameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+            let bad = !typed.isEmpty && Presenter.cleanName(typed) == nil
+            let t = Presenter.cleanName(typed) ?? Presenter.defaultName
             Text("Almost done").font(.headline)
-            Toggle("Start Turtle when I log in", isOn: $m.config.startAtLogin)
-            Text("Turtle keeps working on your tasks even when the panel is closed.")
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Give your turtle a name (optional)").font(.callout)
+                TextField(Presenter.defaultName, text: $m.nameDraft)
+                    .textFieldStyle(.roundedBorder).frame(width: 240)
+                    .accessibilityLabel("Your turtle's name")
+                    .task { await m.loadName() }
+                Text(bad ? Presenter.nameRule : m.nameError ?? "You can change it later in Settings.")
+                    .font(.caption).foregroundColor(bad || m.nameError != nil ? .red : .secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Toggle("Start \(t) when I log in", isOn: $m.config.startAtLogin)
+            Text("\(t) keeps working on your tasks even when the panel is closed.")
                 .font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
-            Text("Turtle will tell you when a task is finished or needs you. macOS will ask once whether that's OK.")
+            Text("\(t) will tell you when a task is finished or needs you. macOS will ask once whether that's OK.")
                 .foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
             Spacer()
-            HStack { Spacer(); Button("Finish") { Task { await m.finishSetup(notifications: true) } }.keyboardShortcut(.defaultAction) }
+            HStack {
+                Spacer()
+                Button("Finish") { Task { await m.finishSetup(notifications: true) } }.keyboardShortcut(.defaultAction)
+                    .disabled(bad)
+            }
         case .done:
-            Text("Turtle is ready").font(.headline)
-            Text("Turtle lives in the menu bar at the top right of your screen. Click the turtle and tell it what to do.")
+            Text("\(m.turtleName) is ready").font(.headline)
+            Text("\(m.turtleName) lives in the menu bar at the top right of your screen. Click the turtle and tell it what to do.")
                 .fixedSize(horizontal: false, vertical: true)
             if m.needsApproval {
                 Card(tint: .orange) {
@@ -494,7 +562,7 @@ struct SetupView: View {
                 }
             }
             Spacer()
-            HStack { Spacer(); Button("Open Turtle") { m.windows.closeSetup(); m.windows.showPanel(focusTask: true) }.keyboardShortcut(.defaultAction) }
+            HStack { Spacer(); Button("Open \(m.turtleName)") { m.windows.closeSetup(); m.windows.showPanel(focusTask: true) }.keyboardShortcut(.defaultAction) }
         case .failed(let why):
             Text("Turtle couldn't finish setting up").font(.headline)
             Text(Presenter.setupProblem(why, folder: m.config.organismPath.map { Migration.tilde(URL(fileURLWithPath: $0)) } ?? "~/Turtle"))
@@ -532,7 +600,7 @@ struct SetupView: View {
     }
 
     @ViewBuilder var modelChoice: some View {
-        Text("Choose Turtle's AI model").font(.headline)
+        Text("Choose \(m.turtleName)'s AI model").font(.headline)
         if let r = m.recommendation {
             Card {
                 Text("Recommended for this Mac").font(.caption).foregroundColor(.secondary)
@@ -584,29 +652,33 @@ struct DownloadRow: View {
 
 // MARK: - Turtle at work
 
-/// A small turtle crawling slowly across the card while a task runs; still when Reduce Motion is on.
+/// The app icon's turtle crawling slowly across the card while a task runs (its legs step through the crawl frames
+/// in Resources/Turtle); standing still at the start when Reduce Motion is on.
 struct CrawlingTurtle: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    static let size: CGFloat = 24
     var body: some View {
         GeometryReader { g in
             if reduceMotion {
-                Image(systemName: "tortoise.fill").foregroundColor(.green).frame(maxWidth: .infinity, alignment: .leading)
+                TurtleMark(name: "crawl-0", size: Self.size).frame(maxWidth: .infinity, alignment: .leading)
             } else {
                 TimelineView(.animation(minimumInterval: 1.0 / 8)) { tl in
+                    let now = tl.date.timeIntervalSinceReferenceDate
                     let period = 16.0          // seconds for one crossing: a slow crawl
-                    let t = tl.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: period * 2)
+                    let t = now.truncatingRemainder(dividingBy: period * 2)
                     let forward = t < period
                     let f = forward ? t / period : (t - period) / period
-                    let span = max(0, g.size.width - 22)
+                    let span = max(0, g.size.width - Self.size)
                     let x = forward ? span * f : span * (1 - f)
-                    let bob = sin(tl.date.timeIntervalSinceReferenceDate * 3) * 0.8
-                    Image(systemName: "tortoise.fill").foregroundColor(.green)
+                    let step = Int(now * 5) % TurtleArt.crawlFrames       // five leg positions a second
+                    let bob: CGFloat = step % 2 == 1 ? -0.6 : 0             // a small lift on each stride
+                    TurtleMark(name: "crawl-\(step)", size: Self.size)
                         .scaleEffect(x: forward ? 1 : -1, y: 1)
                         .offset(x: x, y: bob)
                 }
             }
         }
-        .frame(height: 16)
+        .frame(height: Self.size)
         .accessibilityHidden(true)
     }
 }
@@ -620,7 +692,7 @@ struct LiveView: View {
                 Text(Presenter.liveTitle(l)).font(.headline).lineLimit(3)
                     .help(l.asked ?? "")
                 CrawlingTurtle()
-                let act = Presenter.activity(l)
+                let act = Presenter.activity(l, name: m.turtleName)
                 Text(Presenter.liveMeta(l)).font(.caption).foregroundColor(.secondary)
                 if act.stalled {
                     Label { Text(act.text).font(.callout).fixedSize(horizontal: false, vertical: true) } icon: {
@@ -639,7 +711,7 @@ struct LiveView: View {
                     }
                     Text("This can take a few minutes.").font(.caption).foregroundColor(.secondary)
                 } else {
-                    LiveSteps(events: l.events ?? [])
+                    LiveSteps(events: l.events ?? [], name: m.turtleName)
                 }
                 Spacer(minLength: 0)
                 HStack {
@@ -648,7 +720,7 @@ struct LiveView: View {
                 }
             } else {
                 Text("Nothing is running right now.").font(.headline)
-                Text("When Turtle starts a task, you can watch it here step by step.").foregroundColor(.secondary)
+                Text("When \(m.turtleName) starts a task, you can watch it here step by step.").foregroundColor(.secondary)
                 Spacer()
             }
         }
@@ -662,6 +734,7 @@ struct LiveView: View {
 /// kept behind "Show Technical Steps" (UX round 3 M4).
 struct LiveSteps: View {
     let events: [LiveState.Event]
+    var name = Presenter.defaultName
     @State private var technical = false
 
     static func icon(_ e: LiveState.Event) -> String {
@@ -684,7 +757,7 @@ struct LiveSteps: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 8) {
                         if shown.isEmpty {
-                            Text("Turtle's steps appear here as it works.").font(.callout).foregroundColor(.secondary)
+                            Text("\(name)'s steps appear here as it works.").font(.callout).foregroundColor(.secondary)
                         }
                         ForEach(Array(shown.enumerated()), id: \.offset) { i, e in
                             HStack(alignment: .top, spacing: 8) {
@@ -766,7 +839,21 @@ struct SettingsView: View {
 
     var body: some View {
         Form {
-            Section("Models Turtle uses") {
+            Section("Name") {
+                let typed = m.nameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                let bad = !typed.isEmpty && Presenter.cleanName(typed) == nil
+                HStack {
+                    TextField("Your turtle's name", text: $m.nameDraft, prompt: Text(Presenter.defaultName))
+                        .onSubmit { if !bad { Task { await m.setTurtleName(m.nameDraft) } } }
+                    Button("Save") { Task { await m.setTurtleName(m.nameDraft) } }
+                        .disabled(bad || (Presenter.cleanName(typed) ?? Presenter.defaultName) == m.turtleName)
+                }
+                Text(bad ? Presenter.nameRule : m.nameError ?? "Shown in the menu bar panel, notifications and messages. "
+                     + "Leave it empty for \(Presenter.defaultName).")
+                    .font(.caption).foregroundColor(bad || m.nameError != nil ? .red : .secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Section("Models \(m.turtleName) uses") {
                 RosterList()
                 FoundModelsList(useLabel: "Use as Main") { f in Task { _ = await m.useFound(f) } }
                 if let r = m.recommendation, r.model.id != m.state?.model?.model {
@@ -779,7 +866,7 @@ struct SettingsView: View {
             }
             PicturesSection()
             Section("Background") {
-                Toggle("Start Turtle when I log in", isOn: Binding(get: { m.config.startAtLogin },
+                Toggle("Start \(m.turtleName) when I log in", isOn: Binding(get: { m.config.startAtLogin },
                                                                    set: { v in Task { await m.setStartAtLogin(v) } }))
                 if m.needsApproval {
                     HStack {
@@ -813,7 +900,7 @@ struct SettingsView: View {
         }
         .formStyle(.grouped)
         .frame(width: 480, height: 680)
-        .task { await m.loadModels() }
+        .task { await m.loadName(reset: true); await m.loadModels() }
         .confirmationDialog("Remove Coherent Turtle?", isPresented: $confirmRemove) {
             Button("Remove App, Keep Models and Folder") { Task { await m.remove(deleteModels: false, deleteOrganism: false) } }
             Button("Remove App and Move Models to Trash", role: .destructive) {
@@ -825,7 +912,7 @@ struct SettingsView: View {
                 }
             }
         } message: {
-            Text("Turtle stops and no longer starts when you log in. Then drag the app to the Trash.")
+            Text("\(m.turtleName) stops and no longer starts when you log in. Then drag the app to the Trash.")
         }
     }
 }
@@ -863,7 +950,7 @@ struct RosterList: View {
                     if rows.count > 1 {
                         Button("Remove") { Task { await m.rosterChange(["remove", r.id]) } }
                             .controlSize(.small)
-                            .help("Turtle stops using this model (the file stays on your Mac)")
+                            .help("\(m.turtleName) stops using this model (the file stays on your Mac)")
                     }
                 }
             }
@@ -880,7 +967,7 @@ struct RosterList: View {
                 Button("Look in a Folder...") { Task { await m.lookInFolder() } }
             }
             .controlSize(.small).fixedSize()
-            Text(RosterList.note(count: rows.count, switchSec: m.roster?.swaps?.medianSec))
+            Text(RosterList.note(count: rows.count, switchSec: m.roster?.swaps?.medianSec, name: m.turtleName))
                 .font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -893,27 +980,39 @@ struct RosterList: View {
         return parts.joined(separator: " · ")
     }
 
-    static func note(count: Int, switchSec: Double?) -> String {
-        if count <= 1 { return "Add another model to let Turtle pick the best one for each step." }
-        var t = "Turtle picks the right model for each step and keeps one loaded at a time."
+    static func note(count: Int, switchSec: Double?, name: String = Presenter.defaultName) -> String {
+        if count <= 1 { return "Add another model to let \(name) pick the best one for each step." }
+        var t = "\(name) picks the right model for each step and keeps one loaded at a time."
         if let sec = switchSec, sec > 10 { t += String(format: " Switching models takes about %.0f s on this Mac.", sec) }
         return t
     }
 }
 
 /// Picture models: Turtle writes the description, unloads its text model, makes the picture, loads it back.
+/// The models listed are the owner's own files found on this Mac (each copy by quant, size and where it is); a
+/// download is offered only when none is found.
 struct PicturesSection: View {
     @EnvironmentObject var m: AppModel
 
     static func getLabel(_ x: ImageModels.Row) -> String {
-        guard let mem = Presenter.memory(x.missingMb) else { return "Get Model" }
-        return "Get Model (" + String(mem.dropFirst()) + ")"
+        let what = x.isLocal ? "Get Missing Parts" : "Get Model"
+        guard let mem = Presenter.memory(x.missingMb) else { return what }
+        return what + " (" + String(mem.dropFirst()) + ")"
     }
 
     static func caption(_ x: ImageModels.Row) -> String {
         if let why = x.cannotRun { return why }
-        let lead = x.ready == true ? "Found on this Mac. " : "Parts already on this Mac are used; the rest is downloaded once. "
-        return lead + "License: " + (x.licence ?? "see the model's page") + "."
+        if let why = x.blocked { return "Can't be used: " + why + "." }
+        var lead: String
+        if x.isLocal {
+            lead = x.ready == true ? "Everything it needs is on this Mac. "
+                : x.gettable ? "Parts on this Mac are used; the missing ones are downloaded once. "
+                : "A part it needs isn't on this Mac and can't be downloaded here. Get it with the app that downloaded this model (for example Unsloth), then open Settings again. "
+        } else {
+            lead = "No usable copy on this Mac. Parts already here are used; the rest is downloaded once. "
+        }
+        lead += "License: " + (x.licence ?? "see the model's page") + "."
+        return lead
     }
 
     var body: some View {
@@ -924,39 +1023,69 @@ struct PicturesSection: View {
                     Text(note).font(.callout).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
             }
+            if let why = m.imageModelsCannotRun {
+                Text(why).font(.callout).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
             if let note = m.picturesNote {
                 Text(note).font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
             }
-            ForEach(m.imageModels) { x in
+            let local = m.imageModels.filter { $0.isLocal }
+            let offered = m.imageModels.filter { !$0.isLocal && $0.offer != false }
+            // a model turned on earlier under the download's name keeps working with the files found here
+            let earlier = m.imageModels.filter { !$0.isLocal && $0.ready == true && $0.id == m.imageModelInUse }
+            let ready = local.filter { $0.ready == true && $0.cannotRun == nil } + earlier
+            if !local.isEmpty {
+                Picker("\(m.turtleName) makes pictures with", selection: Binding(
+                    get: { m.imageModelInUse ?? "" },
+                    set: { v in Task { await m.useImageModel(v.isEmpty ? nil : v) } })) {
+                    Text("No pictures").tag("")
+                    ForEach(ready) { x in Text(x.isLocal ? x.title : (x.name ?? x.id)).tag(x.id) }
+                    if let cur = m.imageModelInUse, !ready.contains(where: { $0.id == cur }) {
+                        Text("A model no longer on this Mac").tag(cur)
+                    }
+                }
+                .disabled(ready.isEmpty && m.imageModelInUse == nil)
+                Text(ready.isEmpty ? "Found on this Mac, but none can be used yet (see below)."
+                     : "Found on this Mac (\(local.count)). Pick the one \(m.turtleName) uses; nothing is copied or downloaded.")
+                    .font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            ForEach(local + offered) { x in
                 VStack(alignment: .leading, spacing: 3) {
                     HStack {
-                        Text(Presenter.friendlyName(x.name ?? x.id)).font(.callout).help(x.name ?? x.id)
+                        Text(x.title).font(.callout).help(x.path ?? x.title).textSelection(.enabled)
                         Spacer()
-                        if x.cannotRun != nil {
+                        if x.cannotRun != nil || x.blocked != nil {
                             EmptyView()
-                        } else if x.ready == true {
-                            Toggle("Turtle can make pictures", isOn: Binding(
-                                get: { m.roster?.has(x.id) ?? false },
-                                set: { on in Task { await m.rosterChange(on ? ["add", x.id, "image"] : ["remove", x.id]) } }))
+                        } else if !x.isLocal && x.ready == true {
+                            Toggle("\(m.turtleName) can make pictures", isOn: Binding(
+                                get: { m.imageModelInUse == x.id },
+                                set: { on in Task { await m.useImageModel(on ? x.id : nil) } }))
                                 .labelsHidden().toggleStyle(.switch).controlSize(.small)
-                                .accessibilityLabel("Turtle can make pictures with \(Presenter.friendlyName(x.name ?? x.id))")
-                        } else {
+                                .accessibilityLabel("\(m.turtleName) can make pictures with \(x.title)")
+                        } else if x.ready != true && (x.gettable || !x.isLocal) {
                             Button(PicturesSection.getLabel(x)) {
                                 Task { await m.getImageModel(x.id) }
                             }
                             .controlSize(.small).disabled(m.downloadCancel != nil)
                         }
                     }
+                    if x.isLocal, let w = x.where_ {
+                        Text(w).font(.caption).foregroundColor(.secondary).help(x.path ?? w)
+                    }
+                    ForEach(x.partLines, id: \.self) { line in
+                        Text(line).font(.caption).foregroundColor(line.contains(": missing") ? .orange : .secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                     if m.downloadFor == "image" && m.downloadItem == x.id { DownloadRow() }
                     Text(PicturesSection.caption(x))
                         .font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
             }
-            if m.imageModels.contains(where: { m.roster?.has($0.id) ?? false }) {
+            if m.imageModelInUse != nil {
                 Toggle("Make pictures faster (uses more memory)", isOn: Binding(
                     get: { (m.roster?.maxLoaded ?? 1) >= 2 },
                     set: { on in Task { await m.rosterChange(["max-loaded", on ? "2" : "1"]) } }))
-                Text("Turned off, Turtle pauses its thinking model while it makes a picture. Turned on, it keeps it "
+                Text("Turned off, \(m.turtleName) pauses its thinking model while it makes a picture. Turned on, it keeps it "
                      + "loaded when this Mac has the memory.")
                     .font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
             }

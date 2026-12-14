@@ -34,8 +34,9 @@ enum Checks {
     }
 
     static func state(now: Bool = false, results: Bool = true, decision: Bool = false, paused: Bool = false,
-                      loop: Bool = true, modelDown: Bool = false, feed: Bool = false) -> AppState {
+                      loop: Bool = true, modelDown: Bool = false, feed: Bool = false, turtleName: String? = nil) -> AppState {
         var j = "{\"v\": 1, \"name\": \"Turtle\", \"mode\": \"turtle\", \"loop_running\": \(loop), \"paused\": \(paused),"
+        if let n = turtleName { j += "\"turtle_name\": \"\(n)\"," }
         j += "\"default_pipe\": \"open\", \"waiting\": 0, \"model\": {\"model\": \"qwen3.5-9b\", \"engine\": \"llama.cpp\"},"
         if now {
             j += "\"now\": {\"member\": \"root\", \"asked\": \"Sort the receipts in Downloads into a spending table\","
@@ -110,6 +111,9 @@ enum Checks {
             ("panel-needs-approval", model(state(), approval: true), 0),
             ("panel-feed", model(state(now: true, feed: true)), 0),
             ("panel-model-server-down", model(state(modelDown: true)), 0),
+            // the owner named their turtle (owner 2026-12): header, task box, status and feed use the name
+            ("panel-named", model(state(now: true, feed: true, turtleName: "Shelly")), 0),
+            ("panel-named-waiting", model(state(modelDown: true, turtleName: "Shelly")), 0),
         ]
         let setup: [(String, SetupStep, DownloadProgress?)] = [
             ("setup-1-welcome", .welcome, nil),
@@ -130,6 +134,10 @@ enum Checks {
         }
         shots.append(("setup-6b-done-needs-approval", model(state(), step: .done, approval: true), 1))
         shots.append(("settings", model(state()), 2))
+        shots.append(("settings-named", model(state(turtleName: "Shelly")), 2))
+        let nm = model(state(), step: .background)
+        nm.nameDraft = "Shelly"
+        shots.append(("setup-5b-background-named", nm, 1))
         // P2.5 B/C: several models + a picture model; a picture in the panel; the live view while a picture is made
         let rm = model(state())
         rm.models = [ModelRow(id: "qwen3.5-9b", name: "Qwen3.5 9B", here: true),
@@ -281,6 +289,10 @@ enum Checks {
         await m.poll()
         rec("the loop answers (app-state)", running, "loop_running \(String(describing: m.state?.loopRunning)); mode \(modeBefore) -> \(m.config.serviceMode ?? "none"); \(m.config.serviceDetail ?? ""); error \(m.error ?? "-")")
 
+        let art = TurtleArt.names.filter { TurtleArt.images[$0] == nil }
+        rec("the turtle pictures are in the app", art.isEmpty, art.isEmpty ? "\(TurtleArt.names.count) pictures" : "missing: \(art.joined(separator: ", "))",
+            critical: false)
+
         m.taskText = "Write one sentence about turtles into NOTES/turtle.md."
         await m.send()
         let reqs = (try? FileManager.default.contentsOfDirectory(atPath: (m.config.organismPath ?? "") + "/.organism/turtle/requests")) ?? []
@@ -316,19 +328,28 @@ enum Checks {
     }
 }
 
-/// Every menu-bar look side by side, at menu-bar size and larger (CI screenshot only).
+/// Every menu-bar look side by side, at menu-bar size and larger, and below them the turtle as the windows show it
+/// (header, task list, the crawl frames) (CI screenshot only).
 struct MenuBarIcons: View {
     let looks: [(String, Mood, Bool)] = [("Resting", .resting, false), ("Working", .working, false),
                                          ("Waiting", .waiting, false), ("Needs you", .needsYou, false),
                                          ("Problem", .problem, false), ("Paused", .resting, true)]
     var body: some View {
-        HStack(spacing: 18) {
-            ForEach(Array(looks.enumerated()), id: \.offset) { _, l in
-                VStack(spacing: 6) {
-                    MoodIcon(mood: l.1, paused: l.2)
-                    MoodIcon(mood: l.1, paused: l.2).scaleEffect(2.5).frame(width: 46, height: 46)
-                    Text(l.0).font(.caption2).foregroundColor(.secondary)
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 18) {
+                ForEach(Array(looks.enumerated()), id: \.offset) { _, l in
+                    VStack(spacing: 6) {
+                        MoodIcon(mood: l.1, paused: l.2)
+                        MoodIcon(mood: l.1, paused: l.2).scaleEffect(2.5).frame(width: 46, height: 46)
+                        Text(l.0).font(.caption2).foregroundColor(.secondary)
+                    }
                 }
+            }
+            HStack(alignment: .bottom, spacing: 14) {
+                TurtleMark(size: 30)
+                TurtleMark(name: "turtle-small", size: 16)
+                ForEach(0..<TurtleArt.crawlFrames, id: \.self) { i in TurtleMark(name: "crawl-\(i)", size: CrawlingTurtle.size) }
+                TurtleMark(size: 64)
             }
         }
         .padding(16)

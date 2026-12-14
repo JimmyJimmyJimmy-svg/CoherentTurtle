@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """make_icons.py — draw the app's pictures: the app icon (1024 + hand-simplified 16/32/64 masters), the five
-menu-bar template images and the disk-image background. Deterministic; needs Pillow, which the Mac build machine
+menu-bar template images, the turtle shown inside the app's windows (Resources/Turtle: still poses and four crawl
+frames, 1x and 2x) and the disk-image background. Deterministic; needs Pillow, which the Mac build machine
 does not have, so the outputs are committed and the build only copies them.
 
     python3 mac/build/make_icons.py [--sheet DIR]     # --sheet also writes a contact sheet for review
@@ -45,19 +46,23 @@ def hex_pts(cx, cy, r, sx=1.0):
     return [(cx + sx * r * math.sin(math.radians(60 * i)), cy - r * math.cos(math.radians(60 * i))) for i in range(6)]
 
 
-def turtle_shapes(head_scale=1.0, leg_scale=1.0):
-    """The turtle in its own frame (shell half-length 1, head towards -y). Convex polygons only."""
+def turtle_shapes(head_scale=1.0, leg_scale=1.0, step=0.0):
+    """The turtle in its own frame (shell half-length 1, head towards -y). Convex polygons only.
+    step (-1..1) is the crawl: one diagonal pair of legs (front right + back left) swings forward while the other
+    swings back, and the head nods a little; 0 is the still pose every icon uses."""
     hs, ls = head_scale, leg_scale
+    a, b = 0.16 * step, -0.16 * step                     # forward shift of the two diagonal pairs (shell units)
+    hy = -0.03 * abs(step)                                # the head reaches out a little on each stride
     skin = [
-        ellipse_pts(0, -0.98, 0.20 * hs, 0.26 * hs),                         # neck
-        ellipse_pts(0, -1.08 - 0.20 * hs, 0.28 * hs, 0.31 * hs),             # head, forward and a little raised
-        ellipse_pts(0.80, -0.50, 0.31 * ls, 0.20 * ls, -32),                 # front legs reach forward
-        ellipse_pts(-0.80, -0.50, 0.31 * ls, 0.20 * ls, 32),
-        ellipse_pts(0.70, 0.76, 0.28 * ls, 0.19 * ls, 40),                   # back legs
-        ellipse_pts(-0.70, 0.76, 0.28 * ls, 0.19 * ls, -40),
+        ellipse_pts(0, -0.98 + hy, 0.20 * hs, 0.26 * hs),                    # neck
+        ellipse_pts(0, -1.08 - 0.20 * hs + hy, 0.28 * hs, 0.31 * hs),        # head, forward and a little raised
+        ellipse_pts(0.80, -0.50 - a, 0.31 * ls, 0.20 * ls, -32 - 40 * step),  # front legs reach forward
+        ellipse_pts(-0.80, -0.50 - b, 0.31 * ls, 0.20 * ls, 32 - 40 * step),
+        ellipse_pts(0.70, 0.76 - b, 0.28 * ls, 0.19 * ls, 40 + 30 * step),   # back legs
+        ellipse_pts(-0.70, 0.76 - a, 0.28 * ls, 0.19 * ls, -40 + 30 * step),
     ]
     shell = ellipse_pts(0, 0, 0.88, 1.0)
-    head_c = (0, -1.08 - 0.20 * hs)
+    head_c = (0, -1.08 - 0.20 * hs + hy)
     eye = ellipse_pts(head_c[0] + 0.12 * hs, head_c[1] - 0.06 * hs, 0.065 * hs, 0.065 * hs)
     return {"skin": skin, "shell": shell, "eye": eye}
 
@@ -211,6 +216,83 @@ DETAIL = {
     32: dict(level=1, gap=60, head=1.35, legs=1.35, fit=365, angle=60.0, side=False, light=False, shadow=False, hex=0.64),
     16: dict(level=0, gap=60, head=1.55, legs=1.6, fit=360, angle=84.0, skin=(0xF4, 0xEC, 0xD6), side=False, light=False, shadow=False, hex=0.66),
 }
+
+
+# ---------------------------------------------------------------- the turtle inside the app's windows
+# The app icon's turtle without its tile, on a transparent background, for the panel header, the task list and the
+# crawl while a task runs. Same colours; a thin dark-teal rim keeps the pale shell and skin readable on a light
+# window, and the pale fills carry it on a dark one. Each picture comes at 1x and 2x pixels for its point size.
+RIM = (0x0E, 0x5A, 0x51)
+ART = {
+    # name: (points, angle); the detail follows the pixel size (art_detail)
+    "turtle": (32, ANGLE),                         # the icon's pose: panel header
+    "turtle-small": (16, 60.0),                    # task list row ("working"); turned like the 32 px icon
+    "crawl": (24, 90.0),                           # heading right, frames crawl-0..3 (see CRAWL_STEPS)
+}
+CRAWL_STEPS = (0.0, 1.0, 0.0, -1.0)                # one full stride: still, left pair forward, still, right pair
+
+
+def art_detail(px):
+    """Fewer, bigger parts as the picture gets smaller (as the hand-simplified icon masters do)."""
+    if px >= 48:
+        return dict(level=2, gap=0.17, head=1.08, legs=1.08, side=True, rim=0.045)
+    if px >= 28:
+        return dict(level=1, gap=0.2, head=1.25, legs=1.25, side=True, rim=0.07, hex=0.6)
+    return dict(level=1, gap=0.2, head=1.45, legs=1.45, side=False, rim=0.10, hex=0.64)
+
+
+def turtle_art(px, angle, step=0.0):
+    d = art_detail(px)
+    ss = 16
+    S = px * ss
+    size = (S, S)
+    rim = d["rim"]                                         # in shell units
+    still = turtle_shapes(d["head"], d["legs"])            # framed on the still pose so the crawl frames line up
+    sh = turtle_shapes(d["head"], d["legs"], step)
+    side_dy = 0.085 if d["side"] else 0.0
+    pad = S * 0.03
+    fr = Frame(still, (pad, pad, S - pad, S - pad), angle=angle, extra_down=side_dy + 2 * rim)
+    # Frame fits the bare figure; shrink so the rim fits inside the canvas too
+    k0 = fr.k
+    fr.k = k0 / (1 + 2.4 * rim)
+    fr.ox = S / 2 - (S / 2 - fr.ox) * fr.k / k0
+    fr.oy = S / 2 - (S / 2 - fr.oy) * fr.k / k0
+    side_px = side_dy * fr.k
+    skin_p = [fr(p) for p in sh["skin"]]
+    shell_p = fr(sh["shell"])
+    r = rim * fr.k
+    skin_m = mask(size, skin_p)
+    shell_m = mask(size, [shell_p])
+    side_m = mask(size, [shell_p], (0, side_px)) if d["side"] else Image.new("L", size, 0)
+    outline = [offset_poly(p, -r) for p in skin_p + [shell_p]]
+    rim_m = mask(size, outline)
+    if d["side"]:
+        rim_m = ImageChops.lighter(rim_m, mask(size, [offset_poly(shell_p, -r)], (0, side_px)))
+    img = Image.new("RGBA", size, (0, 0, 0, 0))
+    img.paste(Image.new("RGBA", size, RIM + (255,)), (0, 0), rim_m)
+    img.paste(Image.new("RGBA", size, SKIN + (255,)), (0, 0), skin_m)
+    if d["side"]:
+        img.paste(Image.new("RGBA", size, SHELL_SIDE + (255,)), (0, 0), side_m)
+    # the rim between shell and legs/head, so the shell reads as lying on top of them
+    img.paste(Image.new("RGBA", size, RIM + (255,)), (0, 0),
+              ImageChops.subtract(mask(size, [offset_poly(shell_p, -r * 0.6)]), shell_m))
+    img.paste(gradient(size, SHELL_HI, SHELL_LO).convert("RGBA"), (0, 0), shell_m)
+    sc = scute_mask(size, fr, d["gap"], d["level"], d.get("hex", 0.46))
+    sc = ImageChops.multiply(sc, shell_m)
+    img.paste(gradient(size, SCUTE_HI, SCUTE_LO).convert("RGBA"), (0, 0), sc)
+    img.paste(Image.new("RGBA", size, EYE + (255,)), (0, 0), mask(size, [fr(sh["eye"])]))
+    return img.resize((px, px), Image.LANCZOS)
+
+
+def art_images():
+    """{file stem: image}: <name>.png at 1x and <name>-2x.png at 2x pixels ('-2x', not '@2x': see png_bytes)."""
+    out = {}
+    for name, (pt, angle) in ART.items():
+        steps = [(name + "-%d" % i, s) for i, s in enumerate(CRAWL_STEPS)] if name == "crawl" else [(name, 0.0)]
+        for stem, s in steps:
+            out[stem] = turtle_art(pt, angle, s)
+            out[stem + "-2x"] = turtle_art(pt * 2, angle, s)
+    return out
 
 
 # ---------------------------------------------------------------- menu bar templates (36 x 36, alpha only)
@@ -393,6 +475,26 @@ def contact_sheet(out_dir, icons, bars):
     print("contact sheet:", os.path.join(out_dir, "sheet.png"))
 
 
+def art_sheet(out_dir, art):
+    """The in-app turtles on a light and a dark window background: real size, then 6x nearest-neighbour."""
+    names = [n for n in art if not n.endswith("-2x")]
+    W, z = 40 + sum(art[n + "-2x"].size[0] * 3 + 30 for n in names), 3
+    sheet = Image.new("RGB", (W, 2 * 230), (0, 0, 0))
+    for row, bgc in enumerate(((0xEC, 0xEC, 0xEC), (0x28, 0x28, 0x28))):
+        y0 = row * 230
+        sheet.paste(bgc, (0, y0, W, y0 + 230))
+        x = 20
+        for n in names:
+            one, two = art[n], art[n + "-2x"]
+            sheet.paste(one, (x, y0 + 10), one)
+            sheet.paste(two, (x + one.size[0] + 8, y0 + 10), two)
+            big = two.resize((two.size[0] * z, two.size[1] * z), Image.NEAREST)
+            sheet.paste(big, (x, y0 + 30 + two.size[1]), big)
+            x += big.size[0] + 30
+    sheet.save(os.path.join(out_dir, "inapp.png"))
+    print("in-app sheet:", os.path.join(out_dir, "inapp.png"))
+
+
 def main():
     sheet_dir = None
     if "--sheet" in sys.argv:
@@ -410,10 +512,14 @@ def main():
     for st in ("resting", "working", "needs", "problem", "paused"):
         bars[st] = menubar(st)
         save(bars[st], os.path.join(RES, "MenuBar", st + ".png"))
+    art = art_images()
+    for stem, img in art.items():
+        save(img, os.path.join(RES, "Turtle", stem + ".png"))
     save(dmg_background(1, app_name), os.path.join(RES, "DMGBackground.png"))
     save(dmg_background(2, app_name), os.path.join(RES, "DMGBackground-2x.png"))
     if sheet_dir:
         contact_sheet(sheet_dir, icons, bars)
+        art_sheet(sheet_dir, art)
 
 
 if __name__ == "__main__":

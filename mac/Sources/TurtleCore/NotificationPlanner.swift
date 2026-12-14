@@ -73,20 +73,20 @@ public enum NotificationPlanner {
     }
 
     /// Title and body of a notification, in plain words.
-    public static func words(_ p: Post) -> (title: String, body: String) {
+    public static func words(_ p: Post, name: String = Presenter.defaultName) -> (title: String, body: String) {
         switch p {
         case .finished(let r):
             if r.kind == "image" {
-                let head = Presenter.isGood(r.outcome) ? "Turtle made a picture"
-                    : r.outcome == "stopped" ? "Picture stopped" : "Turtle couldn't make a picture"
+                let head = Presenter.isGood(r.outcome) ? "\(name) made a picture"
+                    : r.outcome == "stopped" ? "Picture stopped" : "\(name) couldn't make a picture"
                 return (head, r.title ?? r.asked ?? "")
             }
-            let head = Presenter.isGood(r.outcome) ? "Turtle finished" : "Turtle: " + Presenter.outcomeText(r.outcome)
+            let head = Presenter.isGood(r.outcome) ? "\(name) finished" : "\(name): " + Presenter.outcomeText(r.outcome)
             return (head, r.title ?? r.asked ?? "")
         case .decision(let d):
-            return ("Turtle needs your decision", d.question ?? "")
+            return ("\(name) needs your decision", d.question ?? "")
         case .problem(_, let text):
-            return ("Turtle has a problem", text)
+            return ("\(name) has a problem", text)
         }
     }
 }

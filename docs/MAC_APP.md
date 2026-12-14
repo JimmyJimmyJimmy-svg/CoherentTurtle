@@ -13,7 +13,8 @@ Needs: a Mac with Apple silicon (M1 or newer), macOS 13 or newer, about 1 GB for
 3. Open it from Applications. This version is not yet registered with Apple, so the first time macOS stops it: click
    **Done**, then **System Settings > Privacy & Security > Open Anyway**, then open the app again. Only once.
 4. A short setup: choose the model (the recommended one for your Mac, or a `.gguf` file / safetensors folder you
-   already have), allow notifications, done. The turtle appears in the menu bar.
+   already have), give your turtle a name if you like (or keep Turtle), allow notifications, done. The turtle
+   appears in the menu bar.
 
 ## Use
 
@@ -30,6 +31,10 @@ Click the turtle in the menu bar:
 - When Turtle needs a decision, the question appears with its choices (also as a notification with buttons).
 - **Pause / Resume**, **Folder** (your Turtle folder), and in the `...` menu: Settings, Advanced (the full console in
   your browser, already signed in), Quit.
+
+**Your turtle's name.** Settings > Name changes it (1-24 characters, one line; empty = Turtle). The panel, the task
+box, notifications, the live view and the command line (`organism turtle status`) use it; the app itself stays Coherent
+Turtle. From Terminal: `organism turtle set name "Shelly"` (only you, not a task the turtle runs, can rename it).
 
 **Models already on this Mac.** The model step and Settings list the models other apps keep: the Hugging Face cache
 (where Unsloth, TensorFold, mlx-lm and transformers download), LM Studio, Ollama, Jan, GPT4All and llama.cpp's cache,

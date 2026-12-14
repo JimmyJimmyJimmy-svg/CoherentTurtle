@@ -33,6 +33,8 @@ final class AppModel: ObservableObject {
     @Published var roster: Roster?
     @Published var imageModels: [ImageModels.Row] = []
     @Published var imageModelsNote: String? = "Looking for picture models..."
+    /// Why this Mac cannot make pictures at all (e.g. the macOS version), from `organism image models --json`.
+    @Published var imageModelsCannotRun: String?
     @Published var live: LiveState?
     private var liveTimer: Timer?
     private var liveBusy = false
@@ -58,6 +60,12 @@ final class AppModel: ObservableObject {
     @Published var downloadFor: String?
     @Published var downloadItem: String?
     @Published var picturesNote: String?    // e.g. a stopped picture-model download, shown in Pictures
+    /// the name saved last from this app (shown until a state read carries it, e.g. during setup)
+    @Published var savedName: String?
+    /// the name being typed (setup's last step, Settings)
+    @Published var nameDraft = ""
+    /// why the name typed was not saved (shown under the name field)
+    @Published var nameError: String?
 
     let places: Places
     let toolkit: Toolkit
@@ -69,6 +77,11 @@ final class AppModel: ObservableObject {
     let preview: Bool
 
     var mood: Mood { Presenter.mood(stateError == nil ? state : nil, error: stateError) }   // review M1
+
+    /// What the person calls their turtle ("Turtle" until they name it; owner 2026-12). The app's own name stays.
+    var turtleName: String {
+        Presenter.cleanName(state?.turtleName) ?? Presenter.cleanName(savedName) ?? Presenter.defaultName
+    }
 
     init(preview: Bool = false, state: AppState? = nil) {
         self.preview = preview
@@ -203,19 +216,19 @@ final class AppModel: ObservableObject {
         error = stateError
         var problems: [(cause: String, text: String)] = []
         if let s = s, s.mode == "turtle", s.loopRunning == false, s.paused != true, config.firstRunDone {
-            problems.append(("loop", "Turtle stopped. Click here, then choose Start Turtle."))
+            problems.append(("loop", "\(turtleName) stopped. Click here, then choose Start \(turtleName)."))
         }
         if let s = s, let w = s.waitingOn, s.paused != true {
-            problems.append(("waiting-" + (w.kind ?? ""), Presenter.waitingText(w)))
+            problems.append(("waiting-" + (w.kind ?? ""), Presenter.waitingText(w, name: turtleName)))
         }
         if let free = freeDiskGB(), free < 3 {
-            problems.append(("disk", "Your disk is almost full (\(Int(free)) GB free). Turtle may stop."))
+            problems.append(("disk", "Your disk is almost full (\(Int(free)) GB free). \(turtleName) may stop."))
         }
         if let s = s {
             var seen = config.seen
             let posts = NotificationPlanner.plan(s, seen: &seen, appProblems: problems)
             config.seen = seen
-            for p in posts { Notifier.shared.post(p) }
+            for p in posts { Notifier.shared.post(p, name: turtleName) }
             saveConfig(onlyIfChanged: true)
         }
     }
@@ -244,6 +257,15 @@ final class AppModel: ObservableObject {
 
     // MARK: the panel's actions (each one is an existing toolkit command)
 
+    /// Ask again for something that did not finish (the text box is left as it is).
+    func tryAgain(_ text: String) async {
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty else { return }
+        let r = await toolkit.ask(t)
+        if r.ok { error = nil; flash = "Asked again."; await poll() } else { error = "That didn't work: \(r.message)" }
+        Task { try? await Task.sleep(nanoseconds: 5_000_000_000); self.flash = nil }
+    }
+
     func send() async {
         let t = taskText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { return }
@@ -259,7 +281,7 @@ final class AppModel: ObservableObject {
                 pendingTask = t
                 Task { try? await Task.sleep(nanoseconds: 60_000_000_000); if self.pendingTask == t { self.pendingTask = nil } }
             } else {
-                flash = "Added. Turtle starts it when the current task is done."
+                flash = "Added. \(turtleName) starts it when the current task is done."
             }
             Task { try? await Task.sleep(nanoseconds: 5_000_000_000); self.flash = nil }
             await poll()
@@ -358,7 +380,7 @@ final class AppModel: ObservableObject {
     }
 
     func startTurtle() async {
-        busy = "Starting Turtle..."
+        busy = "Starting \(turtleName)..."
         let r = await service.kick(mode: config.serviceMode, toolkit: toolkit)
         busy = nil
         if !r.ok {
@@ -451,6 +473,41 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// Name the turtle (`organism turtle set name`; empty = back to Turtle). False when the name can't be used.
+    @discardableResult
+    func setTurtleName(_ text: String) async -> Bool {
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let clean = Presenter.cleanName(t)
+        guard t.isEmpty || clean != nil else {
+            nameError = Presenter.nameRule
+            return false
+        }
+        guard !preview else { savedName = clean; nameError = nil; return true }
+        let r = await toolkit.run(["turtle", "set", "name", clean ?? "none"], timeout: 30)
+        guard r.ok else { nameError = "The name wasn't saved: \(r.message)"; return false }
+        nameError = nil
+        savedName = clean ?? Presenter.defaultName
+        state?.turtleName = savedName       // shown now; the next state read confirms it
+        nameDraft = clean ?? ""
+        if config.firstRunDone {
+            flash = "Name saved."
+            Task { try? await Task.sleep(nanoseconds: 5_000_000_000); self.flash = nil }
+            await poll()
+        }
+        return true
+    }
+
+    /// The name already set for this folder (an earlier install's folder may have one), for the name field.
+    /// reset: the field shows the saved name (Settings opening); otherwise a name being typed is kept (setup).
+    func loadName(reset: Bool = false) async {
+        if state == nil, !preview, toolkit.organism != nil, let s = await toolkit.appState().0,
+           let n = Presenter.cleanName(s.turtleName) {
+            savedName = n
+        }
+        if reset || nameDraft.isEmpty { nameDraft = turtleName == Presenter.defaultName ? "" : turtleName }
+        if reset { nameError = nil }
+    }
+
     func setSpendCap(_ text: String) async {
         let v = text.trimmingCharacters(in: .whitespaces)
         let r = await toolkit.run(["turtle", "set", "spend_cap_usd", v.isEmpty ? "none" : v], timeout: 30)
@@ -479,6 +536,7 @@ final class AppModel: ObservableObject {
         let i = await toolkit.run(["image", "models", "--json"], timeout: 120)
         if i.ok, let rows = try? JSONDecoder().decode(ImageModels.self, from: Data(i.out.utf8)) {
             imageModels = rows.models
+            imageModelsCannotRun = rows.cannotRun
             imageModelsNote = rows.models.isEmpty ? "No picture models are listed in this version." : nil
         } else {
             imageModelsNote = "Picture models couldn't be listed: \(i.message)"
@@ -496,6 +554,21 @@ final class AppModel: ObservableObject {
     /// Let Turtle use another model on this Mac too (it switches between them per step).
     func addToRoster(_ id: String, role: String = "general") async { await rosterChange(["add", id, role]) }
 
+    /// The picture model Turtle uses: exactly one (or none) of the image models in the roster.
+    var imageModelInUse: String? { roster?.models.first { $0.role == "image" }?.id }
+
+    /// Make pictures with this model (nil = no pictures): the other picture models leave the roster.
+    func useImageModel(_ id: String?) async {
+        guard !preview else { return }
+        error = nil
+        let current = roster?.models.filter { $0.role == "image" }.map { $0.id } ?? []
+        for c in current where c != id {
+            let r = await toolkit.run(["model", "roster", "remove", c], timeout: 60)
+            if !r.ok { error = "That change didn't work: \(r.message)" }
+        }
+        if let id, !current.contains(id) { await rosterChange(["add", id, "image"]) } else { await loadRoster() }
+    }
+
     /// Get the missing parts of an image model (downloaded pinned; parts already here are used in place), then
     /// let Turtle use it.
     func getImageModel(_ id: String) async {
@@ -506,7 +579,7 @@ final class AppModel: ObservableObject {
         if cancelled {
             picturesNote = Self.stoppedWords
             await loadRoster()
-        } else if r.ok { await rosterChange(["add", id, "image"]) } else {
+        } else if r.ok { await useImageModel(id) } else {
             error = "The picture model could not be set up: \(r.message)"
             await loadRoster()
         }
@@ -709,7 +782,11 @@ final class AppModel: ObservableObject {
     }
 
     func finishSetup(notifications: Bool) async {
-        step = .working("Starting Turtle...")
+        let want = nameDraft.trimmingCharacters(in: .whitespacesAndNewlines)     // empty: keep (or go back to) Turtle
+        if want.isEmpty ? turtleName != Presenter.defaultName : Presenter.cleanName(want) != turtleName {
+            guard await setTurtleName(want) else { return }       // the step says what is wrong; nothing started yet
+        }
+        step = .working("Starting \(turtleName)...")
         if notifications {
             await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
                 Notifier.shared.requestPermission { _ in c.resume() }

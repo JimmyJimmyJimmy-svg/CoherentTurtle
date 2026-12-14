@@ -388,6 +388,60 @@ final class AgentPlanTests: XCTestCase {
         XCTAssertEqual(im.models.first?.ready, false)
     }
 
+    /// Regression (owner's Mac, 2026-12): Pictures must list the owner's own Qwen-Image files, told apart by quant,
+    /// size and place, with the shared parts found on the Mac or said missing; a download only when none is found.
+    func testImageModelsOwnersFiles() throws {
+        let im = try JSONDecoder().decode(ImageModels.self, from: Data("""
+        {"models":[
+         {"id":"here-qwen-image-2.1-turbo-q4-k-m-fe74af","local":true,"family":"Qwen-Image","generation":"2.1",
+          "name":"Qwen Image 2.1 Turbo","quant":"Q4_K_M","turbo":true,"format":"gguf","path":"/h/q4.gguf",
+          "source":"Hugging Face","where":"Hugging Face (unsloth/Qwen-Image-2.1-Turbo-GGUF)","size_gb":3.9,
+          "licence":"Qwen Research","mem_mb":12000,
+          "parts":{"diffusion":{"path":"/h/q4.gguf","source":"Hugging Face","where":"Hugging Face (u/r)","size":1,
+                   "size_gb":3.9,"quant":"Q4_K_M","file":"q4.gguf"},
+                   "llm":{"path":"/h/enc/Qwen3-VL-8B-Q6_K.gguf","source":"Hugging Face","where":"Hugging Face (s/e)",
+                   "size":1,"size_gb":6.0,"quant":"Q6_K","file":"Qwen3-VL-8B-Q6_K.gguf"},"vae":null},
+          "missing":["vae"],"missing_words":{"vae":"VAE (Qwen-Image 2.1 VAE)"},"can_get":["vae"],"missing_mb":644,
+          "ready":false,"blocked":null,"params":{"steps":8},"extra_args":[],"catalog":"qwen-image-2.1-turbo",
+          "label":"Qwen Image 2.1 Turbo · Q4_K_M · 3.9 GB","cannot_run":null},
+         {"id":"here-qwen-image-2.1-q8-0-0a1b2c","local":true,"name":"qwen image 2.1","quant":"Q8_0","size_gb":7.0,
+          "where":"Models folder (~/models)","parts":{"diffusion":{"path":"/m/q8.gguf"},"llm":null,"vae":null},
+          "missing":["llm","vae"],"missing_words":{"llm":"text encoder (Qwen2.5-VL 7B, GGUF)","vae":"VAE"},
+          "can_get":[],"missing_mb":0,"ready":false,"blocked":null,"label":"qwen image 2.1 · Q8_0 · 7.0 GB"}],
+         "cannot_run":"the image engine needs macOS 26 or later (this Mac runs 15.5)"}
+        """.utf8))
+        XCTAssertEqual(im.local.count, 2)
+        XCTAssertTrue(im.downloads.isEmpty)
+        XCTAssertEqual(im.cannotRun, "the image engine needs macOS 26 or later (this Mac runs 15.5)")
+        let a = im.models[0], b = im.models[1]
+        XCTAssertNotEqual(a.title, b.title)
+        XCTAssertEqual(a.title, "Qwen Image 2.1 Turbo · Q4_K_M · 3.9 GB")
+        XCTAssertEqual(a.partLines, ["Text encoder: Qwen3-VL-8B-Q6_K.gguf, Hugging Face (s/e)",
+                                     "VAE: missing — needs VAE (Qwen-Image 2.1 VAE)"])
+        XCTAssertTrue(a.gettable)
+        XCTAssertFalse(b.gettable)                  // nothing compatible pinned: no download offered
+        XCTAssertEqual(b.partLines.first, "Text encoder: missing — needs text encoder (Qwen2.5-VL 7B, GGUF)")
+    }
+
+    /// Regression (owner's Mac, 2026-12): a task that did not finish says why and is not called "Stopped" unless
+    /// the owner stopped it.
+    func testFailedTaskSaysWhy() throws {
+        let st = try JSONDecoder().decode(AppState.self, from: Data("""
+        {"requests":[{"id":"r1","asked":"make a page","state":"failed","outcome":"crash","turn_id":"t1",
+          "reason":"The AI model engine stopped: the model is built on 'qwen4zz'"},
+          {"id":"r2","asked":"notes","state":"stopped","outcome":"stopped","turn_id":"t2"}],
+         "results":[{"turn_id":"t1","outcome":"crash","title":"Did not finish: make a page",
+          "reason":"The AI model engine stopped: the model is built on 'qwen4zz'","stopped_by_you":false,
+          "details":["llama_model_load: error loading model"],"log":"/o/logs/root-1.jsonl"},
+          {"turn_id":"t2","outcome":"stopped","title":"Stopped: notes","reason":"You stopped it.","stopped_by_you":true}]}
+        """.utf8))
+        XCTAssertTrue(Presenter.requestMeta(st.requests![0], waitingOn: nil).hasPrefix("Did not finish"))
+        XCTAssertTrue(Presenter.requestMeta(st.requests![1], waitingOn: nil).hasPrefix("Stopped"))
+        XCTAssertTrue(st.results![0].failed)
+        XCTAssertFalse(st.results![1].failed)
+        XCTAssertEqual(st.results![0].details?.count, 1)
+    }
+
     func testDownloadTimeLeftAndCancel() {
         var c = DownloadClock()
         let t0 = Date(timeIntervalSince1970: 1000)
@@ -445,5 +499,56 @@ final class AgentPlanTests: XCTestCase {
         XCTAssertEqual(Presenter.setupProblem("Permission denied", folder: "~/Turtle"),
                        "macOS didn't let Turtle write to its folder (~/Turtle). Check that your home folder isn't locked, "
                        + "then click Try Again.")
+    }
+
+    /// The owner names their turtle (owner 2026-12): every sentence that says Turtle to the person uses the name;
+    /// unset, empty or unshowable names read as "Turtle".
+    func testTurtleNameInSentences() throws {
+        var s = try AppState.decode(Data(TurtleCoreTests.sample.utf8))
+        XCTAssertNil(s.turtleName)
+        XCTAssertEqual(Presenter.turtleName(s), "Turtle")                       // an older toolkit: no field
+        XCTAssertEqual(Presenter.turtleName(nil), "Turtle")
+        let named = TurtleCoreTests.sample.replacingOccurrences(of: #""mode": "turtle","#, with: #""mode": "turtle", "turtle_name": "Shelly","#)
+        s = try AppState.decode(Data(named.utf8))
+        XCTAssertEqual(s.turtleName, "Shelly")
+        XCTAssertEqual(s.name, "org")                                           // the folder's name is separate
+        XCTAssertEqual(Presenter.turtleName(s), "Shelly")
+        XCTAssertEqual(Presenter.taskPrompt(Presenter.turtleName(s)), "What should Shelly do?")
+        s.now = nil; s.paused = true
+        XCTAssertEqual(Presenter.headline(s, error: nil), "Paused. Shelly starts nothing new until you resume.")
+        s.paused = false; s.loopRunning = false
+        XCTAssertEqual(Presenter.headline(s, error: nil), "Shelly isn't running, so new tasks will wait.")
+        s.loopRunning = true; s.decisions = []; s.waiting = 0
+        XCTAssertEqual(Presenter.headline(s, error: nil), "Resting. Tell Shelly what to do.")
+        s.waitingOn = .init(kind: "parked")
+        XCTAssertEqual(Presenter.headline(s, error: nil),
+                       "Your task is waiting: Shelly paused itself after repeated problems. Open Advanced to see why, then resume.")
+        s.waitingOn = .init(kind: "held", retryInSec: 60)
+        XCTAssertEqual(Presenter.headline(s, error: nil), "Your task is waiting: Shelly can't start it yet. Shelly checks again in 1 min.")
+        XCTAssertEqual(Presenter.waitingText(.init(kind: "held")), "Your task is waiting: Turtle can't start it yet.")
+        let rq = AppState.Request(id: "r1", asked: "x", state: "waiting", reasonKind: "held")
+        XCTAssertEqual(Presenter.requestMeta(rq, waitingOn: nil, name: "Shelly"), "Waiting: Shelly can't start it yet")
+        XCTAssertEqual(Presenter.requestMeta(rq, waitingOn: nil), "Waiting: Turtle can't start it yet")
+        var l = LiveState()
+        l.lastActivitySec = 400; l.stallAfterSec = 600
+        XCTAssertTrue(Presenter.activity(l, name: "Shelly").text.contains("Shelly may be stuck"))
+        let r = AppState.TurnResult(turnId: "t9", title: "Wrote it")
+        XCTAssertEqual(NotificationPlanner.words(.finished(r), name: "Shelly").title, "Shelly finished")
+        XCTAssertEqual(NotificationPlanner.words(.decision(AppState.Decision(path: "p", question: "q")), name: "Shelly").title,
+                       "Shelly needs your decision")
+        XCTAssertEqual(NotificationPlanner.words(.problem(cause: "c", text: "t"), name: "Shelly").title, "Shelly has a problem")
+        XCTAssertEqual(NotificationPlanner.words(.finished(r)).title, "Turtle finished")
+        // names the app is handed are cleaned the way the toolkit cleans them; unshowable ones fall back to Turtle
+        XCTAssertEqual(Presenter.cleanName("  Shelly   the  Brave "), "Shelly the Brave")
+        XCTAssertNil(Presenter.cleanName("   "))
+        XCTAssertNil(Presenter.cleanName(String(repeating: "x", count: 25)))
+        XCTAssertEqual(Presenter.cleanName(String(repeating: "x", count: 24))?.count, 24)
+        XCTAssertNil(Presenter.cleanName("Shel\nly"))
+        XCTAssertNil(Presenter.cleanName("Shel\u{202E}ly"))
+        XCTAssertEqual(Presenter.cleanName("Zoe\u{301} \u{1F422}"), "Zoe\u{301} \u{1F422}")
+        s.turtleName = "bad\nname"
+        XCTAssertEqual(Presenter.turtleName(s), "Turtle")
+        s.turtleName = ""
+        XCTAssertEqual(Presenter.turtleName(s), "Turtle")
     }
 }

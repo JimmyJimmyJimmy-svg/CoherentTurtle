@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 /// The app's few windows, made by hand (the menu-bar panel is SwiftUI's MenuBarExtra): first run, settings, and a
-/// "Turtle" window with the same panel for notification clicks.
+/// window named after the turtle with the same panel for notification clicks.
 @MainActor
 final class Windows {
     unowned let model: AppModel
@@ -59,14 +59,16 @@ final class Windows {
 
     /// The running task as it happens (opened from the panel or the feed).
     func showLive() {
-        if live == nil { live = make("Turtle at Work", LiveView()) }
+        if live == nil { live = make("", LiveView()) }
+        live?.title = "\(model.turtleName) at Work"        // the name the person gave their turtle (owner 2026-12)
         model.startLive()
         show(live!)
     }
 
     func showPanel(focusTask: Bool = false) {
         if !model.config.firstRunDone { showSetup(); return }
-        if panel == nil { panel = make("Turtle", PanelView()) }
+        if panel == nil { panel = make("", PanelView()) }
+        panel?.title = model.turtleName
         model.focusTask = focusTask
         show(panel!)
     }

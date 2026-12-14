@@ -16,6 +16,7 @@
   organism turtle pin|hold|release <member>
   organism turtle urgent "<message>" [--now]   owner input to root, run next (--now: wind the current turn down)
   organism turtle set KEY VALUE            owner settings (keys listed by `organism turtle set`)
+  organism turtle set name "<name>"        what you call your turtle (the app, notices, status); `none` = Turtle
   organism turtle retry-pipe [credential]  lift a provider hold
   organism turtle again --why "..."        (member) ask for another turn after this one; prints the request id
   organism turtle enqueue <member> --task-file F [--by ID]   what `organism water` does in turtle mode
@@ -73,6 +74,7 @@ DEFAULTS = {
     "idle_max_sec": 60, "slot_scope": "box", "watch_sec": 2.0, "sleep_polls": 3,
     "model_start_timeout": 300, "orphan_grace_sec": 300, "model_profile": None, "model_start": {},
     "model_swap_penalty": 0.3, "image_max_wait_min": 10, "image_timeout_min": 30,
+    "name": "Turtle",
 }
 MINIMUM = {"turn_minutes": 1, "turn_minutes_local": 1, "turn_steps": 1, "turn_steps_local": 1, "stall_minutes": 1,
            "max_turns_per_hour": 1, "max_in_row": 1, "watch_sec": 0.2, "idle_max_sec": 0.5, "root_turns_per_day": 1,
@@ -86,7 +88,8 @@ SETTABLE = {"turn_minutes": float, "turn_minutes_local": float, "turn_steps": in
             "idle_max_sec": float, "slot_scope": str, "watch_sec": float, "max_gives": int,
             "stop_grace_sec": float, "hold_cooloff_h": float, "model_start_timeout": float,
             "orphan_grace_sec": float, "model_profile": str, "model_start": str, "model_swap_penalty": float,
-            "image_max_wait_min": float, "image_timeout_min": float}
+            "image_max_wait_min": float, "image_timeout_min": float, "name": str}
+NAME_MAX = 24       # visible characters of the turtle's name (owner 2026-12: "Users should be able to name their turtle")
 PROVIDER_KINDS = {"rate_limit", "credit", "no_credential", "not_installed", "overloaded"}
 CRED_FILES = [Path.home() / ".claude.json", Path.home() / ".claude" / ".credentials.json",
               Path.home() / ".codex" / "auth.json", Path.home() / ".gemini" / "settings.json"]
@@ -157,6 +160,27 @@ def cfg_of(root: Path) -> dict:
         if k in DEFAULTS:
             c[k] = v
     return c
+
+
+def clean_name(raw) -> str | None:
+    """The turtle's name as a person typed it, or None when it cannot be one: surrounding space trimmed, inner runs of
+    space made one; control characters (newlines, tabs, terminal escapes) and direction overrides refused, not
+    silently dropped; 1-24 visible characters (combining marks and joiners do not count)."""
+    if not isinstance(raw, str):
+        return None
+    import unicodedata
+    for ch in raw:
+        cat = unicodedata.category(ch)
+        if cat in ("Cc", "Cs", "Zl", "Zp") or (cat == "Cf" and ch != "\u200d"):
+            return None
+    s = " ".join(raw.split())
+    visible = sum(1 for ch in s if unicodedata.category(ch) not in ("Mn", "Me", "Cf"))
+    return s if 1 <= visible <= NAME_MAX else None
+
+
+def turtle_name(root: Path) -> str:
+    """What the person calls their turtle (owner setting `name`; "Turtle" when unset or unreadable)."""
+    return clean_name(control(root).get("settings", {}).get("name")) or DEFAULTS["name"]
 
 
 def kick(root: Path) -> None:
@@ -564,6 +588,78 @@ def _usage_for(root: Path, tid: str) -> dict | None:
     return None
 
 
+def _tail_lines(path: Path | str | None, n: int = 14, width: int = 220, root: Path | None = None) -> list[str]:
+    """The last n non-empty lines of a log, each cut to width (for 'Show details'; never the whole log). With root,
+    secrets the organism knows (its .env values) are redacted before the lines are kept."""
+    if not path:
+        return []
+    try:
+        with open(path, "rb") as fh:
+            fh.seek(max(0, os.path.getsize(path) - 65536))
+            lines = fh.read().decode("utf-8", "replace").splitlines()
+    except OSError:
+        return []
+    out = [ln.strip() for ln in lines if ln.strip()][-n:]
+    if root is not None:
+        try:
+            import organism_secrets
+            out = organism_secrets.redact(root, "\n".join(out)).splitlines()
+        except Exception:      # noqa: BLE001  (never keep unredacted lines when redaction fails)
+            return ["(the log lines could not be shown safely; open the log file)"]
+    return [ln[:width] for ln in out]
+
+
+def ended_why(root: Path, cur: dict, outcome: str, rc, log: str | None, t0: float) -> dict:
+    """{reason, stopped_by_you, log_tail, model_log_tail?} for a finished turn: the plain reason it ended (the line
+    that says why, not 'Stopped'), whether the owner stopped it, and the last log lines (owner's report 2026-12: turns
+    ended after ~5 s as 'Stopped' / 'Did not finish' with no reason and no way to look)."""
+    stop = cur.get("stop_reason")
+    by_you = stop in ("stopped by you", "you sent urgent input")      # m8: urgent input is your stop, not a failure
+    out: dict = {"stopped_by_you": by_you, "log_tail": _tail_lines(log, root=root)}
+    if outcome == "ok" and not stop:
+        out["reason"] = None
+        return out
+    reason = None
+    if stop and not by_you:
+        reason = stop[0].upper() + stop[1:]
+    elif stop:
+        reason = "You stopped it." if stop == "stopped by you" else "You sent urgent input, so it wrapped up early."
+    pipe = str(cur.get("pipe") or "")
+    if not stop and pipe.startswith("open"):      # a local model: when its engine fell over during the turn, say so
+        try:
+            for mlog in sorted((root / "logs").glob("model-*.log")):
+                if mlog.stat().st_mtime >= t0 - 2:
+                    sys.path.insert(0, str(KIT / "core" / "model"))
+                    import model as modelmod
+                    why = modelmod.load_failure(mlog)
+                    try:       # a running engine did not stop: its error was a request error (recheck m-R1)
+                        ch = modelmod.choice(root)
+                        if why and ch and modelmod.engine_pids(root, ch):
+                            why = None
+                    except Exception:      # noqa: BLE001
+                        pass
+                    if why:
+                        reason = "The AI model engine stopped: " + why
+                        out["model_log_tail"] = _tail_lines(mlog, 10, root=root)
+                        break
+        except Exception:      # noqa: BLE001
+            pass
+    if not reason:
+        if outcome == "refused":
+            reason = "It could not start: " + (" ".join(cur.get("water_out") or [])[-240:] or f"exit {rc}")
+        elif outcome == "not_started":
+            reason = f"{turtle_name(root)} stopped before the task started (it restarts and tries again)."
+        else:
+            c = session_outcome.classify(log, rc, pipe)
+            reason = (c.get("text") or "").rstrip(".") + (f": {c['detail']}" if c.get("detail") else "")
+            reason = reason.strip(": ") or (f"The AI program ended (exit {rc}) without saying why" if rc not in (None, 0)
+                                            else "It ended without an answer")
+            if not log:
+                reason += " (it wrote no log)"
+    out["reason"] = (reason[0].upper() + reason[1:]) if reason else reason
+    return out
+
+
 def _log_of(root: Path, mid: str, since: float) -> str | None:
     try:
         logs = [p for p in (root / "logs").glob(f"{mid}-*.jsonl") if p.stat().st_mtime >= since - 2]
@@ -688,8 +784,15 @@ def ensure_model(root: Path, pipe: str, env: dict, cfg: dict, tick=None) -> str 
                 tail = (root / "logs" / f"model-{name}.log").read_text(errors="replace").strip().splitlines()[-1:]
             except OSError:
                 tail = []
+            try:          # the line that says why (e.g. an architecture the engine does not know), not just the last
+                sys.path.insert(0, str(KIT / "core" / "model"))
+                import model as modelmod
+                why = modelmod.load_failure(root / "logs" / f"model-{name}.log")
+                tail = [why] if why else tail
+            except Exception:      # noqa: BLE001
+                pass
             return (f"the local model server for '{name}' stopped while starting (exit {pp.returncode})"
-                    + (f": {tail[0][:200]}" if tail else "") + f"; see logs/model-{name}.log")
+                    + (f": {tail[0][:240]}" if tail else "") + f"; see logs/model-{name}.log")
         time.sleep(3)
     return f"the local model server for '{name}' did not start within {cfg['model_start_timeout']:.0f} s"
 
@@ -832,7 +935,7 @@ class Loop:
         self.subreaper = proc.set_subreaper()
         events.emit(self.root, "turtle_started", pid=os.getpid(), by="turtle", via="turtle")
         if os.environ.get("ORGANISM_TURTLE_TEST") or os.environ.get("ORGANISM_TURTLE_HARNESS_NAMES"):
-            notice(self.root, "the turtle started with test settings for AI-session detection "
+            notice(self.root, f"{turtle_name(self.root)} started with test settings for AI-session detection "
                               "(ORGANISM_TURTLE_TEST / ORGANISM_TURTLE_HARNESS_NAMES); remove them outside tests", "i1")
         self.after_reboot()
         self.recover()
@@ -847,10 +950,10 @@ class Loop:
                 import traceback
                 traceback.print_exc()
                 did = False
-                key = f"{type(e).__name__}: {str(e)[:160]}"
+                key = str(e)[:160] if isinstance(e, SystemExit) else f"{type(e).__name__}: {str(e)[:160]}"
                 if self.__dict__.get("last_error") != key:
                     self.last_error = key
-                    notice(self.root, f"the turtle hit an error and keeps going ({key}); details in logs/turtle.log",
+                    notice(self.root, f"{turtle_name(self.root)} hit an error and keeps going ({key}); details in logs/turtle.log",
                            "error")
                 self.set_state(status="resting", why=f"recovering from an error: {key}")
             if did:
@@ -1026,7 +1129,7 @@ class Loop:
         fr = watch.foreign(root, oid, slotmod.box_scope(root))
         if fr:
             self.set_state(status="waiting", phase=ph, why=f"an AI session is already open in this organism (pid "
-                           f"{fr[0]['pid']}, {fr[0]['harness']}); the turtle waits until it closes")
+                           f"{fr[0]['pid']}, {fr[0]['harness']}); {turtle_name(root)} waits until it closes")
             return False
         busy = slotmod.busy_reason(root)
         if busy and not slotmod.is_held(root) and slotmod.marked(root):
@@ -1178,7 +1281,7 @@ class Loop:
             finally:
                 s.release()
         except (Exception, SystemExit) as e:      # noqa: BLE001  (a picture never stops the loop)
-            key = f"{type(e).__name__}: {str(e)[:160]}"
+            key = str(e)[:160] if isinstance(e, SystemExit) else f"{type(e).__name__}: {str(e)[:160]}"
             try:
                 j.update(status="FAILED", result={"ok": False, "error": key}, ended_at=oc.utc_now())
                 (im.save_job if im else wj)(f, j)
@@ -1226,7 +1329,7 @@ class Loop:
         self.set_state(status="working", member=member, turn=tid, why="making a picture", started_at=started,
                        kind="image")
         events.emit(root, "image_started", member=member, job=j["id"], by="turtle", via="turtle")
-        need = int(im.entry(j["model"]).get("mem_mb") or 0)
+        need = int(im.resolve(j["model"]).get("mem_mb") or 0)
         free = int(proc.memory().get("available_mb") or 0)
         if int(mm.roster(root).get("max_loaded") or 1) <= 1 or free < need:
             unloaded = mm.stop_ours(root)
@@ -1269,7 +1372,7 @@ class Loop:
             rec = {"turn_id": tid, "member": member, "kind": "image", "pipe": "image", "billing": "local",
                    "outcome": "ok" if res.get("ok") else "stopped" if res.get("stopped") else "failed",
                    "started_at": started, "ended_at": ended, "seconds": secs, "why": ic["why"],
-                   "image": res.get("path"), "error": res.get("error"), "cost_usd": 0.0,
+                   "image": res.get("path"), "error": res.get("error"), "cost_usd": 0.0, "log": ic.get("log"),
                    "text_model_unloaded": bool(unloaded), "peak_mb": res.get("peak_mb"), "attempt": attempt,
                    "prompt": _short(j.get("prompt"), 300),
                    "for": next((w for w in map(lambda r: _request_words(root, r), j.get("for_requests") or []) if w),
@@ -1460,7 +1563,7 @@ class Loop:
                 for b in found:
                     if b.get("spare") and b["pid"] not in cur.setdefault("foreign_seen", []):
                         cur["foreign_seen"].append(b["pid"])
-                        notice(root, f"an AI session the turtle did not start is open (pid {b['pid']}, {b['harness']}); "
+                        notice(root, f"an AI session {turtle_name(root)} did not start is open (pid {b['pid']}, {b['harness']}); "
                                      "it is left alone; no new turn starts until it closes", "i1")
                 if bad:
                     watch.end([b["pid"] for b in bad])
@@ -1646,6 +1749,7 @@ class Loop:
                "stop_reason": cur.get("stop_reason"), "crashed_loop": crashed,
                "progress": {k: v for k, v in prog.items() if k != "sample"}, "changed_sample": prog.get("sample"),
                "quarantined": quarantined, "cost_usd": usd, "cost_source": csrc,
+               **ended_why(root, cur, outcome, rc, log, t0),
                "steps": meter.steps if meter else None, "tokens_in": meter.tin if meter else None,
                "tokens_out": meter.tout if meter else None, "sleep_polls": meter.sleeps if meter else None,
                "leftovers_killed": len(leftovers), "i1_violations": cur.get("i1_violations", []),
@@ -1788,7 +1892,7 @@ class Loop:
             ctl["latch"] = {"cap": cfg.get("spend_cap_usd"), "end_date": cfg.get("end_date"),
                             "period_start": _period_start(cfg), "at": oc.utc_now()}
             save_control(root, ctl)
-            notice(root, "root wrote its handover near your limit; the turtle is parked until you raise the limit, "
+            notice(root, f"root wrote its handover near your limit; {turtle_name(root)} is parked until you raise the limit, "
                          "move the end date or the period rolls over", "budget")
         self._circles(st, rec)
         st["accounted"] = (st.get("accounted", []) + [rec.get("turn_id")])[-50:]
@@ -2023,6 +2127,25 @@ def _asked(why: str | None) -> str:
     return re.sub(r"^[A-Za-z0-9_.-]+ — ", "", w).strip()
 
 
+def _picture_reason(t: dict) -> str:
+    e = re.sub(r"^(SystemExit|[A-Za-z]+Error): ", "", str(t.get("error") or "").strip())
+    if t.get("outcome") == "stopped":
+        return "You stopped it."
+    return ("The picture was not made: " + e) if e else "The picture was not made, and no reason was recorded."
+
+
+def _old_reason(t: dict) -> str | None:
+    """A reason for turns recorded before reasons were kept."""
+    if t.get("stop_reason"):
+        s = str(t["stop_reason"])
+        return s[0].upper() + s[1:]
+    if t.get("refused_why"):
+        return "It could not start: " + str(t["refused_why"])
+    if t.get("outcome") not in (None, "ok"):
+        return "No reason was recorded for this older task."
+    return None
+
+
 def results(root: Path, limit: int = 10) -> list[dict]:
     """Finished turns, newest first, as a person reads them: what was asked, how it ended, what it said, the files it
     changed (that still exist) and the one thing to open."""
@@ -2034,11 +2157,17 @@ def results(root: Path, limit: int = 10) -> list[dict]:
             img = t.get("image") if t.get("image") and Path(t["image"]).is_file() else None
             asked = _asked(t.get("why"))
             words = t.get("for") or asked.split(": ", 1)[-1]   # your request's words when it was for one (UX m12)
+            plog = str(t.get("log") or "")      # only the organism's own logs folder (recheck m-R3: turns.jsonl is data)
+            plog = plog if re.fullmatch(r"logs/image-[A-Za-z0-9_.-]+\.log", plog) and ".." not in plog else ""
             out.append({"turn_id": t["turn_id"], "member": t.get("member") or "root", "outcome": t.get("outcome"),
                         "ended_at": t.get("ended_at"), "seconds": t.get("seconds"), "cost_usd": 0.0, "kind": "image",
                         "asked": asked, "summary": None if img else t.get("error"), "image": img,
                         "prompt": t.get("prompt") or asked.split(": ", 1)[-1],
                         "title": ("Picture: " if img else "Picture not made: ") + words[:100],
+                        "reason": None if img else _picture_reason(t),
+                        "stopped_by_you": t.get("outcome") == "stopped" and not img,
+                        "details": None if img else _tail_lines(root / plog, 12, root=root) if plog else None,
+                        "log": str(root / plog) if not img and plog else None,
                         "changed": [img] if img else [], "open": img or str(root)})
             if len(out) >= limit:
                 break
@@ -2060,11 +2189,17 @@ def results(root: Path, limit: int = 10) -> list[dict]:
             mdir = reg.member_dir(root, reg.must_get(reg.load(root), member)) if member != "root" else root
         except SystemExit:
             mdir = root
-        ok = t.get("outcome") == "ok"
+        ok = t.get("outcome") == "ok" and not t.get("reason")
+        legacy_stop = "reason" not in t and t.get("outcome") == "stopped"    # recorded before reasons were kept
+        word = "Done: " if ok else "Stopped: " if t.get("stopped_by_you") or legacy_stop else "Did not finish: "
         out.append({"turn_id": t["turn_id"], "member": member, "outcome": t.get("outcome"),
                     "ended_at": t.get("ended_at"), "seconds": t.get("seconds"), "cost_usd": t.get("cost_usd"),
                     "asked": asked, "summary": text,
-                    "title": _title(text, ("Done: " if ok else "Stopped: ") + (asked or member)),
+                    "title": _title(text, word + (asked or member)) if ok else word + (asked or member),
+                    "reason": None if ok or legacy_stop and not t.get("stop_reason") else t.get("reason") or _old_reason(t),
+                    "stopped_by_you": bool(t.get("stopped_by_you")) or legacy_stop,
+                    "details": None if ok else (t.get("model_log_tail") or []) + (t.get("log_tail") or []),
+                    "log": u.get("log") if isinstance(u.get("log"), str) else None,
                     "changed": changed, "open": changed[0] if changed else str(mdir)})
         if len(out) >= limit:
             break
@@ -2246,7 +2381,7 @@ def live(root: Path, max_events: int = 14) -> dict:
 
 def feed(root: Path, st: dict, wait: dict | None, limit: int = 10) -> list[dict]:
     """What you asked, newest first, from the turtle's own request records (the app and the command line alike):
-    waiting -> working -> done / stopped, with the reason it waits. Nothing you sent disappears from here."""
+    waiting -> working -> done / failed (with why) / stopped (by you), with the reason it waits. Nothing you sent disappears from here."""
     d = sense.requests_dir(root)
     cur = rj(odir(root) / "current.json", {}) if st.get("now") else {}
     running = {Path(r).name for r in cur.get("refs", []) if isinstance(r, str)}
@@ -2259,6 +2394,7 @@ def feed(root: Path, st: dict, wait: dict | None, limit: int = 10) -> list[dict]
     except (Exception, SystemExit):     # noqa: BLE001
         pass
     rows = []
+    ended = {x.get("turn_id"): x for x in turns(root, 60)}
     for where, folder in (("open", d), ("done", d / "done")):
         try:
             files = sorted(folder.glob("*.json"))[-limit * 3:]
@@ -2279,14 +2415,23 @@ def feed(root: Path, st: dict, wait: dict | None, limit: int = 10) -> list[dict]
                         row["reason_kind"] = wait.get("kind")
             else:
                 ok = q.get("outcome") in ("ok", None)       # answered before turns were recorded here: done
-                row.update({"state": "done" if ok else "stopped", "outcome": q.get("outcome"),
+                tr = ended.get(q.get("turn_id")) or {}
+                by_you = bool(tr.get("stopped_by_you")) or (q.get("outcome") == "stopped" and "reason" not in tr)
+                row.update({"state": "done" if ok else "stopped" if by_you else "failed", "outcome": q.get("outcome"),
                             "turn_id": q.get("turn_id"), "ended_at": q.get("ended_at")})
+                if not ok:
+                    row["reason"] = tr.get("reason") or _old_reason(tr)
             pj = pics.get(f.stem)
             if pj:
                 if pj.get("status") in ("PENDING", "RUNNING"):
                     row["state"], row["detail"] = "working", "making the picture"
                 elif pj.get("status") == "DONE" and (pj.get("result") or {}).get("path"):
                     row["image"] = pj["result"]["path"]
+                elif pj.get("status") == "FAILED" and row.get("state") == "done":     # the words came, the picture not
+                    res = pj.get("result") or {}
+                    row["state"] = "stopped" if res.get("stopped") else "failed"
+                    row["reason"] = _picture_reason({"error": res.get("error"),
+                                                     "outcome": "stopped" if res.get("stopped") else "failed"})
             rows.append(row)
     rows.sort(key=lambda x: x.get("at") or "", reverse=True)
     return rows[:limit]
@@ -2343,6 +2488,7 @@ def app_state(root: Path) -> dict:
         pass
     r = reg.load(root)
     return {"v": 1, "at": oc.utc_now(), "organism": str(root), "name": org_meta(root).get("name"),
+            "turtle_name": turtle_name(root),
             "roster": roster, "images_waiting": images_waiting,
             "waiting_on": (wait := waiting_on(root, st)), "requests": feed(root, st, wait),
             "mode": st["mode"], "loop_running": st["loop_running"], "paused": st["paused"],
@@ -2646,7 +2792,8 @@ def main(argv: list[str]) -> int:
             for s in out["stuck"]:
                 print(f"  ! stuck: {s}")
             return 0
-        print(f"mode {out['mode']}; loop {'running' if out['loop_running'] else 'NOT running'}; phase {out['phase']}"
+        print(f"{turtle_name(root)}: mode {out['mode']}; loop {'running' if out['loop_running'] else 'NOT running'}; "
+              f"phase {out['phase']}"
               + (f" ({out['phase_why']})" if out["phase_why"] else ""))
         if out["now"]:
             print(f"now: {out['now']['why']} (since {out['now'].get('started_at')})")
@@ -2773,6 +2920,10 @@ def main(argv: list[str]) -> int:
                         val = val + "T00:00:00Z"
                     if not sense._ts(val):
                         oc.die("end_date: YYYY-MM-DD or YYYY-MM-DDTHH:MM:SSZ", 2)
+                if k == "name":           # what the person calls their turtle (the app, notices, status)
+                    val = clean_name(val)
+                    if val is None:
+                        oc.die(f"name: 1-{NAME_MAX} characters, on one line (no tabs or control characters)", 2)
                 ctl["settings"][k] = val
             if k in ("spend_cap_usd", "end_date", "spend_period"):
                 ctl.pop("parked_reason", None)
