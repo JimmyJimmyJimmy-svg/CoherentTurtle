@@ -8,12 +8,15 @@ replaces a hung loop: launchd has no watchdog, and a user crontab would make mac
 starts when the owner logs in, not at boot. macOS keeps background services out of Desktop, Documents, Downloads and
 iCloud Drive, so install refuses a toolkit or organism kept there.
 Neither available: prints a crontab @reboot line and the foreground command.
+The Mac app runs the same loop from its own login item (SMAppService); its agent sets ORGANISM_TURTLE_APP_LABEL so
+`turtle ensure` asks launchd to restart that one instead of starting a second, unmanaged loop.
 ORGANISM_SERVICE_PLATFORM=darwin|linux forces one (tests; launchctl is then whatever is first on PATH).
 """
 from __future__ import annotations
 
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -193,6 +196,9 @@ def managed_start(root: Path) -> bool:
             return subprocess.run(["systemctl", "--user", "restart", unit_name(root)], capture_output=True,
                                   env=env).returncode == 0
         return False         # the user's systemd cannot be reached: the caller starts the loop itself
+    app = os.environ.get("ORGANISM_TURTLE_APP_LABEL")     # the Mac app's login item runs the loop (SMAppService)
+    if app and re.fullmatch(r"[A-Za-z0-9.-]{1,100}", app) and _lc("print", f"{_domain()}/{app}").returncode == 0:
+        return _lc("kickstart", f"{_domain()}/{app}").returncode == 0
     lbl = label(root)
     if not plist_path(lbl).exists():
         return False

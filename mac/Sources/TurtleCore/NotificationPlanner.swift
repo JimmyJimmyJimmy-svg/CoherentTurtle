@@ -1,0 +1,87 @@
+import Foundation
+
+/// What the app has already told the person about (kept in app.json, so a restart does not repeat notices).
+public struct Seen: Codable, Equatable {
+    public var turns: [String] = []
+    public var decisions: [String] = []
+    public var notices: [String] = []
+    public var problems: [String: Double] = [:]     // cause -> when last shown (seconds since 1970)
+    public var primed = false
+    public init() {}
+}
+
+public enum Post: Equatable {
+    case finished(AppState.TurnResult)
+    case decision(AppState.Decision)
+    case problem(cause: String, text: String)
+}
+
+/// Decides which notifications to raise from one state read to the next. The first read only records what exists
+/// (no flood of old results when the app starts); each result and decision is shown once; each problem cause at
+/// most once an hour.
+public enum NotificationPlanner {
+    public static let problemKinds: Set<String> = ["breaker", "held", "provider"]
+    static let keep = 300
+
+    public static func plan(_ s: AppState, seen: inout Seen, appProblems: [(cause: String, text: String)] = [],
+                            now: Date = Date()) -> [Post] {
+        let results = s.results ?? []
+        let decisions = Presenter.openDecisions(s)
+        let notices = s.notices ?? []
+        func noticeKey(_ n: AppState.Notice) -> String { (n.ts ?? "") + "|" + (n.text ?? "") }
+        if !seen.primed {
+            seen.turns = results.map { $0.turnId }
+            seen.decisions = decisions.compactMap { $0.path }
+            seen.notices = notices.map(noticeKey)
+            seen.primed = true
+            return []
+        }
+        var out: [Post] = []
+        for r in results.reversed() where !seen.turns.contains(r.turnId) {     // oldest first
+            seen.turns.append(r.turnId)
+            out.append(.finished(r))
+        }
+        for d in decisions {
+            guard let p = d.path, !seen.decisions.contains(p) else { continue }
+            seen.decisions.append(p)
+            out.append(.decision(d))
+        }
+        var problems = appProblems
+        for n in notices where !seen.notices.contains(noticeKey(n)) {
+            seen.notices.append(noticeKey(n))
+            if let k = n.kind, problemKinds.contains(k), let t = n.text, !t.isEmpty {
+                problems.append((cause: k + ":" + causeWords(t), text: t))
+            }
+        }
+        for p in problems {
+            let last = seen.problems[p.cause] ?? 0
+            if now.timeIntervalSince1970 - last >= 3600 {
+                seen.problems[p.cause] = now.timeIntervalSince1970
+                out.append(.problem(cause: p.cause, text: p.text))
+            }
+        }
+        seen.turns = Array(seen.turns.suffix(keep))
+        seen.decisions = Array(seen.decisions.suffix(keep))
+        seen.notices = Array(seen.notices.suffix(keep))
+        return out
+    }
+
+    /// The same problem with other numbers in it (pids, counts, minutes) is the same cause.
+    public static func causeWords(_ text: String) -> String {
+        let letters = text.lowercased().map { $0.isLetter || $0 == " " ? $0 : " " }
+        return String(letters).split(separator: " ").prefix(6).joined(separator: " ")
+    }
+
+    /// Title and body of a notification, in plain words.
+    public static func words(_ p: Post) -> (title: String, body: String) {
+        switch p {
+        case .finished(let r):
+            let head = Presenter.isGood(r.outcome) ? "Turtle finished" : "Turtle: " + Presenter.outcomeText(r.outcome)
+            return (head, r.title ?? r.asked ?? "")
+        case .decision(let d):
+            return ("Turtle needs your decision", d.question ?? "")
+        case .problem(_, let text):
+            return ("Turtle has a problem", text)
+        }
+    }
+}

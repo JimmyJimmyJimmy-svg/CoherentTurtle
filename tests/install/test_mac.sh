@@ -338,7 +338,9 @@ assert tt._free_mb() == 300                  # Linux: unchanged
 class D(p._Darwin):
     def __init__(self): self.ps_only = True
 p._run = lambda c, **k: {"kern.memorystatus_vm_pressure_level": "1\n", "kern.memorystatus_level": "41\n"}.get(c[-1])
-assert D()._sysctl_int("kern.memorystatus_vm_pressure_level") == 1 and D()._sysctl_int("kern.memorystatus_level") == 41
+assert D()._sysctl_name_int("kern.memorystatus_vm_pressure_level") == 1 and D()._sysctl_name_int("kern.memorystatus_level") == 41
+import inspect                                 # both readers exist: by name (pressure) and by number (KERN_ARGMAX)
+assert list(inspect.signature(p._Darwin._sysctl_int).parameters) == ["self", "mib"]
 print("MEM_OK")
 PY
 )"

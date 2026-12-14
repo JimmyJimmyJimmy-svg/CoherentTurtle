@@ -1,0 +1,207 @@
+import AppKit
+import Foundation
+import SwiftUI
+import TurtleCore
+
+/// What CI runs inside the built app: every window state drawn to PNGs (for the look-and-words review), and a launch
+/// check that walks the real first-run code (folder, turtle on, background service, the loop answering, a task, pause).
+@MainActor
+enum Checks {
+    // MARK: fixtures (what a person would see; plain words only)
+
+    static func fixture(_ json: String) -> AppState {
+        (try? AppState.decode(Data(json.utf8))) ?? AppState()
+    }
+
+    static let resultsJSON = """
+    [{"turn_id": "t4", "member": "root", "outcome": "ok", "ended_at": "\(iso(-12))", "seconds": 640,
+      "asked": "Summarise this week's meeting notes", "title": "Wrote a one-page summary of this week's meetings",
+      "changed": ["/Users/you/Turtle/notes/week-50-summary.md"], "open": "/Users/you/Turtle/notes/week-50-summary.md"},
+     {"turn_id": "t3", "member": "root", "outcome": "ok", "ended_at": "\(iso(-95))", "seconds": 300,
+      "asked": "Make a packing list for Lisbon", "title": "Packing list for four days in Lisbon",
+      "changed": ["/Users/you/Turtle/lisbon-packing.md"], "open": "/Users/you/Turtle/lisbon-packing.md"},
+     {"turn_id": "t2", "member": "root", "outcome": "stopped", "ended_at": "\(iso(-300))", "seconds": 60,
+      "asked": "Rename the photos by date", "title": "Stopped: Rename the photos by date", "changed": [],
+      "open": "/Users/you/Turtle"},
+     {"turn_id": "t1", "member": "root", "outcome": "ok", "ended_at": "\(iso(-1600))", "seconds": 900,
+      "asked": "Draft a reply to the landlord", "title": "Draft reply to the landlord about the heating",
+      "changed": ["/Users/you/Turtle/letters/landlord.md"], "open": "/Users/you/Turtle/letters/landlord.md"}]
+    """
+
+    static func iso(_ minutesFromNow: Double) -> String {
+        let f = ISO8601DateFormatter()
+        return f.string(from: Date().addingTimeInterval(minutesFromNow * 60))
+    }
+
+    static func state(now: Bool = false, results: Bool = true, decision: Bool = false, paused: Bool = false,
+                      loop: Bool = true) -> AppState {
+        var j = "{\"v\": 1, \"name\": \"Turtle\", \"mode\": \"turtle\", \"loop_running\": \(loop), \"paused\": \(paused),"
+        j += "\"default_pipe\": \"open\", \"waiting\": 0, \"model\": {\"model\": \"qwen3.5-9b\", \"engine\": \"llama.cpp\"},"
+        if now {
+            j += "\"now\": {\"member\": \"root\", \"asked\": \"Sort the receipts in Downloads into a spending table\","
+            j += "\"started_at\": \"\(iso(-12))\", \"minutes\": 12},"
+        }
+        if decision {
+            j += "\"decisions\": [{\"path\": \"walls/root-to-owner/q.json\", \"input_type\": \"single-select\","
+            j += "\"question\": \"Which months should the spending table cover?\", \"options\": ["
+            j += "{\"id\": \"q4\", \"label\": \"October to December\", \"recommended\": true},"
+            j += "{\"id\": \"year\", \"label\": \"The whole year\"}, {\"id\": \"dec\", \"label\": \"December only\"}]}],"
+        }
+        j += "\"results\": \(results ? resultsJSON : "[]")}"
+        return fixture(j)
+    }
+
+    static func model(_ s: AppState?, step: SetupStep = .done, error: String? = nil, flash: String? = nil,
+                      download: DownloadProgress? = nil, approval: Bool = false) -> AppModel {
+        let m = AppModel(preview: true, state: s)
+        m.config.firstRunDone = true
+        m.config.organismPath = NSHomeDirectory() + "/Turtle"
+        m.config.serviceMode = "login-item"
+        m.step = step
+        m.error = error
+        m.flash = flash
+        m.download = download
+        m.needsApproval = approval
+        if approval {
+            m.serviceNote = "macOS asks you to allow Turtle in the background: System Settings > General > Login Items, switch Coherent Turtle on."
+        }
+        m.recommendation = try? JSONDecoder().decode(Recommendation.self, from: Data("""
+        {"model": {"id": "qwen3.5-9b", "name": "Qwen3.5 9B", "size": 5690000000, "for": "everyday tasks"},
+         "why": "this Mac has 32 GB of memory shared by its CPU and GPU"}
+        """.utf8))
+        return m
+    }
+
+    // MARK: --render-states DIR
+
+    static func renderStates(into dir: URL) async {
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let home = URL(fileURLWithPath: NSHomeDirectory())
+        var shots: [(String, AppModel, Int)] = [      // name, model, 0 = panel 1 = setup 2 = settings
+            ("panel-working", model(state(now: true)), 0),
+            ("panel-resting", model(state()), 0),
+            ("panel-first-task", model(state(results: false), flash: nil), 0),
+            ("panel-needs-you", model(state(now: false, decision: true)), 0),
+            ("panel-paused", model(state(paused: true)), 0),
+            ("panel-not-running", model(state(loop: false)), 0),
+            ("panel-sent", model(state(now: true), flash: "Turtle does this next."), 0),
+            ("panel-error", model(state(), error: "Not sent: the turtle did not answer (exit 1)"), 0),
+            ("panel-needs-approval", model(state(), approval: true), 0),
+        ]
+        let setup: [(String, SetupStep, DownloadProgress?)] = [
+            ("setup-1-welcome", .welcome, nil),
+            ("setup-2-existing", .existing([home.appendingPathComponent("my-org")]), nil),
+            ("setup-3-model", .model, nil),
+            ("setup-4-downloading", .working("Getting the model ready..."),
+             DownloadProgress.parse(line: "{\"progress\": 2390000000, \"total\": 5690000000}")),
+            ("setup-4b-own-server", .ownServer("unsloth", "http://127.0.0.1:8888/v1"), nil),
+            ("setup-5-background", .background, nil),
+            ("setup-6-done", .done, nil),
+            ("setup-7-failed", .failed("The Turtle folder could not be created: permission denied (~/Turtle)"), nil),
+        ]
+        for (name, st, dl) in setup {
+            let m = model(state(), step: st, download: dl)
+            if case .model = st { m.config.firstRunDone = false }
+            shots.append((name, m, 1))
+        }
+        shots.append(("setup-6b-done-needs-approval", model(state(), step: .done, approval: true), 1))
+        shots.append(("settings", model(state()), 2))
+        var index: [[String: Any]] = []
+        for (name, m, kind) in shots {
+            for dark in [false, true] {
+                let file = dir.appendingPathComponent("\(name)-\(dark ? "dark" : "light").png")
+                let shot: (Data?, Int)
+                switch kind {
+                case 1: shot = await Snapshot.png(SetupView().background(Color(nsColor: .windowBackgroundColor)),
+                                                             model: m, dark: dark, size: CGSize(width: 520, height: 440))
+                case 2: shot = await Snapshot.png(SettingsView().background(Color(nsColor: .windowBackgroundColor)),
+                                                             model: m, dark: dark, size: CGSize(width: 460, height: 520))
+                default: shot = await Snapshot.png(PanelView().background(Color(nsColor: .windowBackgroundColor)),
+                                                              model: m, dark: dark)
+                }
+                let data = shot.0, colours = shot.1
+                if let d = data { try? d.write(to: file) }
+                let drawn = data != nil && colours > 4
+                index.append(["file": file.lastPathComponent, "ok": drawn ? "yes" : "no", "colours": colours])
+            }
+        }
+        if let j = try? JSONSerialization.data(withJSONObject: index, options: [.prettyPrinted]) {
+            try? j.write(to: dir.appendingPathComponent("index.json"))
+        }
+    }
+
+    // MARK: --smoke REPORT
+
+    static func smoke(report: URL) async -> Bool {
+        var steps: [[String: Any]] = []
+        var allOK = true
+        func rec(_ name: String, _ ok: Bool, _ detail: String, critical: Bool = true) {
+            steps.append(["step": name, "ok": ok, "detail": detail, "critical": critical])
+            if critical && !ok { allOK = false }
+            NSLog("%@", "Coherent Turtle smoke: \(name): \(ok ? "ok" : "FAIL") \(detail)")
+        }
+        let m = AppModel.shared
+        Notifier.shared.model = m
+        let help = await m.toolkit.run(["help"], timeout: 60)
+        rec("toolkit runs from inside the app", help.ok, "\(m.toolkit.kit.path): exit \(help.code)")
+
+        await m.createFresh()
+        let made = m.config.organismPath.map { FileManager.default.fileExists(atPath: $0 + "/.organism/organism.json") } ?? false
+        var stepText = "\(m.step)"
+        rec("first run creates the Turtle folder in turtle mode", made && m.step == .model,
+            "\(m.config.organismPath ?? "-"), step \(stepText)")
+
+        var o = await m.service.enable(toolkit: m.toolkit, places: m.places)
+        rec("background: first choice", o.mode != nil, "mode \(o.mode ?? "none"); \(o.detail)", critical: false)
+        steps[steps.count - 1]["login_item_status"] = m.service.loginItemStatus
+        if o.mode == "login-item" && o.needsApproval {
+            // a CI runner cannot click Allow in System Settings: switch to the toolkit's agent for the rest
+            _ = await m.service.disable(toolkit: m.toolkit, mode: "login-item")
+            o = await m.service.enable(toolkit: m.toolkit, places: m.places, forcePlist: true)
+            rec("background: fallback after approval needed", o.mode == "launch-agent", "mode \(o.mode ?? "none"); \(o.detail)")
+        }
+        m.apply(o)
+        m.config.firstRunDone = true
+        m.saveConfig()
+        let kick = await m.service.kick(mode: m.config.serviceMode, toolkit: m.toolkit)
+        rec("start the loop", kick.ok, "exit \(kick.code) \(kick.message)", critical: false)
+
+        let modeBefore = m.config.serviceMode ?? "none"
+        let running = await m.ensureLoopRuns(seconds: 60)       // the app's own fallback: login item -> launch agent
+        await m.poll()
+        rec("the loop answers (app-state)", running, "loop_running \(String(describing: m.state?.loopRunning)); mode \(modeBefore) -> \(m.config.serviceMode ?? "none"); \(m.config.serviceNote ?? ""); error \(m.error ?? "-")")
+
+        m.taskText = "Write one sentence about turtles into NOTES/turtle.md."
+        await m.send()
+        let reqs = (try? FileManager.default.contentsOfDirectory(atPath: (m.config.organismPath ?? "") + "/.organism/turtle/requests")) ?? []
+        let waiting = m.state?.waiting ?? 0
+        let done = m.state?.results?.count ?? 0
+        let working = m.state?.now != nil
+        let reached: Bool = working || !reqs.isEmpty || waiting > 0 || done > 0
+        rec("a task from the box reaches the turtle", m.taskText.isEmpty && reached,
+            "requests \(reqs.count), now \(m.state?.now?.asked ?? "-"), error \(m.error ?? "-")")
+
+        await m.togglePause()
+        let paused = m.state?.paused == true
+        await m.togglePause()
+        rec("pause and resume", paused && m.state?.paused == false, "paused \(paused) then \(String(describing: m.state?.paused))")
+
+        let (live, _) = await Snapshot.png(PanelView().background(Color(nsColor: .windowBackgroundColor)), model: m, dark: false)
+        if let d = live {
+            try? d.write(to: report.deletingLastPathComponent().appendingPathComponent("smoke-panel-live.png"))
+        }
+        let nAuth = Notifier.shared.authorized
+        rec("notifications (cannot be clicked on a runner)", true, "authorized \(String(describing: nAuth)); not verified here",
+            critical: false)
+
+        let off = await m.service.disable(toolkit: m.toolkit, mode: m.config.serviceMode)
+        rec("background off again", true, off, critical: false)
+        stepText = "\(m.step)"
+        let out: [String: Any] = ["ok": allOK, "steps": steps, "service_mode": m.config.serviceMode ?? "none",
+                                  "organism": m.config.organismPath ?? "", "last_setup_step": stepText]
+        if let j = try? JSONSerialization.data(withJSONObject: out, options: [.prettyPrinted, .sortedKeys]) {
+            try? j.write(to: report)
+        }
+        return allOK
+    }
+}

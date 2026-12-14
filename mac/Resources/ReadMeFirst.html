@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>@@APP_NAME@@: first start</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root { color-scheme: light dark; --accent: #1f9688; }
+  body { font: 16px/1.55 -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; max-width: 640px;
+         margin: 48px auto; padding: 0 24px; }
+  h1 { font-size: 28px; margin-bottom: 4px; } .sub { color: #777; margin-top: 0; }
+  ol { padding-left: 0; counter-reset: s; list-style: none; }
+  ol li { counter-increment: s; margin: 18px 0; padding-left: 48px; position: relative; }
+  ol li::before { content: counter(s); position: absolute; left: 0; top: -2px; width: 32px; height: 32px;
+                  border-radius: 50%; background: var(--accent); color: #fff; font-weight: 600; text-align: center;
+                  line-height: 32px; }
+  b { font-weight: 600; } .note { color: #777; font-size: 14px; border-top: 1px solid #8884; padding-top: 16px; }
+</style></head>
+<body>
+<h1>Install @@APP_NAME@@</h1>
+<p class="sub">Four steps, once. After that it just starts.</p>
+<ol>
+  <li>Drag <b>@@APP_NAME@@</b> onto the <b>Applications</b> folder in this window.</li>
+  <li>Open <b>Applications</b> and double-click <b>@@APP_NAME@@</b>. macOS says it cannot check the app: click
+      <b>Done</b> (not Move to Trash).</li>
+  <li>Open <b>System Settings</b> &rsaquo; <b>Privacy &amp; Security</b>, scroll down to the message about
+      @@APP_NAME@@ and click <b>Open Anyway</b>. Confirm with your password or Touch ID.</li>
+  <li>Double-click <b>@@APP_NAME@@</b> again and click <b>Open</b>. The turtle appears in the menu bar at the top
+      right of your screen, and a short setup starts.</li>
+</ol>
+<p class="note">Why the extra step: this early version is not yet registered with Apple, so macOS asks you to confirm
+it once. The app only runs on Macs with Apple silicon (M1 or newer) and macOS 13 or newer.</p>
+</body></html>

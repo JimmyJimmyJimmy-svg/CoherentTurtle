@@ -1,0 +1,300 @@
+import XCTest
+@testable import TurtleCore
+
+final class TurtleCoreTests: XCTestCase {
+    // the shape `organism turtle app-state` prints (taken from a real turn on the bundled engine)
+    static let sample = """
+    {"v": 1, "at": "2026-12-14T01:59:36Z", "organism": "/tmp/org", "name": "org", "mode": "turtle",
+     "loop_running": true, "paused": false, "parked_reason": null,
+     "now": {"member": "root", "asked": "Write a summary", "started_at": "2026-12-14T01:50:00Z", "minutes": 9.6},
+     "waiting": 0, "default_pipe": "open", "spend": {"spent_usd": 0, "cap_usd": null, "period": "month"},
+     "results": [{"turn_id": "t2", "member": "root", "outcome": "ok", "ended_at": "2026-12-14T01:40:00Z",
+                  "seconds": 410.3, "cost_usd": 0.0, "asked": "Write hello", "summary": "Done.",
+                  "title": "Done: Write hello", "changed": ["/tmp/org/NOTES/hello.md"], "open": "/tmp/org/NOTES/hello.md"},
+                 {"turn_id": "t1", "member": "root", "outcome": "crash", "ended_at": "2026-12-14T01:00:00Z",
+                  "seconds": 30, "asked": "Earlier", "title": "Stopped: Earlier", "changed": [], "open": "/tmp/org"}],
+     "decisions": [{"path": "walls/root-to-owner/q.json", "urgency": "routine", "input_type": "single-select",
+                    "from": "root", "question": "Which name?", "options": [{"id": "a", "label": "Alpha", "recommended": true},
+                    {"id": "b", "label": "Beta", "recommended": false}]}],
+     "notices": [{"ts": "2026-12-14T01:00:00Z", "kind": "info", "text": "hello"}],
+     "model": {"model": "qwen3.5-9b", "engine": "llama.cpp", "port": 8481, "context": 32768, "path": "/m.gguf"},
+     "future_field": {"anything": [1, 2]}}
+    """
+
+    func testDecodesAppStateAndIgnoresUnknownFields() throws {
+        let s = try AppState.decode(Data(Self.sample.utf8))
+        XCTAssertEqual(s.mode, "turtle")
+        XCTAssertEqual(s.loopRunning, true)
+        XCTAssertEqual(s.now?.asked, "Write a summary")
+        XCTAssertEqual(s.results?.count, 2)
+        XCTAssertEqual(s.results?.first?.open, "/tmp/org/NOTES/hello.md")
+        XCTAssertEqual(s.decisions?.first?.options?.count, 2)
+        XCTAssertNil(s.spend?.capUsd)
+        XCTAssertEqual(s.model?.model, "qwen3.5-9b")
+    }
+
+    func testDecodesNearlyEmptyState() throws {
+        let s = try AppState.decode(Data("{\"v\": 1}".utf8))
+        XCTAssertNil(s.results)
+        XCTAssertEqual(Presenter.mood(s, error: nil), .resting)
+        XCTAssertEqual(Presenter.headline(s, error: nil), "Resting. Tell Turtle what to do.")
+    }
+
+    func testMood() throws {
+        var s = try AppState.decode(Data(Self.sample.utf8))
+        XCTAssertEqual(Presenter.mood(s, error: nil), .needsYou)          // a decision waits
+        s.decisions = []
+        XCTAssertEqual(Presenter.mood(s, error: nil), .working)
+        s.now = nil
+        XCTAssertEqual(Presenter.mood(s, error: nil), .resting)
+        s.loopRunning = false
+        XCTAssertEqual(Presenter.mood(s, error: nil), .problem)            // turtle mode but no loop
+        s.paused = true
+        XCTAssertEqual(Presenter.mood(s, error: nil), .resting)
+        XCTAssertEqual(Presenter.mood(s, error: "x"), .problem)
+        XCTAssertEqual(Presenter.mood(nil, error: nil), .resting)
+        s.decisions = [AppState.Decision(path: nil, question: nil)]          // an error row is not a decision
+        s.decisions![0].error = "boom"
+        s.paused = false; s.loopRunning = true
+        XCTAssertEqual(Presenter.mood(s, error: nil), .resting)
+    }
+
+    func testHeadlines() throws {
+        var s = try AppState.decode(Data(Self.sample.utf8))
+        XCTAssertEqual(Presenter.headline(s, error: nil), "Working on: Write a summary")
+        s.now = nil; s.paused = true
+        XCTAssertTrue(Presenter.headline(s, error: nil).hasPrefix("Paused"))
+        s.paused = false; s.loopRunning = false
+        XCTAssertTrue(Presenter.headline(s, error: nil).contains("not running"))
+        XCTAssertEqual(Presenter.headline(nil, error: "oops"), "oops")
+    }
+
+    func testDurationsAndAgo() {
+        XCTAssertEqual(Presenter.duration(seconds: 20), "under a minute")
+        XCTAssertEqual(Presenter.duration(seconds: 410), "7 min")
+        XCTAssertEqual(Presenter.duration(seconds: 3600), "1 h")
+        XCTAssertEqual(Presenter.duration(seconds: 3900), "1 h 5 min")
+        XCTAssertEqual(Presenter.since(9.6), "for 10 min")
+        let now = Presenter.date("2026-12-14T02:00:00Z")!
+        XCTAssertEqual(Presenter.ago("2026-12-14T01:59:30Z", now: now), "just now")
+        XCTAssertEqual(Presenter.ago("2026-12-14T01:40:00Z", now: now), "20 min ago")
+        XCTAssertEqual(Presenter.ago("2026-12-13T20:00:00Z", now: now), "6 h ago")
+        XCTAssertEqual(Presenter.ago("2026-12-13T01:00:00Z", now: now), "yesterday")
+        XCTAssertEqual(Presenter.ago("2026-12-10T01:00:00Z", now: now), "4 days ago")
+        XCTAssertEqual(Presenter.ago(nil, now: now), "")
+    }
+
+    func testChoicesAndDecideArguments() {
+        let d = AppState.Decision(path: "walls/x.json", question: "?", inputType: "single-select",
+                                  options: [.init(id: "a", label: "Alpha", recommended: true), .init(id: "b", label: nil)])
+        XCTAssertEqual(Presenter.choices(d).map { $0.label }, ["Alpha (suggested)", "b"])
+        XCTAssertEqual(Toolkit.decideArguments(path: "w", inputType: "single-select", optionId: "a"),
+                       ["decide", "w", "--option", "a"])
+        XCTAssertEqual(Toolkit.decideArguments(path: "w", inputType: "yes-no", optionId: "no"), ["decide", "w", "--no"])
+        XCTAssertNil(Toolkit.decideArguments(path: "w", inputType: "yes-no", optionId: "maybe"))
+        XCTAssertNil(Toolkit.decideArguments(path: "w", inputType: "free-text", optionId: "a"))
+        XCTAssertEqual(Toolkit.decideArguments(path: "w", inputType: "approve-with-notes", optionId: "approve"),
+                       ["decide", "w", "--approve"])
+        var ft = d; ft.inputType = "free-text"
+        XCTAssertTrue(Presenter.choices(ft).isEmpty)
+    }
+
+    func testNotificationPlannerPrimesThenPostsOnce() throws {
+        var s = try AppState.decode(Data(Self.sample.utf8))
+        var seen = Seen()
+        XCTAssertEqual(NotificationPlanner.plan(s, seen: &seen), [])       // first read: nothing old is announced
+        XCTAssertTrue(seen.primed)
+        XCTAssertEqual(NotificationPlanner.plan(s, seen: &seen), [])
+        let r3 = AppState.TurnResult(turnId: "t3", title: "Wrote the summary")
+        let r4 = AppState.TurnResult(turnId: "t4", outcome: "stopped", title: "Stopped: x")
+        s.results = [r4, r3] + (s.results ?? [])                             // newest first, as the toolkit sends
+        let posts = NotificationPlanner.plan(s, seen: &seen)
+        XCTAssertEqual(posts, [.finished(r3), .finished(r4)])                // announced oldest first
+        XCTAssertEqual(NotificationPlanner.plan(s, seen: &seen), [])
+        let d2 = AppState.Decision(path: "walls/root-to-owner/q2.json", question: "Pick")
+        s.decisions = (s.decisions ?? []) + [d2]
+        XCTAssertEqual(NotificationPlanner.plan(s, seen: &seen), [.decision(d2)])
+        XCTAssertEqual(NotificationPlanner.words(.finished(r3)).title, "Turtle finished")
+        XCTAssertEqual(NotificationPlanner.words(.finished(r4)).title, "Turtle: Stopped")
+    }
+
+    func testProblemsOncePerCausePerHour() throws {
+        var s = try AppState.decode(Data(Self.sample.utf8))
+        var seen = Seen()
+        _ = NotificationPlanner.plan(s, seen: &seen)
+        let t0 = Date(timeIntervalSince1970: 1_000_000)
+        s.notices = (s.notices ?? []) + [AppState.Notice(ts: "a", kind: "held", text: "root is held: its last 3 sessions crashed")]
+        let p1 = NotificationPlanner.plan(s, seen: &seen, now: t0)
+        XCTAssertEqual(p1.count, 1)
+        s.notices! += [AppState.Notice(ts: "b", kind: "held", text: "root is held: its last 4 sessions crashed")]
+        XCTAssertEqual(NotificationPlanner.plan(s, seen: &seen, now: t0.addingTimeInterval(600)), [])   // same cause
+        s.notices! += [AppState.Notice(ts: "c", kind: "info", text: "nothing wrong")]
+        XCTAssertEqual(NotificationPlanner.plan(s, seen: &seen, now: t0.addingTimeInterval(700)), [])
+        s.notices! += [AppState.Notice(ts: "d", kind: "held", text: "root is held: its last 5 sessions crashed")]
+        XCTAssertEqual(NotificationPlanner.plan(s, seen: &seen, now: t0.addingTimeInterval(3700)).count, 1)
+        let app = NotificationPlanner.plan(s, seen: &seen, appProblems: [("disk", "Your disk is almost full")],
+                                           now: t0.addingTimeInterval(3800))
+        XCTAssertEqual(app, [.problem(cause: "disk", text: "Your disk is almost full")])
+    }
+
+    func testSeenListsStayBounded() throws {
+        var s = AppState()
+        var seen = Seen()
+        _ = NotificationPlanner.plan(s, seen: &seen)
+        s.results = (0..<400).map { AppState.TurnResult(turnId: "t\($0)") }
+        _ = NotificationPlanner.plan(s, seen: &seen)
+        XCTAssertEqual(seen.turns.count, 300)
+    }
+
+    func testConfigRoundTripAndFreshOrganism() throws {
+        let tmp = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("ct-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let places = Places(home: tmp)
+        var c = AppConfig()
+        c.organismPath = "/x/y"; c.serviceMode = "login-item"; c.seen.turns = ["a"]
+        try c.save(to: places.config)
+        XCTAssertEqual(AppConfig.load(from: places.config), c)
+        try c.save(to: places.config)                                         // overwriting works
+        XCTAssertEqual(AppConfig.load(from: tmp.appendingPathComponent("missing.json")), AppConfig())
+        XCTAssertEqual(places.freshOrganism().lastPathComponent, "Turtle")
+        try FileManager.default.createDirectory(at: tmp.appendingPathComponent("Turtle/x"), withIntermediateDirectories: true)
+        XCTAssertEqual(places.freshOrganism().lastPathComponent, "Turtle-2")
+        XCTAssertFalse(places.freshOrganism().path.contains(" "))
+    }
+
+    func testMigrationHelpers() throws {
+        let tmp = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("ct-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let org = tmp.appendingPathComponent("my-org")
+        try FileManager.default.createDirectory(at: org.appendingPathComponent(".organism"), withIntermediateDirectories: true)
+        try Data("{}".utf8).write(to: org.appendingPathComponent(".organism/organism.json"))
+        let found = Migration.parseKnown("\(org.path)\n\(org.path)\n\(tmp.path)/gone\nnoise\n")
+        XCTAssertEqual(found.map { $0.path }, [org.path])
+        XCTAssertEqual(Migration.tilde(org, home: tmp), "~/my-org")
+        XCTAssertNil(Migration.ownServer(organism: org))
+        let eps = """
+        {"default": "unsloth", "endpoints": {"unsloth": {"base_url": "http://127.0.0.1:8888/v1"}, "engine": {}}}
+        """
+        try Data(eps.utf8).write(to: org.appendingPathComponent(".organism/open_endpoints.json"))
+        XCTAssertEqual(Migration.ownServer(organism: org)?.url, "http://127.0.0.1:8888/v1")
+        try Data("{\"default\": \"engine\", \"endpoints\": {\"engine\": {\"base_url\": \"x\"}}}".utf8)
+            .write(to: org.appendingPathComponent(".organism/open_endpoints.json"))
+        XCTAssertNil(Migration.ownServer(organism: org))
+    }
+
+    func testDownloadProgressLines() {
+        let p = DownloadProgress.parse(line: "{\"progress\": 5242880, \"total\": 10485760, \"file\": \"m.gguf\"}")
+        XCTAssertEqual(p?.fraction, 0.5)
+        XCTAssertNil(DownloadProgress.parse(line: "model: downloading ..."))
+        XCTAssertNil(DownloadProgress.parse(line: "{\"progress\": 1, \"total\": null}")?.fraction)
+    }
+
+    func testToolkitRunsCommandsWithCleanEnvironment() async throws {
+        let tmp = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("ct-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        try FileManager.default.createDirectory(at: tmp.appendingPathComponent("bin"), withIntermediateDirectories: true)
+        let script = """
+        #!/bin/sh
+        case "$1" in
+          env) echo "ROOT=$ORGANISM_ROOT PYB=$PYTHONDONTWRITEBYTECODE SECRET=${CT_TEST_SECRET:-none}"; echo "PATH=$PATH" ;;
+          lines) echo '{"progress": 1, "total": 2}'; echo 'middle'; printf 'last-no-newline' ;;
+          fail) echo "model: no such model" >&2; exit 3 ;;
+          slow) sleep 5 ;;
+        esac
+        """
+        let cmd = tmp.appendingPathComponent("bin/organism")
+        try Data(script.utf8).write(to: cmd)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: cmd.path)
+        setenv("CT_TEST_SECRET", "leak", 1)
+        let tk = Toolkit(kit: tmp, organism: tmp)
+        let r = await tk.run(["env"])
+        XCTAssertTrue(r.ok)
+        XCTAssertTrue(r.out.contains("ROOT=\(tmp.path)"))
+        XCTAssertTrue(r.out.contains("PYB=1"))
+        XCTAssertTrue(r.out.contains("SECRET=none"), r.out)                 // the app's environment does not leak in
+        XCTAssertTrue(r.out.contains("PATH=\(tmp.path)/.tools/bin:\(tmp.path)/bin:"))
+        var lines: [String] = []
+        let lock = NSLock()
+        let r2 = await tk.run(["lines"], onLine: { l in lock.lock(); lines.append(l); lock.unlock() })
+        XCTAssertTrue(r2.ok)
+        XCTAssertEqual(lines, ["{\"progress\": 1, \"total\": 2}", "middle", "last-no-newline"])
+        let r3 = await tk.run(["fail"])
+        XCTAssertEqual(r3.code, 3)
+        XCTAssertEqual(r3.message, "model: no such model")
+        let t0 = Date()
+        let r4 = await tk.run(["slow"], timeout: 0.5)
+        #if os(macOS)
+        XCTAssertLessThan(Date().timeIntervalSince(t0), 4)                  // not held by the sleeping child
+        #endif                                                              // (Linux Foundation waits for the pipe)
+        XCTAssertTrue(r4.timedOut)
+        XCTAssertFalse(r4.ok)
+        let missing = Toolkit(kit: tmp.appendingPathComponent("nope"))
+        let r5 = await missing.run(["x"])
+        XCTAssertEqual(r5.code, 127)
+    }
+}
+
+final class AgentPlanTests: XCTestCase {
+    func testPlans() {
+        let kit = "/Applications/Coherent Turtle.app/Contents/Resources/toolkit"
+        let exists: (String) -> Bool = { $0 == "/Users/a/Turtle/.organism/organism.json" }
+        let inh = ["USER": "a", "SECRET_TOKEN": "x", "XPC_SERVICE_NAME": "to.organism.turtle.app.loop"]
+        guard case .success(let p) = AgentPlan.make(mode: "run", kit: kit, home: "/Users/a",
+                                                    organismPathFile: "/Users/a/Turtle\n", inherited: inh,
+                                                    fileExists: exists) else { return XCTFail("no plan") }
+        XCTAssertEqual(p.program, kit + "/bin/organism")
+        XCTAssertEqual(p.arguments, ["organism", "turtle", "run"])
+        XCTAssertEqual(p.directory, "/Users/a/Turtle")
+        XCTAssertEqual(p.log, "/Users/a/Turtle/logs/turtle.log")
+        XCTAssertEqual(p.environment["ORGANISM_ROOT"], "/Users/a/Turtle")
+        XCTAssertEqual(p.environment["ORGANISM_TURTLE_APP_LABEL"], "to.organism.turtle.app.loop")
+        XCTAssertEqual(p.environment["PYTHONDONTWRITEBYTECODE"], "1")
+        XCTAssertTrue(p.environment["PATH"]!.hasPrefix(kit + "/.tools/bin:" + kit + "/bin:"))
+        XCTAssertNil(p.environment["SECRET_TOKEN"])
+        XCTAssertEqual(p.environment["XPC_SERVICE_NAME"], "to.organism.turtle.app.loop")
+        if case .success(let e) = AgentPlan.make(mode: "ensure", kit: kit, home: "/Users/a", organismPathFile: "/Users/a/Turtle",
+                                                 inherited: [:], fileExists: exists) {
+            XCTAssertEqual(e.arguments.last, "ensure")
+        } else { XCTFail("ensure") }
+        XCTAssertEqual(AgentPlan.make(mode: "rm", kit: kit, home: "/h", organismPathFile: "/Users/a/Turtle",
+                                      inherited: [:], fileExists: exists), .failure(.badMode("rm")))
+        XCTAssertEqual(AgentPlan.make(mode: "run", kit: kit, home: "/h", organismPathFile: nil, inherited: [:],
+                                      fileExists: exists), .failure(.noOrganism("no Turtle folder chosen yet")))
+        XCTAssertEqual(AgentPlan.make(mode: "run", kit: kit, home: "/h", organismPathFile: "relative/x", inherited: [:],
+                                      fileExists: { _ in true }), .failure(.noOrganism("relative/x is not a Turtle folder")))
+    }
+
+    func testAgentBinaryExecsTheToolkit() throws {
+        // the built turtle-agent, run for real against a stand-in toolkit
+        let tmp = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("ct-agent-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let kit = tmp.appendingPathComponent("kit with space"), org = tmp.appendingPathComponent("Turtle")
+        let sup = tmp.appendingPathComponent("support")
+        for d in [kit.appendingPathComponent("bin"), org.appendingPathComponent(".organism"), sup] {
+            try FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+        }
+        try Data("{}".utf8).write(to: org.appendingPathComponent(".organism/organism.json"))
+        try Data((org.path + "\n").utf8).write(to: sup.appendingPathComponent("organism-path"))
+        let cmd = kit.appendingPathComponent("bin/organism")
+        try Data("#!/bin/sh\necho \"args=$* root=$ORGANISM_ROOT pwd=$(pwd) label=$ORGANISM_TURTLE_APP_LABEL\"\n".utf8).write(to: cmd)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: cmd.path)
+        // next to the test bundle (macOS: .build/debug) or the test runner (Linux: Products/Debug-linux-*)
+        let cands = [Bundle(for: Self.self).bundleURL.deletingLastPathComponent(),
+                     URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent()]
+            .map { $0.appendingPathComponent("turtle-agent") }
+        guard let bin = cands.first(where: { FileManager.default.isExecutableFile(atPath: $0.path) }) else {
+            throw XCTSkip("turtle-agent not built at \(cands.map { $0.path })")
+        }
+        let p = Process()
+        p.executableURL = bin
+        p.arguments = ["ensure"]
+        p.environment = ["HOME": tmp.path, "COHERENT_TURTLE_KIT": kit.path, "COHERENT_TURTLE_SUPPORT": sup.path]
+        try p.run()
+        p.waitUntilExit()
+        XCTAssertEqual(p.terminationStatus, 0)
+        let log = try String(contentsOf: org.appendingPathComponent("logs/turtle.log"), encoding: .utf8)
+        // (macOS temp folders sit behind /var -> /private/var: sh's pwd prints the physical path)
+        XCTAssertTrue(log.contains("args=turtle ensure root=\(org.path) pwd="), log)
+        XCTAssertTrue(log.contains("/Turtle label=to.organism.turtle.app.loop"), log)
+    }
+}

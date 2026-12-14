@@ -1,0 +1,118 @@
+import Foundation
+import UserNotifications
+import TurtleCore
+
+/// Notifications with their actions on the notice itself: a finished task (Show result / New task), a decision
+/// (up to three choice buttons + Open), a problem (Open). Decided by TurtleCore.NotificationPlanner.
+final class Notifier: NSObject, UNUserNotificationCenterDelegate {
+    static let shared = Notifier()
+    weak var model: AppModel?
+    private var decisionCategories: [String: UNNotificationCategory] = [:]
+    private var categoryOrder: [String] = []
+    private(set) var authorized: Bool?
+
+    private var center: UNUserNotificationCenter { UNUserNotificationCenter.current() }
+
+    func setUp() {
+        center.delegate = self
+        registerCategories()
+        center.getNotificationSettings { s in
+            self.authorized = s.authorizationStatus == .authorized || s.authorizationStatus == .provisional
+        }
+    }
+
+    func requestPermission(_ done: @escaping (Bool) -> Void) {
+        center.requestAuthorization(options: [.alert, .sound, .badge]) { ok, _ in
+            self.authorized = ok
+            DispatchQueue.main.async { done(ok) }
+        }
+    }
+
+    private func baseCategories() -> [UNNotificationCategory] {
+        let show = UNNotificationAction(identifier: "show", title: "Show result", options: [.foreground])
+        let new = UNNotificationAction(identifier: "new", title: "New task", options: [.foreground])
+        let open = UNNotificationAction(identifier: "open", title: "Open", options: [.foreground])
+        return [UNNotificationCategory(identifier: "result", actions: [show, new], intentIdentifiers: [], options: []),
+                UNNotificationCategory(identifier: "problem", actions: [open], intentIdentifiers: [], options: [])]
+    }
+
+    private func registerCategories() {
+        center.setNotificationCategories(Set(baseCategories() + Array(decisionCategories.values)))
+    }
+
+    func post(_ p: Post) {
+        let w = NotificationPlanner.words(p)
+        let c = UNMutableNotificationContent()
+        c.title = w.title
+        c.body = String(w.body.prefix(240))
+        c.sound = .default
+        var id = UUID().uuidString
+        switch p {
+        case .finished(let r):
+            c.categoryIdentifier = "result"
+            c.userInfo = ["kind": "result", "turn": r.turnId, "open": r.open ?? ""]
+            id = "result-" + r.turnId
+        case .decision(let d):
+            let choices = Presenter.choices(d).prefix(3)
+            let cat = "decision-" + Notifier.stableId(d.path ?? "")
+            var actions = choices.map { UNNotificationAction(identifier: "opt:" + $0.id, title: String($0.label.prefix(40)),
+                                                             options: []) }
+            actions.append(UNNotificationAction(identifier: "open", title: "Open", options: [.foreground]))
+            decisionCategories[cat] = UNNotificationCategory(identifier: cat, actions: actions, intentIdentifiers: [],
+                                                             options: [])
+            categoryOrder.removeAll { $0 == cat }
+            categoryOrder.append(cat)
+            while categoryOrder.count > 20 { decisionCategories[categoryOrder.removeFirst()] = nil }
+            registerCategories()
+            c.categoryIdentifier = cat
+            c.userInfo = ["kind": "decision", "path": d.path ?? "", "input": d.inputType ?? ""]
+            id = "decision-" + (d.path ?? id)
+        case .problem(let cause, _):
+            c.categoryIdentifier = "problem"
+            c.userInfo = ["kind": "problem", "cause": cause]
+        }
+        let req = UNNotificationRequest(identifier: id, content: c, trigger: nil)
+        // a round trip to the notification service first, so a new category is known before the notice that uses it
+        center.getNotificationCategories { _ in
+            self.center.add(req) { err in
+                if let e = err { NSLog("%@", "Coherent Turtle: notification not shown: \(e.localizedDescription)") }
+            }
+        }
+    }
+
+    /// The same id for the same decision in every launch (hashValue changes per launch).
+    static func stableId(_ s: String) -> String {
+        var h: UInt64 = 1469598103934665603
+        for b in s.utf8 { h = (h ^ UInt64(b)) &* 1099511628211 }
+        return String(h, radix: 16)
+    }
+
+    // shown even while the app is in front (it usually is not: it lives in the menu bar)
+    func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
+                                withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
+        completionHandler([.banner, .sound, .list])
+    }
+
+    func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
+                                withCompletionHandler completionHandler: @escaping () -> Void) {
+        let info = response.notification.request.content.userInfo
+        let kind = info["kind"] as? String ?? ""
+        let action = response.actionIdentifier
+        Task { @MainActor in
+            guard let m = self.model else { completionHandler(); return }
+            switch (kind, action) {
+            case ("result", "new"):
+                m.windows.showPanel(focusTask: true)
+            case ("result", _):
+                if let o = info["open"] as? String, !o.isEmpty { m.open(path: o) } else { m.windows.showPanel() }
+            case ("decision", let a) where a.hasPrefix("opt:"):
+                let path = info["path"] as? String ?? ""
+                let input = info["input"] as? String
+                Task { await m.decide(path: path, inputType: input, optionId: String(a.dropFirst(4))) }
+            default:
+                m.windows.showPanel()
+            }
+            completionHandler()
+        }
+    }
+}

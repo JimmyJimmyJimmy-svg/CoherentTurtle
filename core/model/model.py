@@ -18,7 +18,9 @@
 
 Engines (lib/install/engines.lock, sha256-pinned, never self-updating): llama.cpp llama-server for GGUF (Metal on
 Apple silicon), mlx-lm for safetensors on Apple silicon (own Python from tools.lock, pip --require-hashes mlx.lock).
-Files: engines and downloaded models under $SEEDLING_DATA_HOME (default ~/.local/share/seedling); the organism's choice
+Files: engines and downloaded models under $SEEDLING_DATA_HOME (default ~/.local/share/seedling; an engine that came
+with the toolkit, in <toolkit>/.engines, is used first); SEEDLING_PROGRESS=json prints download progress as JSON lines
+({"progress": bytes, "total": bytes, "file": name}, about one a second) for front ends; the organism's choice
 in the turtle's private state (members cannot change what the turtle starts: review C14); the engine's access key in
 the organism's .env as ORGANISM_ENGINE_KEY (never printed, never on a command line). Stdlib only.
 """
@@ -197,6 +199,7 @@ def download(url: str, dest: Path, sha256: str, size: int | None = None, quiet: 
         have = 0
     total = size or (have + int(r.headers.get("Content-Length") or 0)) or None
     last = 0.0
+    lines = os.environ.get("SEEDLING_PROGRESS") == "json"
     cut = None
     with r, open(part, "ab" if resumed else "wb") as f:
         while True:
@@ -209,7 +212,10 @@ def download(url: str, dest: Path, sha256: str, size: int | None = None, quiet: 
                 break
             f.write(b)
             have += len(b)
-            if not quiet and time.time() - last > 2 and sys.stderr.isatty():
+            if not quiet and lines and time.time() - last > 1:          # the Mac app reads these (one per second)
+                last = time.time()
+                print(json.dumps({"progress": have, "total": total, "file": dest.name}), flush=True)
+            elif not quiet and time.time() - last > 2 and sys.stderr.isatty():
                 last = time.time()
                 pct = f" {100 * have / total:.0f}%" if total else ""
                 print(f"\r  {have // (1 << 20)} MB{pct}   ", end="", file=sys.stderr, flush=True)
@@ -227,7 +233,12 @@ def engine_for(fmt: str) -> str:
 
 
 def engine_home(engine: str) -> Path:
+    """Where the pinned engine lives: inside the toolkit when it came with it (the Mac app ships llama.cpp in
+    <toolkit>/.engines, signed with the app: nothing to download), else under the data folder."""
     vers, _ = lock("engines.lock")
+    b = KIT / ".engines" / engine / vers.get(engine, "unknown")
+    if (b / ".complete").is_file():
+        return b
     return engines_dir() / engine / vers.get(engine, "unknown")
 
 

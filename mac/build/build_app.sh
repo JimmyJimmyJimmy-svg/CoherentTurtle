@@ -1,0 +1,99 @@
+#!/bin/bash
+# build_app.sh [OUT_DIR] — build the Mac app on a Mac with Xcode (GitHub's macOS runners): Swift app + helper, the
+# toolkit with its pinned Python, jq, llama.cpp and OpenCode inside, ad-hoc signed. Prints the .app path last.
+#   BUILD_NUMBER=N   bundle build number (CI: the run number)
+#   SIGN_ID=-        codesign identity ("-" = ad-hoc; later "Developer ID Application: ..." with notarization)
+#   FETCH_CACHE=DIR  where pinned downloads are kept between builds
+set -euo pipefail
+MAC="$(cd "$(dirname "$0")/.." && pwd)"
+KIT="$(cd "$MAC/.." && pwd)"
+# shellcheck source=../brand.env
+source "$MAC/brand.env"
+OUT="${1:-$MAC/.build/dist}"
+BUILD_NUMBER="${BUILD_NUMBER:-1}"
+SIGN_ID="${SIGN_ID:--}"
+ARCH=arm64
+
+echo "== Swift build ($ARCH, release)"
+swift build -c release --arch "$ARCH" --package-path "$MAC"
+BIN="$(swift build -c release --arch "$ARCH" --package-path "$MAC" --show-bin-path)"
+
+APP="$OUT/$APP_NAME.app"
+C="$APP/Contents"
+rm -rf "$APP"
+mkdir -p "$C/MacOS" "$C/Resources" "$C/Frameworks" "$C/Library/LaunchAgents"
+cp "$BIN/CoherentTurtle" "$C/MacOS/$APP_EXEC"
+cp "$BIN/turtle-agent" "$C/MacOS/turtle-agent"
+SPK="$(find "$BIN" -maxdepth 2 -type d -name Sparkle.framework 2>/dev/null | head -1 || true)"
+[[ -n "$SPK" ]] || SPK="$(find "$MAC/.build" -maxdepth 6 -type d -name Sparkle.framework -path '*macos*' 2>/dev/null | head -1 || true)"
+[[ -n "$SPK" ]] || { echo "Sparkle.framework not found in the build" >&2; exit 1; }
+ditto "$SPK" "$C/Frameworks/Sparkle.framework"
+
+echo "== Info.plist and the login-item agents"
+# written with plistlib: every value is data, nothing is parsed from a command line (the name has a space)
+APP_NAME="$APP_NAME" APP_EXEC="$APP_EXEC" BUNDLE_ID="$BUNDLE_ID" APP_VERSION="$APP_VERSION" BUILD_NUMBER="$BUILD_NUMBER" \
+SPARKLE_FEED_URL="$SPARKLE_FEED_URL" SPARKLE_PUBLIC_KEY="$SPARKLE_PUBLIC_KEY" /usr/bin/python3 -I - "$C" <<'PY'
+import os, plistlib, sys
+C = sys.argv[1]; e = os.environ
+info = {"CFBundleName": e["APP_NAME"], "CFBundleDisplayName": e["APP_NAME"], "CFBundleIdentifier": e["BUNDLE_ID"],
+        "CFBundleExecutable": e["APP_EXEC"], "CFBundleIconFile": "AppIcon", "CFBundlePackageType": "APPL",
+        "CFBundleShortVersionString": e["APP_VERSION"], "CFBundleVersion": e["BUILD_NUMBER"],
+        "CFBundleInfoDictionaryVersion": "6.0", "LSMinimumSystemVersion": "13.0", "LSUIElement": True,
+        "NSHighResolutionCapable": True, "LSApplicationCategoryType": "public.app-category.productivity",
+        "LSArchitecturePriority": ["arm64"]}
+on = bool(e.get("SPARKLE_FEED_URL") and e.get("SPARKLE_PUBLIC_KEY"))
+info["SUEnableAutomaticChecks"] = on
+if on:
+    info["SUFeedURL"] = e["SPARKLE_FEED_URL"]; info["SUPublicEDKey"] = e["SPARKLE_PUBLIC_KEY"]
+with open(os.path.join(C, "Info.plist"), "wb") as f:
+    plistlib.dump(info, f)
+for label, mode, keep in (("to.organism.turtle.app.loop", "run", True), ("to.organism.turtle.app.ensure", "ensure", False)):
+    a = {"Label": label, "BundleProgram": "Contents/MacOS/turtle-agent", "ProgramArguments": ["turtle-agent", mode],
+         "AssociatedBundleIdentifiers": [e["BUNDLE_ID"]], "ProcessType": "Standard"}
+    if keep:                                  # the loop: restarted after a crash and at log-in
+        a["RunAtLoad"] = a["KeepAlive"] = True
+        a["ThrottleInterval"] = 10            # seconds between restarts
+        a["ExitTimeOut"] = 150                # seconds launchd waits while a running task winds down
+    else:                                     # the five-minute check
+        a["RunAtLoad"] = False
+        a["StartInterval"] = 300
+    with open(os.path.join(C, "Library", "LaunchAgents", label + ".plist"), "wb") as f:
+        plistlib.dump(a, f)
+PY
+printf 'APPL????' > "$C/PkgInfo"
+plutil -lint "$C/Info.plist" "$C"/Library/LaunchAgents/*.plist
+test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleName' "$C/Info.plist")" = "$APP_NAME"
+
+echo "== icon"
+ICONSET="$(mktemp -d)/AppIcon.iconset"; mkdir -p "$ICONSET"
+for s in 16 32 128 256 512; do
+  sips -z $s $s "$MAC/$ICON_PNG" --out "$ICONSET/icon_${s}x${s}.png" >/dev/null
+  sips -z $((s * 2)) $((s * 2)) "$MAC/$ICON_PNG" --out "$ICONSET/icon_${s}x${s}@2x.png" >/dev/null
+done
+iconutil -c icns "$ICONSET" -o "$C/Resources/AppIcon.icns"
+
+echo "== toolkit (+ pinned Python, jq, llama.cpp, OpenCode)"
+T="$C/Resources/toolkit"
+mkdir -p "$T"
+# the toolkit as released, without this app's sources, the tests and CI files
+rsync -a --delete --exclude /mac/ --exclude /tests/ --exclude /.github/ --exclude /.git/ --exclude '__pycache__/' \
+  --exclude '*.pyc' --exclude /.tools/ --exclude /.engines/ --exclude /browser-capture/ "$KIT/" "$T/"
+test ! -e "$T/mac" && test ! -e "$T/tests" && test ! -e "$T/.github"     # (macOS 15.4+ rsync is openrsync)
+/usr/bin/python3 -I "$MAC/build/fetch_pinned.py" "$T" --cache "${FETCH_CACHE:-$HOME/.cache/coherent-turtle-build}"
+find "$T" -name '__pycache__' -type d -prune -exec rm -rf {} +
+xattr -cr "$APP" 2>/dev/null || true
+
+echo "== sign ($([[ "$SIGN_ID" == - ]] && echo ad-hoc || echo "$SIGN_ID"))"
+# every Mach-O file inside the toolkit (Python and its modules, jq, llama.cpp and its libraries, OpenCode), then
+# Sparkle, the helper, the app. Ad-hoc now; a Developer ID identity later adds --options runtime --timestamp.
+n=0
+while IFS= read -r -d '' f; do
+  if [[ "$(file -b "$f")" == *Mach-O* ]]; then codesign --force --sign "$SIGN_ID" "$f"; n=$((n + 1)); fi
+done < <(find "$T" -type f \( -perm -u+x -o -name '*.dylib' -o -name '*.so' \) -print0)
+echo "signed $n Mach-O files in the toolkit"
+codesign --force --deep --sign "$SIGN_ID" "$C/Frameworks/Sparkle.framework"
+codesign --force --sign "$SIGN_ID" --identifier "$BUNDLE_ID.agent" "$C/MacOS/turtle-agent"
+codesign --force --sign "$SIGN_ID" "$APP"
+codesign --verify --deep --strict --verbose=2 "$APP"
+du -sh "$APP"
+echo "$APP"

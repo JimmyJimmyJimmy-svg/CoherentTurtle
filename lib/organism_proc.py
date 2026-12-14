@@ -387,10 +387,11 @@ class _Darwin:
             if self.lib.mach_timebase_info(ctypes.byref(t)) == 0 and t.denom:
                 self.tb = (t.numer, t.denom)
             self.argmax = self._sysctl_int([1, 8]) or 1 << 20          # CTL_KERN, KERN_ARGMAX
-        except Exception:      # no ctypes / no libproc: ps and lsof carry on, without environment or cwd
+        except Exception as e:      # no ctypes / no libproc: ps and lsof carry on, without environment or cwd
             self.lib = None
             self.ps_only = True
             self.name = "darwin-ps"
+            self.init_error = f"{type(e).__name__}: {e}"      # shown by selftest (it was silent once: CI 09fde96)
 
     # ---- raw records (overridden by the emulator)
     def _listpids(self) -> list[int] | None:
@@ -572,12 +573,12 @@ class _Darwin:
         # macOS's own view (what `memory_pressure` prints): the pressure level the system acts on, and its "memory
         # free percentage". available_mb above counts free + inactive + speculative pages only, so it reads low next
         # to a large model while macOS can still compress or reclaim (first real Mac run: 1787 of 32768 MB).
-        lvl = self._sysctl_int("kern.memorystatus_vm_pressure_level")
+        lvl = self._sysctl_name_int("kern.memorystatus_vm_pressure_level")
         out["pressure"] = {1: "normal", 2: "warn", 4: "critical"}.get(lvl) if lvl is not None else None
-        out["free_pct"] = self._sysctl_int("kern.memorystatus_level")
+        out["free_pct"] = self._sysctl_name_int("kern.memorystatus_level")
         return out
 
-    def _sysctl_int(self, name: str) -> int | None:
+    def _sysctl_name_int(self, name: str) -> int | None:
         b = self._sysctl_bytes(name)
         if not b:
             return None
@@ -1077,6 +1078,8 @@ def _selftest() -> dict:
     try:
         time.sleep(0.3)
         out = {"backend": backend(), "pid": p.pid}
+        if getattr(_IMPL, "init_error", None):
+            out["backend_error"] = _IMPL.init_error
         av = argv(p.pid)
         out["argv_ok"] = bool(av) and av[-1] == "selftest-arg"
         e = environ(p.pid)

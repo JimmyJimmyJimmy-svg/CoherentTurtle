@@ -7,6 +7,9 @@
   organism turtle ensure                   restart a dead or hung loop (cron backstop; harmless when it is healthy)
   organism turtle status|queue [--json]    now / next / phase / holds;  what could run next, with reasons
   organism turtle turns [--limit N]        finished turns (logs/turns.jsonl)
+  organism turtle results [--limit N] [--json]   finished turns as a person reads them (asked, said, files, open)
+  organism turtle app-state                 one JSON read of what the Mac app shows (status, results, decisions)
+  organism turtle adopt                     run this organism from this toolkit (hooks, rules, engine start command)
   organism turtle pause|resume|stop-turn   owner controls (a running turn finishes / is wound down)
   organism turtle pin|hold|release <member>
   organism turtle urgent "<message>" [--now]   owner input to root, run next (--now: wind the current turn down)
@@ -1657,6 +1660,175 @@ def status(root: Path) -> dict:
             "slot": slotmod.holder(root)}
 
 
+# ------------------------------------------------------------------ for the Mac app (and any other front end)
+RESULT_SKIP = ("refused", "not_started")
+
+
+def final_text(root: Path, rel: str | None) -> str | None:
+    """The last thing a session said, from its own log tail: Claude's result line, or OpenCode's last text part.
+    Capped and redacted; None when the log has neither."""
+    if not rel:
+        return None
+    p = (root / rel).resolve()
+    logs = (root / "logs").resolve()
+    if logs not in p.parents or not p.is_file():
+        return None
+    with open(p, "rb") as fh:
+        fh.seek(max(0, p.stat().st_size - 300_000))
+        lines = fh.read().decode("utf-8", "replace").splitlines()
+    for line in reversed(lines):
+        s = line.strip()
+        if not s.startswith("{"):
+            continue
+        try:
+            o = json.loads(s)
+        except ValueError:
+            continue
+        if not isinstance(o, dict):
+            continue
+        t = None
+        if o.get("type") == "result" and isinstance(o.get("result"), str):
+            t = o["result"]
+        elif o.get("type") == "text" and isinstance(o.get("part"), dict) and isinstance(o["part"].get("text"), str):
+            t = o["part"]["text"]
+        if t and t.strip():
+            import organism_secrets
+            return organism_secrets.redact(root, t.strip()[:4000])
+    return None
+
+
+def _title(text: str | None, fallback: str) -> str:
+    for line in (text or "").splitlines():
+        line = re.sub(r"^[#>*\-\s]+", "", line).strip().strip("*_`").strip()
+        if line:
+            if len(line.split()) < 4:        # "Done." says nothing a person can tell apart: name what was asked
+                break
+            return line[:117] + "..." if len(line) > 120 else line
+    return fallback[:117] + "..." if len(fallback) > 120 else fallback
+
+
+def _asked(why: str | None) -> str:
+    """The owner's words or the turtle's reason, without the scheduling tail the loop appends."""
+    w = (why or "").split("; ")[0]
+    return re.sub(r"^[A-Za-z0-9_.-]+ — ", "", w).strip()
+
+
+def results(root: Path, limit: int = 10) -> list[dict]:
+    """Finished turns, newest first, as a person reads them: what was asked, how it ended, what it said, the files it
+    changed (that still exist) and the one thing to open."""
+    out = []
+    for t in reversed(turns(root, max(limit * 3, 30))):
+        if t.get("outcome") in RESULT_SKIP:
+            continue
+        u = _usage_for(root, t["turn_id"]) or {}
+        text = final_text(root, u.get("log") if isinstance(u.get("log"), str) else None)
+        changed = []
+        for rel in t.get("changed_sample") or []:
+            f = (root / rel)
+            try:
+                inside = root.resolve() in f.resolve().parents        # (is_relative_to is 3.9+; 3.8 is supported)
+                if inside and f.is_file():
+                    changed.append(str(f))
+            except (OSError, ValueError):
+                continue
+        asked = _asked(t.get("why"))
+        member = t.get("member") or "root"
+        try:
+            mdir = reg.member_dir(root, reg.must_get(reg.load(root), member)) if member != "root" else root
+        except SystemExit:
+            mdir = root
+        ok = t.get("outcome") == "ok"
+        out.append({"turn_id": t["turn_id"], "member": member, "outcome": t.get("outcome"),
+                    "ended_at": t.get("ended_at"), "seconds": t.get("seconds"), "cost_usd": t.get("cost_usd"),
+                    "asked": asked, "summary": text,
+                    "title": _title(text, ("Done: " if ok else "Stopped: ") + (asked or member)),
+                    "changed": changed, "open": changed[0] if changed else str(mdir)})
+        if len(out) >= limit:
+            break
+    return out
+
+
+def app_state(root: Path) -> dict:
+    """Everything the Mac app shows, in one read (it polls this every few seconds)."""
+    st = status(root)
+    cur = st.get("now") or {}
+    started = sense._ts(cur.get("started_at")) if cur else None
+    decisions = []
+    try:
+        sys.path.insert(0, str(KIT / "core" / "pillars"))
+        import adjudication
+        for r in adjudication.pending(root):
+            if r.get("lane") != "decision" or r.get("status") != "PENDING":
+                continue
+            try:
+                w = json.loads((root / r["path"]).read_text())
+            except (OSError, ValueError):
+                continue
+            pl = w.get("payload") if isinstance(w.get("payload"), dict) else {}
+            decisions.append({"path": r["path"], "urgency": r.get("urgency"), "input_type": r.get("input_type"),
+                              "from": r.get("source"), "created_at": r.get("created_at"),
+                              "question": str(pl.get("question") or r.get("summary") or "")[:500],
+                              "options": [{"id": str(o.get("id")), "label": str(o.get("label") or o.get("id"))[:80],
+                                           "recommended": bool(o.get("recommended"))}
+                                          for o in (pl.get("options") or []) if isinstance(o, dict) and o.get("id")]})
+    except Exception as e:      # noqa: BLE001  (the app still shows the rest)
+        decisions = [{"error": f"{type(e).__name__}: {e}"[:200]}]
+    notices = []
+    try:
+        for line in (odir(root) / "notices.jsonl").read_text(errors="replace").splitlines()[-20:]:
+            try:
+                notices.append(json.loads(line))
+            except ValueError:
+                continue
+    except OSError:
+        pass
+    model = None
+    try:
+        ch = json.loads((slotmod.state_dir(root) / "engine.json").read_text())
+        model = {k: ch.get(k) for k in ("model", "engine", "port", "context", "path")}
+    except (OSError, ValueError):
+        pass
+    r = reg.load(root)
+    return {"v": 1, "at": oc.utc_now(), "organism": str(root), "name": org_meta(root).get("name"),
+            "mode": st["mode"], "loop_running": st["loop_running"], "paused": st["paused"],
+            "parked_reason": st["parked_reason"],
+            "now": {"member": cur.get("member"), "asked": _asked(cur.get("why")), "started_at": cur.get("started_at"),
+                    "minutes": round((time.time() - started) / 60, 1) if started else None} if cur else None,
+            "waiting": len(st["next"]), "default_pipe": reg.default_pipe(r),
+            "spend": {"spent_usd": st["spent_usd"], "cap_usd": st["spend_cap_usd"], "period": st["spend_period"]},
+            "results": results(root, 10), "decisions": decisions, "notices": notices, "model": model}
+
+
+def adopt(root: Path) -> int:
+    """This toolkit runs the organism from now on (the Mac app taking over an organism an earlier install made): the
+    toolkit path in organism.json, the hooks, the rule copies in the charters, and the command that starts the
+    turtle's own engine. Nothing else changes (members, walls, .env, models). The earlier toolkit stays where it is."""
+    meta = org_meta(root)
+    old = meta.get("kit")
+    steps = []
+    if old != str(KIT):
+        meta["kit"] = str(KIT)
+        oc.atomic_write(root / ".organism" / "organism.json", json.dumps(meta, indent=2) + "\n")
+        steps.append(f"toolkit {old or '(none recorded)'} -> {KIT}")
+    env = {**os.environ, "ORGANISM_ROOT": str(root)}
+    for what, argv in (("hooks", [str(KIT / "bin" / "organism"), "hooks", "install"]),
+                       ("rule copies", [str(KIT / "bin" / "organism"), "rules", "render"])):
+        r = subprocess.run(argv, cwd=str(root), env=env, capture_output=True, text=True)
+        if r.returncode != 0:
+            print(f"turtle adopt: {what} could not be updated: {(r.stderr or r.stdout).strip()[-300:]}", file=sys.stderr)
+            return 1
+        steps.append(f"{what} updated")
+    if (slotmod.state_dir(root) / "engine.json").is_file():
+        sys.path.insert(0, str(KIT / "core" / "model"))
+        import model as modelmod
+        modelmod.turtle_set_start(root, modelmod.serve_command(root))
+        steps.append("engine start command updated")
+    events.emit(root, "turtle_control", action="adopt", arg=str(KIT)[:200])
+    for st in steps:
+        print(f"turtle adopt: {st}")
+    return 0
+
+
 def _pid_alive(pid) -> bool:
     try:
         os.kill(int(pid), 0)
@@ -1912,6 +2084,21 @@ def main(argv: list[str]) -> int:
         if out["spend_cap_usd"]:
             print(f"spent ${out['spent_usd']:.2f} of ${out['spend_cap_usd']:.2f} this {out['spend_period']}")
         return 0
+    if cmd == "results":
+        try:
+            n = int(a[a.index("--limit") + 1]) if "--limit" in a else 10
+        except (IndexError, ValueError):
+            oc.die("results --limit N", 2)
+        rs = results(root, n)
+        if "--json" in a:
+            print(json.dumps(rs, indent=1))
+            return 0
+        for x in rs:
+            print(f"{x['ended_at']} {x['member']}: {x['outcome']} — {x['title']}" + (f"\n    open: {x['open']}"))
+        return 0
+    if cmd == "app-state":
+        print(json.dumps(app_state(root), indent=1, default=str))
+        return 0
     if cmd == "turns":
         try:
             n = int(a[a.index("--limit") + 1]) if "--limit" in a else 20
@@ -2047,6 +2234,9 @@ def main(argv: list[str]) -> int:
         p = enqueue(root, a[0], "water", task=task, why=f"{by} asked: " + " ".join(task.split())[:120], by=by)
         print(f"queued for the turtle: {a[0]} ({p.stem}; runs when it is the most valuable next turn)")
         return 0
+    if cmd == "adopt":
+        _owner_only("moving the organism to this toolkit")
+        return adopt(root)
     if cmd in ("install", "uninstall"):
         _owner_only(f"turtle {cmd}")
         if cmd == "install":

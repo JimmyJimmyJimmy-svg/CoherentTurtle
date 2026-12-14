@@ -13,14 +13,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: macos-15          # Apple Silicon
-          - os: macos-26          # Apple Silicon, the owner's macOS (best effort until GitHub serves the label to this
-            best_effort: true     # repo; macos-14 jobs were cancelled at assignment, before any runner took them)
-          - os: macos-15-intel    # Intel (best effort)
-            best_effort: true
+        # a push runs Apple silicon only (private-repository Mac minutes are scarce); started by hand, also macos-26
+        # (the owner's macOS; best effort until GitHub serves the label here) and Intel (best effort)
+        os: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '["macos-15", "macos-26", "macos-15-intel"]' || '["macos-15"]') }}
     runs-on: ${{ matrix.os }}
-    continue-on-error: ${{ matrix.best_effort == true }}
+    continue-on-error: ${{ matrix.os != 'macos-15' }}
     timeout-minutes: 45
     env:
       BASE_PATH: /usr/bin:/bin:/usr/sbin:/sbin

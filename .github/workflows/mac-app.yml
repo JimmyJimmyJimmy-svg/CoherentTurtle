@@ -1,0 +1,138 @@
+# mac-app: builds the Coherent Turtle Mac app and its disk image on GitHub's Apple silicon runner (nobody needs Xcode
+# at home), checks it, and uploads the DMG as a workflow artifact (no release while the repository is private).
+# Checks: the app's own tests, the toolkit's suites run from inside the built app, the bundled engine and tools
+# start, every window state drawn to PNGs (light and dark) for review, a real launch screenshot, and a launch check
+# that walks the first-run code (folder, turtle on, background service, the loop answering, a task, pause).
+# Only the build and the disk image must succeed (owner 2026-12-14: what matters is that it runs on the owner's Mac);
+# every check after them is informational and never stops the DMG from being uploaded.
+# Not checked here (a runner cannot do it): clicking a notification, approving a login item, macOS's
+# "Open Anyway" check on a downloaded copy, a real model download.
+name: mac-app
+on:
+  workflow_dispatch:
+  push:
+    branches: [coherent-turtle]
+
+jobs:
+  app:
+    runs-on: macos-15
+    timeout-minutes: 60
+    env:
+      BASE_PATH: /usr/bin:/bin:/usr/sbin:/sbin
+      FETCH_CACHE: ${{ github.workspace }}/../fetch-cache
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Machine (and the same Xcode on every build when the runner has it)
+        run: |
+          if [ -d /Applications/Xcode_16.4.app ]; then sudo xcode-select -s /Applications/Xcode_16.4.app; fi
+          sw_vers; uname -m; xcodebuild -version; swift --version
+          mkdir -p "$RUNNER_TEMP/checks" "$RUNNER_TEMP/out"
+          echo "XCODE_ID=$(xcodebuild -version | tr -d '\n ' )" >> "$GITHUB_ENV"
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ${{ env.FETCH_CACHE }}
+            mac/.build
+          key: mac-app-${{ env.XCODE_ID }}-${{ hashFiles('lib/install/tools.lock', 'lib/install/engines.lock', 'lib/install/opencode.lock', 'mac/Package.swift') }}
+
+      - name: App tests (informational; also a first compile of every target)
+        continue-on-error: true
+        run: |
+          rc=0; swift test --package-path mac > "$RUNNER_TEMP/checks/swift-test.log" 2>&1 || rc=$?
+          grep -E "error:|failed|Executed" "$RUNNER_TEMP/checks/swift-test.log" | tail -40; exit $rc
+
+      - name: Build the app (Swift, toolkit, pinned Python/jq/llama.cpp/OpenCode, ad-hoc signature)
+        run: |
+          rc=0; BUILD_NUMBER="${{ github.run_number }}" /bin/bash mac/build/build_app.sh "$RUNNER_TEMP/out" > "$RUNNER_TEMP/out/build.log" 2>&1 || rc=$?
+          tail -60 "$RUNNER_TEMP/out/build.log"; exit $rc
+
+      - name: Disk image (from the freshly built app)
+        run: |
+          V="$(sed -n 's/^APP_VERSION="\(.*\)"/\1/p' mac/brand.env)"
+          /bin/bash mac/build/make_dmg.sh "$RUNNER_TEMP/out/Coherent Turtle.app" "$RUNNER_TEMP/out/CoherentTurtle-$V-${{ github.run_number }}.dmg"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: coherent-turtle-dmg
+          path: ${{ runner.temp }}/out/*.dmg
+          retention-days: 30
+          compression-level: 0
+
+      - name: Bundled programs start (from the signed app)
+        continue-on-error: true
+        run: |
+          T="$RUNNER_TEMP/out/Coherent Turtle.app/Contents/Resources/toolkit"
+          "$T/.tools/bin/python3" -V
+          "$T/.tools/bin/jq" --version
+          "$T/.tools/opencode/opencode" --version
+          "$T"/.engines/llama.cpp/*/llama-server --version 2>&1 | tail -3
+          env -i HOME="$HOME" PATH="$T/.tools/bin:$T/bin:$BASE_PATH" PYTHONDONTWRITEBYTECODE=1 "$T/bin/organism" help | head -3
+          env -i HOME="$HOME" PATH="$T/.tools/bin:$BASE_PATH" "$T/.tools/bin/python3" -B "$T/lib/organism_proc.py" selftest | tee "$RUNNER_TEMP/checks/proc-selftest.json"
+          grep -q '"all_ok": true' "$RUNNER_TEMP/checks/proc-selftest.json"
+
+      - name: Every window state, drawn (light and dark)
+        continue-on-error: true
+        run: |
+          "$RUNNER_TEMP/out/Coherent Turtle.app/Contents/MacOS/CoherentTurtle" --render-states "$RUNNER_TEMP/checks/states" &
+          P=$!; for i in $(seq 180); do kill -0 $P 2>/dev/null || break; sleep 1; done; kill $P 2>/dev/null || true
+          ls -la "$RUNNER_TEMP/checks/states"
+          cat "$RUNNER_TEMP/checks/states/index.json"
+          test "$(ls "$RUNNER_TEMP/checks/states"/*.png | wc -l)" -ge 30
+          ! grep -q '"ok" : "no"' "$RUNNER_TEMP/checks/states/index.json"
+
+      - name: The toolkit's suites, run from inside the built app (a path with a space, as installed)
+        continue-on-error: true
+        run: |
+          S="$RUNNER_TEMP/suite"; mkdir -p "$S"
+          ditto "$RUNNER_TEMP/out/Coherent Turtle.app" "$S/Coherent Turtle.app"
+          T="$S/Coherent Turtle.app/Contents/Resources/toolkit"
+          cp -R tests "$T/tests"
+          cd "$T"
+          E=(env PATH="$T/.tools/bin:$T/bin:$BASE_PATH" PYTHONDONTWRITEBYTECODE=1)
+          rc=0
+          for t in tests/runtime/test_no_shadowed_defs.py tests/runtime/test_app_surface.py tests/runtime/test_model.py tests/runtime/test_turtle.py; do
+            "${E[@]}" python3 -B "$t" > "$RUNNER_TEMP/checks/$(basename "$t").log" 2>&1 || rc=1
+            echo "$t: $(tail -1 "$RUNNER_TEMP/checks/$(basename "$t").log")"
+          done
+          "${E[@]}" MAC_TEST_BASH=/bin/bash /bin/bash tests/install/test_mac.sh > "$RUNNER_TEMP/checks/test_mac.log" 2>&1 || rc=1
+          echo "test_mac: $(tail -1 "$RUNNER_TEMP/checks/test_mac.log")"
+          exit $rc
+
+      - name: Install as a person would, first launch, screenshot
+        continue-on-error: true
+        run: |
+          ditto "$RUNNER_TEMP/out/Coherent Turtle.app" "/Applications/Coherent Turtle.app"
+          open "/Applications/Coherent Turtle.app"
+          sleep 20
+          screencapture -x "$RUNNER_TEMP/checks/first-launch-screen.png" || echo "screencapture not allowed on this runner"
+          rc=0; pgrep -x CoherentTurtle || rc=$?
+          pkill -x CoherentTurtle || true; sleep 2; pkill -9 -x CoherentTurtle || true
+          exit $rc
+
+      - name: Launch check (first-run code, background service, the loop, a task, pause)
+        continue-on-error: true
+        run: |
+          rm -rf "$HOME/Library/Application Support/Coherent Turtle"
+          "/Applications/Coherent Turtle.app/Contents/MacOS/CoherentTurtle" --smoke "$RUNNER_TEMP/checks/smoke.json" &
+          P=$!; for i in $(seq 360); do kill -0 $P 2>/dev/null || break; sleep 1; done
+          kill $P 2>/dev/null && echo "launch check did not finish in 360 s"
+          rc=0; wait $P || rc=$?
+          cat "$RUNNER_TEMP/checks/smoke.json" || true
+          cp "$HOME/Turtle/logs/turtle.log" "$RUNNER_TEMP/checks/turtle.log" 2>/dev/null || true
+          log show --last 10m --style compact --predicate 'process == "CoherentTurtle" OR process == "turtle-agent" OR subsystem == "com.apple.backgroundtaskmanagement"' > "$RUNNER_TEMP/checks/system-log.txt" 2>/dev/null || true
+          exit $rc
+
+      - name: macOS's own check of the app (expected to refuse, not notarized yet)
+        continue-on-error: true
+        run: spctl -a -vv -t exec "$RUNNER_TEMP/out/Coherent Turtle.app" 2>&1 | tee "$RUNNER_TEMP/checks/app-check.txt" || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mac-app-checks
+          path: |
+            ${{ runner.temp }}/checks/
+            ${{ runner.temp }}/out/build.log
+          retention-days: 14

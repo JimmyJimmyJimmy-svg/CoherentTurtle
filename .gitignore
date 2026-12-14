@@ -11,3 +11,5 @@ browser-capture/
 browser-runtime/
 browser-flow/
 /.tools/
+mac/.build/
+mac/Package.resolved
