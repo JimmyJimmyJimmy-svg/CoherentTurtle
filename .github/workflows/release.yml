@@ -1,0 +1,43 @@
+# release: publishes a tag v<APP_VERSION> as a GitHub Release (Coherent-Turtle.dmg, Coherent-Turtle-<version>.dmg,
+# SHA256SUMS.txt, release.json) from a GREEN mac-app run of the tag's own commit. It runs on Linux and needs no Mac
+# runner when the branch push of that commit was already green; otherwise it starts mac-app on the tag and waits,
+# starting it again when GitHub gives the job no Mac runner (mac/release/release_from_ci.sh has the rules).
+# Started by a tag push, or by hand (Actions > release > Run workflow, or: gh workflow run release.yml -f tag=v0.1.2)
+# for a tag that is already pushed; by hand it uses this file and script from the branch it is started on, and the
+# version, notes and disk image of the tag.
+name: release
+permissions:
+  contents: read
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Tag to publish (already pushed), e.g. v0.1.2'
+        required: true
+        type: string
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 345
+    permissions:
+      contents: write      # create the Release
+      actions: write       # read mac-app runs, download their disk image, start mac-app on the tag
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch the tag
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          [[ "$TAG" =~ ^v[0-9]+(\.[0-9]+){1,3}$ ]] || { echo "'$TAG' is not a tag like v0.1.2"; exit 1; }
+          git fetch --no-tags --depth=1 origin "+refs/tags/$TAG:refs/tags/$TAG"
+      - name: Publish from a green mac-app build of the tag's commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: /bin/bash mac/release/release_from_ci.sh "$TAG"

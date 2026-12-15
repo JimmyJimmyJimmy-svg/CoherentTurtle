@@ -167,15 +167,22 @@ Trash.
 - Signing later (Developer ID): set `SIGN_ID` to the identity, add `--options runtime --timestamp` in
   `build_app.sh`, then `xcrun notarytool submit --wait` and `xcrun stapler staple` on the DMG. The bundled Python
   may need the hardened-runtime entitlement `com.apple.security.cs.allow-unsigned-executable-memory`; measure first.
-- Releases: push a tag `v<APP_VERSION>` (the version in `mac/brand.env`, e.g. `v0.1.0`). `mac-app.yml` builds the
-  disk image as on every push, then its `release` job publishes a GitHub Release with `Coherent-Turtle.dmg` (a stable
-  name), `Coherent-Turtle-<version>.dmg` and `SHA256SUMS.txt`. Anyone can download it without a GitHub login from
+- Releases: push a tag `v<APP_VERSION>` (the version in `mac/brand.env`, e.g. `v0.1.0`) on a commit whose
+  `mac-app.yml` run is green. `release.yml` (Linux) then publishes that run's disk image as a GitHub Release with
+  `Coherent-Turtle.dmg` (a stable name), `Coherent-Turtle-<version>.dmg`, `SHA256SUMS.txt` and `release.json`; it does
+  not build again. With no green run of the commit it starts `mac-app.yml` on the tag and waits; when GitHub gives that
+  job no Mac runner (macOS arm64 capacity: cancelled after about 15 minutes with no steps) it starts it again, up to 4
+  times; a build or update test that fails publishes nothing (`mac/release/release_from_ci.sh`). A tag pushed earlier
+  is published by starting `release.yml` by hand with the tag, from the default branch, where GitHub needs the
+  workflow file to be (Actions > release > Run workflow, or
+  `gh workflow run release.yml -f tag=v0.1.2`). Anyone can download a release without a GitHub login from
   `https://github.com/<owner>/<repo>/releases/latest/download/Coherent-Turtle.dmg`. A tag that does not match
-  `APP_VERSION` publishes nothing. `macos.yml` (the installer on Mac runners) runs on tags and by hand, not on every push.
+  `APP_VERSION`, or has no `mac/release-notes/<version>.md`, publishes nothing. `macos.yml` (the installer on Mac
+  runners) runs only by hand.
 - Updates (Sparkle 2.10.1): `Updater.swift`. The feed is `appcast.xml` on the repository's `appcast` branch (the
   URL and the EdDSA public key are in `mac/brand.env`); the daily check and EdDSA check before opening a download are
   set in the Info.plist by `build_app.sh`. Each version's notes are `mac/release-notes/<version>.md`: the GitHub
-  Release and Sparkle's window show them. After the `release` job has published a tag, a maintainer with the
+  Release and Sparkle's window show them. After `release.yml` has published a tag, a maintainer with the
   private key runs `mac/release/publish_appcast.sh <version>` (downloads the release's disk image, checks it against
   `SHA256SUMS.txt`, signs it with `mac/release/appcast.py`, commits `appcast.xml` on the local `appcast` branch) and
   pushes that branch. The private key never enters the repository, a command line or CI; it is a 32-byte ed25519

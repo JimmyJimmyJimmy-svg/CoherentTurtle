@@ -1,27 +1,41 @@
 # mac-app: builds the Coherent Turtle Mac app and its disk image on GitHub's Apple silicon runner (nobody needs Xcode
-# at home), checks it, and uploads the DMG as a workflow artifact; a tag v* also publishes it as a GitHub Release.
+# at home), checks it, and uploads the DMG as a workflow artifact. Publishing is release.yml's job: a tag v* publishes
+# the disk image of a green run of this workflow for the tag's commit (a branch push is enough; no second Mac build).
 # Checks: the app's own tests, the toolkit's suites run from inside the built app, the bundled engine and tools
 # start, every window state drawn to PNGs (light and dark) for review (and again at 2x with a real picture, plus the
 # measured DMG/app size and minimum macOS, as the site-renders artifact), a real launch screenshot, and a launch check
 # that walks the first-run code (folder, turtle on, background service, the loop answering, a task, pause).
-# Only the build and the disk image must succeed (owner 2026-12-14: what matters is that it runs on the owner's Mac);
-# every check after them is informational and never stops the DMG from being uploaded.
+# The build, the disk image and the Sparkle update test must succeed (a green run is what release.yml publishes);
+# every other check is informational and never stops the DMG from being uploaded.
 # Not checked here (a runner cannot do it): clicking a notification, approving a login item, macOS's
 # "Open Anyway" check on a downloaded copy, a real model download.
+# GitHub's macOS arm64 runners are sometimes short: a job that gets no runner is cancelled after about 15 minutes with
+# no steps ("not acquired by Runner of type hosted"). Nothing in this file causes it; release.yml starts this
+# workflow again in that case, and a newer push to the same branch cancels an older run still waiting.
 name: mac-app
 permissions:
-  contents: read           # every job reads only; the 'release' job alone asks for write
-# A tag v<APP_VERSION> (e.g. v0.1.0) also publishes the disk image as a GitHub Release (job 'release' below), so anyone
-# can download it without a GitHub login: https://github.com/<owner>/<repo>/releases/latest/download/Coherent-Turtle.dmg
+  contents: read           # this workflow only reads; release.yml publishes
 on:
   workflow_dispatch:
+    inputs:
+      runner:
+        description: 'Mac runner label (macos-15 is the tested one; the others are Apple silicon too, best effort)'
+        required: false
+        default: macos-15
+        type: choice
+        options: [macos-15, macos-26, macos-14]
   push:
     branches: [coherent-turtle]
-    tags: ['v*']
+# one run per branch or tag: a newer push cancels the older run of the same branch, so a burst of pushes asks for one
+# Mac, not several. GitHub also replaces any run still WAITING in the same group by a newer one, whoever started it
+# (so a run started by hand on a branch waits for no later push); runs release.yml starts are on the tag, their own group.
+concurrency:
+  group: mac-app-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'push' }}
 
 jobs:
   app:
-    runs-on: macos-15
+    runs-on: ${{ inputs.runner || 'macos-15' }}
     timeout-minutes: 60
     env:
       BASE_PATH: /usr/bin:/bin:/usr/sbin:/sbin
@@ -31,7 +45,7 @@ jobs:
 
       - name: Machine (and the same Xcode on every build when the runner has it)
         run: |
-          if [ -d /Applications/Xcode_16.4.app ]; then sudo xcode-select -s /Applications/Xcode_16.4.app; fi
+          for x in 16.4 16.3 16.2; do if [ -d "/Applications/Xcode_$x.app" ]; then sudo xcode-select -s "/Applications/Xcode_$x.app"; break; fi; done
           sw_vers; uname -m; xcodebuild -version; swift --version
           mkdir -p "$RUNNER_TEMP/checks" "$RUNNER_TEMP/out"
           echo "XCODE_ID=$(xcodebuild -version | tr -d '\n ' )" >> "$GITHUB_ENV"
@@ -187,41 +201,3 @@ jobs:
             ${{ runner.temp }}/out/build.log
           retention-days: 14
 
-  release:
-    # only for a tag v*, only after the app and its disk image were built; the only job that may write to the repository
-    needs: app
-    if: startsWith(github.ref, 'refs/tags/v')
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          name: coherent-turtle-dmg
-          path: dist
-      - name: Publish the disk image as a GitHub Release (downloadable without a GitHub login)
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          V="$(sed -n 's/^APP_VERSION="\(.*\)"/\1/p' mac/brand.env)"
-          T="$GITHUB_REF_NAME"
-          if [ "$T" != "v$V" ]; then echo "tag $T does not match APP_VERSION=$V in mac/brand.env: no release"; exit 1; fi
-          D="$(ls dist/*.dmg | head -1)"
-          test -s "$D"
-          cp "$D" dist/Coherent-Turtle.dmg            # the stable name: releases/latest/download/Coherent-Turtle.dmg
-          cp "$D" "dist/Coherent-Turtle-$V.dmg"       # and one with its version
-          (cd dist && sha256sum Coherent-Turtle.dmg "Coherent-Turtle-$V.dmg" > SHA256SUMS.txt && cat SHA256SUMS.txt)
-          # what mac/release/publish_appcast.sh reads to put this build into the update feed (its build number is
-          # the app's CFBundleVersion, the run number of this workflow)
-          printf '{"version": "%s", "build": %s, "min_macos": "%s", "dmg": "Coherent-Turtle-%s.dmg"}\n' \
-            "$V" "${{ github.run_number }}" "$(tr -d '[:space:]' < mac/build/MIN_MACOS)" "$V" > dist/release.json
-          test -f "mac/release-notes/$V.md" || { echo "no release notes at mac/release-notes/$V.md: no release"; exit 1; }
-          { cat "mac/release-notes/$V.md"; echo; echo "---"; echo; } > notes.md
-          printf '%s\n' "Coherent Turtle $V for Macs with Apple silicon and macOS $(tr -d '[:space:]' < mac/build/MIN_MACOS) or newer." "" \
-            "Beta: the app is not yet signed by Apple, so the first time macOS stops it; open System Settings >" \
-            "Privacy & Security and click Open Anyway (the disk image's Read Me First shows how)." "" \
-            "Check the download: shasum -a 256 Coherent-Turtle.dmg must match SHA256SUMS.txt." >> notes.md
-          gh release create "$T" dist/Coherent-Turtle.dmg "dist/Coherent-Turtle-$V.dmg" dist/SHA256SUMS.txt dist/release.json \
-            --repo "$GITHUB_REPOSITORY" --title "Coherent Turtle $V" --notes-file notes.md --verify-tag

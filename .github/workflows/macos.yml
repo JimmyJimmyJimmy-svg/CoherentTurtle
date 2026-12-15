@@ -2,23 +2,21 @@
 # the runner's own Python and jq ignored (the installer downloads its pinned ones, as on a Mac without developer tools),
 # runs every toolkit script with macOS's /bin/bash (3.2), then a turtle turn with a stand-in agent, the macOS tests, the
 # turtle's test suite, a real launchd agent, and the owner check script (uploaded as an artifact).
-# Runs when started by hand or on a release tag (v*), not on every push: mac-app.yml is the per-push check.
+# Runs only when started by hand: mac-app.yml is the per-push check and release.yml publishes tags. (It ran on tags
+# until 0.1.2; a second Mac job on every tag competed for GitHub's scarce macOS arm64 runners.)
 name: macos
 permissions:
   contents: read
 on:
   workflow_dispatch:
-  push:
-    tags: ['v*']
 
 jobs:
   mac:
     strategy:
       fail-fast: false
       matrix:
-        # a push runs Apple silicon only (private-repository Mac minutes are scarce); started by hand, also macos-26
-        # (the owner's macOS; best effort until GitHub serves the label here) and Intel (best effort)
-        os: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '["macos-15", "macos-26", "macos-15-intel"]' || '["macos-15"]') }}
+        # Apple silicon (macos-15, the tested one), macos-26 (the owner's macOS; best effort) and Intel (best effort)
+        os: ["macos-15", "macos-26", "macos-15-intel"]
     runs-on: ${{ matrix.os }}
     continue-on-error: ${{ matrix.os != 'macos-15' }}
     timeout-minutes: 45
