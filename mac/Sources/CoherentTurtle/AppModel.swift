@@ -260,7 +260,12 @@ final class AppModel: ObservableObject {
         saveConfig()
         guard changed || rel.released else { return }
         if config.startAtLogin {
-            _ = await service.kick(mode: config.serviceMode, toolkit: toolkit)
+            let k = await service.kick(mode: config.serviceMode, toolkit: toolkit)
+            NSLog("%@", "Coherent Turtle update: start the loop (\(config.serviceMode ?? "none")): exit \(k.code) \(k.message)")
+            // launchd may refuse a login item whose app changed its signature (every ad-hoc build does): the app's
+            // own fallback, the toolkit's launch agent, then starts the loop
+            let up = await ensureLoopRuns(seconds: 30)
+            NSLog("%@", "Coherent Turtle update: loop running \(up), mode \(config.serviceMode ?? "none")")
         }
         if engine {          // started in the background: the panel shows it loading as usual
             Task { _ = await self.toolkit.run(["model", "start"], timeout: 1800) }
@@ -967,6 +972,7 @@ final class AppModel: ObservableObject {
     func refreshBackgroundIfNeeded() async {
         if config.startAtLogin, config.serviceMode == nil {
             apply(await service.enable(toolkit: toolkit, places: places))
+            if config.serviceMode != nil && !needsApproval { _ = await ensureLoopRuns(seconds: 30) }
         }
         if !config.startAtLogin {      // no background service: the loop runs while the app is open
             _ = await service.kick(mode: nil, toolkit: toolkit)

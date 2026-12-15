@@ -152,7 +152,8 @@ jobs:
           exit $rc
 
       - name: A real update through Sparkle (installed build -> newer build, signed, installed, relaunched)
-        continue-on-error: true
+        # no continue-on-error: a release promises updates from the menu bar, so a failed update test fails the job
+        # (a green run means the update was proven on this build)
         run: |
           # two copies of this build with a test key and a local feed; the older one updates itself through Sparkle;
           # checks: relaunched as the new build, the loop back, nothing left from the old copy, folder and settings

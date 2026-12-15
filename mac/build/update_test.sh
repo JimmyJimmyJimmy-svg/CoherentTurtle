@@ -30,7 +30,9 @@ rec() {   # rec NAME true|false [DETAIL]
 finish() {
   local all=true; for r in "${RESULTS[@]}"; do [[ "$r" == *'"ok": false'* ]] && all=false; done
   { echo "{\"ok\": $all, \"checks\": ["; local i=0; for r in "${RESULTS[@]}"; do [[ $i -gt 0 ]] && echo ","; echo "  $r"; i=$((i+1)); done; echo "]}"; } > "$REPORT"
-  log show --last 15m --style compact --predicate 'process == "CoherentTurtle" OR process == "Autoupdate" OR process == "Updater" OR subsystem == "org.sparkle-project.Sparkle"' > "$OUT/update-test-system-log.txt" 2>/dev/null || true
+  mkdir -p "$OUT/update-test-logs"; cp "$W"/*.log "$OUT/update-test-logs/" 2>/dev/null
+  [[ -n "${BID:-}" ]] && defaults read "$BID" > "$OUT/update-test-logs/sparkle-defaults.txt" 2>&1
+  log show --last 15m --style compact --predicate 'process == "CoherentTurtle" OR process == "Autoupdate" OR process == "Updater" OR process == "turtle-agent" OR subsystem == "org.sparkle-project.Sparkle" OR subsystem == "com.apple.backgroundtaskmanagement"' > "$OUT/update-test-system-log.txt" 2>/dev/null || true
   [[ -n "${SERVER:-}" ]] && kill "$SERVER" 2>/dev/null     # (never 'kill 0': that is this whole process group)
   [[ -n "${ENGINE:-}" ]] && kill "$ENGINE" 2>/dev/null
   $all && exit 0
@@ -58,25 +60,33 @@ mk "$W/offered/$APP_NAME.app" "$NB" && rec "offered copy (build $NB) made and se
   --notes "$MAC/release-notes/$APP_VERSION.md" --min-macos "$(tr -d '[:space:]' < "$MAC/build/MIN_MACOS")" \
   --expect-public-key "$PUB" > "$W/appcast.log" 2>&1 && rec "appcast signed by the release tool" true "$(cat "$W/appcast.log")" \
   || { rec "appcast" false "$(cat "$W/appcast.log")"; exit 1; }
-(cd "$W/serve" && exec python3 -m http.server 8765 --bind 127.0.0.1) > "$W/server.log" 2>&1 & SERVER=$!
-sleep 2
 
 # the installed copy, its loop running as a background service (as on a person's Mac after setup)
 pkill -x CoherentTurtle 2>/dev/null; sleep 2
 rm -rf "$DEST" && ditto "$W/installed/$APP_NAME.app" "$DEST"
-# no scheduled check of its own (the first open must not update yet); the second open checks at once
-# (--update-check-now) with Sparkle's "download and install automatically" on, and installs at once
-defaults write "$BID" SUEnableAutomaticChecks -bool NO
+# Sparkle's "download and install automatically" (SUAutomaticallyUpdate) only counts while automatic checks are on
+# (Sparkle 2.10.1 SPUUpdaterSettings: allowsAutomaticUpdates defaults to automaticallyChecksForUpdates); with checks
+# off it shows its window instead, which nobody can click on a runner (CI run 49455178078). So checks stay on (as
+# shipped), the last check is "now" so no scheduled check is due during the first open, and the feed is served only
+# for the second open, which checks at once (--update-check-now) and installs at once (--update-install-now).
+defaults write "$BID" SUEnableAutomaticChecks -bool YES
 defaults write "$BID" SUAutomaticallyUpdate -bool YES
+defaults write "$BID" SULastCheckTime -date "$(date -u '+%Y-%m-%d %H:%M:%S +0000')"
 SUP="$HOME/Library/Application Support/$APP_NAME"
 ORG="$(/usr/bin/python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("organismPath") or "")' "$SUP/app.json" 2>/dev/null)"
 [[ -n "$ORG" && -f "$ORG/.organism/organism.json" ]] && rec "a Turtle folder from the launch check" true "$ORG" || { rec "a Turtle folder from the launch check" false "$ORG"; exit 1; }
-env COHERENT_TURTLE_FORCE_PLIST=1 "$DEST/Contents/MacOS/CoherentTurtle" > "$W/first-open.log" 2>&1 & FIRST=$!
+# the launch check left the folder set up but turned the background off at its end (login item removed); a person's
+# Mac after setup has it on. The app's own path turns it on: no background mode recorded + "start at login" = the
+# first open enables it (AppModel.refreshBackgroundIfNeeded: login item first, the toolkit's agent if refused), and
+# this build already seen (no after-update step on this open).
+/usr/bin/python3 -c 'import json,sys; p=sys.argv[1]; j=json.load(open(p)); j["serviceMode"]=None; j["startAtLogin"]=True; j["lastAppBuild"]=sys.argv[2]; f=open(p,"w"); json.dump(j, f); f.close()' "$SUP/app.json" "$B"
+"$DEST/Contents/MacOS/CoherentTurtle" > "$W/first-open.log" 2>&1 & FIRST=$!
 T="$DEST/Contents/Resources/toolkit"
 O=(env -i HOME="$HOME" PATH="$T/.tools/bin:$T/bin:/usr/bin:/bin:/usr/sbin:/sbin" ORGANISM_ROOT="$ORG" LANG=en_US.UTF-8)
 loop_up() { "${O[@]}" "$T/bin/organism" turtle status --json 2>/dev/null | /usr/bin/python3 -c 'import json,sys; sys.exit(0 if json.load(sys.stdin).get("loop_running") else 1)'; }
 for i in $(seq 90); do loop_up && break; sleep 2; done
-loop_up && rec "before: the loop runs in the background" true || rec "before: the loop runs in the background" false "$(tail -5 "$W/first-open.log")"
+MODE="$(/usr/bin/python3 -c 'import json,sys; j=json.load(open(sys.argv[1])); print(j.get("serviceMode"), "|", j.get("serviceDetail") or "")' "$SUP/app.json" 2>&1)"
+loop_up && rec "before: the loop runs in the background" true "$MODE" || rec "before: the loop runs in the background" false "$MODE; $(tail -5 "$W/first-open.log")"
 kill -TERM "$FIRST" 2>/dev/null; wait "$FIRST" 2>/dev/null; sleep 2
 loop_up && rec "before: the loop keeps running with the app closed" true || rec "before: the loop keeps running with the app closed" false
 "$T/.tools/bin/python3" -c 'import time; time.sleep(3600)' & ENGINE=$!         # a program from inside the app
@@ -85,10 +95,12 @@ loop_up && rec "before: the loop keeps running with the app closed" true || rec 
 printf 'mine, written before the update\n' > "$ORG/update-test-sentinel.md"
 tree() { (cd "$ORG" && shasum -a 256 update-test-sentinel.md CLAUDE.md; /usr/bin/python3 -c 'import json; print(json.load(open(".organism/organism.json")).get("id"))'; ls | wc -l); }
 ORG_BEFORE="$(tree)"
-settings() { /usr/bin/python3 -c 'import json,sys; j=json.load(open(sys.argv[1])); j.pop("lastAppBuild", None); j.pop("seen", None); print(json.dumps(j, sort_keys=True))' "$SUP/app.json"; }
+settings() { /usr/bin/python3 -c 'import json,sys; j=json.load(open(sys.argv[1])); [j.pop(k, None) for k in ("lastAppBuild", "seen", "filesSeen")]; print(json.dumps(j, sort_keys=True))' "$SUP/app.json"; }
 SET_BEFORE="$(settings)"
 
 # the update
+(cd "$W/serve" && exec python3 -m http.server 8765 --bind 127.0.0.1) > "$W/server.log" 2>&1 & SERVER=$!
+sleep 2
 say "opening build $B with --update-check-now --update-install-now"
 "$DEST/Contents/MacOS/CoherentTurtle" --update-check-now --update-install-now > "$W/update-open.log" 2>&1 &
 OLD=$!

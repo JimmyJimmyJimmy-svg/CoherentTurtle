@@ -195,9 +195,9 @@ Trash.
   new version starts the loop, and the model engine if it was running. If the update does not happen after the hold
   (a cancelled password prompt, a refused copy), the app lifts the hold at once. CI runs a real update on a Mac
   runner (`mac/build/update_test.sh`: build N updates itself to N+1 through Sparkle with a test key and a local feed;
-  an informational step: check that it says PASS in the run summary before tagging). What it cannot show: Sparkle's
-  window (it uses the automatic path, which ends in the same installer and app code), the login item (a runner cannot
-  approve one, so the loop runs as a launch agent), a real model engine (a program from inside the app stands in;
+  the step fails the job when any check fails, so a green run means the update was proven on that build; the loop
+  runs as a login item, the app's first choice, enabled by the app itself on the runner). What it cannot show: Sparkle's
+  window (it uses the automatic path, which ends in the same installer and app code), a real model engine (a program from inside the app stands in;
   the engine's stop and restart are replayed in `tests/runtime/test_app_update.py`), a copy that went through Open
   Anyway. Owner test 22 covers those on a real Mac.
 
