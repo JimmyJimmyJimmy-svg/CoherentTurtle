@@ -55,9 +55,10 @@ def current() -> dict | None:
     if not isinstance(h, dict) or h.get("kit") != kit_path():
         return None
     if time.time() - float(h.get("at") or 0) > float(h.get("max_sec") or MAX_SEC):
-        try:
-            f.unlink()
-        except OSError:
+        try:      # only the expired hold just read (a new one written meanwhile stays)
+            if json.loads(f.read_text()).get("at") == h.get("at"):
+                f.unlink()
+        except (OSError, ValueError):
             pass
         return None
     return h
@@ -163,25 +164,38 @@ def hold(root: Path | None, max_sec: float = MAX_SEC, by: str = "the app update"
     if rest:
         fresh._end(rest, grace=10)
         out["stopped"].append(f"stopped other programs from the app {rest}")
+    # launchd restarts the loop every 10 s meanwhile: such a start sees the hold, starts nothing and exits (a waiter);
+    # it is not something left running
+    def left_now() -> list[dict]:
+        return [r for r in kit_processes() if not _waiter(proc.argv(r["pid"]) or [])]
     end = time.time() + 5
-    while time.time() < end and kit_processes():
+    while time.time() < end and left_now():
         time.sleep(0.2)
-    left = kit_processes()
+    left = left_now()
     out["still_running"] = left
     out["ok"] = not left
     return out
 
 
 def release() -> dict:
+    """Lift this toolkit's hold (another app copy's hold is left alone)."""
     h = current()
+    if not h:
+        return {"ok": True, "released": False, "was": None}
     try:
         hold_file().unlink()
-        gone = True
     except FileNotFoundError:
-        gone = False
+        return {"ok": True, "released": False, "was": h}
     except OSError as e:
         return {"ok": False, "released": False, "error": f"{type(e).__name__}: {e}"}
-    return {"ok": True, "released": bool(h) and gone, "was": h}
+    return {"ok": True, "released": True, "was": h}
+
+
+def _waiter(av: list[str]) -> bool:
+    """A loop or check launchd started during the hold: it starts nothing and exits within WAIT_SEC (turtle.py main)."""
+    script = next((x for x in av[1:6] if not x.startswith("-")), "")
+    i = av.index(script) if script in av else -1
+    return script.endswith("core/turtle/turtle.py") and 0 <= i < len(av) - 1 and av[i + 1] in ("run", "ensure")
 
 
 def _modelmod():

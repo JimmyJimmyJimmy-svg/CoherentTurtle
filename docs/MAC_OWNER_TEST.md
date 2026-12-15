@@ -172,8 +172,8 @@ bug of 2026-12-14)
 - If it fails: screenshot and `T turtle turns`.
 
 **20. Install 0.1.1 over 0.1.0** (5 min; the one time an update is by hand: 0.1.0 has no updater)
-- Do: download Coherent Turtle 0.1.1, drag it to Applications, **Replace**, open it. Leave a task running in 0.1.0
-  first if you like.
+- Do: leave a task running in 0.1.0 if you like, then quit 0.1.0 (**...** > **Quit**; the background Turtle keeps
+  running), download Coherent Turtle 0.1.1, drag it to Applications, **Replace**, open it.
 - Expect: no setup (your Turtle folder is kept); within a minute the panel shows Turtle as before; Settings >
   **Updates** shows "Version 0.1.1 (<build>)", **Check for updates every day** on, **Check for Updates...**. A task
   that was running carries on.

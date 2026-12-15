@@ -36,15 +36,19 @@ PROMPTS, SLOW = W / "prompts.log", W / "slow"
 check, wait, org = tel.check, tel.wait, tel.org
 
 
-def tree_hash(root: Path, skip=("logs", ".organism/turtle", ".swarms/state.json")) -> str:
+def tree_hash(root: Path, skip=("logs", ".organism/turtle", ".swarms/state.json")) -> dict:
     """What the update must not change: every file of the organism except logs and the loop's own status."""
-    h = hashlib.sha256()
+    out = {}
     for p in sorted(root.rglob("*")):
         rel = p.relative_to(root).as_posix()
         if p.is_dir() or any(rel == s or rel.startswith(s + "/") for s in skip):
             continue
-        h.update(rel.encode() + b"\0" + (p.read_bytes() if p.is_file() else b""))
-    return h.hexdigest()
+        out[rel] = hashlib.sha256(p.read_bytes() if p.is_file() else b"").hexdigest()
+    return out
+
+
+def changed(a: dict, b: dict) -> list[str]:
+    return sorted(k for k in set(a) | set(b) if a.get(k) != b.get(k))
 
 
 def loop_pids(kit: Path) -> list[int]:
@@ -134,6 +138,8 @@ def main() -> int:
     check("hold: the loop's last word names the update", "stopped by the app update" in log, log[-600:])
 
     print("3. during the hold nothing starts from the app")
+    other = tel.make_kit(W / "elsewhere" / "toolkit")
+    hf = H / ".local" / "state" / "organism" / "app-update-hold.json"
     t0 = time.time()
     r = subprocess.run([str(kit / "bin" / "organism"), "turtle", "run"], env=tel.agent_env(kit, root), cwd=str(root),
                        capture_output=True, text=True, timeout=60)
@@ -146,10 +152,20 @@ def main() -> int:
           (r.returncode, r.stderr))
     r = org(kit, "turtle", "ensure", env=env, cwd=root, timeout=30)
     check("hold: ensure starts nothing", r.returncode == 0 and not loop_pids(kit), (r.returncode, r.stderr))
-    other = tel.make_kit(W / "elsewhere" / "toolkit")
+    r = org(kit, "model", "start", "--timeout", "30", env=env, cwd=root, timeout=60)
+    check("hold: no engine can be started from the app meanwhile (no orphan engine of the old copy)",
+          r.returncode == 4 and "being updated" in r.stderr and not tel.stand_in_engines(), (r.returncode, r.stderr))
+    waiter = subprocess.Popen([str(kit / "bin" / "organism"), "turtle", "run"], env=tel.agent_env(kit, root),
+                              cwd=str(root), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    time.sleep(1.5)
+    rc, out = upd(kit, env, root, "hold")
+    check("hold while launchd's restart waits: ok (a waiter starts nothing, it is not left running)",
+          rc == 0 and out.get("ok") is True, out)
+    waiter.wait(timeout=30)
+    rc, out = upd(other, env, root, "release")
+    check("release from another app copy leaves this app's hold", out.get("released") is False and hf.exists(), out)
     r = org(other, "turtle", "app-update", "status", "--json", env=env, cwd=root)
     check("hold: it is this app's hold only (another toolkit is not held)", json.loads(r.stdout)["held"] is False, r.stdout)
-    hf = H / ".local" / "state" / "organism" / "app-update-hold.json"
     h = json.loads(hf.read_text())
     check("hold: the hold file remembers the engine was running (for the new app)", h.get("engine_was_running") is True, h)
     rc, out = upd(kit, env, root, "hold")
@@ -193,7 +209,8 @@ def main() -> int:
     check("after: the update's turn marker is gone once used",
           not list((H / ".local" / "state" / "organism").glob("*/turtle/app_update_turn.json")))
     check("after: the Turtle folder is untouched (apart from logs and the loop's own state)",
-          tree_hash(root, skip=keep) == before and (root / "NOTES" / "mine.md").read_text() == "the owner's own notes\n")
+          not changed(before, tree_hash(root, skip=keep))
+          and (root / "NOTES" / "mine.md").read_text() == "the owner's own notes\n", changed(before, tree_hash(root, skip=keep)))
     check("after: the model file is untouched", hashlib.sha256(model_file.read_bytes()).hexdigest() == models_before)
     check("after: the app's settings are untouched", (sup / "app.json").read_text() == '{"firstRunDone": true}\n')
     sleeper.kill()

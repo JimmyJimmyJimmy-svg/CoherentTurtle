@@ -51,7 +51,8 @@ final class Updater: NSObject, ObservableObject, SPUUpdaterDelegate {
     static var build: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "" }
 
     var automaticallyChecks: Bool {
-        get { controller?.updater.automaticallyChecksForUpdates ?? false }
+        get { controller?.updater.automaticallyChecksForUpdates
+                ?? (Bundle.main.object(forInfoDictionaryKey: "SUEnableAutomaticChecks") as? Bool ?? false) }
         set {
             objectWillChange.send()
             controller?.updater.automaticallyChecksForUpdates = newValue
@@ -91,6 +92,20 @@ final class Updater: NSObject, ObservableObject, SPUUpdaterDelegate {
         NSLog("%@", "Coherent Turtle update: hold exit \(r.code) ok \(h.ok) engine_was_running \(h.engineWasRunning) \(out) \(err)")
     }
 
+    /// The update did not happen after the hold (the person cancelled the password prompt, Sparkle or macOS refused
+    /// the new copy): lift the hold at once and start the loop (and the engine) again, instead of leaving Turtle off
+    /// until the hold expires. A later Install holds again.
+    func resumeAfterFailedUpdate() async {
+        guard held else { return }
+        held = false
+        ready = false
+        let m = AppModel.shared
+        let rel = UpdateHold.parse(await m.toolkit.run(["turtle", "app-update", "release", "--json"], timeout: 60).out)
+        _ = await m.service.kick(mode: m.config.serviceMode, toolkit: m.toolkit)
+        if rel.engineWasRunning { _ = await m.toolkit.run(["model", "start"], timeout: 1800) }
+        NSLog("%@", "Coherent Turtle update: did not install; hold released (\(rel.released)), loop started again")
+    }
+
     /// The app is quitting with an update ready: Sparkle installs it on the way out, so stop what runs from the app
     /// first. The hold is short: nothing relaunches the app, and launchd starts the loop from the new copy after it.
     var needsHoldOnQuit: Bool { ready && !held }
@@ -113,9 +128,14 @@ final class Updater: NSObject, ObservableObject, SPUUpdaterDelegate {
 
     func updater(_ updater: SPUUpdater, didAbortWithError error: Error) {
         let e = error as NSError
+        if held { Task { @MainActor in await self.resumeAfterFailedUpdate() } }
         // SUNoUpdateError 1001 (nothing newer) and SUInstallationCanceledError 4007 (the person cancelled) are no problem
         if e.domain == SUSparkleErrorDomain && (e.code == 1001 || e.code == 4007) { return }
-        problem = "The last update check didn't work: \(e.localizedDescription)"
+        problem = "The last update didn't work: \(e.localizedDescription)"
+    }
+
+    func userDidCancelDownload(_ updater: SPUUpdater) {
+        if held { Task { @MainActor in await self.resumeAfterFailedUpdate() } }
     }
 
     /// Install and Relaunch: Sparkle waits for the hold before it quits the app and replaces it.
@@ -149,6 +169,12 @@ final class Updater: NSObject, ObservableObject, SPUUpdaterDelegate {
     fileprivate func willShow(_ item: SUAppcastItem) {
         available = item.displayVersionString
     }
+
+    /// Sparkle's window closed (installed, skipped, Remind Me Later): the ... menu says Check for Updates again until
+    /// the next check finds the version again.
+    fileprivate func sessionEnded() {
+        if !ready { available = nil }
+    }
 }
 
 /// Sparkle's standard window for a menu-bar app: scheduled checks show the window without taking focus from what the
@@ -167,5 +193,10 @@ final class UserDriverDelegate: NSObject, SPUStandardUserDriverDelegate {
                                                    state: SPUUserUpdateState) {
         let o = owner
         Task { @MainActor in o?.willShow(update) }
+    }
+
+    func standardUserDriverWillFinishUpdateSession() {
+        let o = owner
+        Task { @MainActor in o?.sessionEnded() }
     }
 }

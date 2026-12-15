@@ -21,17 +21,18 @@ W="${RUNNER_TEMP:-/tmp}/update-test"; rm -rf "$W"; mkdir -p "$W/serve" "$OUT"
 DEST="/Applications/$APP_NAME.app"
 PB=/usr/libexec/PlistBuddy
 REPORT="$OUT/update-test.json"
-log() { echo "update-test: $*"; }
+say() { echo "update-test: $*"; }    # (not log: that is /usr/bin/log below)
 RESULTS=()
 rec() {   # rec NAME true|false [DETAIL]
   local name="${1}" ok="${2}" detail; detail="$(printf '%s' "${3:-}" | tr '"\\\n' "'/ " | cut -c1-400)"
-  RESULTS+=("{\"check\": \"${name}\", \"ok\": ${ok}, \"detail\": \"${detail}\"}"); log "${name}: ${ok} ${detail}"
+  RESULTS+=("{\"check\": \"${name}\", \"ok\": ${ok}, \"detail\": \"${detail}\"}"); say "${name}: ${ok} ${detail}"
 }
 finish() {
   local all=true; for r in "${RESULTS[@]}"; do [[ "$r" == *'"ok": false'* ]] && all=false; done
   { echo "{\"ok\": $all, \"checks\": ["; local i=0; for r in "${RESULTS[@]}"; do [[ $i -gt 0 ]] && echo ","; echo "  $r"; i=$((i+1)); done; echo "]}"; } > "$REPORT"
   log show --last 15m --style compact --predicate 'process == "CoherentTurtle" OR process == "Autoupdate" OR process == "Updater" OR subsystem == "org.sparkle-project.Sparkle"' > "$OUT/update-test-system-log.txt" 2>/dev/null || true
-  kill "${SERVER:-0}" "${ENGINE:-0}" 2>/dev/null || true
+  [[ -n "${SERVER:-}" ]] && kill "$SERVER" 2>/dev/null     # (never 'kill 0': that is this whole process group)
+  [[ -n "${ENGINE:-}" ]] && kill "$ENGINE" 2>/dev/null
   $all && exit 0
   exit 1
 }
@@ -88,7 +89,7 @@ settings() { /usr/bin/python3 -c 'import json,sys; j=json.load(open(sys.argv[1])
 SET_BEFORE="$(settings)"
 
 # the update
-log "opening build $B with --update-check-now --update-install-now"
+say "opening build $B with --update-check-now --update-install-now"
 "$DEST/Contents/MacOS/CoherentTurtle" --update-check-now --update-install-now > "$W/update-open.log" 2>&1 &
 OLD=$!
 new_running() { [[ "$($PB -c 'Print :CFBundleVersion' "$DEST/Contents/Info.plist" 2>/dev/null)" == "$NB" ]] && pgrep -x CoherentTurtle >/dev/null; }

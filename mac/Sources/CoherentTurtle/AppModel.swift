@@ -1390,8 +1390,9 @@ final class AppModel: ObservableObject {
         guard !preview else { return }
         let r = await toolkit.run(["model", "unsloth", "--json"], timeout: 30)
         unslothServers = r.ok ? UnslothServer.parse(r.out) : []
+        // Unsloth Studio itself (its folder or its app), not only the llama.cpp the Unsloth library also installs
         unslothInstalled = !unslothServers.isEmpty || AppModel.unslothApp() != nil
-            || ["studio", "llama.cpp"].contains { FileManager.default.fileExists(atPath: NSHomeDirectory() + "/.unsloth/" + $0) }
+            || FileManager.default.fileExists(atPath: NSHomeDirectory() + "/.unsloth/studio")
     }
 
     /// Unsloth's app in Applications, if there is one (Unsloth Studio / Unsloth Desktop).

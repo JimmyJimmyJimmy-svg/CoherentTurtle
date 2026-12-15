@@ -2479,6 +2479,12 @@ def main(argv: list[str]) -> int:
         return cmd_use(need_root(), rest[0], ctx, port)
     if cmd == "roster":
         return cmd_roster(need_root(), rest, ctx, as_json)
+    if cmd in ("serve", "start", "restart"):
+        sys.path.insert(0, str(KIT / "core" / "turtle"))
+        import app_update
+        if app_update.held():      # the app is being replaced: an engine started now would run from the old copy
+            print("model: the app is being updated; the model starts again when the new version opens", file=sys.stderr)
+            return 4
     if cmd == "serve":
         return cmd_serve(need_root())
     if cmd == "start":

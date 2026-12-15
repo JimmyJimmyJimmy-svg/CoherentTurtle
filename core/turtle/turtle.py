@@ -2341,6 +2341,8 @@ class Loop:
                 meter.interrupted = True
         if cur.get("stop_reason") and outcome in ("ok", "stopped", "crash", "unknown"):
             outcome = "stopped"
+        if outcome != "ok" and _app_update_turn(root, tid):
+            outcome = "stopped"         # cut short by the app update: not refused, not a provider error, not a crash
         if meter is None and log:
             meter = cost.LiveMeter(log, cur.get("pipe", "claude"), None, cfg, cur.get("billing") or "api")
             meter.t0 = t0

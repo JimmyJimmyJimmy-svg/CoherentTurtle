@@ -134,7 +134,8 @@ Turtle checks for a new version once a day. When there is one, Sparkle's window 
 and then **Install and Relaunch** replace the app and open the new version. You can also click **...** in the panel >
 **Check for Updates...**, or use Settings > **Updates** (version, the daily check on or off). An update keeps your
 Turtle folder, models and settings; a task that was running stops for the update and carries on after it.
-Version 0.1.0 could not update itself: install 0.1.1 by hand once, later versions arrive by themselves.
+Version 0.1.0 could not update itself: quit it, install 0.1.1 by hand once, later versions arrive by themselves.
+(A menu-bar app has no menu of its own in macOS's menu bar; the **...** menu in the panel is the app's menu.)
 
 ## Background
 
@@ -182,14 +183,23 @@ Trash.
   A fork that ships its own updates makes its own key and sets both values in `mac/brand.env`.
 - Ad-hoc signing and updates: Sparkle accepts an update when its EdDSA signature matches the key in the installed app,
   even though every ad-hoc build has a different code signature (Sparkle's `SUUpdateValidator`), and its installer
-  removes the download mark, so macOS does not ask "Open Anyway" again after an update. A Developer ID is not needed
-  for updates; it would only remove the one Open Anyway step of the first install.
+  removes the download mark, so macOS does not ask "Open Anyway" again after an update (read in Sparkle 2.10.1's
+  source; on a real Mac only after owner test 22). Not known yet: whether macOS's App Management protection asks once
+  to let Coherent Turtle update apps (System Settings > Privacy & Security > App Management) for an app without a
+  Developer ID; if it does, allowing it once is enough, and a Developer ID would remove that step as well as the
+  Open Anyway step of the first install.
 - Before Sparkle replaces the app, the app runs `organism turtle app-update hold`: the loop, the running task and every
   program from inside the app (the model engine, OpenCode, Python) are stopped and checked gone, and launchd's
   restarts start nothing until the new version opens and runs `app-update release` (at most 15 minutes, so a failed
   update never leaves Turtle off). The task that was running keeps its request and runs again after the update. The
-  new version starts the loop, and the model engine if it was running. CI proves the whole path on a Mac runner
-  (`mac/build/update_test.sh`: build N updates itself to N+1 through Sparkle with a test key and a local feed).
+  new version starts the loop, and the model engine if it was running. If the update does not happen after the hold
+  (a cancelled password prompt, a refused copy), the app lifts the hold at once. CI runs a real update on a Mac
+  runner (`mac/build/update_test.sh`: build N updates itself to N+1 through Sparkle with a test key and a local feed;
+  an informational step: check that it says PASS in the run summary before tagging). What it cannot show: Sparkle's
+  window (it uses the automatic path, which ends in the same installer and app code), the login item (a runner cannot
+  approve one, so the loop runs as a launch agent), a real model engine (a program from inside the app stands in;
+  the engine's stop and restart are replayed in `tests/runtime/test_app_update.py`), a copy that went through Open
+  Anyway. Owner test 22 covers those on a real Mac.
 
 Not verified on a real Mac yet (as of this version): clicking a notification's buttons, macOS's login-item approval
 flow, macOS's Open Anyway step on a downloaded copy, a full model download. The CI launch check covers the rest.

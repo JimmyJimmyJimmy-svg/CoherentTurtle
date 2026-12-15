@@ -23,6 +23,10 @@ OPENAI_API_KEY=
 GEMINI_API_KEY=
 # open pipe: name of the OpenAI-compatible endpoint to use (see lib/pipes); empty = the pipe's default
 OPEN_PIPE_ENDPOINT=
+# Web search (Exa's hosted search: your search words go there, no key) and page reading for open-pipe sessions are on;
+# 0 switches them off (the Mac app: Settings > What Turtle can do).
+ORGANISM_WEB_SEARCH=
+ORGANISM_WEB_FETCH=
 """
 KEY = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$")
 
