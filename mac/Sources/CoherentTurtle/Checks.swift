@@ -496,6 +496,10 @@ enum Checks {
         ep.unslothServers = [UnslothServer(name: "Qwen4-35B-A3B-UD-IQ2_M", port: 8888)]
         out.append(("panel-engine-problem", ep, 0))
         out.append(("panel-engine-problem-memory", model(engineProblemState(memory: true, waiting: false)), 0))
+        // F5: Unsloth installed but not serving a model: Start Unsloth Studio First instead of Use My Unsloth Server
+        let eu = model(engineProblemState())
+        eu.unslothInstalled = true
+        out.append(("panel-engine-problem-unsloth-not-running", eu, 0))
         let es = model(engineProblemState())
         es.unslothServers = ep.unslothServers
         out.append(("settings-engine-problem", es, 2))

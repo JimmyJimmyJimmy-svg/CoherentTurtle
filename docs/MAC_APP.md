@@ -128,6 +128,14 @@ If it uses your own model server (for example Unsloth on port 8888), it stays on
 lets you pick the model file so Turtle runs it itself. `~/seedling` stays on disk; Terminal commands keep working
 (`organism doctor` then says the organism is run by the app's toolkit).
 
+## Updates
+
+Turtle checks for a new version once a day. When there is one, Sparkle's window shows what is new; **Install Update**
+and then **Install and Relaunch** replace the app and open the new version. You can also click **...** in the panel >
+**Check for Updates...**, or use Settings > **Updates** (version, the daily check on or off). An update keeps your
+Turtle folder, models and settings; a task that was running stops for the update and carries on after it.
+Version 0.1.0 could not update itself: install 0.1.1 by hand once, later versions arrive by themselves.
+
 ## Background
 
 Turtle keeps working when the panel is closed and starts when you log in. The app registers a login item (macOS
@@ -163,9 +171,25 @@ Trash.
   name), `Coherent-Turtle-<version>.dmg` and `SHA256SUMS.txt`. Anyone can download it without a GitHub login from
   `https://github.com/<owner>/<repo>/releases/latest/download/Coherent-Turtle.dmg`. A tag that does not match
   `APP_VERSION` publishes nothing. `macos.yml` (the installer on Mac runners) runs on tags and by hand, not on every push.
-- Updates: Sparkle 2 is built in and off. To turn it on (public repository): generate an EdDSA key pair with
-  Sparkle's `generate_keys`, keep the private key as a repository secret, put the public key and the appcast URL
-  in `mac/brand.env`, and publish `appcast.xml` with each release.
+- Updates (Sparkle 2.10.1): `Updater.swift`. The feed is `appcast.xml` on the repository's `appcast` branch (the
+  URL and the EdDSA public key are in `mac/brand.env`); the daily check and EdDSA check before opening a download are
+  set in the Info.plist by `build_app.sh`. Each version's notes are `mac/release-notes/<version>.md`: the GitHub
+  Release and Sparkle's window show them. After the `release` job has published a tag, a maintainer with the
+  private key runs `mac/release/publish_appcast.sh <version>` (downloads the release's disk image, checks it against
+  `SHA256SUMS.txt`, signs it with `mac/release/appcast.py`, commits `appcast.xml` on the local `appcast` branch) and
+  pushes that branch. The private key never enters the repository, a command line or CI; it is a 32-byte ed25519
+  seed in base64 (`appcast.py keygen`), the format Sparkle's own `generate_keys -x` exports.
+  A fork that ships its own updates makes its own key and sets both values in `mac/brand.env`.
+- Ad-hoc signing and updates: Sparkle accepts an update when its EdDSA signature matches the key in the installed app,
+  even though every ad-hoc build has a different code signature (Sparkle's `SUUpdateValidator`), and its installer
+  removes the download mark, so macOS does not ask "Open Anyway" again after an update. A Developer ID is not needed
+  for updates; it would only remove the one Open Anyway step of the first install.
+- Before Sparkle replaces the app, the app runs `organism turtle app-update hold`: the loop, the running task and every
+  program from inside the app (the model engine, OpenCode, Python) are stopped and checked gone, and launchd's
+  restarts start nothing until the new version opens and runs `app-update release` (at most 15 minutes, so a failed
+  update never leaves Turtle off). The task that was running keeps its request and runs again after the update. The
+  new version starts the loop, and the model engine if it was running. CI proves the whole path on a Mac runner
+  (`mac/build/update_test.sh`: build N updates itself to N+1 through Sparkle with a test key and a local feed).
 
 Not verified on a real Mac yet (as of this version): clicking a notification's buttons, macOS's login-item approval
 flow, macOS's Open Anyway step on a downloaded copy, a full model download. The CI launch check covers the rest.

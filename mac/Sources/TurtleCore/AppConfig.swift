@@ -18,6 +18,9 @@ public struct AppConfig: Codable, Equatable {
     /// files_total when the Files tab was last opened (what is new since is counted from it); optional so an older
     /// app.json still loads
     public var filesSeen: Int?
+    /// the app's build number when it last opened (CFBundleVersion): a different one means the app was updated, and
+    /// the loop and engine are restarted from the new copy once (optional so an older app.json still loads)
+    public var lastAppBuild: String?
 
     public init() {}
 

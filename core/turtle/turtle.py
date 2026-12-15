@@ -23,6 +23,9 @@
   organism turtle start-fresh --dry-run|--go [--include-models] [--org DIR]   stop everything and MOVE the organisms,
                                            their private state and the app's folder to ~/turtle-reset-<UTC>/ (fresh.py)
   organism turtle engines [--stop-orphans]  the toolkit's model engines running (orphan = its organism is gone)
+  organism turtle app-update hold|release|status [--max-sec N] [--json]   the Mac app is replacing itself: stop the loop,
+                                           the task and the engines running from it and start nothing until the new
+                                           version opens (app_update.py)
 
 State: loop-private $XDG_STATE_HOME/organism/<org-id>/turtle/ (control, stats, ledger, loop lock, heartbeat);
 in the organism: .organism/turtle/{requests/, current.json, status.json, tasks/}, logs/turns.jsonl.
@@ -904,6 +907,11 @@ def engine_reason(line: str) -> str:
     return "The AI model could not run: " + line
 
 
+def _app_update_turn(root: Path, tid) -> bool:
+    """This turn was running when the Mac app stopped everything to replace itself (app_update.py names it)."""
+    return bool(tid) and rj(sdir(root) / "app_update_turn.json", {}).get("turn_id") == tid
+
+
 def ended_why(root: Path, cur: dict, outcome: str, rc, log: str | None, t0: float) -> dict:
     """{reason, stopped_by_you, log_tail, model_log_tail?} for a finished turn: the plain reason it ended (the line
     that says why, not 'Stopped'), whether the owner stopped it, and the last log lines (owner's report 2026-12: turns
@@ -911,6 +919,12 @@ def ended_why(root: Path, cur: dict, outcome: str, rc, log: str | None, t0: floa
     stop = cur.get("stop_reason")
     by_you = stop in ("stopped by you", "you sent urgent input")      # m8: urgent input is your stop, not a failure
     out: dict = {"stopped_by_you": by_you, "log_tail": _tail_lines(log, root=root)}
+    if outcome != "ok" and _app_update_turn(root, cur.get("turn_id")):
+        # the Mac app was replaced while this turn ran (app_update.py): like a restart of the Mac, not the member's
+        # failure, not the owner's stop and not the engine's (it was stopped on purpose); the request stays open
+        out.update(app_update=True, stopped_by_you=False,
+                   reason="Stopped while the app was being updated; it runs again after the update.")
+        return out
     nf = refused_folder(root, log)
     if nf:
         out["needs_folder"] = nf
@@ -2476,6 +2490,17 @@ class Loop:
             if worked:
                 ms["needs_recovery"] = True
                 ms["last_outcome"] = out
+        elif rec.get("app_update"):
+            # stopped for the app update: the owner's requests are not consumed (they run again after the update),
+            # no crash or no-progress count, and the member's next session is told to read its handoff first
+            ms["needs_recovery"] = True
+            ms["last_outcome"] = "stopped"
+            ms["last_stop"] = "the app was updated while it ran"
+            ms["crashes"] = 0
+            try:
+                (sdir(root) / "app_update_turn.json").unlink()
+            except OSError:
+                pass
         elif rec.get("engine_problem"):
             self._engine_broken(st, rec, cur, cred)
             ms["last_outcome"] = out
@@ -3976,6 +4001,17 @@ def main(argv: list[str]) -> int:
     if cmd in ("start-fresh", "engines"):     # also outside any organism (the Mac app's Start Fresh)
         import fresh
         return fresh.main(argv)
+    if cmd == "app-update":       # the Mac app replaces itself: nothing may run from inside it meanwhile
+        import app_update
+        try:
+            uroot = oc.org_root()
+        except SystemExit:        # (before setup there is no organism: only the engines and programs are stopped)
+            uroot = None
+        return app_update.main(uroot, a)
+    if cmd in ("run", "ensure"):
+        import app_update
+        if app_update.held():     # launchd's restarts during an update start nothing (app_update.py)
+            return app_update.wait_out(under_service()) if cmd == "run" else 0
     root = oc.org_root()
     if cmd == "gate":
         return gate(root, a)

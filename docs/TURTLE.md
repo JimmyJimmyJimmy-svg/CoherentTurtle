@@ -332,6 +332,15 @@ engine (also one started by an older version, or with its state in another folde
 any that would not stop (`engines_still_running`). Each engine start writes a new `logs/model-engine.log` whose first
 line says who started it and when; the previous one becomes `logs/model-engine.prev.log`.
 
+**When the Mac app updates itself.** The toolkit, OpenCode and the engine run from inside the app, so before Sparkle
+replaces it the app runs `organism turtle app-update hold`: it names the running turn, stops the loop, the turn and
+every program running from inside the app (checked gone; survivors are named), and writes a hold for this toolkit's
+path. While the hold stands (at most `--max-sec`, 900 s by default) `organism turtle run` and `ensure` from this
+toolkit start nothing: under launchd a start waits 10 s and exits, so the next start after the release is a new
+process from the new app. The new version runs `app-update release`, starts the loop, and the engine if it was
+running. The turn the update cut short is not a crash and not your stop: its requests stay open and run again, and the
+member's next session is told its previous one ended for the update (`app_update.py`, `test_app_update.py`).
+
 **Why the model isn't answering.** `organism model why` (Show Details in the app) says what the engine is doing and why,
 with its current log and what Turtle last tried; `organism model status` prints the same reason. The reasons: not
 running (Turtle starts it before the next task); loading (with the share read into memory); port N used by another

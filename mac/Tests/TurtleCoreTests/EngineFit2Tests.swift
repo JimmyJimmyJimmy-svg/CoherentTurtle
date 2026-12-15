@@ -98,6 +98,16 @@ final class EngineFit2Tests: XCTestCase {
         // Unsloth's server is offered only when it answers, and not when Turtle already uses it
         XCTAssertEqual(Presenter.engineFixes(fix: "use_unsloth", unslothAvailable: false), [.chooseModel])
         XCTAssertEqual(Presenter.engineFixes(fix: "choose_model", unslothAvailable: true, usingUnsloth: true), [.chooseModel])
+        // F5: Unsloth installed but its server not running: the button says to start it first (named fix first)
+        XCTAssertEqual(Presenter.engineFixes(fix: "choose_model", unslothAvailable: false, unslothInstalled: true),
+                       [.chooseModel, .startUnsloth])
+        XCTAssertEqual(Presenter.engineFixes(fix: "use_unsloth", unslothAvailable: false, unslothInstalled: true),
+                       [.startUnsloth, .chooseModel])
+        XCTAssertEqual(Presenter.engineFixes(fix: "use_unsloth", unslothAvailable: true, unslothInstalled: true),
+                       [.useUnsloth, .chooseModel])
+        XCTAssertEqual(Presenter.engineFixes(fix: "choose_model", unslothAvailable: false, usingUnsloth: true,
+                                             unslothInstalled: true), [.chooseModel])
+        XCTAssertEqual(Presenter.engineFixLabel(.startUnsloth), "Start Unsloth Studio First")
         XCTAssertEqual(Presenter.engineFixes(fix: "free_memory", unslothAvailable: false), [.freeMemory, .chooseModel])
         XCTAssertEqual(Presenter.engineFixes(fix: nil, kind: "out_of_memory", unslothAvailable: false), [.chooseModel, .freeMemory])
         XCTAssertEqual(Presenter.engineFixes(fix: "something_new", unslothAvailable: false), [.chooseModel])

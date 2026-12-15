@@ -43,4 +43,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
+    /// Quitting with a downloaded update: Sparkle installs it as the app quits, so first stop what runs from inside
+    /// the app (the loop, the task, the engine) for a short while; launchd starts the loop from the new copy after.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard Updater.shared.needsHoldOnQuit else { return .terminateNow }
+        Task { @MainActor in
+            await Updater.shared.holdForUpdate(maxSec: 180)
+            NSApp.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
+    }
 }

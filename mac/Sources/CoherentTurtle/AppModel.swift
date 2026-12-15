@@ -151,6 +151,8 @@ final class AppModel: ObservableObject {
     @Published var nameError: String?
     // engine fit 2: Unsloth Studio's server when one answers here (for "Use My Unsloth Server"); Start Fresh
     @Published var unslothServers: [UnslothServer] = []
+    /// Unsloth (Studio or Desktop) is installed on this Mac, running or not (F5)
+    @Published var unslothInstalled = false
     private var unslothCheckedFor: String?
     /// what Start Fresh would move (`turtle start-fresh --dry-run`), for its confirm sheet
     @Published var freshPlan: FreshPlan?
@@ -168,7 +170,7 @@ final class AppModel: ObservableObject {
     lazy var windows = Windows(model: self)
     private var timer: Timer?
     private var polling = false
-    private var console: Process?
+    var console: Process?      // (Updater stops it before an update)
     let preview: Bool
 
     var mood: Mood { Presenter.mood(stateError == nil ? state : nil, error: stateError) }   // review M1
@@ -225,12 +227,43 @@ final class AppModel: ObservableObject {
                     self.apply(await self.service.enable(toolkit: self.toolkit, places: self.places))
                     _ = await self.service.kick(mode: self.config.serviceMode, toolkit: self.toolkit)
                 }
+                await self.afterUpdate()
                 self.startPolling()
                 await self.refreshBackgroundIfNeeded()
             }
         } else {
             config.firstRunDone = false
-            Task { await self.beginSetup() }
+            Task {
+                _ = await self.toolkit.run(["turtle", "app-update", "release", "--json"], timeout: 60)
+                self.config.lastAppBuild = Updater.build
+                await self.beginSetup()
+            }
+        }
+    }
+
+    /// The first open of this version: lift the hold the previous version set before Sparkle replaced the app
+    /// (Updater.holdForUpdate), or, after a copy installed by hand (0.1.0 had no updater) or on quit, restart what may
+    /// still run from the older copy; then start the loop again, and the model engine when it was running before.
+    /// Same version and no hold (an ordinary launch): nothing happens.
+    func afterUpdate() async {
+        let build = Updater.build
+        let rel = UpdateHold.parse(await toolkit.run(["turtle", "app-update", "release", "--json"], timeout: 60).out)
+        var engine = rel.engineWasRunning
+        let changed = config.lastAppBuild != build
+        if changed && !rel.released {
+            let h = UpdateHold.parse(await toolkit.run(["turtle", "app-update", "hold", "--max-sec", "120", "--json"],
+                                                      timeout: 90).out)
+            engine = engine || h.engineWasRunning
+            _ = await toolkit.run(["turtle", "app-update", "release", "--json"], timeout: 60)
+        }
+        config.lastAppBuild = build
+        saveConfig()
+        guard changed || rel.released else { return }
+        if config.startAtLogin {
+            _ = await service.kick(mode: config.serviceMode, toolkit: toolkit)
+        }
+        if engine {          // started in the background: the panel shows it loading as usual
+            Task { _ = await self.toolkit.run(["model", "start"], timeout: 1800) }
         }
     }
 
@@ -1357,12 +1390,36 @@ final class AppModel: ObservableObject {
         guard !preview else { return }
         let r = await toolkit.run(["model", "unsloth", "--json"], timeout: 30)
         unslothServers = r.ok ? UnslothServer.parse(r.out) : []
+        unslothInstalled = !unslothServers.isEmpty || AppModel.unslothApp() != nil
+            || ["studio", "llama.cpp"].contains { FileManager.default.fileExists(atPath: NSHomeDirectory() + "/.unsloth/" + $0) }
+    }
+
+    /// Unsloth's app in Applications, if there is one (Unsloth Studio / Unsloth Desktop).
+    static func unslothApp() -> URL? {
+        for dir in ["/Applications", NSHomeDirectory() + "/Applications"] {
+            let names = (try? FileManager.default.contentsOfDirectory(atPath: dir)) ?? []
+            if let n = names.first(where: { $0.lowercased().hasPrefix("unsloth") && $0.hasSuffix(".app") }) {
+                return URL(fileURLWithPath: dir).appendingPathComponent(n)
+            }
+        }
+        return nil
+    }
+
+    /// Start Unsloth Studio First (F5): open Unsloth's app when it is in Applications, then look again; once its server
+    /// answers, Turtle switches to it as Use My Unsloth Server does.
+    func startUnslothFirst() async {
+        guard !preview else { return }
+        if let app = AppModel.unslothApp() { NSWorkspace.shared.open(app) }
+        await loadUnsloth()
+        if !unslothServers.isEmpty { await useUnsloth(); return }
+        showFlash("Unsloth Studio isn't serving a model yet. Open Unsloth Studio, load a model there, then click again.", seconds: 8)
     }
 
     func engineFix(_ f: EngineFix) async {
         switch f {
         case .chooseModel: windows.showSettings()
         case .useUnsloth: await useUnsloth()
+        case .startUnsloth: await startUnslothFirst()
         case .freeMemory: await retryEngine()
         }
     }

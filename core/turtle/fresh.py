@@ -209,7 +209,7 @@ def _stop_services(root: Path, oid: str) -> list[str]:
     return done
 
 
-def _stop_running(root: Path) -> list[int]:
+def _stop_running(root: Path, by: str = "Start Fresh", why: str = "this Turtle folder was moved to the backup") -> list[int]:
     """The loop (holders of its lock) and whatever a turn still runs (processes carrying its marker)."""
     pids = set()
     d = slotmod.state_base() / slotmod.org_id(root) / "turtle"       # (not state_dir(): it would create the folder)
@@ -226,7 +226,7 @@ def _stop_running(root: Path) -> list[int]:
         pass
     pids.discard(os.getpid())
     if pids:
-        slotmod.note_stop(root, "Start Fresh", "this Turtle folder was moved to the backup")
+        slotmod.note_stop(root, by, why)
     return _end(sorted(pids), grace=20) if pids else []
 
 

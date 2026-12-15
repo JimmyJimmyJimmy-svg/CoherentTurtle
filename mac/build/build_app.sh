@@ -43,9 +43,11 @@ info = {"CFBundleName": e["APP_NAME"], "CFBundleDisplayName": e["APP_NAME"], "CF
         "NSHighResolutionCapable": True, "LSApplicationCategoryType": "public.app-category.productivity",
         "LSArchitecturePriority": ["arm64"]}
 on = bool(e.get("SPARKLE_FEED_URL") and e.get("SPARKLE_PUBLIC_KEY"))
-info["SUEnableAutomaticChecks"] = on
+info["SUEnableAutomaticChecks"] = on          # the daily check is on from the start (no "check automatically?" ask)
 if on:
     info["SUFeedURL"] = e["SPARKLE_FEED_URL"]; info["SUPublicEDKey"] = e["SPARKLE_PUBLIC_KEY"]
+    info["SUScheduledCheckInterval"] = 86400  # once a day
+    info["SUVerifyUpdateBeforeExtraction"] = True   # the download's EdDSA signature is checked before it is opened
 with open(os.path.join(C, "Info.plist"), "wb") as f:
     plistlib.dump(info, f)
 for label, mode, keep in (("to.organism.turtle.app.loop", "run", True), ("to.organism.turtle.app.ensure", "ensure", False)):

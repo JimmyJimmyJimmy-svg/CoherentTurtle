@@ -38,6 +38,8 @@ public struct UnslothServer: Decodable, Equatable, Identifiable {
 /// What the person can do about an engine problem (C1 fix): buttons, and one hint.
 public enum EngineFix: String, Equatable {
     case chooseModel = "choose_model", useUnsloth = "use_unsloth", freeMemory = "free_memory"
+    /// Unsloth is installed on this Mac but its server isn't running (F5): the button says so; clicking it checks again
+    case startUnsloth = "start_unsloth"
 }
 
 /// The engine problem the panel shows, from whichever part of app-state carries it (the waiting tasks' reason, or
@@ -84,14 +86,18 @@ extension Presenter {
     }
 
     /// The buttons and hint for an engine problem, the one its fix names first. Choose Another Model is always there;
-    /// Use My Unsloth Server only when Unsloth Studio's server answers here and Turtle is not already using it; the
+    /// Use My Unsloth Server only when Unsloth Studio's server answers here and Turtle is not already using it; when
+    /// Unsloth is installed but its server isn't running, Start Unsloth Studio First in its place (F5); the
     /// free-memory hint when the engine ran out of memory.
     public static func engineFixes(fix: String?, kind: String? = nil, unslothAvailable: Bool,
-                                   usingUnsloth: Bool = false) -> [EngineFix] {
+                                   usingUnsloth: Bool = false, unslothInstalled: Bool = false) -> [EngineFix] {
         var out: [EngineFix] = [.chooseModel]
         if unslothAvailable && !usingUnsloth { out.append(.useUnsloth) }
+        else if unslothInstalled && !usingUnsloth { out.append(.startUnsloth) }
         if fix == EngineFix.freeMemory.rawValue || kind == "out_of_memory" { out.append(.freeMemory) }
-        if let first = fix.flatMap(EngineFix.init(rawValue:)), let i = out.firstIndex(of: first), i > 0 {
+        var lead = fix.flatMap(EngineFix.init(rawValue:))
+        if lead == .useUnsloth && !out.contains(.useUnsloth) { lead = .startUnsloth }     // the named fix, as it is now
+        if let first = lead, let i = out.firstIndex(of: first), i > 0 {
             out.remove(at: i)
             out.insert(first, at: 0)
         }
@@ -102,6 +108,7 @@ extension Presenter {
         switch f {
         case .chooseModel: return "Choose Another Model..."
         case .useUnsloth: return "Use My Unsloth Server"
+        case .startUnsloth: return "Start Unsloth Studio First"
         case .freeMemory: return "Try Again Now"
         }
     }

@@ -129,6 +129,7 @@ struct Card<Content: View>: View {
 
 struct PanelView: View {
     @EnvironmentObject var m: AppModel
+    @ObservedObject private var updater = Updater.shared
     @FocusState private var taskFocused: Bool
 
     var body: some View {
@@ -332,7 +333,9 @@ struct PanelView: View {
             Menu {
                 Button("Settings...") { m.windows.showSettings() }
                 Button("Advanced...") { Task { await m.openAdvanced() } }
-                if Updater.shared.enabled { Button("Check for Updates...") { Updater.shared.check() } }
+                if updater.enabled {
+                    Button(updater.available.map { "Update Available (\($0))..." } ?? "Check for Updates...") { updater.check() }
+                }
                 Divider()
                 Button("Quit \(Brand.name)") { m.quit() }
             } label: { Image(systemName: "ellipsis.circle") }
@@ -1161,6 +1164,7 @@ struct SettingsView: View {
                     }
                 }
             }
+            UpdatesSection()
             Section("Where things are") {
                 LabeledContent("Turtle folder") {
                     if let p = m.config.organismPath {
@@ -1401,7 +1405,8 @@ struct EngineFixButtons: View {
 
     var body: some View {
         let fixes = Presenter.engineFixes(fix: issue.fix, kind: issue.kind, unslothAvailable: !m.unslothServers.isEmpty,
-                                          usingUnsloth: m.state?.model?.engine == "unsloth")
+                                          usingUnsloth: m.state?.model?.engine == "unsloth",
+                                          unslothInstalled: m.unslothInstalled)
             .filter { !(inSettings && $0 == .chooseModel) }
         VStack(alignment: .leading, spacing: 4) {
             if fixes.contains(.freeMemory) {
@@ -1569,6 +1574,34 @@ extension View {
             onChange(of: value) { _, new in perform(new) }
         } else {
             onChange(of: value, perform: perform)
+        }
+    }
+}
+
+/// Settings > Updates: the version, Check for Updates..., the daily check (Sparkle; Updater.swift).
+struct UpdatesSection: View {
+    @ObservedObject private var updater = Updater.shared
+
+    var body: some View {
+        Section("Updates") {
+            LabeledContent("Version") { Text(Updater.versionLine).foregroundColor(.secondary) }
+            if updater.enabled {
+                Toggle("Check for updates every day", isOn: Binding(get: { updater.automaticallyChecks },
+                                                                    set: { updater.automaticallyChecks = $0 }))
+                HStack {
+                    Button(updater.available.map { "Update Available (\($0))..." } ?? "Check for Updates...") { updater.check() }
+                    Spacer()
+                }
+                Text("Updating keeps your Turtle folder, models and settings. A task that is running stops for the "
+                     + "update and carries on after it.")
+                    .font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+                if let p = updater.problem {
+                    Text(p).font(.caption).foregroundColor(.red).fixedSize(horizontal: false, vertical: true)
+                }
+            } else {
+                Text("This copy can't update itself. Download the newest version from the Coherent Turtle page.")
+                    .font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
         }
     }
 }

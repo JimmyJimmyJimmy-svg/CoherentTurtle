@@ -151,6 +151,20 @@ jobs:
           log show --last 10m --style compact --predicate 'process == "CoherentTurtle" OR process == "turtle-agent" OR subsystem == "com.apple.backgroundtaskmanagement"' > "$RUNNER_TEMP/checks/system-log.txt" 2>/dev/null || true
           exit $rc
 
+      - name: A real update through Sparkle (installed build -> newer build, signed, installed, relaunched)
+        continue-on-error: true
+        run: |
+          # two copies of this build with a test key and a local feed; the older one updates itself through Sparkle;
+          # checks: relaunched as the new build, the loop back, nothing left from the old copy, folder and settings
+          # kept, no download mark, signature valid (mac/build/update_test.sh)
+          rc=0; /bin/bash mac/build/update_test.sh "$RUNNER_TEMP/out/Coherent Turtle.app" "$RUNNER_TEMP/checks" || rc=$?
+          cat "$RUNNER_TEMP/checks/update-test.json" || true
+          { echo "### Update test (Sparkle)"; echo; /usr/bin/python3 -c 'import json,sys
+          j = json.load(open(sys.argv[1]))
+          print("**" + ("PASS" if j["ok"] else "FAIL") + "**\n")
+          for c in j["checks"]: print(("- ok: " if c["ok"] else "- FAIL: ") + c["check"])' "$RUNNER_TEMP/checks/update-test.json" || echo "no report"; } >> "$GITHUB_STEP_SUMMARY"
+          exit $rc
+
       - name: macOS's own check of the app (expected to refuse, not notarized yet)
         continue-on-error: true
         run: spctl -a -vv -t exec "$RUNNER_TEMP/out/Coherent Turtle.app" 2>&1 | tee "$RUNNER_TEMP/checks/app-check.txt" || true
@@ -198,9 +212,15 @@ jobs:
           cp "$D" dist/Coherent-Turtle.dmg            # the stable name: releases/latest/download/Coherent-Turtle.dmg
           cp "$D" "dist/Coherent-Turtle-$V.dmg"       # and one with its version
           (cd dist && sha256sum Coherent-Turtle.dmg "Coherent-Turtle-$V.dmg" > SHA256SUMS.txt && cat SHA256SUMS.txt)
+          # what mac/release/publish_appcast.sh reads to put this build into the update feed (its build number is
+          # the app's CFBundleVersion, the run number of this workflow)
+          printf '{"version": "%s", "build": %s, "min_macos": "%s", "dmg": "Coherent-Turtle-%s.dmg"}\n' \
+            "$V" "${{ github.run_number }}" "$(tr -d '[:space:]' < mac/build/MIN_MACOS)" "$V" > dist/release.json
+          test -f "mac/release-notes/$V.md" || { echo "no release notes at mac/release-notes/$V.md: no release"; exit 1; }
+          { cat "mac/release-notes/$V.md"; echo; echo "---"; echo; } > notes.md
           printf '%s\n' "Coherent Turtle $V for Macs with Apple silicon and macOS $(tr -d '[:space:]' < mac/build/MIN_MACOS) or newer." "" \
             "Beta: the app is not yet signed by Apple, so the first time macOS stops it; open System Settings >" \
             "Privacy & Security and click Open Anyway (the disk image's Read Me First shows how)." "" \
-            "Check the download: shasum -a 256 Coherent-Turtle.dmg must match SHA256SUMS.txt." > notes.md
-          gh release create "$T" dist/Coherent-Turtle.dmg "dist/Coherent-Turtle-$V.dmg" dist/SHA256SUMS.txt \
+            "Check the download: shasum -a 256 Coherent-Turtle.dmg must match SHA256SUMS.txt." >> notes.md
+          gh release create "$T" dist/Coherent-Turtle.dmg "dist/Coherent-Turtle-$V.dmg" dist/SHA256SUMS.txt dist/release.json \
             --repo "$GITHUB_REPOSITORY" --title "Coherent Turtle $V" --notes-file notes.md --verify-tag

@@ -1,6 +1,6 @@
 # Coherent Turtle for Mac: owner test list
 
-Twenty numbered tests, about 3 to 4 hours in all, most of it waiting while Turtle works. Your Mac is the acceptance
+Twenty-three numbered tests, about 3 to 4 hours in all, most of it waiting while Turtle works. Your Mac is the acceptance
 test: GitHub's Mac runners cannot click notifications, open Login Items or run a model on a GPU.
 
 For each test: do what it says under **Do**, compare with **Expect**, and if it is different send what **If it fails**
@@ -155,7 +155,9 @@ bug of 2026-12-14)
 **17. Failure reason: Unsloth off** (5 min; after test 5)
 - Do: with Turtle on your Unsloth server, quit Unsloth Studio, send *"Say hello."*
 - Expect: within seconds "Your task is waiting for ..." with an orange **Waiting** pill and the reason in plain words,
-  plus **Choose Another Model...**; no new "recover" tasks. Start Unsloth again: the task starts on its own.
+  plus **Choose Another Model...** and **Start Unsloth Studio First** (Unsloth is installed but not serving; clicking
+  it opens Unsloth Studio when it is in Applications and switches to it once it serves a model); no new "recover"
+  tasks. Start Unsloth again: the task starts on its own.
 - If it fails: screenshot of the panel and `T turtle turns`.
 
 **18. Failure reason: unsupported model** (5 min)
@@ -169,6 +171,29 @@ bug of 2026-12-14)
 - Expect: it stops within a minute with "You stopped it."; the request can be sent again.
 - If it fails: screenshot and `T turtle turns`.
 
-**20. Send back**
+**20. Install 0.1.1 over 0.1.0** (5 min; the one time an update is by hand: 0.1.0 has no updater)
+- Do: download Coherent Turtle 0.1.1, drag it to Applications, **Replace**, open it. Leave a task running in 0.1.0
+  first if you like.
+- Expect: no setup (your Turtle folder is kept); within a minute the panel shows Turtle as before; Settings >
+  **Updates** shows "Version 0.1.1 (<build>)", **Check for updates every day** on, **Check for Updates...**. A task
+  that was running carries on.
+- If it fails: screenshot and `T turtle status`.
+
+**21. Check for Updates** (2 min)
+- Do: click **...** in the panel > **Check for Updates...**.
+- Expect: Sparkle's window comes to the front and says Coherent Turtle 0.1.1 is the newest version (until a newer
+  one is published).
+- If it fails: screenshot; `log show --last 5m --predicate 'process == "CoherentTurtle"' | grep -i sparkle | tail -20`.
+
+**22. A real update** (10 min; when a newer version is published)
+- Do: with a task running, click **...** > **Check for Updates...** (or wait for the daily check), read the notes,
+  click **Install Update**, then **Install and Relaunch**.
+- Expect: the window shows the version and its notes; the app quits and opens again as the new version within about
+  a minute, without "Open Anyway"; the panel shows Turtle working again; the task that was running carries on ("Your
+  previous session ended before it finished" in Watch is expected); Settings > Updates shows the new version; your
+  folder, models and settings are as before; `T turtle engines` lists one engine, not two.
+- If it fails: screenshots of each window, and `T turtle app-update status`, `T turtle status`, `T turtle engines`.
+
+**23. Send back**
 - This list with each test marked pass / fail / skipped, your macOS version and memory, `~/turtle-measured.txt`,
   and the files the failed tests asked for.
