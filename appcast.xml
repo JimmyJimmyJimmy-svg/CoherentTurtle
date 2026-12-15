@@ -1,0 +1,17 @@
+<?xml version='1.0' encoding='utf-8'?>
+<rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0">
+  <channel>
+    <title>Coherent Turtle</title>
+    <item>
+      <title>Version 0.1.1</title>
+      <pubDate>Tue, 15 Dec 2026 05:06:19 GMT</pubDate>
+      <sparkle:version>24</sparkle:version>
+      <sparkle:shortVersionString>0.1.1</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <description>&lt;p&gt;Coherent Turtle now updates itself.&lt;/p&gt;
+&lt;ul&gt;&lt;li&gt;&lt;b&gt;Updates from the menu bar.&lt;/b&gt; Click ... in Turtle's panel, then Check for Updates. Turtle also checks once a day and shows the new version with its notes; Install and Relaunch does the rest. Settings &amp;gt; Updates has the same.&lt;/li&gt;&lt;li&gt;&lt;b&gt;Nothing is lost in an update.&lt;/b&gt; Turtle stops its work and its model before the app is replaced, then starts them again. A task that was running carries on after the update. Your Turtle folder, models and settings stay as they are.&lt;/li&gt;&lt;li&gt;&lt;b&gt;Unsloth.&lt;/b&gt; When Unsloth Studio is installed but not running, Turtle says "Start Unsloth Studio First" instead of hiding the option to use it.&lt;/li&gt;&lt;/ul&gt;
+&lt;p&gt;Coming from 0.1.0? That version can't update itself. Quit it first (... in Turtle's panel &amp;gt; Quit), then download this one once from the Coherent Turtle page (or the Releases page on GitHub), drag it to Applications, replace the old copy and open it. Your Turtle folder and models stay. Later versions arrive by themselves.&lt;/p&gt;</description>
+      <enclosure url="https://github.com/JimmyJimmyJimmy-svg/CoherentTurtle/releases/download/v0.1.1/Coherent-Turtle-0.1.1.dmg" length="112349260" type="application/octet-stream" sparkle:edSignature="nHcYwaJpvP9eQp+1aAtAmbQNpOKYoqZ7GwVlvMFoQ6KF0+dcDPo6JiMI2s6xDBK8Aib5dR5k6kFCdX44PsZXDw==" />
+    </item>
+  </channel>
+</rss>
