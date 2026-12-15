@@ -412,3 +412,96 @@ struct CapabilitiesSection: View {
         }
     }
 }
+
+/// "Apps Turtle built": apps Turtle made that use its text model, pictures or browser. Per app: its address, a switch
+/// for each use it asked for, when it was last used, Open, Revoke (every use off and its key changed) and Remove.
+/// DESIGN_APP_RUNTIME_0_1_2 §A.
+struct AppsSection: View {
+    @EnvironmentObject var m: AppModel
+
+    var body: some View {
+        Section("Apps \(m.turtleName) built") {
+            if let list = m.apps {
+                ForEach(list) { a in BuiltAppRow(a: a) }
+                if list.isEmpty {
+                    Text("When \(m.turtleName) builds an app that uses its model, pictures or browser, it shows here. "
+                         + "Nothing to set up.")
+                        .font(.callout).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+            } else if m.appsNote == nil {
+                if m.preview {
+                    Text("When \(m.turtleName) builds an app that uses its model, pictures or browser, it shows here. "
+                         + "Nothing to set up.")
+                        .font(.callout).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+                } else {
+                    HStack(spacing: 6) {
+                        ProgressView().controlSize(.small)
+                        Text("Looking for apps \(m.turtleName) built...").font(.callout).foregroundColor(.secondary)
+                    }
+                }
+            }
+            if let n = m.appsNote {
+                Text(n).font(.caption).foregroundColor(.red).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+}
+
+/// One app in "Apps Turtle built".
+struct BuiltAppRow: View {
+    @EnvironmentObject var m: AppModel
+    let a: AppRow
+    @State var confirmRevoke = false
+    @State var confirmRemove = false
+
+    var body: some View {
+        let busy = m.appsBusy.contains(a.id)
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: "app.dashed").foregroundColor(Brand.teal).padding(.top, 1)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(a.shownName).font(.callout)
+                if let u = a.url, !u.isEmpty {
+                    Text(u).font(.caption).foregroundColor(.secondary).textSelection(.enabled)
+                        .lineLimit(1).truncationMode(.middle)
+                }
+                Text(Presenter.appLastUsed(a)).font(.caption).foregroundColor(.secondary)
+                if a.revoked == true && !a.askedUses.contains(where: { a.isOn($0) }) {
+                    Text("Revoked. Switch a use back on to let it use \(m.turtleName) again.")
+                        .font(.caption).foregroundColor(.orange).fixedSize(horizontal: false, vertical: true)
+                }
+                ForEach(a.askedUses, id: \.self) { use in
+                    Toggle(Presenter.appUseName(use),
+                           isOn: Binding(get: { a.isOn(use) },
+                                         set: { v in Task { await m.setAppUse(a.id, use: use, on: v) } }))
+                        .toggleStyle(.switch).controlSize(.mini).font(.caption)
+                        .disabled(busy)
+                        .accessibilityLabel("\(a.shownName) may use \(Presenter.appUseName(use).lowercased())")
+                }
+            }
+            Spacer()
+            VStack(alignment: .trailing, spacing: 4) {
+                if let u = a.url, Presenter.isAppURL(u) {
+                    Button("Open") { m.open(path: u) }
+                        .help("Open \(a.shownName) in your browser")
+                }
+                Button("Revoke") { confirmRevoke = true }
+                    .disabled(busy)
+                    .help("\(a.shownName) can no longer use \(m.turtleName)")
+                Button("Remove") { confirmRemove = true }
+                    .disabled(busy)
+                    .help("Take \(a.shownName) off this list (its files stay)")
+            }
+            .controlSize(.small)
+        }
+        .confirmationDialog("Revoke \(a.shownName)?", isPresented: $confirmRevoke, titleVisibility: .visible) {
+            Button("Revoke", role: .destructive) { Task { await m.revokeApp(a.id) } }
+        } message: {
+            Text("The app can no longer use \(m.turtleName) until you switch its uses back on.")
+        }
+        .confirmationDialog("Remove \(a.shownName)?", isPresented: $confirmRemove, titleVisibility: .visible) {
+            Button("Remove", role: .destructive) { Task { await m.removeApp(a.id) } }
+        } message: {
+            Text("It comes off this list and can no longer use \(m.turtleName). Its folder and files stay where they are.")
+        }
+    }
+}

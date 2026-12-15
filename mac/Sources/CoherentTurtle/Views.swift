@@ -406,9 +406,38 @@ struct RequestRow: View {
             if let t = r.turnId, let res = m.state?.results?.first(where: { $0.turnId == t }), let o = res.open {
                 Button { m.open(path: o) } label: { Image(systemName: "arrow.up.forward.square") }
                     .buttonStyle(.borderless).help(Presenter.openLabel(res)).accessibilityLabel(Presenter.openLabel(res))
+                AllFilesMenu(r: res)
             }
         }
         .padding(.vertical, 4).padding(.horizontal, 6)
+    }
+}
+
+/// "Show all files": every file a finished task made or changed, each to open or show in the Finder (only when there
+/// is more than one; the Open button already opens the main one).
+struct AllFilesMenu: View {
+    @EnvironmentObject var m: AppModel
+    let r: AppState.TurnResult
+
+    var body: some View {
+        let files = Presenter.shownFiles(r)
+        if files.count > 1 {
+            Menu {
+                ForEach(files, id: \.self) { f in
+                    Button((f as NSString).lastPathComponent) { m.open(path: f) }
+                        .help(f)
+                }
+                Divider()
+                Button("Show All in Finder") { m.revealAll(files) }
+            } label: {
+                Image(systemName: "doc.on.doc")
+            }
+            .menuStyle(.button).buttonStyle(.borderless)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help("Show all files (\(files.count))")
+            .accessibilityLabel("Show all \(files.count) files")
+        }
     }
 }
 
@@ -517,8 +546,9 @@ struct ResultRow: View {
             if let o = r.open {
                 Button { m.open(path: o) } label: { Image(systemName: "arrow.up.forward.square") }
                     .help(Presenter.openLabel(r)).accessibilityLabel(Presenter.openLabel(r))
-                Button { m.reveal(path: o) } label: { Image(systemName: "folder") }
+                Button { m.reveal(path: o, near: Presenter.shownFiles(r).first) } label: { Image(systemName: "folder") }
                     .help("Show in Finder").accessibilityLabel("Show in Finder")
+                AllFilesMenu(r: r)
             }
         }
         .buttonStyle(.borderless)
@@ -1123,6 +1153,7 @@ struct SettingsView: View {
             }
             FoldersSection()
             CapabilitiesSection()
+            AppsSection()
             Section("Models \(m.turtleName) uses") {
                 if let issue = Presenter.engineIssue(m.state) {
                     // the chosen model could not run: the engine's own words, and the fixes besides choosing below

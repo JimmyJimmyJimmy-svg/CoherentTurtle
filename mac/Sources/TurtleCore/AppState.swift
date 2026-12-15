@@ -147,7 +147,12 @@ public struct AppState: Decodable, Equatable {
         public var summary: String?
         public var title: String?
         public var changed: [String]?
+        /// the turn's main result: a file or folder path, or an app's address (http://127.0.0.1:<port>/)
         public var open: String?
+        /// what `open` is: app | file | folder (nil from a toolkit before 0.1.2)
+        public var openKind: String?
+        /// every file the turn made or changed, best first (no dot-files, no build leftovers)
+        public var files: [String]?
         public var kind: String?           // nil (a turn) | image
         public var image: String?          // the picture's path, for a picture step
         public var prompt: String?         // a picture's description (shown as its tooltip)
@@ -167,15 +172,18 @@ public struct AppState: Decodable, Equatable {
             case turnId = "turn_id", endedAt = "ended_at", costUsd = "cost_usd", stoppedByYou = "stopped_by_you"
             case reasonKind = "reason_kind", needsFolder = "needs_folder", loopId = "loop_id", loopName = "loop_name"
             case engineProblem = "engine_problem", waitingOn = "waiting_on"
+            case openKind = "open_kind", files
         }
         /// Did not finish (and the owner did not stop it): show why, the details and Try Again.
         public var failed: Bool { reason != nil && stoppedByYou != true }
         public init(turnId: String, member: String? = "root", outcome: String? = "ok", endedAt: String? = nil,
                     seconds: Double? = nil, asked: String? = nil, summary: String? = nil, title: String? = nil,
-                    changed: [String]? = nil, open: String? = nil, kind: String? = nil, image: String? = nil) {
+                    changed: [String]? = nil, open: String? = nil, kind: String? = nil, image: String? = nil,
+                    openKind: String? = nil, files: [String]? = nil) {
             self.turnId = turnId; self.member = member; self.outcome = outcome; self.endedAt = endedAt
             self.seconds = seconds; self.asked = asked; self.summary = summary; self.title = title
             self.changed = changed; self.open = open; self.kind = kind; self.image = image
+            self.openKind = openKind; self.files = files
         }
     }
 

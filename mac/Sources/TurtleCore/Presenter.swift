@@ -386,10 +386,19 @@ public enum Presenter {
     }
 
     /// Short file name for a result's "Open" button.
+    /// From `open_kind` (0.1.2): app -> "Open app", file -> "Open <name>", folder -> "Open folder". A dot-file's name
+    /// (".DS_Store") is never shown: "Open file". An older toolkit (no open_kind) keeps its old rule.
     public static func openLabel(_ r: AppState.TurnResult) -> String {
-        guard let o = r.open else { return "Open" }
+        guard let o = r.open, !o.isEmpty else { return "Open" }
+        let kind = r.openKind ?? (isAppURL(o) ? "app" : nil)
         let name = (o as NSString).lastPathComponent
-        return r.changed?.isEmpty == false ? "Open \(name)" : "Open folder"
+        let fileLabel = name.isEmpty || name.hasPrefix(".") ? "Open file" : "Open \(name)"
+        switch kind {
+        case "app": return "Open app"
+        case "folder": return "Open folder"
+        case "file": return fileLabel
+        default: return r.changed?.isEmpty == false ? fileLabel : "Open folder"
+        }
     }
 
     public static func modelLine(_ m: AppState.Model?, names: [String: String] = [:]) -> String {

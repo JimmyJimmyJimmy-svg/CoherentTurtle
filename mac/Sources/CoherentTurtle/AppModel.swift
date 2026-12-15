@@ -131,6 +131,11 @@ final class AppModel: ObservableObject {
     @Published var foldersNote: String?
     @Published var capabilities: [CapabilityList.Capability]?
     @Published var capabilitiesNote: String?
+    /// 0.1.2: apps Turtle built that may use its text model, pictures and browser (`organism app list --json`)
+    @Published var apps: [AppRow]?
+    @Published var appsNote: String?
+    /// apps with a change on its way (their switches and buttons wait for it)
+    @Published var appsBusy: Set<String> = []
     @Published var checkingFolders = false
     /// "Allow <folder>" is working for this folder (its buttons are disabled until it is done)
     @Published var allowingFolder: String?
@@ -756,6 +761,7 @@ final class AppModel: ObservableObject {
     func loadAccess() async {
         guard !preview else { return }
         await reloadFolders()
+        await loadApps()
         let (c, ce) = await toolkit.capabilities()
         if let c = c { capabilities = c.capabilities; capabilitiesNote = nil } else if let e = ce {
             capabilitiesNote = "This list couldn't be read: \(e)"
@@ -863,6 +869,75 @@ final class AppModel: ObservableObject {
         checkingFolders = false
     }
 
+    // MARK: 0.1.2 apps Turtle built (DESIGN_APP_RUNTIME_0_1_2 §A)
+
+    func loadApps() async {
+        guard !preview else { return }
+        let (l, e) = await toolkit.apps()
+        if let l = l { apps = l.apps; appsNote = nil } else {
+            appsNote = "This list couldn't be read: \(e ?? "\(turtleName) didn't answer. Try again in a moment.")"
+        }
+    }
+
+    /// The answer of `app set|revoke|remove`: the changed row in place (or the list read again when it printed none).
+    private func applyApp(_ id: String, _ r: (AppReply?, String?)) async {
+        if let e = r.1 { appsNote = "That didn't work: \(e)"; return }
+        appsNote = nil
+        if let a = r.0?.app, let i = apps?.firstIndex(where: { $0.id == a.id }) {
+            apps?[i] = a
+        } else if let gone = r.0?.removed {
+            apps?.removeAll { $0.id == gone }
+        } else {
+            await loadApps()
+        }
+    }
+
+    func setAppUse(_ id: String, use: String, on: Bool) async {
+        guard !preview else {
+            apps = apps?.map { var a = $0; if a.id == id { a.granted = (a.granted ?? [:]).merging([use: on]) { $1 } }; return a }
+            return
+        }
+        guard !appsBusy.contains(id) else { return }
+        appsBusy.insert(id)
+        defer { appsBusy.remove(id) }
+        await applyApp(id, await toolkit.setAppUse(id: id, use: use, on: on))
+    }
+
+    /// Every use off and the app's key changed: it can't use Turtle until its uses are switched back on.
+    func revokeApp(_ id: String) async {
+        guard !preview else {
+            apps = apps?.map { var a = $0; if a.id == id { a.revoked = true; a.granted = a.granted?.mapValues { _ in false } }; return a }
+            return
+        }
+        guard !appsBusy.contains(id) else { return }
+        appsBusy.insert(id)
+        defer { appsBusy.remove(id) }
+        await applyApp(id, await toolkit.revokeApp(id))
+    }
+
+    /// Takes the app off the list (its folder and files stay where they are).
+    func removeApp(_ id: String) async {
+        guard !preview else { apps?.removeAll { $0.id == id }; return }
+        guard !appsBusy.contains(id) else { return }
+        appsBusy.insert(id)
+        defer { appsBusy.remove(id) }
+        await applyApp(id, await toolkit.removeApp(id))
+    }
+
+    /// An app's address: Turtle's app server is started first (`app open <url> --json`), then the browser opens it.
+    func openAppAddress(_ url: String) async {
+        var target = url
+        if !preview {
+            let (r, e) = await toolkit.openApp(url)
+            if let e = e {
+                error = "The app couldn't be started: \(e)"
+                return
+            }
+            if let u = r?.url, Presenter.isAppURL(u) { target = u }
+        }
+        if let u = URL(string: target) { NSWorkspace.shared.open(u) }
+    }
+
     func setCapability(_ id: String, on: Bool) async {
         guard !preview else { capabilities = capabilities?.map { var c = $0; if c.id == id { c.on = on }; return c }; return }
         let (c, e) = await toolkit.setCapability(id, on: on)
@@ -899,12 +974,49 @@ final class AppModel: ObservableObject {
         if tab == .loops { loopsNote = text } else { error = text }
     }
 
+    /// A file or folder opens in its own app; an app's address (http://127.0.0.1 or localhost) opens in the browser
+    /// once Turtle's app server runs.
     func open(path: String) {
+        if Presenter.isAppURL(path) {
+            Task { await openAppAddress(path) }
+            return
+        }
+        // a file that would run something (a script, an installer, any executable file) is shown, never opened
+        // checked on the file the path leads to now (a later task may have replaced it with a link)
+        let real = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
+        var isDir: ObjCBool = false
+        let exists = FileManager.default.fileExists(atPath: real, isDirectory: &isDir)
+        let bundle = isDir.boolValue && Presenter.isLauncher(real)          // an .app, .pkg or .workflow folder
+        let runs = !isDir.boolValue && (Presenter.isLauncher(real) || Presenter.isLauncher(path)
+                                        || FileManager.default.isExecutableFile(atPath: real))
+        if exists && (bundle || runs) {
+            NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+            return
+        }
         NSWorkspace.shared.open(URL(fileURLWithPath: path))
     }
 
-    func reveal(path: String) {
+    /// Shows a file in the Finder. For an app's address: the app's folder when Turtle knows it (else `near`, a file of
+    /// the same result), else nothing.
+    func reveal(path: String, near: String? = nil) {
+        if Presenter.isAppURL(path) {
+            Task {
+                if apps == nil { await loadApps() }
+                if let d = apps?.first(where: { Presenter.sameApp($0.url, path) })?.dir, !d.isEmpty {
+                    NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: d)])
+                } else if let n = near, !n.isEmpty, !Presenter.isAppURL(n) {
+                    NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: n)])
+                }
+            }
+            return
+        }
         NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+    }
+
+    /// Shows several files in the Finder at once (selected together; one window per folder).
+    func revealAll(_ paths: [String]) {
+        let urls = paths.filter { !$0.isEmpty && !Presenter.isAppURL($0) }.map { URL(fileURLWithPath: $0) }
+        if !urls.isEmpty { NSWorkspace.shared.activateFileViewerSelecting(urls) }
     }
 
     func openFolder() {
@@ -1550,6 +1662,8 @@ final class AppModel: ObservableObject {
         fileGroups = nil
         folders = nil
         capabilities = nil
+        apps = nil
+        appsNote = nil
         unslothServers = []
         unslothCheckedFor = nil
         savedName = nil

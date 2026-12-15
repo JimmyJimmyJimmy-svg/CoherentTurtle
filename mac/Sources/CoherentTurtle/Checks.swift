@@ -423,6 +423,10 @@ enum Checks {
           {"id": "notifications", "name": "Read other apps' notifications", "on": false, "can_switch": false,
            "status": "not_on_this_mac", "detail": "macOS doesn't allow this for other apps."}]}
         """.utf8)))?.capabilities
+        am.apps = [AppRow(id: "a1b2c3", name: "Storyboard", dir: home + "/Turtle/apps/storyboard",
+                          url: "http://127.0.0.1:47811/", uses: ["text", "images"],
+                          granted: ["text": true, "images": false], lastUsedAt: "2026-12-14T08:00:00Z",
+                          calls: ["text": 12, "images": 0], running: true)]
         out.append(("settings-folders-and-abilities", am, 5))
         // the background turtle has not answered yet (macOS may be asking); a folder only this app has opened; a folder
         // macOS refused the background turtle (Open Privacy Settings; M3/M4)
@@ -656,6 +660,7 @@ struct AccessSettings: View {
         Form {
             FoldersSection()
             CapabilitiesSection()
+            AppsSection()
         }
         .formStyle(.grouped)
         .frame(width: 480, height: 680)

@@ -228,3 +228,117 @@ def exists(p: str) -> bool | None:
         return False
     except OSError:
         return None
+
+
+# ------------------------------------------------------------------ the turn's main result ("Open" in the feed)
+# Owner 2026-12-15: Open on a finished task went to .DS_Store (the first changed file in name order) instead of the app's
+# page. A turn's files are now ranked; hidden files and build output never become the thing to open.
+BUILD_PARTS = {"node_modules", "__pycache__", ".next", ".nuxt", ".cache", "coverage", ".venv", "venv", "target",
+               ".turbo", ".parcel-cache", ".svelte-kit", "logs",
+               "browser-runtime", "browser-check", "browser-capture", "browser-flow", "browser-review"}   # check output
+SOFT_BUILD_PARTS = {"dist", "build", "out"}        # a built copy: only when nothing else is there
+JUNK_NAMES = {"package-lock.json", "yarn.lock", "pnpm-lock.yaml", "Cargo.lock", "poetry.lock", "Gemfile.lock",
+              "Thumbs.db", "desktop.ini", "HANDOFF.md", "CANON.md", "state.json"}
+JUNK_EXT = {".map", ".log", ".lock", ".pyc", ".pyo", ".tmp", ".swp", ".o", ".class", ".jsonl", ".bak"}
+DOC_EXT = {".pdf", ".docx", ".doc", ".odt", ".pages", ".md", ".txt", ".rtf", ".csv", ".xlsx", ".xls", ".pptx",
+           ".key", ".numbers", ".epub"}
+MEDIA_EXT = IMAGE_EXT | {".mp4", ".mov", ".webm", ".mp3", ".wav", ".m4a", ".gif"}
+MAIN_LINE = re.compile(r"^\s*[*_]*\s*main result\s*[*_]*\s*:\s*[*_]*\s*(.+?)\s*$", re.I | re.M)
+# (review M1) never offered to open: a click would run it (Terminal, an installer, a script) outside the task's sandbox
+LAUNCH_EXT = {".command", ".tool", ".terminal", ".app", ".webloc", ".inetloc", ".fileloc", ".workflow", ".scpt",
+              ".scptd", ".applescript", ".pkg", ".mpkg", ".dmg", ".sh", ".bash", ".zsh", ".csh", ".jar", ".url",
+              ".desktop", ".action", ".prefPane", ".py", ".pyw", ".pl", ".rb", ".saver", ".kext", ".shortcut", ".terminal", ".exe", ".bat", ".ps1"}
+
+
+def openable(p: str) -> bool:
+    """Safe to hand to the system's Open: not a launcher type and not an executable file."""
+    if Path(p).suffix.lower() in {e.lower() for e in LAUNCH_EXT}:
+        return False
+    try:
+        return not (os.stat(p).st_mode & 0o111)
+    except OSError:
+        return False
+
+
+def shown(p: str) -> bool:
+    """A file a person would want to open: not hidden (a dot-file or inside a dot-folder: .DS_Store, .git, .organism),
+    not build or tool output (node_modules, caches, lock files, source maps, logs)."""
+    parts = Path(p).parts
+    name = parts[-1] if parts else ""
+    if not name or name.endswith("~") or ".tmp." in name:
+        return False
+    if any(x.startswith(".") for x in parts[1:]) or any(x in BUILD_PARTS for x in parts):
+        return False
+    return name not in JUNK_NAMES and Path(name).suffix.lower() not in JUNK_EXT
+
+
+def score(p: str, action: str = "edited", from_tool: bool = False) -> float:
+    ext = Path(p).suffix.lower()
+    name = Path(p).name.lower()
+    s = 0.0
+    if name in ("index.html", "index.htm"):
+        s += 100
+    elif ext in (".html", ".htm"):
+        s += 60
+    elif ext in DOC_EXT:
+        s += 30 if name in ("readme.md", "notes.md", "todo.md") else 50
+    elif ext in MEDIA_EXT:
+        s += 40
+    elif ext in (".js", ".ts", ".tsx", ".jsx", ".css", ".py", ".swift", ".go", ".rs", ".sh"):
+        s += 10
+    elif ext in (".json", ".yaml", ".yml", ".toml"):
+        s += 3
+    if action == "created":
+        s += 15
+    if from_tool:
+        s += 5
+    if any(x in SOFT_BUILD_PARTS for x in Path(p).parts):
+        s -= 80
+    return s - 2 * len(Path(p).parts)
+
+
+def ranked(items: list[tuple[str, str]], roots: list[Path], tool_paths: set[str] | None = None) -> list[str]:
+    """The turn's files a person would open, best first: existing, inside the allowed folders, shown()."""
+    best: dict[str, str] = {}
+    for p, act in items:
+        p = os.path.normpath(p)
+        if best.get(p) != "created":
+            best[p] = act
+    roots = [Path(os.path.realpath(r)) for r in roots]
+    out = []
+    for p, act in best.items():
+        if not shown(p) or not _allowed(p, roots) or not os.path.isfile(p) or os.path.islink(p) or not openable(p):
+            continue
+        out.append((score(p, act, p in (tool_paths or set())), p))
+    out.sort(key=lambda x: (-x[0], x[1]))
+    return [p for _s, p in out]
+
+
+def main_result(final: str | None, files: list[str], apps: list[dict], roots: list[Path]) -> tuple[str | None, str | None]:
+    """(what Open opens, its kind: app|file) for a finished turn, or (None, None).
+    1. 'Main result: <path or app address>' in the session's last message, when it names one of this turn's files, a
+       file inside the allowed folders, or an app Turtle serves; 2. an app whose folder this turn wrote; 3. the best
+       ranked file."""
+    by_url = {a["url"].rstrip("/"): a for a in apps if isinstance(a.get("url"), str)}
+    rroots = [Path(os.path.realpath(r)) for r in roots]
+    for m in reversed(MAIN_LINE.findall(final or "")[-3:]):
+        cand = m.strip().strip("`'\"<>*_").strip()
+        um = re.match(r"^(https?://(?:127\.0\.0\.1|localhost):\d+)(/\S*)?$", cand)
+        if um and um.group(1).replace("localhost", "127.0.0.1") in by_url:
+            return um.group(1).replace("localhost", "127.0.0.1") + (um.group(2) or "/"), "app"
+        if cand.startswith("/") and os.path.isfile(cand) and not os.path.islink(cand) and _allowed(cand, rroots) \
+                and shown(cand) and openable(cand):
+            p = os.path.normpath(cand)
+            for a in apps:
+                d = str(a.get("dir") or "")
+                if d and p.startswith(d.rstrip("/") + "/") and Path(p).suffix.lower() in (".html", ".htm"):
+                    rel = os.path.relpath(p, d)
+                    return a["url"].rstrip("/") + "/" + ("" if rel == "index.html" else rel), "app"
+            return p, "file"
+    for a in apps:
+        d = str(a.get("dir") or "").rstrip("/")
+        if d and any(f.startswith(d + "/") for f in files):
+            return a["url"], "app"
+    if files:
+        return files[0], "file"
+    return None, None

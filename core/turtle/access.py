@@ -274,7 +274,9 @@ def sandbox_profile(state_dir: Path, org_root: Path, kit: Path) -> str:
                                                                       "share") / "seedling")
     lines = ["(version 1)", "(allow default)",
              f"(deny file-write* (require-not (require-any {w} (subpath {_q(str(data / 'browser'))}))))",
-             f"(deny file-write* (subpath {_q(str(own_state))}))"]
+             f"(deny file-write* (subpath {_q(str(own_state))}))",
+             # the access codes of the apps Turtle serves (core/runtime): a task may read the private state, not these
+             f"(deny file-read* (subpath {_q(str(state_dir.resolve() / 'runtime' / 'keys'))}))"]
     # the machine dir (slot lock, the pinned organism ids that name the private state) is fixed from HOME and can
     # differ from the state base when XDG_STATE_HOME is set: denied too (review M10 recheck B1)
     mdir = Path(os.environ.get("ORGANISM_MACHINE_DIR") or home / ".local" / "state" / "organism").resolve()

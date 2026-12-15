@@ -135,6 +135,17 @@ def picture_lines(root: Path) -> list[str]:
     return [f"- {h}"] if h else []
 
 
+def app_lines(root: Path) -> list[str]:
+    """How apps a session builds use Turtle's own parts + the 'Main result:' line (core/runtime/runtime.py build_hint),
+    the same in both run modes."""
+    try:
+        sys.path.insert(0, str(KIT / "core" / "runtime"))
+        import runtime as app_runtime
+        return app_runtime.build_hint(root)
+    except (Exception, SystemExit):      # noqa: BLE001
+        return []
+
+
 def build_lean(root: Path, mid: str, task: str, pipe: str | None = None) -> str:
     """Task first, then the few commands a member needs; charters and rules are referenced, not repeated (the agent
     CLI already loads the member's charter, which carries the rules block). For small context windows (~2 KB)."""
@@ -165,7 +176,8 @@ def build_lean(root: Path, mid: str, task: str, pipe: str | None = None) -> str:
         "--payload-file F --cite \"...\" --anti-binder \"...\" --why-rejected \"...\" --resurrection \"...\" "
         "(schema: organism decide --help)",
         f"- URGENT signals for you arrive in {root}/walls/URGENT_{mid}.json; act on them first.",
-    ] + parts_line(answer_cap(root, pipe)) + context_lines(root, mid, pipe, lean=True) + picture_lines(root)
+    ] + parts_line(answer_cap(root, pipe)) + context_lines(root, mid, pipe, lean=True) + picture_lines(root) \
+        + app_lines(root)
     if name_turtle(root):
         lines += ["", "You are the only session running: never wait or poll for replies. Write the wall and END the "
                       "session. Another turn later: organism turtle again --why \"...\". `organism water` only queues. "
@@ -209,7 +221,7 @@ def build(root: Path, mid: str, task: str, rules: bool = True, pipe: str | None 
         f"- Deliverables others should see go in {d}/outputs/ (shown by `organism artifact list {mid}` and the console).",
         "- A decision only the owner can make: organism wall write --to owner --type OWNER_ADJUDICATION --payload-file F",
         "  (schema: organism decide --help). Only the owner answers; never write the answer yourself.",
-    ] + parts_line(answer_cap(root, pipe)) + context_lines(root, mid, pipe) + picture_lines(root) + [
+    ] + parts_line(answer_cap(root, pipe)) + context_lines(root, mid, pipe) + picture_lines(root) + app_lines(root) + [
         "",
         "CANON PRE-FLIGHT (F-CT-14): read CANON.md before any design or fix. If your action contradicts it, stop and",
         "check (F-DRIFT-1). Before you close: add new findings (with tier), decisions and deprecations to CANON.md,",

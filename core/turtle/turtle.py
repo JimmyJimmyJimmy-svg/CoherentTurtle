@@ -1641,6 +1641,7 @@ class Loop:
     def step(self) -> bool:
         """Plan and run at most one turn. False = nothing can run now."""
         root, cfg, ctl = self.root, cfg_of(self.root), control(self.root)
+        ensure_app_runtime(root)
         st = self.stats()
         self._probe_holds(st)
         y = slotmod.yield_active(self.o / "yield.json")     # review C9 (d): short, clamped
@@ -2184,7 +2185,7 @@ class Loop:
             if time.time() - last_watch >= float(cfg["watch_sec"]):
                 last_watch = time.time()
                 found = watch.violations(root, oid, cur["turn_id"], runner, box,
-                                         mine=(watch.descendants(os.getpid()) - _threads_and_helpers())
+                                         mine=(watch.descendants(os.getpid()) - _threads_and_helpers(root))
                                          if getattr(self, "subreaper", False)
                                          else (self.lineage.members() if self.lineage else None))
                 bad = [b for b in found if not b.get("spare")]
@@ -2269,6 +2270,7 @@ class Loop:
                 stop_scope(root)
             if time.time() - last_mem >= 3:      # memory first (owner goal): peak use of the turn and the model
                 last_mem = time.time()
+                ensure_app_runtime(root, every=3.0)     # a task that just built an app can open it now
                 mem["peak_rss_mb"] = max(mem["peak_rss_mb"], machine.rss_mb(slotmod.marked(root, cur["turn_id"])))
                 if model_port:
                     mem["model_rss_mb"] = max(mem["model_rss_mb"], machine.rss_mb(machine.server_pids(model_port)))
@@ -2290,13 +2292,13 @@ class Loop:
         root, mid, tid = self.root, cur["member"], cur["turn_id"]
         leftovers = slotmod.sweep(root, tid)
         if getattr(self, "subreaper", False):     # anything the turn left behind, marker or not (C15)
-            rest = [p for p in watch.descendants(os.getpid()) if p not in _threads_and_helpers()]
+            rest = [p for p in watch.descendants(os.getpid()) if p not in _threads_and_helpers(root)]
             if rest:
                 watch.end(rest)
                 leftovers += rest
         elif self.lineage:                         # the same without a subreaper: what the turn's lineage still holds
             self.lineage.refresh()
-            rest = [p for p in self.lineage.members() if p not in _threads_and_helpers() and proc.alive(p)]
+            rest = [p for p in self.lineage.members() if p not in _threads_and_helpers(root) and proc.alive(p)]
             self.lineage.close()
             self.lineage = None
             if rest:
@@ -2388,6 +2390,8 @@ class Loop:
                "leftovers_killed": len(leftovers), "i1_violations": cur.get("i1_violations", []),
                "memory": {**(cur.get("memory") or {}), "loop_rss_mb": machine.self_rss_mb()},
                "scope": cur.get("scope")}
+        tf = self.turn_files(cur, log, prog.get("sample") or [])
+        rec.update(main=tf.get("main"), main_kind=tf.get("main_kind"), files=tf.get("files"))
         # the record first (idempotent by turn id), then DONE: a crash in between re-appends on restart (F23)
         add_turn(root, rec)
         if started:
@@ -2397,7 +2401,7 @@ class Loop:
                                                   "minutes": round((secs or 0) / 60, 2)})
         cur.update(status="DONE", ended_at=rec["ended_at"], record=rec)
         save_cur(self.root, cur)
-        self.record_files(cur, log, prog.get("sample") or [])
+        self.record_files(cur, tf)
         self.account(rec, cur)
         ctl = control(root)
         dirty = False
@@ -2415,26 +2419,46 @@ class Loop:
         events.emit(root, "turn_ended", member=mid, turn=tid, outcome=outcome, seconds=secs, cost_usd=usd,
                     progress=bool(prog.get("progress")), by="turtle", via="turtle")
 
-    def record_files(self, cur: dict, log: str | None, changed_sample: list) -> None:
-        """Artifacts: the files this turn created or edited, from its own tool calls (its log) and the organism's
-        change record; only inside the organism and the folders granted (access.allowed_roots)."""
+    def turn_files(self, cur: dict, log: str | None, changed_sample: list) -> dict:
+        """The files this turn created or edited, from its own tool calls (its log), the organism's change record and
+        the granted folders' before/after; plus the one thing Open opens (turtle_files.main_result). Never raises."""
         root, mid = self.root, cur["member"]
+        out: dict = {"items": [], "before": None, "main": None, "main_kind": None, "files": []}
         try:
             try:
                 base = reg.member_dir(root, reg.must_get(reg.load(root), mid)) if mid != "root" else root
             except SystemExit:
                 base = root
-            items = artifacts.from_log(Path(log), Path(base)) if log else []
-            items += [(str(root / rel), "edited") for rel in changed_sample if isinstance(rel, str)]
+            tool = artifacts.from_log(Path(log), Path(base)) if log else []
+            items = list(tool) + [(str(root / rel), "edited") for rel in changed_sample if isinstance(rel, str)]
             fb = getattr(self, "files_before", None)
             if fb is not None:
                 items += artifacts.changed_since(fb, access.allowed_roots(self.s, root)[:1 + len(access.folders(self.s))])
                 self.files_before = None
+            roots = access.allowed_roots(self.s, root)
+            files = artifacts.ranked(items, roots, {os.path.normpath(p) for p, _a in tool})
+            try:
+                sys.path.insert(0, str(KIT / "core" / "runtime"))
+                import runtime as app_runtime
+                apps = [app_runtime.public(a) for a in app_runtime.load_apps(root)["apps"] if not a.get("revoked")]
+            except (Exception, SystemExit):      # noqa: BLE001
+                apps = []
+            main, kind = artifacts.main_result(final_text(root, log) if log else None, files, apps, roots)
+            out.update(items=items, before=set(fb) if fb else None, main=main, main_kind=kind, files=files[:40])
+        except Exception as e:      # noqa: BLE001 -- a record of files must never fail a turn
+            notice(root, f"could not list this turn's files: {type(e).__name__}", "info")
+        return out
+
+    def record_files(self, cur: dict, tf: dict) -> None:
+        """Artifacts: the files this turn created or edited; only inside the organism and the folders granted
+        (access.allowed_roots)."""
+        root, mid = self.root, cur["member"]
+        try:
             reqs = [Path(r).stem for r in cur.get("refs", []) if isinstance(r, str) and "requests" in r]
             words = next((w for w in (_request_words(root, r) for r in reqs) if w), None)
-            artifacts.record(self.s, items, access.allowed_roots(self.s, root), before=set(fb) if fb else None, meta=
-                             {"turn_id": cur["turn_id"], "member": mid, "request": reqs[0] if reqs else None,
-                              "title": (words or _asked(cur.get("why")) or mid)[:120]})
+            artifacts.record(self.s, tf.get("items") or [], access.allowed_roots(self.s, root), before=tf.get("before"),
+                             meta={"turn_id": cur["turn_id"], "member": mid, "request": reqs[0] if reqs else None,
+                                   "title": (words or _asked(cur.get("why")) or mid)[:120]})
         except Exception as e:      # noqa: BLE001 -- a record of files must never fail a turn
             notice(root, f"could not record this turn's files: {type(e).__name__}", "info")
 
@@ -2837,7 +2861,48 @@ def stop_tap(tap: dict | None) -> None:
     TAP_PIDS.discard(tap.get("pid"))
 
 
-def _threads_and_helpers() -> set[int]:
+def ensure_app_runtime(root: Path, every: float = 10.0, _last: list = [0.0]) -> None:     # noqa: B006
+    """Apps Turtle built are served by core/runtime/runtime.py. The turtle starts it (outside any task: a process a task
+    starts stays inside the task's sandbox and ends with it) when apps exist or a task asked to serve one; checked
+    every few seconds, also while a turn runs, so a task can open the app it just built. Same verb in normal mode,
+    where `organism app add` starts it itself (owner principle 2026-12-14: only sequencing differs)."""
+    if time.time() - _last[0] < every:
+        return
+    _last[0] = time.time()
+    try:
+        sys.path.insert(0, str(KIT / "core" / "runtime"))
+        import runtime as app_runtime
+        if app_runtime.needed(root):
+            app_runtime.ensure(root, wait=0)
+            if app_runtime.pending_requests(root):
+                app_runtime.kick(root)
+    except (Exception, SystemExit):      # noqa: BLE001 -- serving apps must never stop the turtle
+        pass
+
+
+def _app_server_pid(root: Path | None) -> int | None:
+    """The apps' server of the organism this loop runs, only when it is really that: the pid it recorded while holding
+    its lock, running this kit's runtime.py with 'serve', with no turn marker (review M2: matching on a command line
+    alone let any process of a turn name itself after it and outlive the turn)."""
+    try:
+        if root is None:
+            return None
+        sys.path.insert(0, str(KIT / "core" / "runtime"))
+        import runtime as app_runtime
+        pid = app_runtime.server_pid(root)
+        if not pid or pid <= 0:
+            return None
+        av = proc.argv(pid) or []
+        want = str(KIT / "core" / "runtime" / "runtime.py")
+        if want not in [str(a) for a in av[:3]] or "serve" not in [str(a) for a in av[1:4]]:
+            return None
+        env = proc.environ(pid) or b""
+        return None if b"ORGANISM_TURN=" in env else pid
+    except (Exception, SystemExit):      # noqa: BLE001
+        return None
+
+
+def _threads_and_helpers(root: Path | None = None) -> set[int]:
     """Descendants of the loop that are not part of any turn: the local model server it keeps warm (started by
     ensure_model, possibly re-parented to the loop as subreaper) and that server's own children."""
     keep = set()
@@ -2846,6 +2911,9 @@ def _threads_and_helpers() -> set[int]:
             keep.add(p)
     for p in list(MODEL_PIDS) + list(TAP_PIDS):
         keep.add(p)
+    rp = _app_server_pid(root)                 # the apps' server (core/runtime/runtime.py serve) and what it runs
+    if rp:
+        keep.add(rp)
     for p in list(keep):
         keep |= watch.descendants(p)
     return keep
@@ -3372,7 +3440,8 @@ def results(root: Path, limit: int = 10) -> list[dict]:
                         "stopped_by_you": t.get("outcome") == "stopped" and not img,
                         "details": None if img else _tail_lines(root / plog, 12, root=root) if plog else None,
                         "log": str(root / plog) if not img and plog else None,
-                        "changed": [img] if img else [], "open": img or str(root)})
+                        "changed": [img] if img else [], "files": [img] if img else [], "open": img or str(root),
+                        "open_kind": "file" if img else "folder"})
             if len(out) >= limit:
                 break
             continue
@@ -3387,6 +3456,16 @@ def results(root: Path, limit: int = 10) -> list[dict]:
                     changed.append(str(f))
             except (OSError, ValueError):
                 continue
+        # what Open opens (owner 2026-12-15: it opened .DS_Store): the main result recorded at the turn's end; older
+        # records are ranked the same way now (never a hidden file or build output)
+        files = [f for f in (t.get("files") if isinstance(t.get("files"), list) else []) if isinstance(f, str)
+                 and artifacts.shown(f) and os.path.isfile(f)]
+        if not files:
+            files = artifacts.ranked([(f, "edited") for f in changed], [root])
+        main, main_kind = t.get("main"), t.get("main_kind")
+        if not (isinstance(main, str) and (main_kind == "app" and re.match(r"^http://127\.0\.0\.1:\d+/", main)
+                                           or main_kind == "file" and artifacts.shown(main) and os.path.isfile(main))):
+            main, main_kind = (files[0], "file") if files else (None, None)
         asked = _asked(t.get("why"))
         member = t.get("member") or "root"
         try:
@@ -3409,7 +3488,7 @@ def results(root: Path, limit: int = 10) -> list[dict]:
                     "engine_problem": bool(t.get("engine_problem")),
                     "waiting_on": t.get("waiting_on"),
                     "log": u.get("log") if isinstance(u.get("log"), str) else None,
-                    "changed": changed, "open": changed[0] if changed else str(mdir),
+                    "changed": files, "files": files, "open": main or str(mdir), "open_kind": main_kind or "folder",
                     "loop_id": lids[0] if lids else None,
                     "loop_name": (notify.get(lids[0]) or {}).get("name") if lids else None})
         if len(out) >= limit:

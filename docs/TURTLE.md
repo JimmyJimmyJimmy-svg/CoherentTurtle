@@ -402,6 +402,19 @@ Settings > Privacy & Security > Files and Folders, then check again. Web search 
 one-at-a-time queue; a loop whose last run is still waiting is skipped; missed runs give one catch-up. Files come from
 each turn's own tool calls (its log) and the organism's change record, inside the allowed folders only.
 
+### Apps Turtle builds, and Open
+
+An app Turtle builds can use Turtle's own text model, picture model and browser with nothing set up by you: Turtle
+serves it on its own local address and the app calls Turtle through `/_turtle/turtle.js` (guide and limits:
+docs/APP_RUNTIME.md). `organism app list` shows the apps and what each may use; `app set`, `app revoke`, `app remove`
+change that (yours only; Settings > Apps Turtle built in the Mac app). Apps get no keys, cannot run commands or read
+other files, each has its own address, and their web reads reach only public internet addresses.
+
+Open on a finished task opens its main result: the line `Main result: ...` the session ended with, else the app it
+built, else its best file (an `index.html` first, then pages, documents, pictures). Hidden files (`.DS_Store`, anything
+in a dot-folder) and build output (`node_modules`, caches, lock files, source maps, logs) are never the thing to open;
+the other files of the task are listed under Show all files.
+
 ### What a task can and cannot do
 
 A task reads web pages and search results, and a page can contain instructions written to mislead it. So the turtle
@@ -449,6 +462,9 @@ same way with Turtle on or off:
   `image`, type `IMAGE_READY` or `IMAGE_FAILED`). If memory is short, the worker first waits up to 10 minutes for
   running sessions to end (`ORGANISM_IMAGE_WAIT_MIN`). `organism image work` runs the worker by hand.
   `organism image make` is still yours only.
+- `organism app add` serves an app in both modes and every session gets the same paragraph about it. With Turtle on,
+  the Turtle loop starts the apps' server (a process a task started would stay inside the task's sandbox and end with
+  it); with Turtle off, `app add` starts it.
 
 ## Turning it off
 
