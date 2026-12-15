@@ -146,6 +146,18 @@ def state_dir(root: Path) -> Path:
     return d
 
 
+def note_stop(root: Path, by: str, why: str) -> None:
+    """Say who is about to stop this organism's loop and why; the loop puts it in its last heartbeat, so 'stopped' is
+    never without a reason (U2 D3). Written only where the loop's private state already exists."""
+    d = state_base() / org_id(root) / "turtle"
+    if not d.is_dir():
+        return
+    try:
+        oc.atomic_write(d / "stop_request.json", json.dumps({"at": time.time(), "by": by, "why": why}) + "\n")
+    except OSError:
+        pass
+
+
 def machine_dir() -> Path:
     """Machine-wide turtle files (the per-machine slot lock and machine.json). Fixed per user from HOME, never from
     XDG_STATE_HOME: a shell, cron and the systemd user manager can see different XDG values, and two different 'machine'

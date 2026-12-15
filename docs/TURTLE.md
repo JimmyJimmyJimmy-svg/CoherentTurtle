@@ -321,6 +321,32 @@ with `"waiting_on": "model"` and `fix`; the request's row and the Results row ca
 waits until you choose another model, the engine becomes ready again, or 30 minutes pass (then 1, 2, 4, 6 hours).
 A request error on a working engine (a full context) still counts as the task's own failure.
 
+**One engine, one owner.** The engine is recognised by the program the kernel says it runs, wherever Turtle keeps it
+(`~/.local/share/seedling/engines/...`, or `<toolkit>/.engines/...` inside the Mac app, also after an app update
+replaced the file) and by the organism's key file; the engine setup starts for its first test answer is the one the
+background turtle then uses, never a second copy. Before an engine starts, the turtle (and `organism model start`)
+stops a leftover copy of its own engine holding the port and any other Turtle engine running the same model file (one
+copy of a model in memory; not while that other folder is running a task on it, so two folders using the same model
+file take turns loading it). Start Fresh finds every Turtle
+engine (also one started by an older version, or with its state in another folder), stops it, looks again, and names
+any that would not stop (`engines_still_running`). Each engine start writes a new `logs/model-engine.log` whose first
+line says who started it and when; the previous one becomes `logs/model-engine.prev.log`.
+
+**Why the model isn't answering.** `organism model why` (Show Details in the app) says what the engine is doing and why,
+with its current log and what Turtle last tried; `organism model status` prints the same reason. The reasons: not
+running (Turtle starts it before the next task); loading (with the share read into memory); port N used by another
+program (pid and program; a leftover copy of Turtle's own engine is said as such); running but refusing Turtle's key;
+stopped, with its last log line; out of memory; waiting on memory (Turtle stopped it under macOS memory pressure). A task
+that waits on the engine carries the reason (`app-state` `waiting_on`: `engine_state`, `engine_text`), and the panel
+offers Restart the Model (`organism model restart`), Choose Another Model, Try Now (`organism turtle retry-pipe`) and
+Show Details. The wait lifts at once when you choose another model (also Unsloth's server) or the engine is started
+again, not only after its 10 minutes.
+
+**A stopped turtle says why.** `organism turtle status` prints `now: not running: <why>` and `app-state` has
+`loop_why`: who stopped it and why (Start Fresh, `organism turtle install|uninstall`, the 5-minute check replacing a hung
+loop), the signal when nobody said (macOS stopping the background item, a log-out, Quit), or that its process ended
+without stopping cleanly.
+
 ## Several models, and pictures
 
 `organism model roster` lists the models the turtle may use. With more than one text model (`organism model roster

@@ -56,6 +56,9 @@ public enum Presenter {
         guard let s = s else { return "Starting..." }
         let name = turtleName(s)
         if s.mode == "turtle" && s.loopRunning == false && s.paused != true {
+            if let why = nonEmpty(s.loopWhy) {       // who stopped it and why, or that it crashed (never a bare 'stopped')
+                return "\(name) isn't running, so new tasks will wait. Why: \(sentence(why))"
+            }
             return "\(name) isn't running, so new tasks will wait."
         }
         if let n = s.now {
@@ -91,6 +94,9 @@ public enum Presenter {
                 }
                 let lead = n > 1 ? "Your \(n) tasks are waiting for \(app)" : "Your task is waiting for \(app)"
                 return lead + ", which \(name) uses to think. Open \(app), or switch \(name) to a model on this Mac." + again
+            }
+            if let t = nonEmpty(w.engineText) {        // why, in plain words (organism model why)
+                return head + "\(name)'s AI model isn't answering: " + sentence(t) + again
             }
             return head + "\(name)'s AI model isn't answering. Choose a model in Settings." + again
         case "not_installed":
@@ -279,6 +285,21 @@ public enum Presenter {
     public static func memory(_ mb: Int?) -> String? {
         guard let m = mb, m > 0 else { return nil }
         return String(format: "~%.1f GB", Double(m) / 1024)
+    }
+
+    /// Waiting because Turtle's own model engine isn't answering (not another app's server): the panel offers Restart
+    /// the Model, Choose Another Model, Try Now and Show Details (`organism model why`).
+    public static func ownEngineDown(_ w: AppState.WaitingOn?) -> Bool {
+        guard let w = w, w.kind == "model_down" else { return false }
+        return w.engineState != nil || w.server == nil || w.server == "engine"
+    }
+
+    /// "the port is used by another program" -> "The port is used by another program." (first letter up, one stop)
+    public static func sentence(_ s: String) -> String {
+        var t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let f = t.first, f.isLowercase { t = f.uppercased() + t.dropFirst() }
+        if let l = t.last, !".!?".contains(l) { t += "." }
+        return t
     }
 
     /// Whether choosing a model is the way out.

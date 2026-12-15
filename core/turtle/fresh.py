@@ -123,10 +123,19 @@ def live_ids() -> dict[str, str]:
     return out
 
 
+def _modelmod():
+    sys.path.insert(0, str(KIT / "core" / "model"))
+    import model as modelmod
+    return modelmod
+
+
 def engines() -> list[dict]:
-    """Every toolkit engine running for this user: pid, organism id, the organism folder (None = gone: an orphan)."""
+    """Every toolkit engine running for this user: pid, organism id, the organism folder (None = gone: an orphan).
+    Found two ways: a key file in this machine's turtle state (any program), and Turtle's own engine binary with a
+    Turtle key file wherever its state was (an engine started by an older toolkit or app version, another state folder:
+    the owner's 5.5 h old engine survived Start Fresh, U2 D1)."""
     live = live_ids()
-    rows = []
+    rows, seen = [], set()
     for pid in proc.pids():
         if pid == os.getpid():
             continue
@@ -134,8 +143,19 @@ def engines() -> list[dict]:
         oid = _key_id(av)
         if not oid:
             continue
+        seen.add(pid)
         rows.append({"pid": pid, "organism_id": oid, "organism": live.get(oid), "orphan": oid not in live,
                      "program": os.path.basename(av[0]) if av else "?"})
+    try:
+        more = _modelmod().turtle_engines()
+    except Exception:      # noqa: BLE001  (the key-file scan above still stands)
+        more = []
+    for e in more:
+        if e["pid"] in seen:
+            continue
+        oid = e["organism_id"]
+        rows.append({"pid": e["pid"], "organism_id": oid, "organism": live.get(oid), "orphan": oid not in live,
+                     "program": "llama-server" if e["kind"] == "llama.cpp" else "mlx", "model_path": e["model_path"]})
     return rows
 
 
@@ -205,6 +225,8 @@ def _stop_running(root: Path) -> list[int]:
     except Exception:      # noqa: BLE001
         pass
     pids.discard(os.getpid())
+    if pids:
+        slotmod.note_stop(root, "Start Fresh", "this Turtle folder was moved to the backup")
     return _end(sorted(pids), grace=20) if pids else []
 
 
@@ -259,7 +281,7 @@ def plan(extra: list[str], include_models: bool, stamp: str | None = None, keep_
             e["other"] = True
         eng.append(e)
     return {"backup": str(base), "organisms": orgs, "moves": moves, "refused": refused,
-            "engines_to_stop": eng, "include_models": include_models,
+            "engines_to_stop": eng, "include_models": include_models, "keep_other_engines": keep_other_engines,
             "kept": [] if include_models else [str(data_home())],
             "app_login_item": "the app unregisters its own login item before --go"}
 
@@ -276,7 +298,20 @@ def go(p: dict) -> dict:
     eng = [e["pid"] for e in p["engines_to_stop"]]
     if eng:
         _end(eng)
-        stopped.append(f"stopped model engines {eng}")
+    # checked, not assumed: a second look stops an engine started meanwhile (a loop that was still winding down) and
+    # names any that would not stop, instead of leaving 13 GB in memory without a word (U2 D1)
+    ids = {o["id"] for o in p["organisms"]}
+    again = [e["pid"] for e in engines() if e["organism_id"] in ids or e["orphan"]
+             or not p.get("keep_other_engines")]
+    if again:
+        _end(again)
+    end = time.time() + 5             # a process killed a moment ago may still be exiting
+    while time.time() < end and any(proc.alive(x) for x in eng + again):
+        time.sleep(0.2)
+    survivors = sorted({x for x in eng + again if proc.alive(x)})
+    done_eng = sorted({x for x in eng + again if x not in survivors})
+    if done_eng:
+        stopped.append(f"stopped model engines {done_eng}")
     done, failed = [], []
     first = base
     for n in range(2, 100):          # two runs in the same second: a new folder, never an error (check m1)
@@ -307,7 +342,8 @@ def go(p: dict) -> dict:
                                                                           if m["what"] == "organism"])
     if any(m["what"] == "service file" and m["from"].endswith(".service") for m in done) and shutil.which("systemctl"):
         subprocess.run(["systemctl", "--user", "daemon-reload"], capture_output=True)
-    out = {"ok": not failed, "backup": str(base), "moved": done, "failed": failed, "stopped": stopped,
+    out = {"ok": not failed and not survivors, "backup": str(base), "moved": done, "failed": failed, "stopped": stopped,
+           "engines_still_running": survivors,
            "pins_forgotten": forgot, "refused": p["refused"], "kept": p["kept"],
            "undo": "move each 'to' back to its 'from' (manifest.json)"}
     (base / "manifest.json").write_text(json.dumps({**out, "at": oc.utc_now()}, indent=1) + "\n")

@@ -18,6 +18,9 @@
                                            are made as their own step; max-loaded 1 (default) unloads the text model
                                            for every picture, 2 keeps it loaded when free memory allows
   organism model start | stop | status     start the engine now (waits until it answers) / stop it / what runs
+                                           (one Turtle engine per model file: start stops another copy of it)
+  organism model why [--json]              why the engine is or is not answering, its current log, what Turtle tried
+  organism model restart [--timeout N]     stop the engine (and a leftover copy of it), start it, wait for an answer
   organism model serve                     run the engine in the foreground (what the turtle starts; replaces itself)
   organism model engines [install llama.cpp|mlx-lm]
                                            installed engines; install one now
@@ -891,36 +894,168 @@ def owner_only(what: str) -> None:
                          "not a member session's")
 
 
+# Where Turtle's own engine binaries live: <data>/engines/<engine>/<version>/ (downloaded) or <toolkit>/.engines/...
+# (shipped inside the Mac app). The leading dot matters: the app's engine is in .engines, and a pattern without it
+# took the engine setup had just started for 'another program' on its own port (owner's Mac 2026-12-14, U2 D2).
+LLAMA_EXE_RE = re.compile(r"/\.?engines/llama\.cpp/[^/]+/llama-server$")
+MLX_EXE_RE = re.compile(r"/\.?engines/mlx-lm/[^/]+/python/bin/python3[.0-9]*$")
+
+
+def _exe_path(pid: int) -> str:
+    """The program a process runs (kernel's record), without Linux's ' (deleted)' mark: an engine started by an
+    older app version keeps running after the update replaced its file, and is still Turtle's engine."""
+    exe = proc.exe(pid) or ""
+    return exe[:-len(" (deleted)")] if exe.endswith(" (deleted)") else exe        # (3.8: no removesuffix)
+
+
+def _key_arg(av: list[str]) -> Path | None:
+    flag = "--api-key-file" if "--api-key-file" in av else "--key-file" if "--key-file" in av else None
+    if not flag:
+        return None
+    i = av.index(flag)
+    return Path(av[i + 1]) if i + 1 < len(av) else None
+
+
+def turtle_engine_kind(pid: int, av: list[str] | None = None) -> str | None:
+    """'llama.cpp' / 'mlx-lm' when the kernel says this process runs one of Turtle's own engine binaries (any version,
+    downloaded or shipped with the app, also one whose file an update has replaced), else None. Its argv alone never
+    counts (a process can claim any name: recheck N3)."""
+    av = proc.argv(pid) if av is None else av
+    av = av or []
+    exe = _exe_path(pid)
+    real = os.path.realpath(exe) if exe else ""      # resolved: a link named like the engine does not count
+    if real and LLAMA_EXE_RE.search(real):
+        return "llama.cpp"
+    if real and MLX_EXE_RE.search(real) and any(x.endswith("/core/model/keyed_proxy.py") for x in av[1:3]):
+        return "mlx-lm"
+    test_py = os.environ.get("SEEDLING_TEST_ENGINE_INTERPRETER")      # tests: a stand-in engine is a Python script
+    if test_py and real == os.path.realpath(test_py) and len(av) > 1 and LLAMA_EXE_RE.search(av[1]):
+        return "llama.cpp"
+    return None
+
+
 def is_ours(pid: int, root: Path, ch: dict) -> bool:
     """This organism's engine, by the program the kernel says it runs (not its argv): a toolkit engine of any installed
     version (an upgrade must not orphan the running one: recheck N1), started with this organism's key file. A server
     someone else runs on the same port is never ours (never stopped, never sent the key: review M2, N3)."""
     av = proc.argv(pid) or []
-    flag = "--api-key-file" if "--api-key-file" in av else "--key-file" if "--key-file" in av else None
-    if not flag:
+    kf = _key_arg(av)
+    if kf is None or kf.name != "engine.key" or kf.parent.name != "turtle" or kf.parent.parent.name != slotmod.org_id(root):
         return False
-    i = av.index(flag)
-    if i + 1 >= len(av):
-        return False
-    kf = Path(av[i + 1])
-    if kf.name != "engine.key" or kf.parent.name != "turtle" or kf.parent.parent.name != slotmod.org_id(root):
-        return False
-    real = os.path.realpath(proc.exe(pid) or "")
-    test_py = os.environ.get("SEEDLING_TEST_ENGINE_INTERPRETER")      # tests: a stand-in engine is a Python script
+    kind = turtle_engine_kind(pid, av)
     if ch.get("engine") == "mlx-lm":
-        return bool(re.search(r"/engines/mlx-lm/[^/]+/python/bin/python3[.0-9]*$", real)) and \
-            any(x.endswith("/core/model/keyed_proxy.py") for x in av[1:3])
-    if re.search(r"/engines/llama\.cpp/[^/]+/llama-server$", real):
+        return kind == "mlx-lm"
+    if kind == "llama.cpp":
         return True
-    exe = proc.exe(pid) or ""
-    exe = exe[:-len(" (deleted)")] if exe.endswith(" (deleted)") else exe        # (3.8: no removesuffix)
+    exe = _exe_path(pid)
     if ch.get("engine_bin") and exe and os.path.basename(exe) == "llama-server" and \
             os.path.dirname(exe) in {os.path.dirname(ch["engine_bin"]), os.path.dirname(os.path.realpath(ch["engine_bin"]))}:
         return True               # Unsloth's llama-server started by this organism (its key file checked above), even
                                   # if Unsloth replaced the file on disk while it runs
+    return False
 
-    return bool(test_py and real == os.path.realpath(test_py) and len(av) > 1
-                and re.search(r"/engines/llama\.cpp/[^/]+/llama-server$", av[1]))
+
+def _arg(av: list[str], *names: str) -> str | None:
+    for n in names:
+        if n in av:
+            i = av.index(n)
+            if i + 1 < len(av):
+                return av[i + 1]
+    return None
+
+
+def turtle_engines() -> list[dict]:
+    """Every engine of Turtle's running for this user, whichever organism, toolkit copy or version started it:
+    {pid, kind, organism_id, key_file, model_path, port}. Recognised by the program it runs (turtle_engine_kind) and a
+    key file named <id>/turtle/engine.key in this home, wherever the state folder was (another XDG_STATE_HOME, an older
+    layout)."""
+    out = []
+    home = os.path.realpath(Path.home())
+    for pid in proc.pids():
+        if pid == os.getpid():
+            continue
+        av = proc.argv(pid) or []
+        kf = _key_arg(av)
+        if kf is None or kf.name != "engine.key" or kf.parent.name != "turtle":
+            continue
+        if not os.path.realpath(kf).startswith(home + os.sep):
+            continue        # a key outside this home: another HOME's Turtle (a test's, a second account's setup)
+        kind = turtle_engine_kind(pid, av)
+        if not kind:
+            continue
+        if kind == "mlx-lm":
+            tail = av[av.index("--") + 1:] if "--" in av else av
+            mp, port = _arg(tail, "--model"), _arg(av, "--listen")
+        else:
+            mp, port = _arg(av, "-m", "--model"), _arg(av, "--port")
+        out.append({"pid": pid, "kind": kind, "organism_id": kf.parent.parent.name, "key_file": str(kf),
+                    "model_path": mp, "port": int(port) if port and port.isdigit() else None})
+    return out
+
+
+def _same_file(a: str | None, b: str | None) -> bool:
+    if not a or not b:
+        return False
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return os.path.realpath(a) == os.path.realpath(b)
+
+
+def _turn_running(key_file: str | Path) -> bool:
+    """Is a turn of the engine's organism running now (its loop's fresh heartbeat, kept next to the engine's key file
+    in that organism's private state, wherever it is, says 'working')? Its engine is then in use and never stopped.
+    No state folder (moved or deleted: an orphan) or no heartbeat (its loop never ran) = no turn."""
+    try:
+        hb = json.loads((Path(key_file).parent / "heartbeat.json").read_text())
+    except (OSError, ValueError):
+        return False
+    import calendar
+    try:
+        at = calendar.timegm(time.strptime(str(hb.get("at"))[:19], "%Y-%m-%dT%H:%M:%S"))
+    except ValueError:
+        return False
+    return hb.get("status") == "working" and time.time() - at < 90 and proc.alive(int(hb.get("pid") or 0))
+
+
+def duplicate_engines(root: Path, ch: dict) -> list[dict]:
+    """Turtle engines running the same model file as this organism's choice that are not this organism's engine on its
+    port: a second 13 GB copy of one model in memory (owner's Mac 2026-12-14, U2 D5). One Turtle engine per model file:
+    the caller stops them before starting (an engine starts again when its organism next needs it)."""
+    if ch.get("engine") not in ("llama.cpp", "mlx-lm") or not ch.get("path"):
+        return []
+    ours = set(holders(root, ch)[0]) if ch.get("port") else set()
+    return [e for e in turtle_engines() if e["pid"] not in ours and _same_file(e["model_path"], ch["path"])]
+
+
+def end_engines(pids: list[int], grace: float = 15.0) -> list[int]:
+    """SIGTERM each engine (its group when it leads one: the keyed proxy's mlx server), SIGKILL after grace. The pids
+    still alive afterwards (none, normally)."""
+    for p in pids:
+        _signal(p, signal.SIGTERM)
+    end = time.time() + grace
+    while time.time() < end and any(proc.alive(p) for p in pids):
+        time.sleep(0.2)
+    for p in pids:
+        if proc.alive(p):
+            _signal(p, signal.SIGKILL)
+    end = time.time() + 5
+    while time.time() < end and any(proc.alive(p) for p in pids):
+        time.sleep(0.2)
+    return [p for p in pids if proc.alive(p)]
+
+
+def stop_duplicates(root: Path, ch: dict, say=print) -> list[int]:
+    """Stop the other Turtle engines of this model file (duplicate_engines), except one whose organism is running a
+    turn on it right now. The pids stopped."""
+    dup = [e for e in duplicate_engines(root, ch) if not _turn_running(e["key_file"])]
+    if not dup:
+        return []
+    pids = [e["pid"] for e in dup]
+    end_engines(pids)
+    say(f"model: stopped another Turtle engine of the same model file (pid {', '.join(map(str, pids))}; "
+        "one copy of a model in memory at a time)")
+    return pids
 
 
 def holders(root: Path, ch: dict) -> tuple[list[int], list[int]]:
@@ -929,6 +1064,24 @@ def holders(root: Path, ch: dict) -> tuple[list[int], list[int]]:
     for p in proc.port_pids(int(ch["port"])):
         (ours if is_ours(p, root, ch) else others).append(p)
     return ours, others
+
+
+def leftovers_on_port(root: Path, ch: dict) -> list[int]:
+    """Copies of Turtle's own engine (its binary, started with a Turtle key file) holding this organism's port that
+    are not this organism's engine now: one left by an earlier setup or another Turtle folder, idle (no turn of
+    theirs running). Turtle owns their lifecycle, so the start stops them instead of calling the port 'held by
+    another program' (U2 D2). A server of any other program is never touched."""
+    if ch.get("engine") == "unsloth" or not ch.get("port"):
+        return []
+    _, others = holders(root, ch)
+    out = []
+    for p in others:
+        av = proc.argv(p) or []
+        kf = _key_arg(av)
+        if turtle_engine_kind(p, av) and kf is not None and kf.name == "engine.key" and kf.parent.name == "turtle" \
+                and not _turn_running(kf):
+            out.append(p)
+    return out
 
 
 def foreign_holder(root: Path) -> str | None:
@@ -959,7 +1112,9 @@ def _signal(p: int, sig: int) -> None:
         pass
 
 
-def _stop_pids(pids: list[int], root: Path, ch: dict) -> None:
+def _stop_pids(pids: list[int], root: Path, ch: dict, by: str = "organism model") -> None:
+    if pids:
+        note_run(root, stopped_by=by, stopped_at=oc.utc_now())
     for p in pids:
         _signal(p, signal.SIGTERM)
     end = time.time() + 20
@@ -1056,7 +1211,7 @@ def stop_ours(root: Path) -> list[int]:
         return []
     ours, _ = holders(root, ch)
     if ours:
-        _stop_pids(ours, root, ch)
+        _stop_pids(ours, root, ch, by="the turtle (another model or a picture needed the memory)")
     return ours
 
 
@@ -1331,6 +1486,160 @@ def engine_pids(root: Path, ch: dict) -> list[int]:
     return holders(root, ch)[0]
 
 
+# ------------------------------------------------------------------ one engine start, one log (U2 D4)
+def engine_log(root: Path) -> Path:
+    return root / "logs" / f"model-{EP}.log"
+
+
+def run_path(root: Path) -> Path:
+    return slotmod.state_dir(root) / "engine_run.json"
+
+
+def engine_run(root: Path) -> dict:
+    try:
+        j = json.loads(run_path(root).read_text())
+        return j if isinstance(j, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def note_run(root: Path, **kw) -> None:
+    """Record what was done with the engine last (who started it and when, the turtle's last check and its result):
+    what Show Details says Turtle tried."""
+    j = engine_run(root)
+    j.update(kw)
+    try:
+        oc.atomic_write(run_path(root), json.dumps(j, indent=1) + "\n")
+    except OSError:
+        pass
+
+
+def open_engine_log(root: Path, by: str, ch: dict | None = None):
+    """The log for an engine about to start: the previous start's log becomes model-engine.prev.log (an engine still
+    running from it keeps writing there), so logs/model-engine.log is always the current engine's own (the owner's
+    Show Details showed the run before Start Fresh). The first line says who started it and when."""
+    lg = engine_log(root)
+    try:
+        import organism_events
+        organism_events.unlink_dir_links(lg)      # a link a task left at logs/ is removed, never followed
+    except (ImportError, OSError):
+        pass
+    lg.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        if lg.is_file() and not lg.is_symlink() and lg.stat().st_size > 0:
+            os.replace(lg, lg.with_name(f"model-{EP}.prev.log"))
+    except OSError:
+        pass
+    fh = oc.open_append(lg)
+    ch = ch or {}
+    fh.write(f"turtle: engine start {oc.utc_now()} by {by} (model {ch.get('model')}, port {ch.get('port')})\n")
+    fh.flush()
+    return fh
+
+
+def log_tail(root: Path, n: int = 12) -> list[str]:
+    """The current engine log's last lines for Show Details: never through a link a task left there, and with the
+    secrets the organism knows (.env values) redacted."""
+    try:
+        fd = os.open(engine_log(root), os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        with os.fdopen(fd, "rb") as fh:
+            fh.seek(max(0, os.fstat(fd).st_size - 65536))
+            lines = fh.read().decode("utf-8", "replace").splitlines()
+    except OSError:
+        return []
+    out = [x.strip() for x in lines if x.strip()][-n:]
+    try:
+        import organism_secrets
+        out = organism_secrets.redact(root, "\n".join(out)).splitlines()
+    except Exception:      # noqa: BLE001  (never show unredacted lines)
+        return ["(the engine log could not be shown safely; open logs/model-engine.log)"]
+    return [x[:300] for x in out]
+
+
+WHY_STATES = ("answering", "not_running", "starting", "port_held", "key_refused", "crashed", "out_of_memory",
+              "waiting_on_memory", "unsupported_model")
+
+
+def engine_why(root: Path, probe: bool = True) -> dict | None:
+    """Why the organism's own engine is or is not answering, in plain words: {state, text[, pct, pid, holder, line]}.
+    state: answering | not_running | starting | port_held | key_refused | crashed | out_of_memory |
+    waiting_on_memory | unsupported_model. None when the organism has no engine of its own (or uses Unsloth's server).
+    """
+    ch = choice(root)
+    if not ch or ch.get("engine") == "unsloth" or not ch.get("port"):
+        return None
+    port = int(ch["port"])
+    ours, others = holders(root, ch)
+    c1 = engine_problem(root)
+    if ours:
+        out = {"pid": ours[0]}
+        try:
+            import model_live
+            ls = model_live.load_status(root) or {}
+        except Exception:      # noqa: BLE001
+            ls = {}
+        st = model_probe.models(f"http://127.0.0.1:{port}/v1", _key(root, ch))[0] if probe else 0
+        if st in (401, 403):
+            return {**out, "state": "key_refused",
+                    "text": "the model engine is running but refuses Turtle's key (Restart the Model fixes it)"}
+        if st == 200 and not c1:
+            return {**out, "state": "answering", "text": "the model is loaded and answering"}
+        if c1 and c1.get("kind") in ("unsupported_model", "out_of_memory", "load_failed"):
+            return {**out, "state": "out_of_memory" if c1["kind"] == "out_of_memory" else "unsupported_model"
+                    if c1["kind"] == "unsupported_model" else "crashed", "line": c1.get("line"),
+                    "text": f"the model engine could not run the model: {c1.get('line')}"}
+        pct = ls.get("pct")
+        return {**out, "state": "starting", "pct": pct,
+                "text": "the model is loading into memory" + (f" ({pct}%)" if pct else "")
+                        + (f", {ls['detail']}" if ls.get("detail") else "")}
+    if others or port in proc.listening_ports():
+        who = None
+        if others:
+            av = proc.argv(others[0]) or []
+            kind = turtle_engine_kind(others[0], av)
+            kf = _key_arg(av)
+            if kind and kf is not None:
+                who = (f"pid {others[0]}: another copy of Turtle's model engine, started for "
+                       f"{'this organism under an earlier setup' if kf.parent.parent.name == slotmod.org_id(root) else 'another Turtle folder'}")
+            else:
+                who = f"pid {others[0]}: {os.path.basename((av or ['?'])[0])}"
+        return {"state": "port_held", "holder": who,
+                "text": f"port {port}, where Turtle runs this model, is used by another program"
+                        + (f" ({who})" if who else " (of another user of this Mac)")
+                        + "; Restart the Model stops it if it is Turtle's own, else choose another model"}
+    if c1 and c1.get("kind") == "out_of_memory":
+        return {"state": "out_of_memory", "line": c1.get("line"),
+                "text": f"the model engine ran out of memory: {c1.get('line')}"}
+    if c1 and c1.get("kind") == "unsupported_model":
+        return {"state": "unsupported_model", "line": c1.get("line"),
+                "text": f"the model engine cannot run this model: {c1.get('line')}"}
+    run = engine_run(root)
+    mem = proc.memory()
+    if run.get("released_for_memory_at") and mem.get("pressure") in ("warn", "critical"):
+        return {"state": "waiting_on_memory",
+                "text": f"Turtle stopped the model to give memory back (macOS memory pressure {mem.get('pressure')}); "
+                        "it starts again when memory is free"}
+    # a crash only with the engine's own error line from this start (its log is rotated per start); an engine that
+    # ended without one (a restart of the Mac, quit in Activity Monitor, stopped for another folder) is not running
+    line = engine_error_line(engine_log(root)) or (c1 or {}).get("line")
+    same_boot = not run.get("boot_id") or run.get("boot_id") == proc.boot_id()
+    if line and same_boot:
+        line = _redact_line(root, line)
+        kind = classify(line)
+        return {"state": "out_of_memory" if kind == "out_of_memory" else "crashed", "line": line,
+                "text": ("the model engine ran out of memory: " if kind == "out_of_memory"
+                         else "the model engine stopped; its last error: ") + line}
+    return {"state": "not_running", "text": "the model engine is not running (Turtle starts it before the next task)"}
+
+
+def _redact_line(root: Path, line: str) -> str:
+    try:
+        import organism_secrets
+        return organism_secrets.redact(root, line)
+    except Exception:      # noqa: BLE001
+        return "(the engine's error line could not be shown safely)"
+
+
 # ------------------------------------------------------------------ C1: the engine's problem, in its own words
 # <turtle private state>/engine_problem.json {at, model, engine, line, kind, fix}; written when the engine cannot
 # serve the model (readiness failed), removed when it next answers a real completion. The turtle (C3) and the app read
@@ -1532,6 +1841,11 @@ def cmd_start(root: Path, timeout: float) -> int:
         print(f"model: {ch['model']} answers at {ch['base_url']} (Unsloth Studio's server)")
         return 0
     base = f"http://127.0.0.1:{ch['port']}/v1"
+    lo = leftovers_on_port(root, ch)
+    if lo:
+        left = end_engines(lo)
+        print(f"model: stopped a leftover copy of Turtle's engine on port {ch['port']} (pid {', '.join(map(str, lo))})"
+              + (f"; still running: {left}" if left else ""))
     fh = foreign_holder(root)
     if fh:
         print("model: " + fh, file=sys.stderr)
@@ -1540,6 +1854,7 @@ def cmd_start(root: Path, timeout: float) -> int:
     if old:
         _stop_pids(old, root, ch)
         print(f"model: stopped an engine of another build (pid {', '.join(map(str, old))}); starting the current one")
+    stop_duplicates(root, ch)
     loading = bool(engine_pids(root, ch))
     if loading and model_probe.models(base, _key(root, ch))[0] == 200 and not check_ready(root, timeout=30):
         print(f"model: {ch['model']} already answers at {base}")
@@ -1550,9 +1865,12 @@ def cmd_start(root: Path, timeout: float) -> int:
     if loading:                    # still loading (recheck N7): wait for it, do not start a second one
         print(f"model: {ch['model']} is loading; waiting ...", flush=True)
     else:
-        with oc.open_append(root / "logs" / f"model-{EP}.log") as lf:
+        with open_engine_log(root, "organism model start", ch) as lf:
             sp = subprocess.Popen(["bash", "-c", serve_command(root)], cwd=str(root), stdout=lf,
                                   stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
+        note_run(root, pid=sp.pid, started_at=oc.utc_now(), by="organism model start", model=ch.get("model"),
+                 port=ch.get("port"), log=str(engine_log(root)), stopped_by=None, released_for_memory_at=None,
+                 boot_id=proc.boot_id())
         print(f"model: starting {ch['model']} on {ch['engine']} (log: logs/model-{EP}.log) ...", flush=True)
     prob = check_ready(root, timeout=timeout, started=sp)
     if prob is None:
@@ -1737,9 +2055,60 @@ def cmd_stop(root: Path | None, port: int | None) -> int:
         print(f"model: no engine of this organism running on port {ch['port']}"
               + (" (another program holds that port; it was left alone)" if others else ""))
         return 0
-    _stop_pids(ours, root, ch)
+    _stop_pids(ours, root, ch, by="organism model stop")
     print(f"model: stopped the engine on port {ch['port']} (the turtle starts it again when a turn needs it)")
     return 0
+
+
+def cmd_why(root: Path, as_json: bool) -> int:
+    """Show Details for 'the model isn't answering': the engine's state and why, its current log, what Turtle tried."""
+    ch = choice(root)
+    w = engine_why(root) if ch else None
+    run = engine_run(root) if ch else {}
+    out = {"model": (ch or {}).get("model"), "port": (ch or {}).get("port"), "why": w, "log": str(engine_log(root)),
+           "log_tail": log_tail(root, 20), "engine_run": run, "engine_problem": engine_problem(root),
+           "duplicates": duplicate_engines(root, ch) if ch else [], "memory": proc.memory()}
+    if as_json:
+        print(json.dumps(out, indent=1))
+        return 0
+    if not ch:
+        print("model: this organism has no model engine of its own")
+        return 0
+    print(f"Model: {ch.get('model')} on {ch.get('engine')}, port {ch.get('port')}")
+    if w:
+        print(f"Now: {w['text']}")
+    if run.get("started_at"):
+        print(f"Last start: {run['started_at']} by {run.get('by')} (pid {run.get('pid')})"
+              + (f"; stopped {run.get('stopped_at')} by {run['stopped_by']}" if run.get("stopped_by") else ""))
+    lc = run.get("last_check") or {}
+    if lc:
+        print(f"Turtle last checked it at {lc.get('at')}: {lc.get('result')}")
+    for d in out["duplicates"]:
+        print(f"Another Turtle engine of the same model file: pid {d['pid']} on port {d['port']} "
+              f"(Restart the Model stops it)")
+    m = out["memory"]
+    if m.get("total_mb"):
+        print(f"Memory: {m.get('available_mb')} of {m['total_mb']} MB available"
+              + (f", pressure {m['pressure']}" if m.get("pressure") else ""))
+    print(f"Engine log ({out['log']}), last lines:")
+    for ln in out["log_tail"] or ["(empty: the engine has not written anything yet)"]:
+        print("  " + ln)
+    return 0
+
+
+def cmd_restart(root: Path, timeout: float) -> int:
+    """Restart the Model: stop this organism's engine, any other Turtle engine of the same model file and a leftover
+    copy of Turtle's engine holding its port, forget the last engine problem, start it and wait for a real answer."""
+    owner_only("restart")
+    ch = _need_choice(root)
+    if ch.get("engine") == "unsloth":
+        return cmd_start(root, timeout)
+    ours, _ = holders(root, ch)
+    if ours:
+        _stop_pids(ours, root, ch, by="organism model restart")
+        print(f"model: stopped the engine (pid {', '.join(map(str, ours))})")
+    clear_engine_problem(root)
+    return cmd_start(root, timeout)        # stops leftover copies on the port and of the same model file first
 
 
 def cmd_status(root: Path | None, as_json: bool) -> int:
@@ -1770,6 +2139,12 @@ def cmd_status(root: Path | None, as_json: bool) -> int:
     mem = proc.memory()
     out["memory"] = {k: mem.get(k) for k in ("total_mb", "available_mb", "pressure")}
     out["engine_problem"] = engine_problem(root) if root else None
+    if ch and root:
+        out["why"] = engine_why(root)
+        out["log"] = str(engine_log(root))
+        out["log_tail"] = log_tail(root)
+        out["engine_run"] = engine_run(root)
+        out["duplicates"] = duplicate_engines(root, ch)
     if as_json:
         print(json.dumps(out, indent=1))
         return 0
@@ -1779,6 +2154,11 @@ def cmd_status(root: Path | None, as_json: bool) -> int:
     else:
         print(f"model: {ch['model']} on {ch['engine']} at {out['base_url']}: {out['state']}"
               + (f", {out['rss_mb']} MB in use (pid {', '.join(map(str, pids))})" if pids else ""))
+        if out.get("why") and out["why"].get("state") != "answering":
+            print(f"  why: {out['why']['text']}")
+        for d in out.get("duplicates") or []:
+            print(f"  another Turtle engine of the same model file: pid {d['pid']} (port {d['port']}); "
+                  "organism model restart stops it")
         print(f"  file: {ch['path']}  context: {ch['context']}")
         if ch.get("engine_bin"):
             print(f"  engine: Unsloth's llama.cpp {ch.get('engine_version')} at {ch['engine_bin']} (found on this Mac; "
@@ -2107,6 +2487,10 @@ def main(argv: list[str]) -> int:
         return cmd_stop(root, port)
     if cmd == "status":
         return cmd_status(root, as_json)
+    if cmd == "why":
+        return cmd_why(need_root(), as_json)
+    if cmd == "restart":
+        return cmd_restart(need_root(), timeout or 600)
     if cmd == "engines":
         return cmd_engines(rest)
     if cmd == "bench":

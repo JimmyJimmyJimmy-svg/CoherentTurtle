@@ -1111,12 +1111,28 @@ def ensure_model(root: Path, pipe: str, env: dict, cfg: dict, tick=None) -> str 
         try:
             sys.path.insert(0, str(KIT / "core" / "model"))
             import model as modelmod
-            fh = modelmod.foreign_holder(root)
             ch = modelmod.choice(root)
-            loading = bool(ch and modelmod.engine_pids(root, ch))    # ours, still loading: wait, do not start again
+            if ch and ch.get("engine") != "unsloth":
+                # one owner of the engine's lifecycle (U2 D2/D5): a leftover copy of Turtle's own engine on this port,
+                # or another Turtle engine of the same model file, is stopped, never taken for 'another program'
+                lo = modelmod.leftovers_on_port(root, ch)
+                if lo:
+                    modelmod.end_engines(lo)
+                    notice(root, f"stopped a leftover copy of the model engine on port {ch['port']} (pid "
+                                 f"{', '.join(map(str, lo))})", "model")
+                modelmod.stop_duplicates(root, ch, say=lambda t: notice(root, t[7:] if t.startswith("model: ") else t,
+                                                                        "model"))
+            fh = modelmod.foreign_holder(root)
+            mine = modelmod.engine_pids(root, ch) if ch else []
+            loading = bool(mine)    # ours, still loading: wait, do not start again
+            for p in mine:          # started by setup or by hand: this loop owns it from now on (memory release etc.)
+                if p not in MODEL_PIDS:
+                    MODEL_PIDS.add(p)
+                    MODEL_ARGV[p] = proc.argv(p) or []
         except Exception as e:      # noqa: BLE001
             fh = f"cannot check the model engine's port ({type(e).__name__})"
         if fh:
+            _note_check(root, fh)
             return fh
         if ch and ch.get("engine") == "unsloth":
             # Unsloth Studio's own server: it may have stopped, or restarted on a new port with a new key. check_ready
@@ -1163,7 +1179,7 @@ def ensure_model(root: Path, pipe: str, env: dict, cfg: dict, tick=None) -> str 
         except Exception:      # noqa: BLE001
             pass
     if up():
-        return ready()
+        return _note_check(root, ready()) if name == "engine" else ready()
     if model_probe.state(last["st"]) == "refused the key":     # it is running: starting it again would not help
         return (f"the local model server for '{name}' at {url} refused the key"
                 + (f" in .env ({kenv})" if key else " (it wants one: run ./install.sh --org " + str(root) + " again)")
@@ -1183,10 +1199,18 @@ def ensure_model(root: Path, pipe: str, env: dict, cfg: dict, tick=None) -> str 
     (root / "logs").mkdir(exist_ok=True)
     pp = None
     if not loading:
-        with events.open_append(root / "logs" / f"model-{name}.log") as lf:
+        if name == "engine":       # one log per engine start (U2 D4): Show Details reads the current engine's own
+            lf = modelmod.open_engine_log(root, "the turtle", ch)
+        else:
+            lf = events.open_append(root / "logs" / f"model-{name}.log")
+        with lf:
             pp = subprocess.Popen(["bash", "-c", start], cwd=str(root), stdout=lf, stderr=subprocess.STDOUT,
                                   stdin=subprocess.DEVNULL, start_new_session=True)
         MODEL_PIDS.add(pp.pid)
+        if name == "engine":
+            modelmod.note_run(root, pid=pp.pid, started_at=oc.utc_now(), by="the turtle", model=(ch or {}).get("model"),
+                              port=(ch or {}).get("port"), log=str(modelmod.engine_log(root)), stopped_by=None,
+                              released_for_memory_at=None, boot_id=proc.boot_id())
     end = time.time() + float(cfg["model_start_timeout"])
     while time.time() < end:
         if tick:
@@ -1194,7 +1218,7 @@ def ensure_model(root: Path, pipe: str, env: dict, cfg: dict, tick=None) -> str 
         if up():
             if pp is not None:
                 MODEL_ARGV[pp.pid] = proc.argv(pp.pid) or []
-            return ready(pp)
+            return _note_check(root, ready(pp)) if name == "engine" else ready(pp)
         if model_probe.state(last["st"]) == "refused the key":
             return f"the local model server for '{name}' started but refused the key ({kenv or 'none set'})"
         if pp is not None and pp.poll() is not None:      # the start command ended: waiting the full timeout would not help (P1 m8)
@@ -1210,10 +1234,21 @@ def ensure_model(root: Path, pipe: str, env: dict, cfg: dict, tick=None) -> str 
                 tail = [why] if why else tail
             except Exception:      # noqa: BLE001
                 pass
-            return (f"the local model server for '{name}' stopped while starting (exit {pp.returncode})"
-                    + (f": {tail[0][:240]}" if tail else "") + f"; see logs/model-{name}.log")
+            why = (f"the local model server for '{name}' stopped while starting (exit {pp.returncode})"
+                   + (f": {tail[0][:240]}" if tail else "") + f"; see logs/model-{name}.log")
+            return _note_check(root, why) if name == "engine" else why
         time.sleep(3)
-    return f"the local model server for '{name}' did not start within {cfg['model_start_timeout']:.0f} s"
+    why = f"the local model server for '{name}' did not start within {cfg['model_start_timeout']:.0f} s"
+    return _note_check(root, why) if name == "engine" else why
+
+
+def _note_check(root: Path, prob: str | None) -> str | None:
+    """Record the turtle's last check of its engine (Show Details: what Turtle tried); returns prob unchanged."""
+    try:
+        _modelmod().note_run(root, last_check={"at": oc.utc_now(), "result": prob or "answered (a real completion)"})
+    except (Exception, SystemExit):      # noqa: BLE001
+        pass
+    return prob
 
 
 PIPE_BINS = {"claude": ("CLAUDE_BIN", "claude"), "codex": ("CODEX_BIN", "codex"), "gemini": ("GEMINI_BIN", "gemini"),
@@ -1363,7 +1398,7 @@ class Loop:
             print("turtle: this organism is not in turtle mode (organism turtle on)", file=sys.stderr)
             return 2
         for sg in (signal.SIGTERM, signal.SIGINT):
-            signal.signal(sg, lambda *_: self.stop_ev.set())
+            signal.signal(sg, self._on_signal)
         ctl = control(self.root)
         if not ctl.get("started_at"):
             ctl["started_at"] = oc.utc_now()
@@ -1410,9 +1445,36 @@ class Loop:
                     break
                 self.stop_ev.wait(1.0)
             idle = min(float(cfg_of(self.root)["idle_max_sec"]), idle * 2)
-        self.set_state(status="stopped")
-        events.emit(self.root, "turtle_stopped", pid=os.getpid(), by="turtle", via="turtle")
+        why = self.stop_why()
+        self.set_state(status="stopped", why=why)
+        events.emit(self.root, "turtle_stopped", pid=os.getpid(), by="turtle", via="turtle", why=why)
+        print(f"turtle: {oc.utc_now()} stopped: {why}", flush=True)
         return 0
+
+    def _on_signal(self, sg, _frame=None):
+        self.stop_sig = sg
+        self.stop_ev.set()
+
+    def stop_why(self) -> str:
+        """Why the loop is ending, never empty (U2 D3): who asked (stop_request.json, written by Start Fresh, the
+        service, the 5-minute check) or the signal that came without a reason."""
+        f = self.s / "stop_request.json"
+        req = rj(f, {})
+        try:
+            f.unlink()
+        except OSError:
+            pass
+        if isinstance(req, dict) and req.get("by") and time.time() - float(req.get("at") or 0) < 600:
+            return f"stopped by {req['by']}: {req.get('why') or 'no reason given'}"
+        sg = getattr(self, "stop_sig", None)
+        if sg is not None:
+            try:
+                name = signal.Signals(sg).name
+            except ValueError:
+                name = str(sg)
+            return (f"stopped by a {name} signal from outside Turtle, with no reason recorded (macOS or launchd "
+                    "stopping the background item, a log-out, Quit, or a kill)")
+        return "stopped"
 
     def signature(self):
         r = self.root
@@ -1678,9 +1740,25 @@ class Loop:
                         self.c1_told = c1.get("line")
                         notice(root, engine_reason(_clip(c1.get("line"))), "model")
                     return False
-                st.setdefault("holds", {})[c["credential"]] = {"until": time.time() + 600, "kind": "model_down",
-                                                               "since": oc.utc_now(),
-                                                               "why": prob + "; trying again in 10 min"}
+                h = {"until": time.time() + 600, "kind": "model_down", "since": oc.utc_now(),
+                     "why": prob + "; trying again in 10 min"}
+                try:
+                    own = cost.endpoint(root, c["pipe"], env_values(root))[0] == "engine"
+                except Exception:      # noqa: BLE001
+                    own = False
+                if own:
+                    try:     # WHY in plain words (U2): not running / starting n% / port held by what / key refused /
+                        w = _modelmod().engine_why(root)      # crashed with its last line / out of memory / ...
+                    except (Exception, SystemExit):      # noqa: BLE001
+                        w = None
+                    if w and w.get("state") != "answering":
+                        h.update(engine_state=w["state"], engine_text=w["text"])
+                    else:
+                        h.update(engine_state="not_answering", engine_text=_clip(prob, 240))
+                    # lifted when the owner picks another model (Unsloth's server: owner's Mac F2) or the engine is
+                    # started again (Restart the Model), not only after the 10 minutes
+                    h.update(choice_mtime=_choice_mtime(root), engine_hold=True)
+                st.setdefault("holds", {})[c["credential"]] = h
                 self.save_stats(st)
                 notice(root, prob, "provider")
                 return False
@@ -1910,6 +1988,17 @@ class Loop:
             if h.get("until") is not None and h["until"] <= time.time():
                 del st["holds"][k]
                 changed = True
+        for k, h in list((st.get("holds") or {}).items()):     # the own engine was not answering (U2 F2/F4)
+            if not h.get("engine_hold"):
+                continue
+            try:
+                started = sense._ts(_modelmod().engine_run(self.root).get("started_at")) or 0
+            except (Exception, SystemExit):      # noqa: BLE001
+                started = 0
+            if _choice_mtime(self.root) != h.get("choice_mtime") or started > (sense._ts(h.get("since")) or 0):
+                del st["holds"][k]
+                changed = True
+                notice(self.root, "the model changed or was started again: your requests run again", "model")
         for k, h in list((st.get("holds") or {}).items()):     # the model engine was broken (C3)
             if not h.get("engine_problem"):
                 continue
@@ -2656,6 +2745,11 @@ def release_model_on_pressure(root: Path) -> list[int]:
     if alive:
         notice(root, f"stopped the model server to give memory back (macOS memory pressure {pr}); it starts again "
                      "before the next turn that needs it", "memory")
+        try:
+            _modelmod().note_run(root, released_for_memory_at=oc.utc_now(), stopped_at=oc.utc_now(),
+                                 stopped_by=f"the turtle (macOS memory pressure {pr})")
+        except (Exception, SystemExit):      # noqa: BLE001
+            pass
     return alive
 
 
@@ -3127,7 +3221,17 @@ def status(root: Path) -> dict:
     if ic.get("status") == "RUNNING" and _pid_alive(ic.get("loop_pid")):        # a picture is being made
         now = {k: ic.get(k) for k in ("turn_id", "member", "why", "started_at", "kind", "log")}
         now["pipe"], now["billing"] = "image", "local"
+    if alive:
+        loop_why = None
+    elif not hb:
+        loop_why = "it has not run in this Turtle folder yet"
+    elif hb.get("status") == "stopped":
+        loop_why = hb.get("why") or "it stopped; no reason was recorded"
+    else:
+        loop_why = (f"its process (pid {hb.get('pid', '?')}) ended without stopping cleanly (a crash or a kill); "
+                    f"last seen {hb.get('at')} while {hb.get('status')}; see logs/turtle.log")
     return {"mode": "turtle" if is_turtle(root) else "parallel", "loop_running": alive, "loop": hb,
+            "loop_why": loop_why,
             "now": now,
             "phase": q["phase"], "phase_why": q["phase_why"], "paused": bool(ctl.get("paused")),
             "parked_reason": ctl.get("parked_reason") or ("wound down near your limit" if ctl.get("latch") else None),
@@ -3309,6 +3413,8 @@ def waiting_on(root: Path, st: dict) -> dict | None:
         m = re.search(r"for '([^']{1,64})'", str(h.get("why") or ""))
         out = {"kind": str(h.get("kind") or "hold"), "why": str(h.get("why") or "")[:300], "requests": reqs,
                "retry_in_sec": int(float(h.get("until")) - now), "server": m.group(1) if m else None}
+        if h.get("engine_state"):        # why the model isn't answering, in plain words (U2)
+            out.update(engine_state=h["engine_state"], engine_text=str(h.get("engine_text") or "")[:300])
         if h.get("engine_problem"):     # the model engine is broken (C3): the app offers "Choose another model"
             out.update(waiting_on="model", line=h.get("line"), fix=h.get("fix") or "choose_model",
                        reason=engine_reason(str(h.get("line") or "")))
@@ -3640,7 +3746,7 @@ def app_state(root: Path) -> dict:
             "files_total": artifacts.count(sdir(root)),
             "roster": roster, "images_waiting": images_waiting,
             "waiting_on": (wait := waiting_on(root, st)), "requests": feed(root, st, wait),
-            "mode": st["mode"], "loop_running": st["loop_running"], "paused": st["paused"],
+            "mode": st["mode"], "loop_running": st["loop_running"], "loop_why": st["loop_why"], "paused": st["paused"],
             "parked_reason": st["parked_reason"],
             "now": {"member": cur.get("member"), "asked": _asked(cur.get("why")), "started_at": cur.get("started_at"),
                     "kind": cur.get("kind") or "turn",
@@ -3798,6 +3904,8 @@ def _ensure_loop(root: Path) -> int:
     if _loop_lock_held(root):
         if age < 180:
             return 0
+        slotmod.note_stop(root, "the 5-minute check (turtle ensure)",
+                          f"its heartbeat was {int(age)} s old, so it was taken for hung and replaced")
         for p in _fd_holders(sdir(root) / "loop.lock"):
             av = proc.argv(p)
             if av is None:
@@ -3941,8 +4049,10 @@ def main(argv: list[str]) -> int:
               + (f" ({out['phase_why']})" if out["phase_why"] else ""))
         if out["now"]:
             print(f"now: {out['now']['why']} (since {out['now'].get('started_at')})")
-        elif out["loop"]:
-            print(f"now: {out['loop'].get('status')}: {out['loop'].get('why', '')}")
+        elif out["loop"] and out["loop_running"]:
+            print(f"now: {out['loop'].get('status')}: {out['loop'].get('why') or 'no detail'}")
+        elif out["loop_why"]:
+            print(f"now: not running: {out['loop_why']}")
         for n in out["next"]:
             print(f"next: {n['why']}")
         if out["spend_cap_usd"]:

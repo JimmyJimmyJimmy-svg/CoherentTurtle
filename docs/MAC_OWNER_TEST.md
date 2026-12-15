@@ -47,6 +47,20 @@ T() { (cd ~/Turtle && "/Applications/Coherent Turtle.app/Contents/Resources/tool
 - If it fails: screenshot of the task row and the Watch window, `T model status`, `T context`, and
   `tail -50 ~/Turtle/logs/model-engine.log`.
 
+**4b. The model setup tested is the one the background Turtle uses** (15 min; replays the "model isn't answering"
+bug of 2026-12-14)
+- Do: with a model running from earlier, Settings > **Start Fresh...** (models kept), then setup with Qwen4 to the last
+  step. Send *"Say hello."* In Terminal: `T model status` and `ps -axo pid,etime,rss,command | grep [l]lama-server`.
+- Expect: the first test answer ticks, and the task is answered too. `T model status` says "answering" with one pid;
+  `ps` shows one `llama-server` only (none from before Start Fresh). `T turtle status` says "loop running".
+- Then: in Activity Monitor quit `llama-server` and send *"Say hello again."* Expect the panel to say why, e.g. "Your
+  task is waiting: Turtle's AI model isn't answering: The model engine is not running ..." (or its last line), with
+  **Restart the Model**, **Choose Another Model...**, **Try Now** and **Show Details** (the engine's state, its log of
+  this start, what Turtle tried). Restart the Model: the task runs without the 10-minute wait. If Unsloth Studio runs
+  a model, Settings > Models > **Use** it while a task waits: the task runs there at once.
+- If it fails: screenshot of the panel, `T model why`, `T turtle status`, the `ps` line above, and
+  `cat "$(ls -d ~/turtle-reset-* | tail -1)/manifest.json"`.
+
 **5. Use My Unsloth Server** (5 min; needs Unsloth Studio running a model)
 - Do: start a model in Unsloth Studio. Settings > Models: the running model is listed first ("running now in Unsloth
   Studio") > **Use**. Send: *"Say hello."*

@@ -273,6 +273,8 @@ struct PanelView: View {
                 if !m.feed.contains(where: { $0.waitingOn == "model" && $0.state == "waiting" }) {
                     EngineFixButtons(issue: issue)
                 }
+            } else if Presenter.ownEngineDown(m.state?.waitingOn) {
+                ModelDownButtons()
             } else if Presenter.needsModel(m.state?.waitingOn) {
                 Button("Choose a Model...") { m.windows.showSettings() }.buttonStyle(.borderedProminent).controlSize(.small)
             }
@@ -1427,6 +1429,39 @@ struct EngineFixButtons: View {
                 .controlSize(.small)
             }
             if let b = m.busy, b.contains("Unsloth") { Text(b).font(.caption).foregroundColor(.secondary) }
+        }
+    }
+}
+
+/// Turtle's own model isn't answering (the why is in the headline): Restart the Model, Choose Another Model, Try Now,
+/// and Show Details (`organism model why`: state, the current engine log, what Turtle tried).
+struct ModelDownButtons: View {
+    @EnvironmentObject var m: AppModel
+    @State private var open = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 8) {
+                Button("Restart the Model") { Task { await m.restartModel() } }
+                    .buttonStyle(.borderedProminent).disabled(m.busy != nil)
+                Button(Presenter.engineFixLabel(.chooseModel)) { m.windows.showSettings() }
+                Button("Try Now") { Task { await m.tryModelNow() } }.disabled(m.busy != nil)
+            }
+            .controlSize(.small)
+            Button(open ? "Hide Details" : "Show Details") {
+                open.toggle()
+                if open { Task { await m.loadModelDetails() } }
+            }
+            .font(.caption).buttonStyle(.link)
+            if let b = m.busy, b.contains("model") { Text(b).font(.caption).foregroundColor(.secondary) }
+            if open {
+                ScrollView {
+                    Text(m.modelDetails ?? "Reading...").font(.system(size: 10, design: .monospaced))
+                        .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(maxHeight: 160).padding(6)
+                .background(RoundedRectangle(cornerRadius: 5).fill(Color.primary.opacity(0.05)))
+            }
         }
     }
 }

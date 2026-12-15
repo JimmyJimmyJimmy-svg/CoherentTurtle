@@ -87,6 +87,7 @@ def main(root: Path, cmd: str, a: list[str]) -> int:
     d = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "systemd" / "user"
     u = d / unit_name(root)
     if cmd == "uninstall":
+        _note_stop(root, cmd)
         subprocess.run(["systemctl", "--user", "disable", "--now", unit_name(root)], capture_output=True)
         if u.exists():
             u.unlink()
@@ -205,10 +206,24 @@ def managed_start(root: Path) -> bool:
     return _lc("kickstart", f"{_domain()}/{lbl}").returncode == 0
 
 
+def _note_stop(root: Path, cmd: str) -> None:
+    """The service stops a running loop now: say so (it lands in the loop's last heartbeat)."""
+    try:
+        sys.path.insert(0, str(KIT / "core" / "turtle"))
+        import slot
+        if not slot.loop_running(root):      # nothing to stop: no reason left behind for an unrelated stop later
+            return
+        slot.note_stop(root, f"organism turtle {cmd}", "the background service was removed" if cmd == "uninstall"
+                       else "the background service was set up again (the loop restarts)")
+    except Exception:      # noqa: BLE001
+        pass
+
+
 def _launchd(root: Path, cmd: str) -> int:
     import plistlib
     lbl = label(root)
     main_p, ens_p = plist_path(lbl), plist_path(lbl + ".ensure")
+    _note_stop(root, cmd)
     if cmd == "uninstall":
         for p, l in ((ens_p, lbl + ".ensure"), (main_p, lbl)):
             _unload(p, l)

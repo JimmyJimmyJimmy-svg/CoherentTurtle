@@ -75,6 +75,7 @@ final class AppModel: ObservableObject {
     @Published var state: AppState?
     @Published var error: String?
     @Published var busy: String?
+    @Published var modelDetails: String?    // Show Details for "the model isn't answering" (organism model why)
     @Published var flash: String?           // a short confirmation under the task box
     @Published var pendingTask: String?     // sent, not yet picked up (until the next state shows it)
     @Published var config = AppConfig()
@@ -1282,8 +1283,11 @@ final class AppModel: ObservableObject {
         saveConfig()
         setItem("loop", .doing)
         let runs = await ensureLoopRuns()
+        var notRunning: String? = nil            // why, when the toolkit knows (never a bare 'stopped')
+        if !runs { notRunning = await toolkit.appState().0?.loopWhy }
         setItem("loop", runs ? .done : .failed,
-                detail: runs ? nil : "It did not answer yet; it is tried again when your Mac next starts, or use Start in the menu.")
+                detail: runs ? nil : (notRunning.map { "Not running: \($0). Use Start in the menu." }
+                                      ?? "It did not answer yet; it is tried again when your Mac next starts, or use Start in the menu."))
         try? await Task.sleep(nanoseconds: 600_000_000)       // the last row is seen ticked before the step changes
         step = .done
         setupItems = []
@@ -1377,6 +1381,34 @@ final class AppModel: ObservableObject {
         }
         await poll()
         Task { await self.loadModels() }
+    }
+
+    /// Show Details for "the model isn't answering": state and why, the current engine log, what Turtle tried.
+    func loadModelDetails() async {
+        let r = await toolkit.run(["model", "why"], timeout: 60)
+        modelDetails = r.ok ? r.out : "Turtle couldn't read the model's state: \(r.message)"
+    }
+
+    /// Restart the Model: stop the engine (and a leftover copy of it), start it, wait for a real answer; then the
+    /// waiting tasks run at once (not after the 10-minute wait).
+    func restartModel() async {
+        guard !preview, busy == nil else { return }
+        busy = "Restarting the model..."
+        let r = await toolkit.run(["model", "restart"], timeout: 1800)
+        _ = await toolkit.run(["turtle", "retry-pipe"], timeout: 30)
+        busy = nil
+        if r.ok { error = nil; modelDetails = nil; showFlash("The model answers again.") } else {
+            error = "The model didn't start: \(r.message)"
+        }
+        await poll()
+    }
+
+    /// Try Now: the turtle checks the model again now instead of after its wait (after you fixed something).
+    func tryModelNow() async {
+        guard !preview else { return }
+        let r = await toolkit.run(["turtle", "retry-pipe"], timeout: 30)
+        if r.ok { showFlash("\(turtleName) checks the model again now.") } else { error = "That didn't work: \(r.message)" }
+        await poll()
     }
 
     /// Memory was freed: forget the engine problem so Turtle tries the model again now (not after its wait).

@@ -11,6 +11,8 @@ public struct AppState: Decodable, Equatable {
     public var turtleName: String?
     public var mode: String?
     public var loopRunning: Bool?
+    /// Why the loop is not running, in plain words (who stopped it and why, or that it crashed); nil while it runs.
+    public var loopWhy: String?
     public var paused: Bool?
     public var parkedReason: String?
     public var now: Now?
@@ -34,7 +36,8 @@ public struct AppState: Decodable, Equatable {
 
     enum CodingKeys: String, CodingKey {
         case v, at, organism, name, mode, now, waiting, spend, results, decisions, notices, model, paused, roster
-        case loopRunning = "loop_running", parkedReason = "parked_reason", defaultPipe = "default_pipe"
+        case loopRunning = "loop_running", loopWhy = "loop_why", parkedReason = "parked_reason"
+        case defaultPipe = "default_pipe"
         case waitingOn = "waiting_on", requests, imagesWaiting = "images_waiting", turtleName = "turtle_name"
         case loopsOn = "loops_on", filesTotal = "files_total", engineProblem = "engine_problem"
     }
@@ -96,9 +99,15 @@ public struct AppState: Decodable, Equatable {
         public var line: String?
         public var reason: String?
         public var fix: String?
+        /// kind "model_down" on Turtle's own engine: why it isn't answering (not_running | starting | port_held |
+        /// key_refused | crashed | out_of_memory | waiting_on_memory | unsupported_model | not_answering) and the
+        /// sentence for it (`organism model why`)
+        public var engineState: String?
+        public var engineText: String?
         enum CodingKeys: String, CodingKey {
             case kind, why, requests, server, line, reason, fix
             case retryInSec = "retry_in_sec", waitingOn = "waiting_on"
+            case engineState = "engine_state", engineText = "engine_text"
         }
         public init(kind: String?, why: String? = nil, requests: Int? = 1, retryInSec: Int? = nil, server: String? = nil) {
             self.kind = kind; self.why = why; self.requests = requests; self.retryInSec = retryInSec; self.server = server
