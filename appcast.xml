@@ -3,6 +3,16 @@
   <channel>
     <title>Coherent Turtle</title>
     <item>
+      <title>Version 0.1.2</title>
+      <pubDate>Tue, 15 Dec 2026 23:08:55 GMT</pubDate>
+      <sparkle:version>30</sparkle:version>
+      <sparkle:shortVersionString>0.1.2</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <description>&lt;p&gt;Apps Turtle builds can now use Turtle's own AI, with nothing for you to set up.&lt;/p&gt;
+&lt;ul&gt;&lt;li&gt;&lt;b&gt;Apps that just work.&lt;/b&gt; Ask Turtle for an app that writes, makes pictures or reads web pages (a storyboard maker, a recipe helper, a news digest) and the app uses the model, picture maker and browser Turtle already runs on your Mac. No keys, no model server, no setup.&lt;/li&gt;&lt;li&gt;&lt;b&gt;Open opens the right thing.&lt;/b&gt; Open on a finished task now opens what Turtle made: the app itself, the document or the picture, never a hidden file. Show all files lists the rest.&lt;/li&gt;&lt;li&gt;&lt;b&gt;You stay in charge.&lt;/b&gt; Settings &amp;gt; Apps Turtle built lists every app Turtle built and what each may use. Switch any of them off, or revoke an app. Apps can't run commands, read your other files or see any key, and they read only public web pages.&lt;/li&gt;&lt;/ul&gt;</description>
+      <enclosure url="https://github.com/JimmyJimmyJimmy-svg/CoherentTurtle/releases/download/v0.1.2/Coherent-Turtle-0.1.2.dmg" length="112444077" type="application/octet-stream" sparkle:edSignature="NHrslUfLZdYF7Slke25JVWWaNXbBf4sHlC06xDcpbJqzhHDxctJ6R7dETV2IX+iwyDH2UWbziMSZGroVIzLbAQ==" />
+    </item>
+    <item>
       <title>Version 0.1.1</title>
       <pubDate>Tue, 15 Dec 2026 05:06:19 GMT</pubDate>
       <sparkle:version>24</sparkle:version>
