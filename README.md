@@ -1,84 +1,96 @@
-# Seedling
+<p align="center"><img src="mac/Resources/AppIcon.png" width="128" alt="Coherent Turtle icon"></p>
 
-Grow your own AI swarm organism on your own machine: a root, stewards and sub-roots, each a Claude Code, Codex,
-Gemini CLI, Antigravity or OpenCode session with its own charter, memory and channels. The team that maintains this
-toolkit runs on the same machinery every day. You get the working infrastructure, the integrations and the reasons
-behind the rules on day one, so you don't have to build them yourself.
+<h1 align="center">Coherent Turtle</h1>
 
-## What is in the box
+<p align="center">An AI assistant in your Mac's menu bar that runs on your Mac.<br>
+Tell it what to do, watch it work, open what it made.</p>
 
-| Part | What it gives you | Where |
-|---|---|---|
-| Runtime | `organism` command: init, speciate (grow members within bounds), water (start a session on any of 5 agent CLIs), failover switch, session cap | `bin/`, `core/`, `lib/pipes/` |
-| Coordination | four channels: **walls** (routine handoffs), **patches** (structural changes), **surprises** (things nobody planned for), **archive** (append-only canon history), plus signed URGENT signals and dashboards | `core/pillars/` |
-| Discipline | rules generated from one source into every session prompt and a pre-tool hook; drift sensor; wake gate for stalled work | `rules/`, `core/hooks/`, `core/sensors/`, `core/wake/` |
-| Operations | crontab generator, host watchdogs, encrypted backup and restore, `doctor` | `core/cron/`, `core/backup/`, `core/doctor/` |
-| Integrations | Stripe, Supabase, Vercel, Telegram, Resend, Namecheap DNS, Google (GA4 / Search Console), Cloudflare Tunnel, GitHub: each with setup guide, minimum permissions, read-only smoke test | `integrations/` |
-| Browser checks | `organism browser`: headless Chromium for every member. Layout and legibility checks at 5 widths, route x state x width x theme capture, runtime errors, real user journeys that check the request body the page sends, an independent design-review loop with a 5-pass limit, shared browser slots with a memory guard. Bundled fixture site. Why: [docs/BROWSER.md](docs/BROWSER.md) | `integrations/browser/` |
-| Console | `organism serve`: a web console (the organism as a live map, decisions waiting on you, what members made, member actions, a concierge that proposes and never acts without your click), plus the HTTP API, live event stream and MCP tools behind it. Owner decisions (`organism decide`), stop, heartbeats, artifacts, event journal, usage ledger. One command registry for CLI, HTTP and MCP; owner-only verbs never reach agents. [docs/CONSOLE.md](docs/CONSOLE.md) | `core/serve/` |
-| Theory | why the rules are what they are: coherence and the three budgets, the seeding protocol, speciation triggers, coordination canon, patterns | `theory/` |
+<p align="center"><b><a href="https://github.com/JimmyJimmyJimmy-svg/CoherentTurtle/releases/latest/download/Coherent-Turtle.dmg">Download for Mac</a></b>
+&nbsp;·&nbsp; free, Apple silicon, macOS 14 or newer &nbsp;·&nbsp;
+<a href="https://turtle.metatron.to/docs">Documentation</a> &nbsp;·&nbsp; <a href="https://turtle.metatron.to">Website</a></p>
 
-## Install: one command
+<p align="center">
+<picture><source media="(prefers-color-scheme: dark)" srcset="https://turtle.metatron.to/shots/panel-feed-dark.png"><img src="https://turtle.metatron.to/shots/panel-feed-light.png" width="300" alt="The Turtle panel: a task box, the task it is working on, the tasks you asked for and recent results"></picture>
+&nbsp;
+<picture><source media="(prefers-color-scheme: dark)" srcset="https://turtle.metatron.to/shots/live-working-dark.png"><img src="https://turtle.metatron.to/shots/live-working-light.png" width="380" alt="Watch: each step of the task as Turtle does it"></picture>
+</p>
+
+## What it does
+
+- **Type a task, press Return.** "Sort the receipts in Downloads into a spending table", "Draft a reply to the
+  landlord". It starts now, or next if something is already running. Everything you asked for stays in the list
+  with its state, and each result opens with one click.
+- **The AI model runs on your Mac.** No account and no model server to install. Setup recommends a model that fits
+  your Mac's memory, or uses one you already have (from Hugging Face, LM Studio, Ollama, Jan, GPT4All or a `.gguf`
+  file). If you run your own model server (for example Unsloth Studio), Turtle can use that instead.
+- **See what it is doing.** **Watch** shows every step: files read, what it decided, files written. **Stop Task**
+  ends it at any time; **Pause** stops it from starting new tasks until you resume.
+- **It stays in its lane.** Turtle works in its own folder and in folders you add in Settings, nothing else. On a
+  Mac every task runs inside the system's sandbox, so its commands cannot write anywhere else either.
+- **It asks when it needs you.** Questions appear in the panel and as notifications you can answer from.
+- **Pictures** (macOS 26 or later): ask for one in plain words; Turtle makes it with a picture model on your Mac.
+- **Updates itself** from version 0.1.1: once a day, or from the **...** menu > Check for Updates.
+
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="https://turtle.metatron.to/shots/setup-3-model-dark.png"><img src="https://turtle.metatron.to/shots/setup-3-model-light.png" width="480" alt="Setup: the recommended model for this Mac and the models already found on it"></picture></p>
+
+## Requirements
+
+- A Mac with Apple silicon (M1 or newer)
+- macOS 14 (Sonoma) or newer; pictures need macOS 26 or later
+- About 300 MB for the app (a 110 MB download), plus the model you choose: 3 to 20 GB depending on your Mac's memory
+
+## Install
+
+1. [Download the disk image](https://github.com/JimmyJimmyJimmy-svg/CoherentTurtle/releases/latest/download/Coherent-Turtle.dmg) and open it.
+2. Drag **Coherent Turtle** onto **Applications**.
+3. Open it from Applications. The app is not yet registered with Apple, so the first time macOS stops it: click
+   **Done**, then **System Settings > Privacy & Security > Open Anyway**, then open the app again. Only once.
+4. Choose a model, give your turtle a name if you like, allow notifications. The turtle appears in the menu bar.
+
+Coming from 0.1.0? That version cannot update itself: quit it (**...** in Turtle's panel > Quit), install the new
+version once by hand and replace the old copy. Your Turtle folder and models stay. Later versions arrive by
+themselves. Every version, with its notes and checksums: [Releases](https://github.com/JimmyJimmyJimmy-svg/CoherentTurtle/releases).
+
+The full guide (getting started, models, folders and permissions, troubleshooting) is at
+[the Coherent Turtle website](https://turtle.metatron.to/docs).
+
+## Linux, WSL and Terminal
+
+Turtle also runs without the app, from Terminal, on Linux, WSL and macOS, with a model server you already run
+(llama.cpp, Ollama, vLLM, LM Studio, Unsloth or any server that speaks the OpenAI API):
 
 ```bash
 curl -fsSL https://github.com/JimmyJimmyJimmy-svg/CoherentTurtle/raw/HEAD/install.sh | bash
 ```
 
-or, from a clone or an unpacked download: `./install.sh`. It checks and (after asking) installs everything the toolkit needs (system tools,
-OpenCode for local models), puts `organism` on your PATH, finds the model server running on your machine and checks
-it can call tools, creates your first organism in Coherent Turtle mode, runs `organism doctor`, and ends with what is
-installed, what is missing and the command that fixes it. `./install.sh --dry-run` shows the plan and changes nothing;
-`--help` lists the options. Linux and WSL (apt, dnf, pacman), and macOS 14 or newer (no developer tools or Homebrew
-needed: `./install.sh --no-git`). Details:
-[docs/TURTLE.md](docs/TURTLE.md).
+The installer asks before every change. Details: [docs/TURTLE.md](docs/TURTLE.md).
 
-Without git: get the toolkit as a `.tar.gz`, unpack it and run `./install.sh` in the folder it makes (for one made
-by `lib/install/make_tarball.sh`: `tar -xzf seedling.tar.gz && cd seedling && ./install.sh`). The `curl | bash` form
-also works without git (it downloads the repository's `.tar.gz` archive with curl). git is optional everywhere:
-without it your organism has no change history and patch bundles that carry `.patch` files cannot be applied;
-everything else, including turtle turns, works the same. To make the `.tar.gz` from a copy of the toolkit:
-`lib/install/make_tarball.sh [OUT_DIR]`.
+## Build from source
 
-## Quick start (by hand)
+On a Mac with Apple silicon and Xcode 16 (the release builds use Xcode 16.4 on macOS 15):
 
 ```bash
-git clone https://github.com/JimmyJimmyJimmy-svg/CoherentTurtle.git ~/seedling
-export PATH="$HOME/seedling/bin:$PATH"
-organism init ~/my-org --name my-org --binder "Keep the shop's orders, invoices and support running."
-cd ~/my-org
-organism doctor
-organism speciate steward ops --binder "Keep billing and support working."
-organism speciate subroot sub-billing --parent steward-ops --binder "Invoices go out correct and on time."
-organism water sub-billing --task "Read your seed wall and write a handshake wall to steward-ops." --dry-run
+git clone https://github.com/JimmyJimmyJimmy-svg/CoherentTurtle.git CoherentTurtle
+cd CoherentTurtle
+swift test --package-path mac                                  # the app's tests
+bash mac/build/build_app.sh out                                # builds "out/Coherent Turtle.app" (ad-hoc signed)
+bash mac/build/make_dmg.sh "out/Coherent Turtle.app" out/Coherent-Turtle.dmg   # optional: the disk image
 ```
 
-Then follow [docs/QUICKSTART.md](docs/QUICKSTART.md). Next steps: [docs/SPECIATION.md](docs/SPECIATION.md) (when and
-how to grow), [docs/OPERATIONS.md](docs/OPERATIONS.md) (cron, hooks, backups, failover),
-[docs/INTEGRATIONS.md](docs/INTEGRATIONS.md) (keys and smoke tests), [docs/CONSOLE.md](docs/CONSOLE.md) (the console gateway), [theory/README.md](theory/README.md).
+`build_app.sh` downloads the pinned versions of the programs inside the app (Python, the llama.cpp model engine,
+OpenCode, jq) and checks each against its recorded checksum. `bash tests/run_all.sh` runs the toolkit's tests (Linux
+or macOS, no network or keys, about a minute). The app's sources are in `mac/`; how it is built, released and updated:
+[docs/MAC_APP.md](docs/MAC_APP.md), section "For developers".
 
-## Your keys
+## Under the hood
 
-Keys go only in your organism's `.env` (mode 600, git-ignored). `organism env-example` lists every variable with a
-one-line comment; each integration's `SETUP.md` says where to get the key and the minimum permissions. Smoke tests are
-read-only unless you pass `--write`, `--send` or `--deploy`; payment smokes refuse live keys. See [SECURITY.md](SECURITY.md).
-
-## Two directories
-
-The toolkit you cloned (the kit) is code only and is never written at run time; update it with `git pull` (or by
-downloading a new `.tar.gz`). Your organism (made by `organism init`) holds your charters, canon, state and channels;
-keep it in its own git repository if you use git.
-
-## Always-on servers
-
-This toolkit runs members as sessions under your user account. For a hardened, always-on multi-user box (systemd
-dispatcher, sealed rules, key proxy) see the `harness/` directory of the One repository (https://github.com/JimmyJimmyJimmy-svg/one).
-
-## Tests
-
-`bash tests/run_all.sh` runs every test with stub agent CLIs and fake APIs: no network, no keys, about a minute.
-The browser tests also need Chromium (`organism browser setup`); without it they print SKIP, and with
-`BROWSER_TESTS_REQUIRED=1` a missing Chromium is a failure. With Chromium they add about four minutes.
+The app is a thin layer over an open toolkit for running teams of AI agents on your own machine, one session at a
+time; every button runs one of its commands. The same toolkit runs Claude Code, Codex, Gemini CLI, Antigravity and OpenCode
+sessions, and it is what the team that maintains Turtle works with every day. Its own guide:
+[docs/TOOLKIT.md](docs/TOOLKIT.md).
 
 ## Licence
 
-Apache License 2.0 ([LICENSE](LICENSE), [NOTICE](NOTICE)). Agent CLIs and services you connect have their own terms.
+Apache License 2.0 ([LICENSE](LICENSE), [NOTICE](NOTICE), [THIRD_PARTY.md](THIRD_PARTY.md)). Models you download have
+their own licences; read a model's licence before commercial use of what it makes. Security reports:
+[SECURITY.md](SECURITY.md). Contributing: [CONTRIBUTING.md](CONTRIBUTING.md).

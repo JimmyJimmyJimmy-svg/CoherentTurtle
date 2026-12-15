@@ -10,7 +10,7 @@ is the newest minimum among the programs inside (jq 1.8.2 needs 14.0, llama.cpp 
 
 ## Install
 
-1. Download the disk image (`CoherentTurtle-<version>.dmg`) and open it.
+1. Download the disk image (`Coherent-Turtle.dmg`, or `Coherent-Turtle-<version>.dmg` for a given version) and open it.
 2. Drag **Coherent Turtle** onto **Applications**.
 3. Open it from Applications. This version is not yet registered with Apple, so the first time macOS stops it: click
    **Done**, then **System Settings > Privacy & Security > Open Anyway**, then open the app again. Only once.
