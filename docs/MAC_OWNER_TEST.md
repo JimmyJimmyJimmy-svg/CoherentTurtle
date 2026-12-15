@@ -85,8 +85,9 @@ bug of 2026-12-14)
   in a real browser with organism browser: no script errors, arrow keys move the snake, eating food makes it longer
   and raises the score, hitting a wall ends the game, restart works, and it works at phone width with on-screen
   controls. Report to me with the browser report and screenshots."*
-- Expect: Turtle plans first (root), may make members for parts (e.g. game logic / screen / tests); you see them in
-  the feed one after another. The first browser use downloads the browser once (~150 MB). The result lists the
+- Expect: the first thing Turtle says (in Watch) is a "Plan:" line with its reason: "Plan: one session - small
+  enough to fit the budget" or "Plan: 3 parts -> members ..." (never "there are no members"). With members, you see
+  them in the feed one after another. The first browser use downloads the browser once (~150 MB). The result lists the
   browser report and screenshots; `~/Turtle/snake/index.html` opens in Safari and plays. No answer is lost when it is
   long: a cut answer shows "Continuing: the answer reached the model's length limit" and goes on.
 - If it fails: screenshot of the feed and the result; `T turtle turns`; zip `~/Turtle/snake` and
@@ -96,7 +97,8 @@ bug of 2026-12-14)
 - Do: send *"Build a small bakery website in a folder called bakery: home page, menu page from a menu.json file with
   20 items, an order form that checks its fields, an about page, a shared header and footer, and browser tests for
   every page at phone and desktop width. Report with screenshots."*
-- Expect: root's plan names parts sized to fit one session (it is told its context budget); members appear for the
+- Expect: root's first line is "Plan: N parts -> members ..." with the reason, parts sized to fit one session (it is
+  told its context budget); members appear for the
   parts (`T status` lists them); each finishes and reports; root checks the whole. If a session fills its budget, the
   next session continues
   from its handoff (the request row shows "Continuing: the session used its context budget"); the request never ends as

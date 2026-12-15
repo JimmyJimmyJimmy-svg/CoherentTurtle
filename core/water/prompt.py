@@ -105,8 +105,9 @@ def context_lines(root: Path, mid: str, pipe: str | None, lean: bool = False) ->
                "and end; a little later the session is ended between two steps and the next session continues from "
                ".swarms/HANDOFF.md. " if b.get("metered", True) and not too_small else "")
             + "Keep HANDOFF.md current as you go (`organism context` shows the budget).")
+    plan = "- PLAN LINE: before you build, decide with the test above and say it in one plain line, the first thing you write, and put it in HANDOFF.md: \"Plan: one session - <why, e.g. small enough to fit the budget>\" or \"Plan: N parts -> members <names> - <why>\". \"There are no members yet\" is not a reason either way: members are made when the work has separate parts that each need a session of their own."
     if lean:
-        return [head, f"- Read files in parts; search before reading. A job that needs more than ~{kb} KB of reading "
+        return [head, plan, f"- Read files in parts; search before reading. A job that needs more than ~{kb} KB of reading "
                       "and writing: split it by domain (e.g. logic / UI / tests), write the shared core first, then "
                       f"one member per part: organism speciate subroot <name> --parent {mid} --binder \"...\" --owns "
                       "\"<its files>\" --task \"...\" (at most 5 children), or a DIRECTIVE wall to a member."]
@@ -120,7 +121,7 @@ def context_lines(root: Path, mid: str, pipe: str | None, lean: bool = False) ->
             f"session of this budget: organism speciate subroot <name> --parent {mid} --binder \"one sentence\" "
             "--owns \"<its folder>/**\" [--owns ...] --task \"what to build, the shared core's path, how to check it\" (at most 5 "
             "children per member, depth 3, owns disjoint), or a DIRECTIVE wall to an existing member. Members "
-            "report back by wall; you join and check the result."]
+            "report back by wall; you join and check the result.", plan]
 
 
 def picture_lines(root: Path) -> list[str]:

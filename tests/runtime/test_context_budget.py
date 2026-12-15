@@ -137,13 +137,16 @@ def main() -> int:
     lean, full = prompt(False), prompt(True)
     for nm, p in (("lean", lean), ("full", full)):
         check(f"{nm}: states the budget from the engine", "CONTEXT BUDGET" in p and f"{bud['budget']:,} tokens" in p, p[-1500:])
+        check(f"{nm}: asks for a plan line with a canon reason (not 'no members')",
+              "Plan: one session" in p and "is not a reason" in p, p[-1200:])
         check(f"{nm}: says how to split (speciate subroot, owns, shared core)",
               "speciate subroot" in p and "--owns" in p and "shared core" in p, p[-1500:])
     oj = root / ".organism" / "organism.json"
     o = json.loads(oj.read_text())
     oj.write_text(json.dumps(dict(o, run_mode="turtle")))
     lean_t, full_t = prompt(False), prompt(True)
-    cut = lambda p: [x for x in p.splitlines() if "CONTEXT BUDGET" in x or "SIZE THE WORK" in x or "Read files in parts" in x]
+    cut = lambda p: [x for x in p.splitlines() if "CONTEXT BUDGET" in x or "SIZE THE WORK" in x or "Read files in parts" in x
+                     or "PLAN LINE" in x]
     check("same budget lines with the turtle (lean)", cut(lean) == cut(lean_t) and cut(lean), (cut(lean), cut(lean_t)))
     check("same budget lines with the turtle (full)", cut(full) == cut(full_t) and cut(full), (cut(full), cut(full_t)))
     oj.write_text(json.dumps(o))
