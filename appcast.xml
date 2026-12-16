@@ -3,6 +3,16 @@
   <channel>
     <title>Coherent Turtle</title>
     <item>
+      <title>Version 0.1.3</title>
+      <pubDate>Wed, 16 Dec 2026 03:39:22 GMT</pubDate>
+      <sparkle:version>32</sparkle:version>
+      <sparkle:shortVersionString>0.1.3</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <description>&lt;p&gt;Apps Turtle builds now look as good as they work.&lt;/p&gt;
+&lt;ul&gt;&lt;li&gt;&lt;b&gt;A design step first.&lt;/b&gt; Before building an app, Turtle writes down who it is for, its screens and what you see when there is nothing yet, while it waits and when something goes wrong. Apps start from a calm, Apple-like look that ships inside Turtle: the system font, generous spacing, light and dark, controls that are easy to tap. It works offline; nothing is loaded from the internet.&lt;/li&gt;&lt;li&gt;&lt;b&gt;A second pair of eyes.&lt;/b&gt; When the app works, a separate session looks at it on a desktop and a phone screen, in light and dark, and lists what to fix. Turtle fixes it and the checker looks again, up to four rounds, until it passes. Your feed shows each round and, at the end, what was improved.&lt;/li&gt;&lt;li&gt;&lt;b&gt;Turtle can see.&lt;/b&gt; If your model has a vision part next to it (an mmproj file), Turtle loads it, so its own model can look at screenshots.&lt;/li&gt;&lt;/ul&gt;</description>
+      <enclosure url="https://github.com/JimmyJimmyJimmy-svg/CoherentTurtle/releases/download/v0.1.3/Coherent-Turtle-0.1.3.dmg" length="112519326" type="application/octet-stream" sparkle:edSignature="ZZKyOsSfetycUKzANATtbXHRtLMOWv3qBqZxKfuCJIg8o+QpzST86Uj+lc7xb88ShrUySrBttTMh8u8iK2sWCg==" />
+    </item>
+    <item>
       <title>Version 0.1.2</title>
       <pubDate>Tue, 15 Dec 2026 23:08:55 GMT</pubDate>
       <sparkle:version>30</sparkle:version>
