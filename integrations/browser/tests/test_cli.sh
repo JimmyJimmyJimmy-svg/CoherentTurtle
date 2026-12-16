@@ -45,6 +45,13 @@ n=$(ls "$R/pass_1"/*.png | wc -l); [[ $n == 9 ]] && pass "pass 1 holds the 9-sho
 has "brief filled in" "$R/pass_1/REVIEWER_BRIEF.md" "pass 1 of at most 5"
 hasnt "no unfilled placeholders" "$R/pass_1/REVIEWER_BRIEF.md" "\{\{"
 check_rc "pending verdict is not yet (1)" 1 "$BR" review status --dir "$R"
+RA="$T_TMP/review_app"
+check_rc "prepare --kind app" 0 "$BR" review prepare --kind app --check "$C" --dir "$RA" --author builder-a --widths 1440,390 --max 4
+has "--kind app: the app brief" "$RA/pass_1/REVIEWER_BRIEF.md" "Design check of an app, round 1 of at most 4"
+hasnt "--kind app: no landing-page headline rule" "$RA/pass_1/REVIEWER_BRIEF.md" "headline is at most 2 lines"
+hasnt "--kind app: no unfilled placeholders" "$RA/pass_1/REVIEWER_BRIEF.md" "\{\{"
+has "--kind app: recorded in the pass" "$RA/pass_1/pass.json" '"kind": "app"'
+check_rc "--kind other refused" 2 "$BR" review prepare --kind other --check "$C" --dir "$T_TMP/rk" --author b
 v() { node -e 'const fs=require("fs");const f=process.argv[1];const v=JSON.parse(fs.readFileSync(f));Object.assign(v,JSON.parse(process.argv[2]));fs.writeFileSync(f,JSON.stringify(v));' "$1" "$2"; }
 ALL='{"1":"pass","2":"pass","3":"pass","4":"pass","5":"pass","6":"pass","7":"pass","8":"pass"}'
 v "$R/pass_1/verdict.json" "{\"verdict\":\"PASS\",\"reviewer\":\"builder-a\",\"hard_rules\":$ALL}"

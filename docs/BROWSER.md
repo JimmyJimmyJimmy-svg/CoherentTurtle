@@ -70,6 +70,11 @@ exit 1; WARN findings are reported (and fail only with `--strict`).
 | `sticky-backdrop-blur` | WARN: a sticky bar uses `backdrop-filter` | it traps fixed-position phone menus inside the bar |
 | `page-error` | FAIL: an uncaught script error, HTTP >= 400, or the page could not load; WARN: a console error | invisible in a screenshot |
 
+For an app's screens (not a landing page) add `--kind app`: the headline, supporting-line and action-above-the-fold
+rules are skipped, the system font is not flagged, and a console error is a FAIL. `review prepare --kind app` gives
+the checker the app brief (`templates/APP_REVIEWER_BRIEF.md`); `organism app review` runs the whole builder/checker
+loop for apps Turtle builds (docs/APP_DESIGN.md).
+
 `check` cannot judge whether a design is good, on-brand or distinct. That is what `review` is for. Neither replaces
 the other: a page can pass every check and still look like every other template.
 

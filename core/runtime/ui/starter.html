@@ -1,0 +1,54 @@
+<!doctype html>
+<!-- Turtle UI starter: copy this file as the app's index.html and replace the content. Every piece below is from
+     turtle-ui.css (docs/APP_DESIGN.md). Served by Turtle at /_turtle/ui/starter.html to look at. -->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Notes</title>
+  <link rel="stylesheet" href="/_turtle/ui/turtle-ui.css">
+</head>
+<body>
+  <header class="t-toolbar">
+    <p class="t-title">Notes</p>
+    <button type="button" id="add">New note</button>
+  </header>
+  <main class="t-app">
+    <h1 class="t-large-title">Notes</h1>
+    <p class="t-subtitle">Short notes, kept on this computer.</p>
+
+    <div class="t-row-actions" style="margin-bottom:1.25rem">
+      <div class="t-segmented" role="radiogroup" aria-label="Show">
+        <label><input type="radio" name="show" value="all" checked>All</label>
+        <label><input type="radio" name="show" value="starred">Starred</label>
+      </div>
+    </div>
+
+    <div class="t-error" id="error" role="alert" hidden>Turtle's model is not answering right now. Try again in a minute.</div>
+    <div class="t-loading" id="loading" hidden>Writing a summary…</div>
+
+    <p class="t-group-title">Today</p>
+    <ul class="t-group" id="list">
+      <li><span class="t-grow"><strong>Groceries</strong><br><small>Milk, bread, apples</small></span><span class="t-badge">2</span></li>
+      <li><span class="t-grow"><strong>Call the dentist</strong><br><small>Before Friday</small></span><button class="t-plain" type="button">Done</button></li>
+    </ul>
+
+    <section class="t-card t-empty" id="empty" hidden>
+      <div class="t-symbol" aria-hidden="true">✎</div>
+      <p class="t-empty-title">No notes yet</p>
+      <p>Your notes appear here. Start with one line.</p>
+      <button type="button">New note</button>
+    </section>
+
+    <article>
+      <h2>New note</h2>
+      <label>Title <input name="title" placeholder="What is it about?"></label>
+      <label>Note <textarea name="body" rows="3" placeholder="Write here"></textarea></label>
+      <div class="t-row-actions t-stretch">
+        <button type="submit">Save</button>
+        <button type="button" class="secondary">Cancel</button>
+      </div>
+    </article>
+  </main>
+</body>
+</html>

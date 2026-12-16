@@ -1,12 +1,13 @@
 # Third-party software
 
-Bundled (shipped in this repository, for the web console in `core/serve/console/`; nothing is fetched from a CDN):
+Bundled (shipped in this repository, for the web console in `core/serve/console/` and the design kit for apps Turtle builds in `core/runtime/ui/`; nothing is fetched from a CDN):
 
 | Component | Files | Licence |
 |---|---|---|
 | Preact 10.29.2 | `core/serve/console/vendor/preact.min.js` | MIT, Copyright (c) 2015-present Jason Miller; text in `vendor/preact.LICENSE.txt` |
 | Space Grotesk (latin, 300/400/500; via Fontsource 5.3.1) | `core/serve/console/fonts/space-grotesk-*.woff2` | SIL Open Font License 1.1, Copyright 2020 The Space Grotesk Project Authors; text in `fonts/OFL-SpaceGrotesk.txt` |
 | IBM Plex Mono (latin, 400/500; via Fontsource 5.3.2) | `core/serve/console/fonts/ibm-plex-mono-*.woff2` | SIL Open Font License 1.1, Copyright 2017 IBM Corp.; text in `fonts/OFL-IBMPlexMono.txt` |
+| Pico CSS 2.1.1 (npm `@picocss/pico`, `css/pico.min.css`, unmodified; sha256 fbc9a63f...) | `core/runtime/ui/pico.min.css` (served to apps at `/_turtle/ui/pico.min.css`) | MIT, Copyright (c) 2019-2024 Pico; text in `core/runtime/ui/LICENSE-pico.md` |
 
 Everything else in the toolkit is bash and Python standard library only, plus Node.js scripts for the optional
 browser module.

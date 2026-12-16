@@ -1,0 +1,242 @@
+/* Turtle UI: a calm, Apple-like look for apps Turtle builds.
+ * One line in the page:  <link rel="stylesheet" href="/_turtle/ui/turtle-ui.css">
+ * It loads Pico CSS 2.1.1 (MIT, bundled next to this file; nothing comes from the internet) and sets it to:
+ * the system font (SF Pro on a Mac), generous spacing, clear type sizes, light and dark that follow the computer,
+ * controls at least 44 px tall, soft motion that stops when the person asks for less motion, readable contrast.
+ * Plain HTML works as is (headings, buttons, inputs, tables, details, dialogs are styled). The t-* classes below add
+ * the app pieces Pico has no name for: toolbar, large title, grouped list, segmented control, empty/loading/error.
+ * Guide: docs/APP_DESIGN.md.  Licence: Apache-2.0 (this file); Pico: MIT (LICENSE-pico.md). */
+@import url("pico.min.css");
+
+/* ---------- tokens (light) ---------- */
+:host(:not([data-theme=dark])), :root:not([data-theme=dark]), [data-theme=light] {
+  --t-bg: #f5f5f7;                 /* window / grouped background */
+  --t-surface: #ffffff;            /* cards, lists, toolbars */
+  --t-surface-2: #fbfbfd;
+  --t-label: #1d1d1f;
+  --t-label-2: #5f5f66;            /* secondary text: 5.6:1 on --t-bg */
+  --t-separator: rgba(60, 60, 67, 0.16);
+  --t-accent: #0066cc;             /* links and tint: 5.6:1 on white */
+  --t-accent-fill: #0071e3;        /* filled buttons (white text 4.6:1) */
+  --t-accent-fill-hover: #0062c4;
+  --t-accent-soft: rgba(0, 113, 227, 0.10);
+  --t-danger: #c9302c;
+  --t-danger-soft: rgba(255, 59, 48, 0.10);
+  --t-success: #1e7e34;
+  --t-shadow: 0 1px 2px rgba(0, 0, 0, 0.04), 0 4px 16px rgba(0, 0, 0, 0.06);
+  --pico-background-color: var(--t-bg);
+  --pico-color: var(--t-label);
+  --pico-muted-color: var(--t-label-2);
+  --pico-muted-border-color: var(--t-separator);
+  --pico-h1-color: var(--t-label); --pico-h2-color: var(--t-label); --pico-h3-color: var(--t-label);
+  --pico-h4-color: var(--t-label); --pico-h5-color: var(--t-label); --pico-h6-color: var(--t-label);
+  --pico-primary: var(--t-accent);
+  --pico-primary-hover: #004f9e;
+  --pico-primary-background: var(--t-accent-fill);
+  --pico-primary-border: var(--t-accent-fill);
+  --pico-primary-hover-background: var(--t-accent-fill-hover);
+  --pico-primary-hover-border: var(--t-accent-fill-hover);
+  --pico-primary-focus: rgba(0, 113, 227, 0.35);
+  --pico-primary-inverse: #ffffff;
+  --pico-primary-underline: rgba(0, 102, 204, 0.4);
+  --pico-secondary-background: #e8e8ed;
+  --pico-secondary-border: #e8e8ed;
+  --pico-secondary-hover-background: #dcdce1;
+  --pico-secondary-hover-border: #dcdce1;
+  --pico-secondary-inverse: var(--t-label);
+  --pico-secondary: var(--t-label-2);
+  --pico-card-background-color: var(--t-surface);
+  --pico-card-sectioning-background-color: var(--t-surface-2);
+  --pico-card-box-shadow: var(--t-shadow);
+  --pico-form-element-background-color: var(--t-surface);
+  --pico-form-element-border-color: rgba(60, 60, 67, 0.22);
+  --pico-form-element-active-border-color: var(--t-accent-fill);
+  --pico-form-element-focus-color: rgba(0, 113, 227, 0.30);
+  --pico-form-element-placeholder-color: #8a8a8e;
+  --pico-dropdown-background-color: var(--t-surface);
+  --pico-modal-overlay-background-color: rgba(0, 0, 0, 0.28);
+  --pico-table-border-color: var(--t-separator);
+  color-scheme: light;
+}
+
+/* ---------- tokens (dark) ---------- */
+@media only screen and (prefers-color-scheme: dark) {
+  :host(:not([data-theme])), :root:not([data-theme]) {
+    --t-bg: #000000; --t-surface: #1c1c1e; --t-surface-2: #242426; --t-label: #f5f5f7; --t-label-2: #a1a1a6;
+    --t-separator: rgba(235, 235, 245, 0.16); --t-accent: #2997ff; --t-accent-fill: #0071e3; --t-accent-fill-hover: #0a7cf0;
+    --t-accent-soft: rgba(41, 151, 255, 0.16); --t-accent-text: #6cb8ff; --t-seg-on: #636366; --t-danger: #ff6961; --t-danger-soft: rgba(255, 69, 58, 0.16); --t-success: #4cd964;
+    --t-shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
+    --pico-background-color: var(--t-bg); --pico-color: var(--t-label); --pico-muted-color: var(--t-label-2);
+    --pico-muted-border-color: var(--t-separator);
+    --pico-h1-color: var(--t-label); --pico-h2-color: var(--t-label); --pico-h3-color: var(--t-label);
+    --pico-h4-color: var(--t-label); --pico-h5-color: var(--t-label); --pico-h6-color: var(--t-label);
+    --pico-primary: var(--t-accent); --pico-primary-hover: #64b5ff; --pico-primary-background: var(--t-accent-fill);
+    --pico-primary-border: var(--t-accent-fill); --pico-primary-hover-background: var(--t-accent-fill-hover);
+    --pico-primary-hover-border: var(--t-accent-fill-hover); --pico-primary-focus: rgba(41, 151, 255, 0.45);
+    --pico-primary-inverse: #ffffff; --pico-primary-underline: rgba(41, 151, 255, 0.5);
+    --pico-secondary-background: #2c2c2e; --pico-secondary-border: #2c2c2e; --pico-secondary-hover-background: #3a3a3c;
+    --pico-secondary-hover-border: #3a3a3c; --pico-secondary-inverse: var(--t-label); --pico-secondary: var(--t-label-2);
+    --pico-card-background-color: var(--t-surface); --pico-card-sectioning-background-color: var(--t-surface-2);
+    --pico-card-box-shadow: var(--t-shadow);
+    --pico-form-element-background-color: #1c1c1e; --pico-form-element-border-color: rgba(235, 235, 245, 0.18);
+    --pico-form-element-active-border-color: var(--t-accent); --pico-form-element-focus-color: rgba(41, 151, 255, 0.4);
+    --pico-form-element-placeholder-color: #8d8d93; --pico-dropdown-background-color: #2c2c2e;
+    --pico-modal-overlay-background-color: rgba(0, 0, 0, 0.5); --pico-table-border-color: var(--t-separator);
+    color-scheme: dark;
+  }
+}
+[data-theme=dark] {
+  --t-bg: #000000; --t-surface: #1c1c1e; --t-surface-2: #242426; --t-label: #f5f5f7; --t-label-2: #a1a1a6;
+  --t-separator: rgba(235, 235, 245, 0.16); --t-accent: #2997ff; --t-accent-fill: #0071e3; --t-accent-fill-hover: #0a7cf0;
+  --t-accent-soft: rgba(41, 151, 255, 0.16); --t-accent-text: #6cb8ff; --t-seg-on: #636366; --t-danger: #ff6961; --t-danger-soft: rgba(255, 69, 58, 0.16); --t-success: #4cd964;
+  --t-shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
+  --pico-background-color: var(--t-bg); --pico-color: var(--t-label); --pico-muted-color: var(--t-label-2);
+  --pico-muted-border-color: var(--t-separator);
+  --pico-h1-color: var(--t-label); --pico-h2-color: var(--t-label); --pico-h3-color: var(--t-label);
+  --pico-h4-color: var(--t-label); --pico-h5-color: var(--t-label); --pico-h6-color: var(--t-label);
+  --pico-primary: var(--t-accent); --pico-primary-hover: #64b5ff; --pico-primary-background: var(--t-accent-fill);
+  --pico-primary-border: var(--t-accent-fill); --pico-primary-hover-background: var(--t-accent-fill-hover);
+  --pico-primary-hover-border: var(--t-accent-fill-hover); --pico-primary-focus: rgba(41, 151, 255, 0.45);
+  --pico-primary-inverse: #ffffff; --pico-primary-underline: rgba(41, 151, 255, 0.5);
+  --pico-secondary-background: #2c2c2e; --pico-secondary-border: #2c2c2e; --pico-secondary-hover-background: #3a3a3c;
+  --pico-secondary-hover-border: #3a3a3c; --pico-secondary-inverse: var(--t-label); --pico-secondary: var(--t-label-2);
+  --pico-card-background-color: var(--t-surface); --pico-card-sectioning-background-color: var(--t-surface-2);
+  --pico-card-box-shadow: var(--t-shadow);
+  --pico-form-element-background-color: #1c1c1e; --pico-form-element-border-color: rgba(235, 235, 245, 0.18);
+  --pico-form-element-active-border-color: var(--t-accent); --pico-form-element-focus-color: rgba(41, 151, 255, 0.4);
+  --pico-form-element-placeholder-color: #8d8d93; --pico-dropdown-background-color: #2c2c2e;
+  --pico-modal-overlay-background-color: rgba(0, 0, 0, 0.5); --pico-table-border-color: var(--t-separator);
+  color-scheme: dark;
+}
+
+/* ---------- type, spacing, shape (both themes) ---------- */
+:root {
+  --pico-font-family-sans-serif: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", system-ui,
+    "Segoe UI", "Helvetica Neue", Helvetica, Arial, sans-serif, var(--pico-font-family-emoji);
+  --pico-font-family: var(--pico-font-family-sans-serif);
+  --pico-font-size: 106.25%;       /* 17 px body, as on Apple platforms */
+  --pico-line-height: 1.47;
+  --pico-font-weight: 400;
+  --pico-border-radius: 10px;
+  --pico-spacing: 1rem;
+  --pico-typography-spacing-vertical: 1rem;
+  --pico-form-element-spacing-vertical: 0.7rem;
+  --pico-form-element-spacing-horizontal: 0.9rem;
+  --pico-transition: 0.18s cubic-bezier(0.25, 0.1, 0.25, 1);
+  --pico-button-box-shadow: none;
+  --pico-button-hover-box-shadow: none;
+  --t-radius-lg: 14px;
+  --t-gap: 1rem;
+  --t-content: 1080px;
+}
+@media (min-width: 576px) { :root { --pico-font-size: 106.25%; } }
+@media (min-width: 768px) { :root { --pico-font-size: 106.25%; } }
+@media (min-width: 1024px) { :root { --pico-font-size: 106.25%; } }
+@media (min-width: 1280px) { :root { --pico-font-size: 106.25%; } }
+@media (min-width: 1536px) { :root { --pico-font-size: 106.25%; } }
+
+html { -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; text-rendering: optimizeLegibility; }
+body { min-height: 100vh; overflow-wrap: break-word; }
+h1, h2, h3, h4 { letter-spacing: -0.015em; font-weight: 700; line-height: 1.15; }
+h1 { font-size: clamp(1.75rem, 1.2rem + 2.2vw, 2.25rem); }
+h2 { font-size: 1.375rem; font-weight: 650; }
+h3 { font-size: 1.125rem; font-weight: 600; }
+small, .t-secondary { color: var(--t-label-2); }
+.t-caption { font-size: 0.875rem; color: var(--t-label-2); }
+a { text-decoration: none; }
+a:hover { text-decoration: underline; }
+:focus-visible { outline: 3px solid var(--pico-primary-focus); outline-offset: 2px; }
+
+/* buttons and fields: 44 px targets, calm weight */
+button, [role=button], [type=button], [type=submit], [type=reset], input:not([type=checkbox], [type=radio], [type=range]), select {
+  min-height: 44px;
+}
+button, [role=button], [type=button], [type=submit], [type=reset] { font-weight: 590; border-radius: var(--pico-border-radius); }
+textarea, input, select { font-size: max(1rem, 16px); }
+.t-plain { background: transparent !important; border-color: transparent !important; color: var(--t-accent) !important; }
+.t-plain:hover { background: var(--t-accent-soft) !important; }
+.t-danger { --pico-background-color: var(--t-danger); --pico-border-color: var(--t-danger); color: #fff; }
+.t-icon-button { width: 44px; padding: 0; display: inline-grid; place-items: center; }
+button[aria-busy=true] { pointer-events: none; }
+
+/* ---------- layout ---------- */
+.t-app { max-width: var(--t-content); margin: 0 auto; padding: 0 max(1rem, env(safe-area-inset-left)) 3rem; }
+.t-toolbar {
+  position: sticky; top: 0; z-index: 10; display: flex; align-items: center; gap: 0.75rem; min-height: 56px;
+  padding: 0.5rem max(1rem, calc((100% - var(--t-content)) / 2 + 1rem), env(safe-area-inset-left)); background: var(--t-surface);
+  border-bottom: 1px solid var(--t-separator);
+}
+.t-toolbar > .t-title { font-size: 1.0625rem; font-weight: 650; margin: 0; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.t-toolbar > :is(button, [role=button], a) { margin: 0; width: auto; }
+.t-large-title { font-size: clamp(1.875rem, 1.4rem + 2vw, 2.125rem); font-weight: 700; letter-spacing: -0.02em; margin: 1.5rem 0 0.25rem; }
+.t-subtitle { color: var(--t-label-2); margin: 0 0 1.5rem; }
+.t-stack { display: flex; flex-direction: column; gap: var(--t-gap); }
+.t-row-actions { display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: center; }
+.t-row-actions > *, .t-row-actions > :is(button, [type=submit], [type=button], [type=reset], [role=button]) { margin: 0; width: auto; }
+.t-grid { display: grid; gap: var(--t-gap); grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr)); }
+.t-split { display: grid; gap: 1.5rem; grid-template-columns: minmax(220px, 300px) 1fr; align-items: start; }
+@media (max-width: 767px) { .t-split { grid-template-columns: 1fr; } }
+.t-sidebar { position: sticky; top: 72px; }
+
+/* cards */
+.t-card, article {
+  background: var(--t-surface); border-radius: var(--t-radius-lg); box-shadow: var(--t-shadow);
+  border: 1px solid var(--t-separator); padding: 1.25rem; margin: 0 0 var(--t-gap);
+}
+.t-card > :last-child, article > :last-child { margin-bottom: 0; }
+
+/* grouped list (Settings-style) */
+.t-group { background: var(--t-surface); border-radius: var(--t-radius-lg); border: 1px solid var(--t-separator); overflow: hidden; margin: 0 0 1.5rem; padding: 0; list-style: none; }
+.t-group-title { font-size: 0.875rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--t-label-2); margin: 1.25rem 0 0.5rem 1rem; font-weight: 500; }
+.t-group > li, .t-group > .t-item { list-style: none; margin: 0; display: flex; align-items: center; gap: 0.75rem; min-height: 48px; padding: 0.6rem 1rem; border-top: 1px solid var(--t-separator); }
+.t-group > :first-child { border-top: 0; }
+.t-group > :is(li, .t-item) > .t-grow { flex: 1; min-width: 0; overflow-wrap: break-word; }
+.t-group > :is(li, .t-item)[aria-current=true], .t-group > :is(li, .t-item).t-selected { background: var(--t-accent-soft); }
+.t-group > :is(li, .t-item) > :is(button, [role=button]) { margin: 0; width: auto; }
+.t-group a.t-item { color: inherit; text-decoration: none; }
+.t-group a.t-item:hover { background: var(--t-surface-2); }
+
+/* segmented control: <div class="t-segmented" role="radiogroup"><label><input type="radio" name=v checked>Day</label>... */
+.t-segmented { display: inline-flex; padding: 3px; gap: 2px; border-radius: 10px; background: var(--pico-secondary-background); }
+.t-segmented label { margin: 0; display: inline-flex; align-items: center; min-height: 38px; padding: 0 1rem; border-radius: 8px; cursor: pointer; font-weight: 500; color: var(--t-label); transition: background var(--pico-transition); }
+.t-segmented input { position: absolute; opacity: 0; pointer-events: none; }
+.t-segmented label:has(input:checked) { background: var(--t-seg-on, var(--t-surface)); box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12); }
+.t-segmented label:has(input:focus-visible) { outline: 3px solid var(--pico-primary-focus); }
+
+/* badges */
+.t-badge { display: inline-block; font-size: 0.875rem; font-weight: 600; padding: 0.15rem 0.6rem; border-radius: 999px; background: var(--t-accent-soft); color: var(--t-accent-text, var(--t-accent)); }
+
+/* ---------- states: empty, loading, error (every app shows all three in plain words) ---------- */
+.t-empty { text-align: center; padding: 3rem 1.5rem; color: var(--t-label-2); }
+.t-empty > .t-empty-title { font-size: 1.25rem; font-weight: 650; color: var(--t-label); margin: 0.5rem 0; }
+.t-empty > .t-symbol { font-size: 2.5rem; line-height: 1; opacity: 0.7; }
+.t-loading { display: flex; align-items: center; gap: 0.75rem; color: var(--t-label-2); padding: 1rem 0; }
+.t-loading::before { content: ""; width: 20px; height: 20px; border-radius: 50%; border: 2.5px solid var(--t-separator); border-top-color: var(--t-accent); animation: t-spin 0.8s linear infinite; flex: none; }
+.t-skeleton { background: linear-gradient(90deg, var(--t-separator) 0%, var(--t-surface-2) 50%, var(--t-separator) 100%); background-size: 200% 100%; animation: t-shimmer 1.4s ease infinite; border-radius: 8px; min-height: 1rem; }
+.t-error { display: flex; gap: 0.75rem; align-items: flex-start; padding: 0.9rem 1rem; border-radius: 12px; background: var(--t-danger-soft); color: var(--t-label); border: 1px solid transparent; margin: 0 0 1rem; }
+.t-error::before { content: "!"; flex: none; width: 22px; height: 22px; border-radius: 50%; background: var(--t-danger); color: #fff; font-weight: 700; display: grid; place-items: center; font-size: 0.8125rem; }
+.t-notice { padding: 0.9rem 1rem; border-radius: 12px; background: var(--t-accent-soft); margin: 0 0 1rem; }
+[hidden] { display: none !important; }
+
+/* pictures */
+.t-media { display: block; width: 100%; height: auto; border-radius: 12px; object-fit: cover; background: var(--t-surface-2); }
+.t-frame { aspect-ratio: 3 / 2; border-radius: 12px; background: var(--t-surface-2); border: 1px dashed var(--t-separator); display: grid; place-items: center; overflow: hidden; color: var(--t-label-2); }
+.t-frame > img { width: 100%; height: 100%; object-fit: cover; }
+
+/* motion: soft, and none when the person asks for less */
+@keyframes t-spin { to { transform: rotate(360deg); } }
+@keyframes t-shimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }
+@keyframes t-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+.t-appear { animation: t-in 0.24s cubic-bezier(0.25, 0.1, 0.25, 1) both; }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.001ms !important; animation-iteration-count: 1 !important; transition-duration: 0.001ms !important; }
+}
+
+/* phones: full-width primary actions at the bottom of forms, no sideways scroll */
+@media (max-width: 575px) {
+  .t-app { padding-bottom: 2rem; }
+  .t-row-actions.t-stretch > *, .t-row-actions.t-stretch > :is(button, [type=submit], [type=button], [type=reset], [role=button]) { flex: 1 1 100%; width: 100%; }
+  .t-card, article { padding: 1rem; }
+}
+html, body { overflow-x: clip; }
+img, video, canvas, svg { max-width: 100%; }

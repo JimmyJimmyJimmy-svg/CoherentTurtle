@@ -12,6 +12,13 @@ for c in viewport-meta horizontal-scroll contrast repeated-image broken-image le
 check_rc "phone-broken page fails" 1 "$BR" check --out "$T_TMP/bm" --widths 390,1440 --base "$BASE" /broken-mobile.html
 for c in no-mobile-nav headline-lines footer-clipped; do has "phone-broken page: $c" "$T_TMP/bm/REPORT.md" "FAIL\*\* $c"; done
 hasnt "no-mobile-nav only at phone width" "$T_TMP/bm/REPORT.md" "no-mobile-nav @ [0-9/]*1440"
+check_rc "--kind app: the landing-page headline rule is not an app rule" 1 "$BR" check --kind app --out "$T_TMP/bma" --widths 390,1440 --base "$BASE" /broken-mobile.html
+hasnt "--kind app: no headline-lines" "$T_TMP/bma/REPORT.md" "headline-lines"
+has "--kind app: layout rules still apply (footer-clipped)" "$T_TMP/bma/REPORT.md" "FAIL\*\* footer-clipped"
+check_rc "--kind app: a console error fails the app" 1 "$BR" check --kind app --out "$T_TMP/bka" --widths 390 --base "$BASE" /broken.html
+has "--kind app: console error is a FAIL" "$T_TMP/bka/REPORT.md" "FAIL\*\* page-error.*console error"
+has "--kind site: console error stays a WARN" "$T_TMP/bad/REPORT.md" "WARN\*\* page-error.*console error"
+check_rc "--kind other refused" 2 "$BR" check --kind other --out "$T_TMP/k" --base "$BASE" /
 check_rc "dark theme runs too" 0 "$BR" check --out "$T_TMP/dark" --widths 390 --themes light,dark --base "$BASE" /
 ls "$T_TMP/dark"/*__dark__top.png >/dev/null 2>&1 && pass "dark screenshots written" || failt "no dark screenshots"
 start=$(date +%s); check_rc "hung page with --timeout 3000 -> 2" 2 "$BR" check --out "$T_TMP/hang" --widths 390 --timeout 3000 --base "$BASE" /hang

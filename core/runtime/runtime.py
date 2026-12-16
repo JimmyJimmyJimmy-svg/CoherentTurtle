@@ -16,6 +16,10 @@ through a small client (/_turtle/turtle.js). No keys reach the app.
   organism app revoke <id>       (owner) every part off, the app's access code replaced
   organism app remove <id>       (owner) stop serving it (its folder is left as it is)
   organism app token <id>        (owner, outside tasks) the app's access code, for programs that call its address
+  organism app review start|verdict|status <id>   the design check: a separate checker session looks at the app's
+                                 screenshots, the builder fixes, until it passes or 4 rounds (docs/APP_DESIGN.md)
+  organism app look <file.png> [--ask "..."]     ask a model that can see pictures about a screenshot
+  organism app kit <folder>      copy the design kit into <folder>/turtle-ui/ (pages opened without Turtle's address)
   organism app serve | ensure | status [--json]
                                  run the server (foreground) / start it if it is not running / is it running
 
@@ -554,6 +558,15 @@ def build_hint(root: Path) -> list[str]:
                    "flow on that address that clicks each button that calls Turtle, then organism app calls <id> must "
                    "list those calls as ok (a picture can take many minutes on a slow computer: then the call made and "
                    "the page showing it is waiting is enough). Guide: " + str(KIT / "docs" / "APP_RUNTIME.md"))
+    out.append("- If the work has a screen (an app, a tool, a page): design it first, build it with Turtle's bundled "
+               "design kit, then have it checked. Write DESIGN.md in its folder (who it is for, the screens with one "
+               "main action each, the empty, loading and error states in plain words); in the page load "
+               "<link rel=\"stylesheet\" href=\"/_turtle/ui/turtle-ui.css\"> (calm Apple-like look, works offline; "
+               "plain HTML is styled; never a UI kit, font or icons from the internet); make ?state=full "
+               "(realistic content, one long name), ?state=empty, ?state=loading and ?state=error show those screens. Serve it with organism app add (--uses none "
+               "when it needs no AI). When it works, run organism app review start <id> and end your session: a "
+               "separate checker session looks at its screenshots and its findings come back to you as a task, "
+               "until it passes. Guide: " + str(KIT / "docs" / "APP_DESIGN.md"))
     out.append("- End your last message with one line 'Main result: <absolute path of the main file, or the app's "
                "address>' (what the owner should open first).")
     return out
@@ -1015,6 +1028,9 @@ def proxy_one(c: socket.socket) -> None:
 
 # ------------------------------------------------------------------ per-app HTTP handler
 CLIENT_JS = (HERE / "turtle.js")
+# the design kit (docs/APP_DESIGN.md): fixed names only, read from the toolkit (never from the app or the organism)
+UI_DIR = HERE / "ui"
+UI_FILES = {"turtle-ui.css": ".css", "pico.min.css": ".css", "starter.html": ".html", "LICENSE-pico.md": ".txt"}
 
 
 def make_handler(rt: Runtime, aid: str):
@@ -1101,6 +1117,11 @@ def make_handler(rt: Runtime, aid: str):
             path = urllib.parse.urlsplit(self.path).path
             if path == "/_turtle/turtle.js":
                 return self.send(200, CLIENT_JS.read_bytes(), TYPES[".js"])
+            if path.startswith("/_turtle/ui/"):
+                name = path[len("/_turtle/ui/"):]
+                if name in UI_FILES and (UI_DIR / name).is_file():
+                    return self.send(200, (UI_DIR / name).read_bytes(), TYPES.get(UI_FILES[name], "text/plain; charset=utf-8"))
+                return self.err(404, "no such file in Turtle's design kit")
             if path.startswith("/_turtle/"):
                 if not self.origin_ok(row) or not self.authed(row):
                     return self.err(401, "open this app from Turtle (its address), not from a file or another page")
@@ -1580,7 +1601,7 @@ def cmd_add(root: Path, a: list[str]) -> int:
         raise SystemExit("usage: organism app add <folder> --name NAME [--uses text,images,web]")
     folder = os.path.abspath(a[0])
     name = opt(a, "--name") or Path(folder).name
-    uses = [u.strip() for u in (opt(a, "--uses") or "text").split(",") if u.strip()]
+    uses = [u.strip() for u in (opt(a, "--uses") or "text").split(",") if u.strip() and u.strip() != "none"]
     if not in_task():
         with apps_lock(root):           # the owner adding a folder again lifts an earlier Remove
             d = load_apps(root)
@@ -1793,6 +1814,9 @@ def main(argv: list[str]) -> int:
             raise SystemExit("usage: organism app token <id>")
         print(app_token(root, get_app(load_apps(root), rest[0])["id"]))
         return 0
+    if cmd in ("review", "look", "kit", "_after"):      # the design check and the design kit (app_review.py)
+        import app_review
+        return app_review.main(list(argv))
     raise SystemExit(f"organism app: unknown command '{cmd}' (organism app --help)")
 
 

@@ -410,6 +410,12 @@ docs/APP_RUNTIME.md). `organism app list` shows the apps and what each may use; 
 change that (yours only; Settings > Apps Turtle built in the Mac app). Apps get no keys, cannot run commands or read
 other files, each has its own address, and their web reads reach only public internet addresses.
 
+Apps with a screen are designed first and use Turtle's bundled design kit (a calm, Apple-like look that works
+offline: `/_turtle/ui/turtle-ui.css`, Pico CSS underneath). When the app works, a separate checker session looks at
+screenshots at desktop and phone widths, light and dark, with automatic checks for overflow, contrast, tap size and
+console errors; the builder fixes what it found; they take turns until it passes or after 4 rounds. The feed shows the
+round and, at the end, what was improved (docs/APP_DESIGN.md).
+
 Open on a finished task opens its main result: the line `Main result: ...` the session ended with, else the app it
 built, else its best file (an `index.html` first, then pages, documents, pictures). Hidden files (`.DS_Store`, anything
 in a dot-folder) and build output (`node_modules`, caches, lock files, source maps, logs) are never the thing to open;

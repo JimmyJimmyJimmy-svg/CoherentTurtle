@@ -3781,6 +3781,21 @@ def feed(root: Path, st: dict, wait: dict | None, limit: int = 10) -> list[dict]
                     row["reason"] = _picture_reason({"error": res.get("error"),
                                                      "outcome": "stopped" if res.get("stopped") else "failed"})
             rows.append(row)
+    # the design check of an app the request's turn built (core/runtime/app_review.py): its rounds run as later
+    # sessions; while they run the request shows as working with the round, then what was improved
+    try:
+        if str(KIT / "core" / "runtime") not in sys.path:
+            sys.path.insert(0, str(KIT / "core" / "runtime"))
+        import app_review
+        design = app_review.feed_details(root)
+    except (Exception, SystemExit):      # noqa: BLE001 -- the feed never fails over the design check
+        design = {}
+    for x in rows:
+        dd = design.get(x.get("turn_id")) if x.get("turn_id") else None
+        if dd and x.get("state") == "done":
+            x["detail"] = dd["detail"]
+            if dd["active"]:
+                x["state"] = "working"
     rows.sort(key=lambda x: x.get("at") or "", reverse=True)
     # a loop's runs: only its latest run, and only when its notifications are on (the Loops tab shows the rest)
     notify = {lp["id"]: lp.get("notify", True) for lp in owner_loops.load(sdir(root))}

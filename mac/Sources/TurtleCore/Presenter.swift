@@ -117,8 +117,13 @@ public enum Presenter {
                                    name: String = defaultName) -> String {
         var parts: [String] = []
         switch r.state ?? "" {
-        case "working": parts.append(r.detail == "making the picture" ? "Making the picture" : "Working on it")
-        case "done": if r.image != nil { parts.append("Picture ready") }     // done is the tick; only extras are said
+        case "working":
+            if r.detail == "making the picture" { parts.append("Making the picture") }
+            else if let d = r.detail, !d.isEmpty { parts.append(d) }   // e.g. "Design check, round 2 of 4: ..."
+            else { parts.append("Working on it") }
+        case "done":
+            if r.image != nil { parts.append("Picture ready") }     // done is the tick; only extras are said
+            if let d = r.detail, !d.isEmpty { parts.append(d) }     // e.g. "Design checked in 3 rounds: improved ..."
         case "stopped": parts.append("Stopped")                // only when you stopped it
         case "failed": parts.append("Did not finish")           // the reason is shown on its own line
         default:

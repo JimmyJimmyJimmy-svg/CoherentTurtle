@@ -3,7 +3,11 @@
 // or distinctive (that is `review`).
 //
 //   organism browser check [--out DIR] [--widths 320,390,768,1024,1440] [--themes light[,dark]] [--strict]
-//                          [--base URL] [--timeout MS] URL|PATH ...
+//                          [--base URL] [--timeout MS] [--kind site|app] URL|PATH ...
+//
+// --kind app (an app's screens, not a marketing page): the headline / supporting line / action-above-the-fold rules
+// and the "default typeface" note are skipped (an app uses the system font on purpose: docs/APP_DESIGN.md), and a
+// console error is a FAIL (a working app logs none).
 //
 // Writes DIR/<page>__<width>__<theme>__{top,scrolled,full}.png, DIR/report.json and DIR/REPORT.md.
 // Exit 0 = no FAIL findings; 1 = at least one FAIL (with --strict, WARN also fails); 2 = usage / nothing could load;
@@ -15,7 +19,8 @@ import { parseArgs, viewports, themes, withBrowser, outDir, writeJson, slug, now
 const DEFAULT_FACES = "^(inter|roboto|arial|helvetica|helvetica neue|system-ui|-apple-system|blinkmacsystemfont|segoe ui|open sans|sans-serif|ui-sans-serif)$";
 
 // Runs inside the page. Returns findings for this viewport and scroll state. Must be self-contained (serialised).
-export function audit({ vw, mobile, scrolled, faces }) {
+export function audit({ vw, mobile, scrolled, faces, kind }) {
+  const APP = kind === "app";
   const DEFAULT_FACES = new RegExp(faces, "i");
   const F = [];
   const add = (level, check, detail, el) => F.push({ level, check, detail, where: el ? describe(el) : null });
@@ -103,7 +108,7 @@ export function audit({ vw, mobile, scrolled, faces }) {
     const heading = document.querySelector("h1") || document.querySelector("h2");
     const top = [...families.entries()].sort((a, b) => b[1] - a[1]).map(([f]) => f);
     const hfam = heading ? getComputedStyle(heading).fontFamily.split(",")[0].trim().replace(/^["']|["']$/g, "") : null;
-    if (vw >= 1280 && hfam && DEFAULT_FACES.test(hfam) && top[0] && DEFAULT_FACES.test(top[0]))
+    if (!APP && vw >= 1280 && hfam && DEFAULT_FACES.test(hfam) && top[0] && DEFAULT_FACES.test(top[0]))
       add("WARN", "default-typeface", `headings and body both use a default face (${hfam}); choose type on purpose`);
     if (mobile) for (const e of document.querySelectorAll("input:not([type=checkbox]):not([type=radio]):not([type=hidden]), select, textarea"))
       if (visible(e) && parseFloat(getComputedStyle(e).fontSize) < 16) add("FAIL", "input-zoom", `${getComputedStyle(e).fontSize} input: iPhones zoom the page when it is focused (use 16px+)`, e);
@@ -116,8 +121,8 @@ export function audit({ vw, mobile, scrolled, faces }) {
     }
     // 7. the first screen: one headline of at most 2 lines (desktop) / 3 (phones and tablets), a short supporting
     //    line, and a primary action visible without scrolling
-    const h1s = [...document.querySelectorAll("h1")].filter(visible);
-    if (h1s.length !== 1) add("WARN", "h1-count", `${h1s.length} visible h1 elements (expected 1)`);
+    const h1s = APP ? [] : [...document.querySelectorAll("h1")].filter(visible);
+    if (!APP && h1s.length !== 1) add("WARN", "h1-count", `${h1s.length} visible h1 elements (expected 1)`);
     if (h1s[0]) {
       const lines = lineCount(h1s[0]), max = vw >= 1024 ? 2 : 3;
       if (lines > max) add("FAIL", "headline-lines", `headline wraps to ${lines} lines (max ${max} at this width): shorten it or reduce its size`, h1s[0]);
@@ -132,7 +137,7 @@ export function audit({ vw, mobile, scrolled, faces }) {
     }
     const isAction = (e) => e.tagName === "BUTTON" || (parse(getComputedStyle(e).backgroundColor)?.a || 0) > 0.5 || /btn|button|cta/i.test(typeof e.className === "string" ? e.className : "");
     const cta = [...document.querySelectorAll("a, button")].some((e) => visible(e) && e.getBoundingClientRect().top < innerHeight && e.getBoundingClientRect().bottom > 0 && isAction(e));
-    if (!cta && (vw === 390 || vw >= 1280)) add("WARN", "no-action-above-fold", "no button-like action visible on the first screen");
+    if (!APP && !cta && (vw === 390 || vw >= 1280)) add("WARN", "no-action-above-fold", "no button-like action visible on the first screen");
     // 8. navigation on phones: if the page has a navigation with several links and none of them is visible, a menu
     //    control (button / aria-expanded / "menu") must be visible on the first paint
     if (mobile) {
@@ -196,13 +201,15 @@ export function audit({ vw, mobile, scrolled, faces }) {
 }
 
 export async function run(argv) {
-  const { flags, opts, rest } = parseArgs(argv, { flags: ["strict"], opts: ["out", "widths", "themes", "base", "timeout"] });
+  const { flags, opts, rest } = parseArgs(argv, { flags: ["strict"], opts: ["out", "widths", "themes", "base", "timeout", "kind"] });
+  const KIND = opts.kind || "site";
+  if (!["site", "app"].includes(KIND)) usageError("--kind is site or app");
   const TIMEOUT = navTimeout(opts.timeout);
   if (!rest.length) usageError("check needs at least one URL or PATH (with --base)");
   const urls = rest.map((u) => joinUrl(opts.base, u));
   const out = outDir(opts.out, "browser-check");
   const VPS = viewports(opts.widths, "320,390,768,1024,1440"), THEMES = themes(opts.themes, "light");
-  const report = { tool: "organism browser check", generated_at: nowIso(), viewports: VPS.map((v) => v.w), themes: THEMES, pages: [] };
+  const report = { tool: "organism browser check", kind: KIND, generated_at: nowIso(), viewports: VPS.map((v) => v.w), themes: THEMES, pages: [] };
   let attempts = 0, loadFailures = 0;
   await withBrowser(async (browser) => {
     for (const url of urls) {
@@ -213,7 +220,7 @@ export async function run(argv) {
         const page = await ctx.newPage();
         const tag = { w: vp.w, theme };
         page.on("pageerror", (e) => pg.errors.push({ ...tag, level: "FAIL", msg: "script error: " + String(e.message).slice(0, 200) }));
-        page.on("console", (m) => { if (m.type() === "error") pg.errors.push({ ...tag, level: "WARN", msg: "console error: " + m.text().slice(0, 200) }); });
+        page.on("console", (m) => { if (m.type() === "error") pg.errors.push({ ...tag, level: KIND === "app" ? "FAIL" : "WARN", msg: "console error: " + m.text().slice(0, 200) }); });
         try {
           const res = await page.goto(url, { waitUntil: "load", timeout: TIMEOUT });
           if (res && res.status() >= 400) pg.errors.push({ ...tag, level: "FAIL", msg: `HTTP ${res.status()}` });
@@ -224,11 +231,11 @@ export async function run(argv) {
           await page.waitForTimeout(400);
           const base = path.join(out, `${slug(url)}__${vp.w}__${theme}`);
           await page.screenshot({ path: `${base}__top.png` });
-          for (const f of await page.evaluate(audit, { vw: vp.w, mobile: vp.mobile, scrolled: false, faces: DEFAULT_FACES })) pg.findings.push({ ...tag, ...f });
+          for (const f of await page.evaluate(audit, { vw: vp.w, mobile: vp.mobile, scrolled: false, faces: DEFAULT_FACES, kind: KIND })) pg.findings.push({ ...tag, ...f });
           await page.evaluate(() => scrollTo(0, Math.max(0, Math.min(innerHeight * 1.5, document.body.scrollHeight - innerHeight))));
           await page.waitForTimeout(300);
           await page.screenshot({ path: `${base}__scrolled.png` });
-          for (const f of await page.evaluate(audit, { vw: vp.w, mobile: vp.mobile, scrolled: true, faces: DEFAULT_FACES })) pg.findings.push({ ...tag, ...f, scrolled: true });
+          for (const f of await page.evaluate(audit, { vw: vp.w, mobile: vp.mobile, scrolled: true, faces: DEFAULT_FACES, kind: KIND })) pg.findings.push({ ...tag, ...f, scrolled: true });
           await page.evaluate(() => scrollTo(0, 0));
           await page.screenshot({ path: `${base}__full.png`, fullPage: true });
           pg.screenshots.push(`${base}__top.png`, `${base}__scrolled.png`, `${base}__full.png`);

@@ -1417,6 +1417,47 @@ def choice_bin(ch: dict) -> Path:
     return b
 
 
+def projector_for(ch: dict) -> Path | None:
+    """The vision projector (mmproj .gguf) made for this model, sitting next to the model file: with it llama.cpp lets
+    the model see pictures (the design check of apps Turtle builds asks it about screenshots:
+    core/runtime/app_review.py look). Only one that belongs to this model: it is a vision projector, its output size
+    equals the model's embedding size (llama.cpp refuses others) and it names the same model (general.basename or the
+    base model's name). A projector of another model in a shared folder is ignored, so the model starts as before.
+    SEEDLING_VISION=0 turns this off. Prefers F16, then BF16, then the rest."""
+    if os.environ.get("SEEDLING_VISION", "1") == "0" or not ch.get("path"):
+        return None
+    try:
+        mp = Path(ch["path"])
+        d = mp.parent
+        found = [f for f in d.iterdir() if "mmproj" in f.name.lower() and f.name.lower().endswith(".gguf")
+                 and f.is_file()]
+    except OSError:
+        return None
+    if not found:
+        return None
+    here = str(Path(__file__).resolve().parent)
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    import found as foundmod
+    mi = foundmod.gguf_info(mp) or {}
+    mkv = mi.get("kv") or {}
+    emb = mkv.get(f"{mi.get('arch')}.embedding_length")
+
+    def names(kv: dict) -> set:
+        return {" ".join(str(kv.get(k) or "").lower().replace("-", " ").split())
+                for k in ("general.basename", "general.base_model.0.name")} - {""}
+
+    def fits(f: Path) -> bool:
+        pi = foundmod.gguf_info(f) or {}
+        kv = pi.get("kv") or {}
+        if (pi.get("arch") or "").lower() != "clip" or not kv.get("clip.has_vision_encoder"):
+            return False
+        return bool(emb) and kv.get("clip.vision.projection_dim") == emb and bool(names(kv) & names(mkv))
+    rank = {"f16": 0, "bf16": 1}
+    found.sort(key=lambda f: (next((v for k, v in rank.items() if f"-{k}." in f.name.lower()), 2), f.name))
+    return next((f for f in found if fits(f)), None)
+
+
 def serve_argv(root: Path, ch: dict) -> list[str]:
     eng = ch["engine"]
     kf = _key_file(root)
@@ -1433,7 +1474,8 @@ def serve_argv(root: Path, ch: dict) -> list[str]:
         place = ["--fit", "on"] if engine_has_fit(b) else ["-ngl", "99"]
         return [str(b), "-m", ch["path"], "--host", "127.0.0.1", "--port", str(ch["port"]),
                 "-c", str(ch["context"])] + place + ["--jinja", "-a", ch["model"], "--no-webui",
-                "-ctk", "q8_0", "-ctv", "q8_0", "--api-key-file", str(kf)] + extra
+                "-ctk", "q8_0", "-ctv", "q8_0", "--api-key-file", str(kf)] + (
+                    ["--mmproj", str(projector_for(ch))] if projector_for(ch) else []) + extra
     # mlx_lm.server has no key: the toolkit's keyed proxy owns the public port and starts it on a private one
     up = free_port(int(ch["port"]) + 1000)
     py = str(engine_bin(eng))

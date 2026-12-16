@@ -8,6 +8,9 @@ serves the app on its own local address and the app's page talks to Turtle throu
 
 1. Make the app a web app in its own folder, with `index.html` as its first page (plain HTML/CSS/JS is best: no build
    step, nothing to install).
+   Design it first and use Turtle's bundled design kit (`<link rel="stylesheet" href="/_turtle/ui/turtle-ui.css">`):
+   see [APP_DESIGN.md](APP_DESIGN.md). When the app works, `organism app review start <id>` has a separate session
+   check how it looks.
 2. Load the client in the page:
 
    ```html

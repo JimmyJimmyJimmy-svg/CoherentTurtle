@@ -3,9 +3,10 @@
 // passes and stops after the limit.
 //
 //   organism browser review prepare --check DIR --dir REVIEW_DIR --author NAME [--direction FILE]
-//                                   [--references "url, url"] [--widths 1440,768,390] [--max 5]
+//                                   [--references "url, url"] [--widths 1440,768,390] [--max 5] [--kind site|app]
 //       makes REVIEW_DIR/pass_N/ with the screenshots (per page: each width x first screen, scrolled, full page),
-//       REVIEWER_BRIEF.md (from templates/REVIEWER_BRIEF.md) and a verdict.json to fill. N = next pass number.
+//       REVIEWER_BRIEF.md (from templates/REVIEWER_BRIEF.md, or templates/APP_REVIEWER_BRIEF.md with --kind app: the
+//       hard rules of an app's screens instead of a landing page's) and a verdict.json to fill. N = next pass number.
 //   organism browser review status --dir REVIEW_DIR [--max 5]
 //       exit 0 = latest pass is a valid PASS (and its check had no FAIL); 1 = not yet (FAIL, pending, invalid);
 //       4 = ESCALATE (max passes used without a PASS: a person decides). Prints why.
@@ -85,13 +86,15 @@ function prepare(opts) {
   fs.copyFileSync(path.join(opts.check, "report.json"), path.join(pdir, "check_report.json"));
   let direction = "none supplied (judge against the hard rules and the references)";
   if (opts.direction) { fs.copyFileSync(opts.direction, path.join(pdir, "DIRECTION.md")); direction = "DIRECTION.md in this folder"; }
-  const tpl = fs.readFileSync(path.join(MODULE_DIR, "templates", "REVIEWER_BRIEF.md"), "utf8");
+  const kind = opts.kind || report.kind || "site";
+  if (!["site", "app"].includes(kind)) usageError("--kind is site or app");
+  const tpl = fs.readFileSync(path.join(MODULE_DIR, "templates", kind === "app" ? "APP_REVIEWER_BRIEF.md" : "REVIEWER_BRIEF.md"), "utf8");
   const brief = tpl.replaceAll("{{ITERATION}}", String(n)).replaceAll("{{MAX}}", String(max)).replaceAll("{{SCREENSHOTS}}", listed.join("\n"))
     .replaceAll("{{CHECK_SUMMARY}}", summary).replaceAll("{{DIRECTION}}", direction).replaceAll("{{REFERENCES}}", opts.references || "none supplied")
     .replaceAll("{{AUTHOR}}", opts.author);
   fs.writeFileSync(path.join(pdir, "REVIEWER_BRIEF.md"), brief);
   writeJson(path.join(pdir, "verdict.json"), { iteration: n, reviewer: "", author: opts.author, verdict: "PENDING", hard_rules: {}, defects: [], notes: "" });
-  const rec = { pass: n, max, author: opts.author, prepared_at: nowIso(), check_verdict: report.verdict, check_counts: c,
+  const rec = { pass: n, max, kind, author: opts.author, prepared_at: nowIso(), check_verdict: report.verdict, check_counts: c,
     check_report_sha256: sha(path.join(pdir, "check_report.json")), screenshots: listed.length };
   sealRecord(opts.dir, n, rec);
   writeJson(path.join(pdir, "pass.json"), rec);
@@ -158,7 +161,7 @@ function status(opts) {
 
 export async function run(argv) {
   const sub = argv[0];
-  const { opts } = parseArgs(argv.slice(1), { opts: ["check", "dir", "author", "direction", "references", "widths", "max"] });
+  const { opts } = parseArgs(argv.slice(1), { opts: ["check", "dir", "author", "direction", "references", "widths", "max", "kind"] });
   if (sub === "prepare") return prepare(opts);
   if (sub === "status") return status(opts);
   usageError("review prepare|status (see --help)");
