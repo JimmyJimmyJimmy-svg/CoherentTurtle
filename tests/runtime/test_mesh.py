@@ -144,18 +144,53 @@ class Consent(Pair):
         j = [l for l in st["links"] if l["id"] == "jimmy"][0]
         self.assertEqual((j["name"], j["subtitle"], j["state"]), ("Jimmy", "Originator turtle", "contact"))
         self.assertFalse(list((self.w / "share").iterdir()))   # nothing sent anywhere
-        led = json.loads(subprocess.run([sys.executable, "-B", str(KIT / "core/mesh/mesh.py"), "ledger", "--json"],
-                                        env={**os.environ, "MESH_HOME": str(self.w / "a")}, capture_output=True,
-                                        text=True).stdout)
-        self.assertTrue(led["intact"])        # the display label is added after the chain check, never stored
-        self.assertIn("Jimmy · Originator turtle", [r.get("who") for r in led["rows"]])
-        self.assertEqual(led["count"], len(led["rows"]))
-        self.assertTrue(all(r.get("who") is None for r in led["rows"] if r.get("link") != "jimmy"))
         with self.st("a") as s:
             self.assertRaises(mesh.Refused, mesh.cmd_ping, s, "jimmy")
             mesh.cmd_remove(s, "jimmy")
             mesh.cmd_on(s, V, "Alice")
             self.assertNotIn("jimmy", s.links)
+
+    def test_jimmy_card_is_real_and_matches_fingerprint(self):
+        card = json.loads(mesh.JIMMY.read_text())
+        j = mesh.jimmy_card()
+        self.assertTrue(j["pub"])
+        self.assertEqual(j["fingerprint"], card["fingerprint"])
+        self.assertEqual(j["fingerprint"], mesh.fingerprint(card["public_key"]))
+        self.on("a", "Alice")
+        with self.st("a") as s:
+            link = mesh.public_link(s.links["jimmy"])
+        self.assertEqual(link["fingerprint"], card["fingerprint"])
+        self.assertIsNone(link.get("note"))
+        self.assertTrue(link["is_jimmy"])
+        self.assertNotIn("later update", (KIT / "core/mesh/mesh.py").read_text())
+
+    def test_0_1_4_placeholder_jimmy_gets_key_on_update_removed_never_returns(self):
+        card = json.loads(mesh.JIMMY.read_text())
+        for who in ("a", "b", "c"):
+            self.on(who, who.upper())
+            with self.st(who) as s:     # as written by 0.1.4: placeholder contact, no key
+                s.links["jimmy"].update(peer_pub=None, fingerprint=None,
+                                        note="Jimmy's contact card arrives with a later update.")
+                s.save()
+        with self.st("b") as s:
+            mesh.cmd_remove(s, "jimmy")
+        with self.st("c") as s:          # a key already present is never replaced
+            s.links["jimmy"]["peer_pub"] = "ab" * 32
+            s.save()
+        with self.st("a") as s:
+            j = s.links["jimmy"]
+            self.assertEqual((j["peer_pub"], j["fingerprint"], j.get("note")),
+                             (card["public_key"], card["fingerprint"], None))
+        rows, ok = mesh.ledger_rows(self.w / "a")
+        self.assertTrue(ok)
+        self.assertEqual(sum(r["result"] == "card filled" for r in rows), 1)
+        with self.st("a") as s:          # idempotent: no second fill row
+            pass
+        self.assertEqual(sum(r["result"] == "card filled" for r in mesh.ledger_rows(self.w / "a")[0]), 1)
+        with self.st("b") as s:
+            self.assertNotIn("jimmy", s.links)
+        with self.st("c") as s:
+            self.assertEqual(s.links["jimmy"]["peer_pub"], "ab" * 32)
 
 
 class Flow(Pair):

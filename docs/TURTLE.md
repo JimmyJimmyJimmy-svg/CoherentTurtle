@@ -495,6 +495,7 @@ a hello (name, Turtle version, public key, fingerprint), "are you there" and "ye
   record and your notes in shared folders). The app reads new notes about once a minute while it runs.
 - **Jimmy**, the Originator turtle, is pre-listed as a contact when you turn the mesh on: nothing is sent, no special
   powers, removable. `organism mesh card` prints a turtle's public contact card (public key + fingerprint only).
+- **Protocol**: [docs/mesh/PROTOCOL.md](mesh/PROTOCOL.md) specifies turtle-mesh-1 for other implementations.
 
 ## Turning it off
 

@@ -148,6 +148,7 @@ class Store:
         fcntl.flock(self.lockf, fcntl.LOCK_EX)
         self.consent = _read(self.root / "consent.json", {"on": False})
         self.links = _read(self.root / "links.json", {})
+        fill_jimmy(self)
         return self
 
     def __exit__(self, *a):
@@ -608,6 +609,22 @@ def jimmy_card():
             "fingerprint": fingerprint(pub) if _hex(pub, 64) else None}
 
 
+def fill_jimmy(st) -> None:
+    """0.1.4.1: a turtle that turned the mesh on while Jimmy's card was a placeholder gets the key filled in. Only the
+    'jimmy' contact that is still a placeholder (no key) changes; a removed Jimmy is never re-added and a key already
+    set is never replaced."""
+    link = st.links.get("jimmy")
+    if not link or link.get("peer_pub") or link.get("state") != "contact":
+        return
+    j = jimmy_card()
+    if not (j and j["pub"]):
+        return
+    link.update(peer_pub=j["pub"], fingerprint=j["fingerprint"], note=None)
+    st.save()
+    st.log("jimmy", "local", "contact", "card filled", name="Jimmy", fingerprint=j["fingerprint"],
+           note="Originator turtle's public card arrived with an update; nothing sent")
+
+
 def cmd_on(st: Store, agree: str, name: str):
     if agree != EXPLAIN_VERSION:
         raise Refused("please read the current explanation first (`organism mesh explain`); "
@@ -626,7 +643,7 @@ def cmd_on(st: Store, agree: str, name: str):
         if j:
             st.links["jimmy"] = {"id": "jimmy", "state": "contact", "name": j["name"], "subtitle": j["subtitle"],
                                  "peer_pub": j["pub"], "fingerprint": j["fingerprint"], "created_at": iso(),
-                                 "note": None if j["pub"] else "Jimmy's contact card arrives with a later update."}
+                                 "note": None if j["pub"] else "Jimmy's contact card is missing from this copy of Turtle."}
     st.save()
     st.log(None, "local", "on", "done", explain=EXPLAIN_VERSION, name=name)
     if "jimmy" in st.links and first:
@@ -779,10 +796,6 @@ def public_link(link: dict) -> dict:
     return out
 
 
-# Only Jimmy's rows get a label; other turtles keep "turtle <id>" so a look-alike name can't pass as Jimmy.
-JIMMY_LABEL = "Jimmy · Originator turtle"
-
-
 def cmd_status(st: Store) -> dict:
     ident = st.identity()
     me = None
@@ -867,11 +880,7 @@ def main(argv):
             elif cmd == "ledger":
                 rows, ok = ledger_rows(st.root)
                 lim = int(arg(args, "--limit", "200"))
-                shown = rows[-lim:] if lim > 0 else []
-                for r in shown:         # display only, after the chain check; nothing stored changes
-                    if r.get("link") == "jimmy":
-                        r["who"] = JIMMY_LABEL
-                out = {"intact": ok, "count": len(rows), "rows": shown}
+                out = {"intact": ok, "count": len(rows), "rows": rows[-lim:] if lim > 0 else []}
             elif cmd == "card":
                 out = cmd_card(st)
             elif cmd in ("pause", "unpause"):

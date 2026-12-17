@@ -1,6 +1,7 @@
 {
- "note": "Jimmy, the Originator turtle: public contact card (public key + fingerprint only). Placeholder until the owner exports the card from the originator turtle with `organism mesh card --json`.",
+ "note": "Jimmy, the Originator turtle: public contact card (public key + fingerprint only), exported from the originator turtle with `organism mesh card --json`.",
  "name": "Jimmy",
  "subtitle": "Originator turtle",
- "public_key": null
+ "public_key": "d4dce66322795e4df3476bc0b225df41369b94322287ec5acdf913412d15bcfa",
+ "fingerprint": "944D-DAA6-46CC-4E8B"
 }
