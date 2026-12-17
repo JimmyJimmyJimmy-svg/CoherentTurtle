@@ -342,6 +342,28 @@ def main() -> int:
     gj = js(org("turtle", "artifacts", "--json")).get("groups") or []
     check("files: a file removed since is shown as no longer there",
           any(f["name"] == "summary.md" and f["exists"] is False for f in gj[0]["files"]), gj)
+    # Files tab paging (owner 2026-12-17): a page looks at (stats) only the files it lists
+    shots = [str(root / "shots" / f"s{i:03}.png") for i in range(45)]
+    (root / "shots").mkdir(exist_ok=True)
+    for x in shots:
+        Path(x).write_bytes(b"png")
+    A.record(sd, [(x, "created") for x in shots], access.allowed_roots(sd, root),
+             {"turn_id": "t10", "member": "root", "request": "r10", "title": "Take screenshots"})
+    import os as _os
+    seen = []
+    _real = _os.stat
+    _os.stat = lambda p, *a, **k: (seen.append(p), _real(p, *a, **k))[1]
+    try:
+        pg = A.listing(sd, 200, 21)
+    finally:
+        _os.stat = _real
+    check("files: a page of 21 lists 21 files, newest task first, and stats only those",
+          sum(len(x["files"]) for x in pg) == 21 and pg[0]["title"] == "Take screenshots" and len(seen) <= 21,
+          (sum(len(x["files"]) for x in pg), len(seen)))
+    rj = org("turtle", "artifacts", "--json", "--files", "21")
+    n21 = sum(len(x["files"]) for x in (js(rj).get("groups") or []))
+    check("files: CLI --files caps the listing", rj.returncode == 0 and n21 == 21, rj.stdout[-300:] + rj.stderr)
+    check("files: no cap lists every file", sum(len(x["files"]) for x in A.listing(sd)) >= 46)
     snap0 = A.snapshot([root, taxes])
     (taxes / "chart.png").write_bytes(b"png")
     (taxes / "2026.csv").write_text("a,b,c")

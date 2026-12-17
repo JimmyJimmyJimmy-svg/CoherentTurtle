@@ -1,4 +1,5 @@
 import AppKit
+import ImageIO
 import SwiftUI
 import TurtleCore
 
@@ -572,20 +573,42 @@ struct Thumbnail: View {
     static func load(_ path: String) -> NSImage? {
         let k = key(path)
         if let i = cache.object(forKey: k) { return i }
-        guard let full = NSImage(contentsOfFile: path) else { return nil }
-        let t = NSImage(size: NSSize(width: 96, height: 96))       // decode once, keep a small copy
-        t.lockFocus()
-        full.draw(in: NSRect(x: 0, y: 0, width: 96, height: 96))
-        t.unlockFocus()
+        // a small thumbnail straight from the file (ImageIO: safe off the main thread, never decodes the full picture)
+        guard let src = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil),
+              let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, [
+                  kCGImageSourceCreateThumbnailFromImageAlways: true,
+                  kCGImageSourceCreateThumbnailWithTransform: true,
+                  kCGImageSourceThumbnailMaxPixelSize: 96,
+              ] as CFDictionary) else { return nil }
+        let t = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
         cache.setObject(t, forKey: k)
         return t
     }
+    @State private var img: NSImage?
+    /// Decoded off the main thread, only when the row is shown (owner 2026-12-17: hundreds of screenshots made the
+    /// Files tab slow); a cached one shows at once.
     var body: some View {
-        if let img = Thumbnail.load(path) {
-            Image(nsImage: img).resizable().aspectRatio(contentMode: .fill).frame(width: size, height: size)
-                .clipShape(RoundedRectangle(cornerRadius: 5))
+        Group {
+            if let img = img ?? Thumbnail.memo.object(forKey: Thumbnail.memoKey(path)) {
+                Image(nsImage: img).resizable().aspectRatio(contentMode: .fill)
+                    .clipShape(RoundedRectangle(cornerRadius: 5))
+            } else {
+                RoundedRectangle(cornerRadius: 5).fill(Color.secondary.opacity(0.12))
+            }
+        }
+        .frame(width: size, height: size)
+        .task(id: path) {
+            let p = path
+            let loaded = await withCheckedContinuation { (c: CheckedContinuation<NSImage?, Never>) in
+                DispatchQueue.global(qos: .userInitiated).async { c.resume(returning: Thumbnail.load(p)) }
+            }
+            img = loaded
+            if let l = loaded { Thumbnail.memo.setObject(l, forKey: p as NSString) }
         }
     }
+    /// path -> last decoded image, read on the main thread without touching the disk
+    static let memo = NSCache<NSString, NSImage>()
+    static func memoKey(_ path: String) -> NSString { path as NSString }
 }
 
 struct DecisionCard: View {
@@ -1155,6 +1178,7 @@ struct SettingsView: View {
             CapabilitiesSection()
             AppsSection()
             MeshSection()
+            ProjectsSection()
             Section("Models \(m.turtleName) uses") {
                 if let issue = Presenter.engineIssue(m.state) {
                     // the chosen model could not run: the engine's own words, and the fixes besides choosing below

@@ -207,8 +207,18 @@ struct FilesView: View {
                 } else {
                     let rows = shown.reduce(0) { $0 + $1.files.count + 1 }
                     ScrollView {
-                        VStack(alignment: .leading, spacing: 12) {
+                        // Lazy: rows (and their thumbnails) are made only when scrolled into view; 20 files a page,
+                        // the next page when the end comes into view (owner 2026-12-17)
+                        LazyVStack(alignment: .leading, spacing: 12) {
                             ForEach(shown) { g in FileGroupView(g: g, previewing: $previewing) }
+                            if m.filesMore {
+                                HStack(spacing: 6) {
+                                    ProgressView().controlSize(.small)
+                                    Text("Loading more...").font(.caption).foregroundColor(.secondary)
+                                }
+                                .padding(.horizontal, 6)
+                                .onAppear { Task { await m.moreFiles() } }
+                            }
                         }
                     }
                     .frame(minHeight: min(CGFloat(rows) * 40, 420), maxHeight: 420)

@@ -131,6 +131,7 @@ struct MeshSection: View {
     @State private var showConsent = false
     @State private var showLedger = false
     @State private var showJoin = false
+    @State private var showInvite = false
     @State private var confirmLeave = false
 
     var body: some View {
@@ -150,29 +151,10 @@ struct MeshSection: View {
                 }
                 ForEach(s.links) { l in MeshLinkRow(l: l, mm: mm) }
                 HStack {
-                    Button("Invite a Turtle...") {
-                        if let u = m.chooseFolder("Choose a folder you share with the other person") {
-                            Task { await mm.invite(m.toolkit, folder: u.path) }
-                        }
-                    }
+                    Button("Invite a Turtle...") { mm.lastCode = nil; mm.note = nil; showInvite = true }
                     Button("Join with a Code...") { showJoin = true }
                 }
                 .disabled(mm.busy || s.paused)
-                if let c = mm.lastCode {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Send this code to the other person, in a way you trust. They choose the same shared "
-                             + "folder and paste it in Join with a Code. It works for one turtle.")
-                            .font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
-                        HStack {
-                            Text(c).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
-                                .lineLimit(2).fixedSize(horizontal: false, vertical: true)
-                            Button("Copy") {
-                                NSPasteboard.general.clearContents()
-                                NSPasteboard.general.setString(c, forType: .string)
-                            }.controlSize(.small)
-                        }
-                    }
-                }
                 HStack {
                     Button("Your Record...") { showLedger = true }
                     Button(s.paused ? "Resume Mesh" : "Pause Mesh") {
@@ -196,6 +178,7 @@ struct MeshSection: View {
         .sheet(isPresented: $showConsent) { MeshConsentSheet(mm: mm, shown: $showConsent).environmentObject(m) }
         .sheet(isPresented: $showLedger) { MeshLedgerSheet(shown: $showLedger).environmentObject(m) }
         .sheet(isPresented: $showJoin) { MeshJoinSheet(mm: mm, shown: $showJoin).environmentObject(m) }
+        .sheet(isPresented: $showInvite) { MeshInviteSheet(mm: mm, shown: $showInvite).environmentObject(m) }
         .confirmationDialog("Leave turtle mesh?", isPresented: $confirmLeave) {
             Button("Leave and Delete My Record", role: .destructive) {
                 Task { await mm.act(m.toolkit, ["leave", "--delete"]); mm.lastCode = nil }
@@ -305,6 +288,101 @@ struct MeshConsentSheet: View {
     }
 }
 
+/// What a shared folder is, said before any file dialog opens (owner 2026-12-17: "Invite a Turtle opens Finder with
+/// an Allow button -- how is this inviting a turtle?"). Used by the ping invite/join and by projects.
+struct SharedFolderExplainer: View {
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Turtles talk through a folder that both of you can see. Your turtle leaves sealed notes there and "
+                 + "reads the other turtle's notes from it.")
+                .fixedSize(horizontal: false, vertical: true)
+            Text("Good shared folders: a shared iCloud Drive folder, a shared Dropbox folder, a Syncthing folder, or a "
+                 + "USB stick you pass back and forth. Share the folder with the other person first, the usual way for "
+                 + "that service.")
+                .foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+        .font(.callout)
+    }
+}
+
+/// A code shown big, with Copy and a ready-to-send message.
+struct InviteCodeBox: View {
+    let code: String
+    let message: String
+    @State private var copied: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(code).font(.system(.title3, design: .monospaced)).textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(10).frame(maxWidth: .infinity, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: 8).fill(Color.secondary.opacity(0.1)))
+            HStack {
+                Button("Copy Code") { copy(code, "Code copied") }
+                Button("Copy Message") { copy(message, "Message copied") }
+                if let c = copied { Text(c).font(.caption).foregroundColor(.secondary) }
+            }
+            GroupBox("Ready to send") {
+                Text(message).font(.callout).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+    }
+
+    func copy(_ s: String, _ said: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(s, forType: .string)
+        copied = said
+    }
+}
+
+struct MeshInviteSheet: View {
+    @EnvironmentObject var m: AppModel
+    @ObservedObject var mm: MeshModel
+    @Binding var shown: Bool
+    @State private var folder: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Invite a turtle").font(.title2).bold()
+            if let c = mm.lastCode {
+                Text("Send this to the other person, in a way you trust (a message or email you already use).")
+                    .font(.callout).fixedSize(horizontal: false, vertical: true)
+                InviteCodeBox(code: c, message: "I'd like to link our turtles. Install Coherent Turtle, open Settings > "
+                              + "Turtle mesh > Join with a Code, choose the same shared folder"
+                              + (folder.map { " (\($0))" } ?? "") + ", and paste this code: \(c)")
+                Text("What happens next: when they join, they show in your list as waiting, then as linked once both "
+                     + "turtles have said hello. The code works for one turtle.")
+                    .font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+            } else {
+                SharedFolderExplainer()
+                Text("Next, choose that folder here. Your turtle then makes a one-time code for you to send.")
+                    .font(.callout).fixedSize(horizontal: false, vertical: true)
+            }
+            if let n = mm.note { Text(n).font(.caption).foregroundColor(.red).fixedSize(horizontal: false, vertical: true) }
+            HStack {
+                Spacer()
+                if mm.lastCode == nil {
+                    Button("Cancel") { shown = false }.keyboardShortcut(.cancelAction)
+                    Button("Choose Shared Folder...") {
+                        guard let u = m.chooseFolder("Choose the folder you share with the other person",
+                                                     prompt: "Use This Folder",
+                                                     message: "Pick the folder both of you can see (iCloud Drive, "
+                                                         + "Dropbox, Syncthing or a USB stick).") else { return }
+                        folder = u.lastPathComponent
+                        Task { await mm.invite(m.toolkit, folder: u.path) }
+                    }
+                    .keyboardShortcut(.defaultAction).disabled(mm.busy)
+                } else {
+                    Button("Done") { shown = false }.keyboardShortcut(.defaultAction)
+                }
+            }
+        }
+        .padding(20)
+        .frame(width: 520)
+    }
+}
+
 struct MeshJoinSheet: View {
     @EnvironmentObject var m: AppModel
     @ObservedObject var mm: MeshModel
@@ -312,18 +390,28 @@ struct MeshJoinSheet: View {
     @State private var code = ""
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Join with a code").font(.title3).bold()
-            Text("Paste the code the other person sent you, then choose the folder you share with them.")
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Join with a code").font(.title2).bold()
+            Text("Someone sent you a code to link your turtles. Their turtle and yours will talk through a folder you "
+                 + "both can see.")
                 .font(.callout).fixedSize(horizontal: false, vertical: true)
-            TextField("turtle-mesh1-...", text: $code)
+            Text("1. Make sure the folder they shared with you is on this Mac (for example in iCloud Drive or "
+                 + "Dropbox, or on the USB stick they gave you).\n2. Paste the code below.\n3. Choose that same folder.")
+                .font(.callout).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+            TextField("Paste the code here", text: $code)
+            Text("What happens next: your turtle says hello in the folder; when the other turtle answers, they show "
+                 + "as linked in your list.")
+                .font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+            if let n = mm.note { Text(n).font(.caption).foregroundColor(.red).fixedSize(horizontal: false, vertical: true) }
             HStack {
                 Spacer()
                 Button("Cancel") { shown = false }.keyboardShortcut(.cancelAction)
-                Button("Choose Shared Folder and Join") {
-                    guard let u = m.chooseFolder("Choose the folder you share with the other person") else { return }
+                Button("Choose the Shared Folder and Join...") {
+                    guard let u = m.chooseFolder("Choose the folder you share with the person who sent the code",
+                                                 prompt: "Use This Folder") else { return }
                     Task {
-                        if await mm.act(m.toolkit, ["join", "--code", code, "--folder", u.path]) { shown = false }
+                        if await mm.act(m.toolkit, ["join", "--code", code.trimmingCharacters(in: .whitespacesAndNewlines),
+                                                    "--folder", u.path]) { shown = false }
                     }
                 }
                 .keyboardShortcut(.defaultAction)
@@ -331,7 +419,7 @@ struct MeshJoinSheet: View {
             }
         }
         .padding(20)
-        .frame(width: 460)
+        .frame(width: 520)
     }
 }
 

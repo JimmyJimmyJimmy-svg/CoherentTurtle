@@ -226,6 +226,20 @@ public struct ArtifactList: Decodable, Equatable {
     }
 
     public var fileCount: Int { groups.reduce(0) { $0 + $1.files.count } }
+
+    /// The first n files (groups kept in order, a group cut where the page ends) and whether there are more.
+    /// The Files tab asks for n + 1 and shows n (owner 2026-12-17: 20 at a time, more on scroll).
+    public static func page(_ groups: [Group], _ n: Int) -> (groups: [Group], more: Bool) {
+        var left = max(0, n), out: [Group] = [], more = false
+        for g in groups where !g.files.isEmpty {
+            if left == 0 { more = true; break }
+            var h = g
+            if g.files.count > left { h.files = Array(g.files.prefix(left)); more = true }
+            left -= h.files.count
+            out.append(h)
+        }
+        return (out, more)
+    }
 }
 
 extension Presenter {

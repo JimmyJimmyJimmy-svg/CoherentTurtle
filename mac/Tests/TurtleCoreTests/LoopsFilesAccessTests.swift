@@ -315,4 +315,24 @@ final class LoopsFilesAccessTests: XCTestCase {
         let back = try JSONDecoder().decode(AppConfig.self, from: JSONEncoder().encode(after))
         XCTAssertEqual(back.filesSeen, 9)
     }
+
+    /// Files tab paging (owner 2026-12-17): 20 at a time, a group cut where the page ends, "more" only if there is more.
+    func testFilesPage() {
+        func g(_ k: String, _ n: Int) -> ArtifactList.Group {
+            ArtifactList.Group(title: k, request: k, files: (0..<n).map { ArtifactList.File(path: "/o/\(k)/\($0).png") })
+        }
+        let groups = [g("a", 14), g("empty", 0), g("b", 9), g("c", 3)]
+        let p = ArtifactList.page(groups, 20)
+        XCTAssertEqual(p.groups.map { $0.title }, ["a", "b"])
+        XCTAssertEqual(p.groups.first?.files.count, 14)          // the first group whole
+        XCTAssertEqual(p.groups.last?.files.count, 20 - 14)     // the second cut where the page ends
+        XCTAssertTrue(p.more)
+        let all = ArtifactList.page(groups, 26)
+        XCTAssertEqual(all.groups.reduce(0) { $0 + $1.files.count }, 26)
+        XCTAssertFalse(all.more)
+        let edge = ArtifactList.page(groups, 23)                 // ends exactly after b: c is more
+        XCTAssertEqual(edge.groups.map { $0.title }, ["a", "b"])
+        XCTAssertTrue(edge.more)
+        XCTAssertFalse(ArtifactList.page([], 20).more)
+    }
 }

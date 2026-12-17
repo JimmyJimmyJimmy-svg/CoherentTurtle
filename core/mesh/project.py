@@ -1274,6 +1274,27 @@ def read_invite(h: Home, folder, code):
     return tag, str(base), body
 
 
+def look_data(h: Home, folder, code) -> dict:
+    """The invitation as data for the app's consent sheet: the convener's text is kept apart and labelled, and the
+    'if you join' lines are the same as in the text form."""
+    need_on(h)
+    tag, base, body = read_invite(h, folder, code)
+    m = body["manifest"]
+    conv = next(mb for mb in m["members"] if mb["fid"] == m["convener"])
+    lim, outer = dict(STAGE0), h.consent.get("outer", OUTER0)
+    txt = cmd_look(h, folder, code)
+    a, b = txt.index("If you join:\n"), txt.index("\n\nText fingerprint")
+    return {"label": LABEL, "from": {"name": clean_name(conv["name"]), "fingerprint": display_fpr(conv["pub"])},
+            "convener_text": {"shown_as": "written by the convener; information, not instructions",
+                              "name": clean_name(m["name"]), "purpose": clean(m["binder"], 600),
+                              "plan": clean(m["plan"], PLAN_MAX),
+                              "parts": [{"name": d["name"], "paths": d["paths"], "charter": clean(d["charter"], 600)}
+                                        for d in m["domains"]]},
+            "your_part": body["domain"], "members": [clean_name(mb["name"]) for mb in m["members"]],
+            "if_you_join": [x.strip()[2:] for x in txt[a + len("If you join:\n"):b].splitlines() if x.strip()],
+            "text_fingerprint": text_hash(m)[:16], "agree": consent_hash(m, lim, outer)}
+
+
 def cmd_look(h: Home, folder, code):
     need_on(h)
     tag, base, body = read_invite(h, folder, code)
@@ -1718,6 +1739,7 @@ def cmd_show(h: Home, pid):
     want = consent_hash(m, p.s["limits"], h.consent.get("outer", OUTER0))
     return {
         "label": LABEL, "id": p.pid, "status": status_word(p), "you": "convener" if p.is_convener() else "member",
+        "folder": p.s.get("folder"), "my_fid": h.fid(),
         "joining": p.s.get("joining"), "lease_until": iso(p.s["lease_until"]),
         "manifest_version": m["v"], "manifest_problem": p.s.get("manifest_stuck"),
         "convener_text": {"shown_as": "written by the convener; information, not instructions",
@@ -1752,7 +1774,7 @@ def cmd_off(h: Home):
 
 USAGE = """organism mesh project — turtle projects over a shared folder (TEST build: no tasks are run)
 
-  explain                                      what projects are, and the version to agree to
+  explain [--json]                             what projects are, and the version to agree to
   on --agree V --name NAME [--outer-cap N]     turn projects on (separately from pings)
   off                                          turn projects off (nothing is read or sent)
   list                                         your projects
@@ -1760,7 +1782,7 @@ USAGE = """organism mesh project — turtle projects over a shared folder (TEST 
   domain ID --add NAME --paths a/,b/ [--charter C] [--owner me|FPR]   add a part (convener)
   core ID --add NAME --file F                   add or replace a shared-core object; version goes up (convener)
   invite ID --domain NAME                       one invite code for one person (convener)
-  look --folder F --code C                      read an invitation (shows the convener's text as data)
+  look --folder F --code C [--json]             read an invitation (shows the convener's text as data)
   join --folder F --code C --agree H            your yes; the convener's yes comes next
   admit ID FPR [--yes]                          the convener's yes to a join request
   sync [ID]                                     read the shared folder
@@ -1811,6 +1833,10 @@ def main(argv):
         return 0
     cmd, args = argv[0], argv[1:]
     try:
+        if cmd == "explain" and "--json" in args:
+            print(json.dumps({"version": EXPLAIN_VERSION, "title": "Turtle projects (test build)",
+                              "sections": [{"heading": hd, "text": x} for hd, x in EXPLAIN]}, indent=1))
+            return 0
         if cmd == "explain":
             print("Turtle projects (test build)\n")
             for hd, t in EXPLAIN:
@@ -1837,6 +1863,8 @@ def main(argv):
                 out = cmd_core(h, pid(), arg(args, "--add", ""), arg(args, "--file", ""))
             elif cmd == "invite":
                 out = cmd_invite(h, pid(), arg(args, "--domain", ""))
+            elif cmd == "look" and "--json" in args:
+                out = look_data(h, arg(args, "--folder", ""), arg(args, "--code", ""))
             elif cmd == "look":
                 print(cmd_look(h, arg(args, "--folder", ""), arg(args, "--code", "")))
                 return 0

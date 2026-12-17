@@ -3261,7 +3261,11 @@ def p26_cli(root: Path, cmd: str, a: list[str]) -> int:
                 n = int(_flag(a, "--limit") or 100)
             except ValueError:
                 oc.die("artifacts --limit N", 2)
-            groups = artifacts.listing(s, n)
+            try:
+                mf = int(_flag(a, "--files")) if _flag(a, "--files") else None
+            except ValueError:
+                oc.die("artifacts --files N", 2)
+            groups = artifacts.listing(s, n, mf)
             if "--json" in a:
                 print(json.dumps({"groups": groups}, indent=1))
             else:
