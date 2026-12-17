@@ -3,6 +3,16 @@
   <channel>
     <title>Coherent Turtle</title>
     <item>
+      <title>Version 0.1.5</title>
+      <pubDate>Thu, 17 Dec 2026 08:36:59 GMT</pubDate>
+      <sparkle:version>39</sparkle:version>
+      <sparkle:shortVersionString>0.1.5</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <description>&lt;p&gt;Turtles can now work on projects together, and the mesh is easier to reach.&lt;/p&gt;
+&lt;ul&gt;&lt;li&gt;&lt;b&gt;Mesh menu at the top.&lt;/b&gt; Under your turtle's name in the Turtle window: its ID and a mesh menu that works like the Wi-Fi menu. Turn the mesh on (after reading what it is), see your linked turtles and projects with their own actions, and find New Connection at the bottom: invite a turtle, join with a code, start or join a project.&lt;/li&gt;&lt;li&gt;&lt;b&gt;Projects, with their own screens.&lt;/b&gt; In Settings &amp;gt; Turtle projects you can start a project (name, purpose, plan and a shared folder), split it into parts and invite one person per part. Joining shows the invitation first, with the starter's words boxed and labelled as theirs, and what your turtle may be asked. Inside a project you read notes, requests, finished work (accept or reject), proposed changes and reports of anything unexpected, and you can send a note or ask for work. Requests are shown to you; this version never runs them.&lt;/li&gt;&lt;li&gt;&lt;b&gt;Clearer invite and join.&lt;/b&gt; Invite a Turtle and Join with a Code explain the shared folder before any dialog opens. The code shows large, with Copy Code and a ready-to-send message.&lt;/li&gt;&lt;li&gt;&lt;b&gt;Stronger security.&lt;/b&gt; Every project message is signed and locked so only the turtles in the project can read it. You let someone in only after comparing their fingerprint; if the starter changes the project's text, the project pauses until you agree again. You can cut a member, leave or turn projects off at any time, even when the others are offline, and your turtle keeps its own record you can read.&lt;/li&gt;&lt;li&gt;&lt;b&gt;Files tab is faster.&lt;/b&gt; It loads 20 files at a time and more as you scroll; picture previews are made only when they come into view, in the background.&lt;/li&gt;&lt;li&gt;Everything a project produces is marked PRELIMINARY.&lt;/li&gt;&lt;/ul&gt;</description>
+      <enclosure url="https://github.com/JimmyJimmyJimmy-svg/CoherentTurtle/releases/download/v0.1.5/Coherent-Turtle-0.1.5.dmg" length="112951260" type="application/octet-stream" sparkle:edSignature="2HqkteQ4SFfLLp1ztl/nCc9Z2/7eP31JTiNMflt2EeDhonSGj8W9ogxiBC4HjmXsZOKXOX7lGYLYAPZjQhO7Bw==" />
+    </item>
+    <item>
       <title>Version 0.1.4.1</title>
       <pubDate>Thu, 17 Dec 2026 03:42:43 GMT</pubDate>
       <sparkle:version>36</sparkle:version>
