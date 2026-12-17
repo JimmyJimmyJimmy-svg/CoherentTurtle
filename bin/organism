@@ -46,6 +46,8 @@ usage: organism <command> [args]   (every command takes --help)
                                     apps Turtle builds, served on this machine, using its model, pictures and browser
   mesh explain|on|status|invite|join|ping|sync|block|remove|ledger|card|pause|leave
                                     opt-in turtle-to-turtle pings (off until you agree; see explain)
+  mesh project explain|on|new|invite|look|join|admit|sync|show|wall|deliver|accept|cut|leave|record
+                                    turtle projects over a shared folder (nothing is run)
   sensors drift|host                discipline-drift sensor / host watchdog (file surprises)
   cron print|install [--yes]        the generic crontab for this organism
   backup|restore                    archive the organism / restore it into an empty directory

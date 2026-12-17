@@ -172,9 +172,11 @@ def count(state_dir: Path) -> int:
         return 0
 
 
-def listing(state_dir: Path, limit: int = 200) -> list[dict]:
+def listing(state_dir: Path, limit: int = 200, max_files: int | None = None) -> list[dict]:
     """Newest first, grouped by task: [{title, turn_id, request, t, files: [{path, name, action, kind, bytes,
-    exists, t}]}]. A file written by several tasks shows under each."""
+    exists, t}]}]. A file written by several tasks shows under each. max_files stops after that many files in all,
+    so a page of the Files tab only looks at (stats) the files it shows (owner 2026-12-17: hundreds of screenshots
+    made the tab slow)."""
     try:
         raw = path(state_dir).read_text(errors="replace").splitlines()
     except OSError:
@@ -191,7 +193,7 @@ def listing(state_dir: Path, limit: int = 200) -> list[dict]:
     order: list[str] = []
     nfiles = 0
     for r in reversed(recs):
-        if nfiles >= limit * 5:
+        if nfiles >= limit * 5 or (max_files is not None and nfiles >= max_files):
             break
         key = r.get("request") or r.get("turn_id") or r.get("t", "")
         g = groups.get(key)

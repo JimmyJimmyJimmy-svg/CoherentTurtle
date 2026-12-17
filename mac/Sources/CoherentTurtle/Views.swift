@@ -1,4 +1,5 @@
 import AppKit
+import ImageIO
 import SwiftUI
 import TurtleCore
 
@@ -136,6 +137,7 @@ struct PanelView: View {
         VStack(alignment: .leading, spacing: 12) {
             header
             if m.config.firstRunDone || m.preview {
+                meshBar
                 tabSwitch
                 switch m.tab {
                 case .now:
@@ -197,6 +199,9 @@ struct PanelView: View {
             MoodPill(mood: m.mood, paused: m.state?.paused == true)
         }
     }
+
+    /// the turtle's ID and the mesh menu, right under its name (owner 2026-12-17)
+    var meshBar: some View { MeshBar() }
 
     var taskBox: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -558,11 +563,11 @@ struct ResultRow: View {
     }
 }
 
-/// A small picture from a file (loaded once per version of the file; nothing shown if it cannot be read).
-struct Thumbnail: View {
-    let path: String
-    var size: CGFloat = 36
+/// Small pictures from files, made off the main thread (not part of the view, so not tied to the main thread).
+enum ThumbnailStore {
     static let cache = NSCache<NSString, NSImage>()
+    /// path -> last made image, read on the main thread without touching the disk
+    static let memo = NSCache<NSString, NSImage>()
     /// path + modification time: a picture Turtle changes in place gets a new thumbnail (review m11)
     static func key(_ path: String) -> NSString {
         let t = (try? FileManager.default.attributesOfItem(atPath: path)[.modificationDate] as? Date)?
@@ -572,18 +577,42 @@ struct Thumbnail: View {
     static func load(_ path: String) -> NSImage? {
         let k = key(path)
         if let i = cache.object(forKey: k) { return i }
-        guard let full = NSImage(contentsOfFile: path) else { return nil }
-        let t = NSImage(size: NSSize(width: 96, height: 96))       // decode once, keep a small copy
-        t.lockFocus()
-        full.draw(in: NSRect(x: 0, y: 0, width: 96, height: 96))
-        t.unlockFocus()
+        // a small thumbnail straight from the file (ImageIO: safe off the main thread, never decodes the full picture)
+        guard let src = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil),
+              let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, [
+                  kCGImageSourceCreateThumbnailFromImageAlways: true,
+                  kCGImageSourceCreateThumbnailWithTransform: true,
+                  kCGImageSourceThumbnailMaxPixelSize: 96,
+              ] as CFDictionary) else { return nil }
+        let t = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
         cache.setObject(t, forKey: k)
+        memo.setObject(t, forKey: path as NSString)
         return t
     }
+}
+
+/// A small picture from a file (loaded once per version of the file; a soft square until it is ready). Made in the
+/// background only when the row is shown (owner 2026-12-17: hundreds of screenshots made the Files tab slow).
+struct Thumbnail: View {
+    let path: String
+    var size: CGFloat = 36
+    @State private var img: NSImage?
+
     var body: some View {
-        if let img = Thumbnail.load(path) {
-            Image(nsImage: img).resizable().aspectRatio(contentMode: .fill).frame(width: size, height: size)
-                .clipShape(RoundedRectangle(cornerRadius: 5))
+        Group {
+            if let img = img ?? ThumbnailStore.memo.object(forKey: path as NSString) {
+                Image(nsImage: img).resizable().aspectRatio(contentMode: .fill)
+                    .clipShape(RoundedRectangle(cornerRadius: 5))
+            } else {
+                RoundedRectangle(cornerRadius: 5).fill(Color.secondary.opacity(0.12))
+            }
+        }
+        .frame(width: size, height: size)
+        .task(id: path) {
+            let p = path
+            img = await withCheckedContinuation { (c: CheckedContinuation<NSImage?, Never>) in
+                DispatchQueue.global(qos: .userInitiated).async { c.resume(returning: ThumbnailStore.load(p)) }
+            }
         }
     }
 }
@@ -1155,6 +1184,7 @@ struct SettingsView: View {
             CapabilitiesSection()
             AppsSection()
             MeshSection()
+            ProjectsSection()
             Section("Models \(m.turtleName) uses") {
                 if let issue = Presenter.engineIssue(m.state) {
                     // the chosen model could not run: the engine's own words, and the fixes besides choosing below

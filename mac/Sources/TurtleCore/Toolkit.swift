@@ -348,9 +348,11 @@ public final class Toolkit {
         await json(["turtle", "loops", "run-now", id], as: LoopReply.self)
     }
 
-    public func artifacts(limit: Int? = nil) async -> (ArtifactList?, String?) {
+    /// files: at most that many files in all (one page of the Files tab; the toolkit stats only those)
+    public func artifacts(limit: Int? = nil, files: Int? = nil) async -> (ArtifactList?, String?) {
         var a = ["turtle", "artifacts", "--json"]
         if let n = limit { a += ["--limit", String(n)] }
+        if let n = files { a += ["--files", String(n)] }
         return await json(a, as: ArtifactList.self, timeout: 60)
     }
 }

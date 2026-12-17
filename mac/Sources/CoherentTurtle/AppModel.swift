@@ -127,6 +127,12 @@ final class AppModel: ObservableObject {
     @Published var loopDraft: LoopDraft?    // the New Loop / Edit form, when open
     @Published var fileGroups: [ArtifactList.Group]?
     @Published var filesNote: String?
+    /// Files tab paging: how many files are asked for, and whether the list has more (owner 2026-12-17)
+    @Published var filesWanted = 20
+    @Published var filesMore = false
+    /// a mesh action chosen in the menu-bar window, done by the Turtle window (sheets need an ordinary window)
+    @Published var meshAction: String?
+    static let filesPage = 20
     @Published var folders: FolderList?
     @Published var foldersNote: String?
     @Published var capabilities: [CapabilityList.Capability]?
@@ -750,10 +756,12 @@ final class AppModel: ObservableObject {
 
     func loadFiles() async {
         guard !preview else { return }
-        let (a, e) = await toolkit.artifacts(limit: 200)
+        let want = filesWanted
+        let (a, e) = await toolkit.artifacts(limit: 200, files: want + 1)
         if let a = a {
-            let g = a.newestFirst
-            if fileGroups != g { fileGroups = g }
+            let p = ArtifactList.page(a.newestFirst, want)
+            if fileGroups != p.groups { fileGroups = p.groups }
+            if filesMore != p.more { filesMore = p.more }
             if filesNote != nil { filesNote = nil }
         } else if let e = e {
             filesNote = "The files list couldn't be read: \(e)"
@@ -761,6 +769,16 @@ final class AppModel: ObservableObject {
             filesNote = "The files list couldn't be read. \(turtleName) will try again in a moment."      // review m1
         }
     }
+
+    /// The next page of files, when the end of the list scrolls into view.
+    func moreFiles() async {
+        guard filesMore, !loadingMoreFiles else { return }
+        loadingMoreFiles = true
+        defer { loadingMoreFiles = false }
+        filesWanted += AppModel.filesPage
+        await loadFiles()
+    }
+    private var loadingMoreFiles = false
 
     func loadAccess() async {
         guard !preview else { return }
@@ -832,10 +850,11 @@ final class AppModel: ObservableObject {
     }
 
     /// The macOS folder picker (folders only); the person picking it is their consent for the app.
-    func chooseFolder(_ title: String) -> URL? {
+    func chooseFolder(_ title: String, prompt: String = "Allow", message: String? = nil) -> URL? {
         let p = NSOpenPanel()
         p.title = title
-        p.prompt = "Allow"
+        p.prompt = prompt
+        if let msg = message { p.message = msg }
         p.canChooseFiles = false
         p.canChooseDirectories = true
         p.canCreateDirectories = true
@@ -1664,6 +1683,7 @@ final class AppModel: ObservableObject {
         recommendation = nil
         loops = nil
         fileGroups = nil
+        filesWanted = AppModel.filesPage; filesMore = false
         folders = nil
         capabilities = nil
         apps = nil
