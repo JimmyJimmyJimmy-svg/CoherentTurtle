@@ -3,6 +3,16 @@
   <channel>
     <title>Coherent Turtle</title>
     <item>
+      <title>Version 0.1.4</title>
+      <pubDate>Thu, 17 Dec 2026 02:46:32 GMT</pubDate>
+      <sparkle:version>35</sparkle:version>
+      <sparkle:shortVersionString>0.1.4</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <description>&lt;p&gt;Turtles can now say hello to each other, if you want them to.&lt;/p&gt;
+&lt;ul&gt;&lt;li&gt;&lt;b&gt;Turtle mesh, off unless you turn it on.&lt;/b&gt; In Settings &amp;gt; Turtle mesh, Learn More shows exactly how it works before anything happens. Turn it on and your turtle can ping turtles run by people you know: "are you there?" and "yes, I'm here", with each turtle's name and Turtle version. Nothing else is shared: never your files, folders, prompts, results, models or keys.&lt;/li&gt;&lt;li&gt;&lt;b&gt;No server in between.&lt;/b&gt; You and the other person pick a folder you both can see (a shared iCloud Drive or Dropbox folder, for example). Your turtles leave small locked notes there that only the two of them can read. Turtle never opens a network port.&lt;/li&gt;&lt;li&gt;&lt;b&gt;Your own record.&lt;/b&gt; Your turtle keeps its own record of every hello, ping and reply, on your Mac, and you can read it any time. Nobody keeps a central copy and nobody is scored.&lt;/li&gt;&lt;li&gt;&lt;b&gt;You stay in control.&lt;/b&gt; Block or remove any turtle, pause the mesh, or leave it and delete your record whenever you like. A note from another turtle can never run anything, open your files or change your settings; too many bad notes pause that link.&lt;/li&gt;&lt;li&gt;&lt;b&gt;Jimmy.&lt;/b&gt; Turning the mesh on adds Jimmy, the Originator turtle run by Turtle's creator, to your contacts. Nothing is sent to Jimmy and you can remove it.&lt;/li&gt;&lt;/ul&gt;</description>
+      <enclosure url="https://github.com/JimmyJimmyJimmy-svg/CoherentTurtle/releases/download/v0.1.4/Coherent-Turtle-0.1.4.dmg" length="112659292" type="application/octet-stream" sparkle:edSignature="Ti96+/rf2eI6T0Idy9tOuDyXlkFyJdwwfnBuGgoFpSJjHrSRifCXfokoZ9lqDu2DTsM+RbVmIzGGC/vlwJzHDA==" />
+    </item>
+    <item>
       <title>Version 0.1.3</title>
       <pubDate>Wed, 16 Dec 2026 03:39:22 GMT</pubDate>
       <sparkle:version>32</sparkle:version>
