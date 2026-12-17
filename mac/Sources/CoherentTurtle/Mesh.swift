@@ -51,6 +51,7 @@ struct MeshRow: Decodable, Identifiable {
     let result: String
     let note: String?
     let name: String?
+    let who: String?
     let h: String
     var id: String { h }
 }
@@ -353,7 +354,7 @@ struct MeshLedgerSheet: View {
                     VStack(alignment: .leading, spacing: 1) {
                         Text("\(Mesh.when(r.at) ?? r.at)  \(r.dir == "in" ? "received" : r.dir == "out" ? "sent" : "")"
                              + " \(r.kind): \(r.result)").font(.caption)
-                        let extra = [r.link.map { "turtle \($0)" }, r.name, r.note].compactMap { $0 }
+                        let extra = (r.who != nil ? [r.who, r.note] : [r.link.map { "turtle \($0)" }, r.name, r.note]).compactMap { $0 }
                         if !extra.isEmpty {
                             Text(extra.joined(separator: " · ")).font(.caption2).foregroundColor(.secondary)
                         }

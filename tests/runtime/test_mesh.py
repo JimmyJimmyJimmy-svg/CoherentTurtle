@@ -144,6 +144,13 @@ class Consent(Pair):
         j = [l for l in st["links"] if l["id"] == "jimmy"][0]
         self.assertEqual((j["name"], j["subtitle"], j["state"]), ("Jimmy", "Originator turtle", "contact"))
         self.assertFalse(list((self.w / "share").iterdir()))   # nothing sent anywhere
+        led = json.loads(subprocess.run([sys.executable, "-B", str(KIT / "core/mesh/mesh.py"), "ledger", "--json"],
+                                        env={**os.environ, "MESH_HOME": str(self.w / "a")}, capture_output=True,
+                                        text=True).stdout)
+        self.assertTrue(led["intact"])        # the display label is added after the chain check, never stored
+        self.assertIn("Jimmy · Originator turtle", [r.get("who") for r in led["rows"]])
+        self.assertEqual(led["count"], len(led["rows"]))
+        self.assertTrue(all(r.get("who") is None for r in led["rows"] if r.get("link") != "jimmy"))
         with self.st("a") as s:
             self.assertRaises(mesh.Refused, mesh.cmd_ping, s, "jimmy")
             mesh.cmd_remove(s, "jimmy")

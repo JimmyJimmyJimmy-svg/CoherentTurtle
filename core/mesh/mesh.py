@@ -779,6 +779,10 @@ def public_link(link: dict) -> dict:
     return out
 
 
+# Only Jimmy's rows get a label; other turtles keep "turtle <id>" so a look-alike name can't pass as Jimmy.
+JIMMY_LABEL = "Jimmy · Originator turtle"
+
+
 def cmd_status(st: Store) -> dict:
     ident = st.identity()
     me = None
@@ -863,7 +867,11 @@ def main(argv):
             elif cmd == "ledger":
                 rows, ok = ledger_rows(st.root)
                 lim = int(arg(args, "--limit", "200"))
-                out = {"intact": ok, "count": len(rows), "rows": rows[-lim:] if lim > 0 else []}
+                shown = rows[-lim:] if lim > 0 else []
+                for r in shown:         # display only, after the chain check; nothing stored changes
+                    if r.get("link") == "jimmy":
+                        r["who"] = JIMMY_LABEL
+                out = {"intact": ok, "count": len(rows), "rows": shown}
             elif cmd == "card":
                 out = cmd_card(st)
             elif cmd in ("pause", "unpause"):
