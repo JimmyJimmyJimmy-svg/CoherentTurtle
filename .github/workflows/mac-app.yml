@@ -62,12 +62,22 @@ jobs:
           key: mac-app-${{ env.XCODE_ID }}-${{ hashFiles('lib/install/tools.lock', 'lib/install/engines.lock', 'lib/install/opencode.lock', 'mac/Package.swift', 'core/mesh/turtle-net/Cargo.lock') }}
 
       - name: Rust for turtle-net (the mesh's network helper)
+        # The macos-15 image ships Rust (rustup + stable): use it as it is. Install only when no cargo works, and never
+        # hide output (run 50112253716 failed here in 45 ms with rustup's output sent to /dev/null and no message).
         run: |
-          command -v rustup >/dev/null || { curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal; }
-          source "$HOME/.cargo/env" 2>/dev/null || true
-          rustup toolchain install stable --profile minimal >/dev/null && rustup default stable >/dev/null
-          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          set -x
+          case ":$PATH:" in *":$HOME/.cargo/bin:"*) ;; *) export PATH="$HOME/.cargo/bin:$PATH" ;; esac
+          if ! cargo --version; then
+            if command -v rustup; then
+              rustup show || true
+              rustup default stable
+            else
+              curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o "$RUNNER_TEMP/rustup-init.sh"
+              sh "$RUNNER_TEMP/rustup-init.sh" -y --profile minimal --default-toolchain stable
+            fi
+          fi
           rustc --version; cargo --version
+          dirname "$(command -v cargo)" >> "$GITHUB_PATH"
 
       - name: App tests (informational; also a first compile of every target)
         continue-on-error: true
