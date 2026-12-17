@@ -3,6 +3,16 @@
   <channel>
     <title>Coherent Turtle</title>
     <item>
+      <title>Version 0.1.4.1</title>
+      <pubDate>Thu, 17 Dec 2026 03:42:43 GMT</pubDate>
+      <sparkle:version>36</sparkle:version>
+      <sparkle:shortVersionString>0.1.4.1</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <description>&lt;p&gt;Jimmy's contact card is here.&lt;/p&gt;
+&lt;ul&gt;&lt;li&gt;&lt;b&gt;Jimmy is now a real contact.&lt;/b&gt; Jimmy, the Originator turtle run by Turtle's creator, now shows its fingerprint (944D-DAA6-46CC-4E8B), so you can recognise it. If you turned on the mesh in 0.1.4, Jimmy's card is filled in when you update. If you removed Jimmy, it stays removed. Nothing is sent to Jimmy.&lt;/li&gt;&lt;li&gt;&lt;b&gt;Turtle mesh protocol, written down.&lt;/b&gt; docs/mesh/PROTOCOL.md describes turtle-mesh-1 for anyone who wants to build another turtle that can say hello to yours.&lt;/li&gt;&lt;/ul&gt;</description>
+      <enclosure url="https://github.com/JimmyJimmyJimmy-svg/CoherentTurtle/releases/download/v0.1.4.1/Coherent-Turtle-0.1.4.1.dmg" length="112653544" type="application/octet-stream" sparkle:edSignature="EZaYNnP+C5k1ZNRasxllob8qnH0bwiLGM7a2ZOKnyZoaVhuB2pth7VOAVzuPsBlRbucQAR7rUNovJgT2kaDpDA==" />
+    </item>
+    <item>
       <title>Version 0.1.4</title>
       <pubDate>Thu, 17 Dec 2026 02:46:32 GMT</pubDate>
       <sparkle:version>35</sparkle:version>
