@@ -1,0 +1,4 @@
+# What lookatmyquant 0.8.7 (engine lamq) needs beyond lib/install/mlx.lock, for Python 3.12 on macOS Apple silicon
+# (pip install --require-hashes --only-binary=:all: -r mlx.lock -r lamq.lock). Its other dependencies (numpy,
+# safetensors, tokenizers, huggingface-hub, mlx, mlx-lm) come from mlx.lock at those pinned versions.
+pillow==13.0.0 --hash=sha256:fc481f742ccda20e9ed760b8f978dff50f2a4e9bc253ac167fb0a05b0783ef52

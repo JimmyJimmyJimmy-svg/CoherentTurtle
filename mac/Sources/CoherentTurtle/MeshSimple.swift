@@ -1,0 +1,477 @@
+import AppKit
+import SwiftUI
+import TurtleCore
+
+// Turtle 0.1.6 (N3): the simple mesh (owner 2026-12-17: "the experience from a user perspective should be as seamless
+// and frictionless as possible"). One consent, once (three lines; the full texts behind Learn more). Connect = one
+// code: New Connection -> Invite shows a code, Join takes one. The key check happens inside the code-locked pairing
+// and shows as a small Verified badge. Relay, Relay only, limits, record and fingerprints live behind Details and
+// Advanced. Every word shown comes from the toolkit (`organism mesh consent|connect|settings --json`) or is a label.
+
+struct MeshConsentText: Decodable {
+    struct Part: Decodable { let heading: String; let text: String }
+    struct Group: Decodable { let title: String; let version: String; let sections: [Part] }
+    let version: String
+    let title: String
+    let lines: [String]
+    let new_line: String?
+    let details: [Group]
+}
+
+struct MeshConsentState: Decodable { let version: String; let current: Bool; let new_line: String? }
+struct MeshPairing: Decodable { let id: String; let code: String?; let until: Int? }
+struct MeshSettingsReply: Decodable {
+    let relay: String?
+    let relay_spec: String?
+    let relay_only: Bool?
+    let running: Bool?
+}
+
+extension MeshModel {
+    /// Everything (pings, projects, internet) agreed in its current version.
+    var consentCurrent: Bool { status?.on == true && status?.consent?.current == true }
+
+    func loadConsent(_ t: Toolkit) async {
+        let (x, e) = await Mesh.call(t, ["consent"], as: MeshConsentText.self)
+        if let x = x { consentText = x } else { note = e ?? "Couldn't read the text. Try again in a moment." }
+    }
+
+    func agreeAll(_ t: Toolkit, name: String) async -> Bool {
+        guard let v = consentText?.version else { return false }
+        return await act(t, ["on", "--agree-all", v, "--name", name])
+    }
+
+    func loadSettings(_ t: Toolkit) async {
+        let (s, _) = await Mesh.call(t, ["settings"], as: MeshSettingsReply.self)
+        if let s = s { settings = s }
+    }
+
+    func setSettings(_ t: Toolkit, _ args: [String]) async {
+        busy = true
+        defer { busy = false }
+        let (s, e) = await Mesh.call(t, ["settings"] + args, as: MeshSettingsReply.self)
+        if let s = s { settings = s; note = nil } else { note = "That didn't work: \(e ?? "no answer")" }
+    }
+
+    static func plain(_ e: String?) -> String {
+        var s = (e ?? "no answer").trimmingCharacters(in: .whitespacesAndNewlines)
+        for p in ["mesh: ", "project: "] where s.hasPrefix(p) { s = String(s.dropFirst(p.count)) }
+        return Projects.cap(s)
+    }
+}
+
+/// A small green "Verified" badge; tap shows the fingerprints (detail on demand).
+struct VerifiedBadge: View {
+    let theirs: String?
+    var mine: String?
+    @State private var show = false
+
+    var body: some View {
+        Button { show.toggle() } label: {
+            Label("Verified", systemImage: "checkmark.seal.fill").font(.caption).foregroundColor(.green)
+        }
+        .buttonStyle(.plain)
+        .help("Checked automatically by the code")
+        .popover(isPresented: $show) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Checked automatically: this turtle's key came inside the one-time code, so nobody else "
+                     + "could have answered it.").fixedSize(horizontal: false, vertical: true)
+                if let f = theirs { Text("Theirs  \(f)").font(.system(.caption, design: .monospaced)).textSelection(.enabled) }
+                if let f = mine { Text("Yours   \(f)").font(.system(.caption, design: .monospaced)).textSelection(.enabled) }
+            }
+            .font(.callout).padding(12).frame(width: 300)
+        }
+    }
+}
+
+struct StatusDot: View {
+    let dot: String?
+    var body: some View {
+        Circle().fill(dot == "green" ? Color.green : dot == "yellow" ? Color.orange : Color.secondary.opacity(0.5))
+            .frame(width: 8, height: 8)
+    }
+}
+
+// MARK: - the one consent
+
+struct OneConsentSheet: View {
+    @EnvironmentObject var m: AppModel
+    @ObservedObject var mm: MeshModel
+    @Binding var shown: Bool
+    /// what to open after the yes (New Connection, Start a Project), so the person lands where they were going
+    var then: (() -> Void)?
+    /// CI screenshots only
+    var sample: MeshConsentText?
+    var sampleOneLine = false
+    @State var more = false
+    @State var name = ""
+
+    /// Already on with an older yes: one line + Agree, never the whole screen again.
+    var oneLine: Bool { sampleOneLine || (mm.status?.on == true && mm.status?.consent?.current == false) }
+
+    var body: some View {
+        let x = sample ?? mm.consentText
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Turtle mesh").font(.title2).bold()
+            if let x = x {
+                VStack(alignment: .leading, spacing: 6) {
+                    if oneLine {
+                        Text(x.new_line ?? "").fixedSize(horizontal: false, vertical: true)
+                    } else {
+                        ForEach(x.lines, id: \.self) { Text($0).fixedSize(horizontal: false, vertical: true) }
+                    }
+                }
+                .font(.body)
+                DisclosureGroup("Learn more", isExpanded: $more) {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 10) {
+                            TextField("Name others see", text: $name)
+                            ForEach(x.details, id: \.title) { g in
+                                Text(g.title).font(.headline).padding(.top, 4)
+                                ForEach(g.sections, id: \.heading) { p in
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(p.heading).font(.subheadline).bold()
+                                        Text(p.text).font(.callout).foregroundColor(.secondary)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
+                                }
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .frame(height: 300)
+                }
+            } else {
+                ProgressView().controlSize(.small)
+            }
+            if let n = mm.note { Text(n).font(.caption).foregroundColor(.red).fixedSize(horizontal: false, vertical: true) }
+            HStack {
+                Spacer()
+                if sample == nil && mm.consentCurrent {
+                    Button("Done") { shown = false }.keyboardShortcut(.defaultAction)
+                } else {
+                Button("Not Now") { shown = false }.keyboardShortcut(.cancelAction)
+                Button(oneLine ? "Agree" : "Turn On") {
+                    Task {
+                        let n = name.trimmingCharacters(in: .whitespaces)
+                        if await mm.agreeAll(m.toolkit, name: n.isEmpty ? m.turtleName : n) {
+                            shown = false
+                            if let then = then { DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { then() } }
+                        }
+                    }
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(x == nil || mm.busy)
+                }
+            }
+        }
+        .padding(20)
+        .frame(width: 460)
+        .onAppear { more = false }
+        .task {
+            name = mm.status?.me?.name ?? m.turtleName
+            if sample == nil && !m.preview { mm.note = nil; await mm.loadConsent(m.toolkit) }
+        }
+    }
+}
+
+// MARK: - New Connection: Invite (shows a code) or Join (takes one)
+
+struct NewConnectionSheet: View {
+    enum Stage: Equatable { case choose, invite, join, project, done }
+
+    @EnvironmentObject var m: AppModel
+    @ObservedObject var mm: MeshModel
+    @Binding var shown: Bool
+    @State var stage: Stage = .choose
+    @State var code: String?          // the code we made (Invite)
+    @State var linkId: String?
+    @State var entered = ""           // the code typed (Join)
+    @State var result: JV?            // what Join brought back (a turtle, or a project invitation)
+    @State var doneName: String?
+    @State var doneVerified = false
+    @State var doneLine: String?
+    @State var copied = false
+    @State var problem: String?
+    @State var busy = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            switch stage {
+            case .choose: choose
+            case .invite: invite
+            case .join: join
+            case .project: project
+            case .done: done
+            }
+            if let p = problem {
+                Text(p).font(.caption).foregroundColor(.red).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(20)
+        .frame(width: stage == .project ? 580 : 420)
+        .task(id: stage) { if stage == .invite { await waitForJoin() } }
+    }
+
+    var choose: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("New connection").font(.title2).bold()
+            HStack(spacing: 12) {
+                bigButton("Invite", "person.crop.circle.badge.plus") { stage = .invite; Task { await makeCode() } }
+                bigButton("Join", "arrow.right.circle") { stage = .join }
+            }
+            HStack { Spacer(); Button("Cancel") { shown = false }.keyboardShortcut(.cancelAction) }
+        }
+    }
+
+    func bigButton(_ title: String, _ image: String, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 6) {
+                Image(systemName: image).font(.system(size: 26))
+                Text(title).font(.headline)
+            }
+            .frame(maxWidth: .infinity, minHeight: 84)
+        }
+        .buttonStyle(.bordered)
+    }
+
+    var invite: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Invite").font(.title2).bold()
+            if let c = code {
+                HStack {
+                    Text(c).font(.system(.title, design: .monospaced)).textSelection(.enabled)
+                    Spacer()
+                    Button(copied ? "Copied" : "Copy") {
+                        Projects.copy(c)
+                        copied = true
+                    }
+                }
+                .padding(12)
+                .background(RoundedRectangle(cornerRadius: 8).fill(Color.secondary.opacity(0.1)))
+                Text("Works once, for 10 minutes.").font(.callout).foregroundColor(.secondary)
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.small)
+                    Text("Waiting…").font(.callout).foregroundColor(.secondary)
+                }
+            } else if problem == nil {
+                ProgressView().controlSize(.small)
+            }
+            HStack { Spacer(); Button("Done") { shown = false }.keyboardShortcut(.defaultAction) }
+        }
+    }
+
+    var join: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Join").font(.title2).bold()
+            TextField("Code", text: $entered)
+                .font(.system(.title3, design: .monospaced))
+                .onSubmit { Task { await useCode() } }
+            HStack {
+                Spacer()
+                Button("Cancel") { shown = false }.keyboardShortcut(.cancelAction)
+                Button("Connect") { Task { await useCode() } }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(busy || entered.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+            if busy { ProgressView().controlSize(.small) }
+        }
+    }
+
+    /// A project code: the invitation is shown (the starter's text, boxed), and Join is the yes to it.
+    var project: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if let inv = result?["invitation"] {
+                InvitationView(inv: inv, verified: true).frame(maxHeight: 520)
+                HStack {
+                    Spacer()
+                    Button("Not Now") { shown = false }.keyboardShortcut(.cancelAction)
+                    Button("Join") { Task { await joinProject(inv) } }
+                        .keyboardShortcut(.defaultAction).disabled(busy)
+                }
+            }
+        }
+    }
+
+    var done: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 10) {
+                Image(systemName: "checkmark.circle.fill").font(.system(size: 30)).foregroundColor(.green)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(doneLine ?? "Connected to \(doneName ?? "the other turtle")").font(.title3).bold()
+                        .fixedSize(horizontal: false, vertical: true)
+                    if doneVerified { VerifiedBadge(theirs: nil, mine: mm.status?.me?.fingerprint) }
+                }
+            }
+            HStack { Spacer(); Button("Done") { shown = false }.keyboardShortcut(.defaultAction) }
+        }
+    }
+
+    // MARK: actions (each one toolkit command)
+
+    func makeCode() async {
+        guard !m.preview else { return }
+        problem = nil
+        let (r, e) = await Mesh.call(m.toolkit, ["connect", "invite"], as: JV.self)
+        if let c = r?["code"].str {
+            code = c
+            linkId = r?["id"].str
+        } else {
+            problem = MeshModel.plain(e)
+        }
+    }
+
+    /// Invite: the app syncs every 3 s while the code is shown; when the other turtle used it, the link appears.
+    func waitForJoin() async {
+        guard !m.preview else { return }
+        while stage == .invite && !Task.isCancelled {
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            guard let id = linkId, !Task.isCancelled else { continue }
+            _ = await Mesh.call(m.toolkit, ["sync"], as: MeshOK.self)
+            await mm.load(m.toolkit)
+            if let l = mm.status?.links.first(where: { $0.id == id }) {
+                doneName = l.name
+                doneVerified = true
+                stage = .done
+                return
+            }
+            if !(mm.status?.pairing ?? []).contains(where: { $0.id == id }) {
+                problem = "The code wasn't used in time. Make a new one."
+                code = nil
+                stage = .choose
+                return
+            }
+        }
+    }
+
+    func useCode() async {
+        let c = entered.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !c.isEmpty, !busy else { return }
+        busy = true
+        defer { busy = false }
+        problem = nil
+        let (r, e) = await Mesh.call(m.toolkit, ["connect", "join", "--code", c], as: JV.self)
+        guard let r = r else { problem = MeshModel.plain(e); return }
+        result = r
+        if r["kind"].str == "project" {
+            stage = .project
+        } else {
+            doneName = r["name"].str
+            doneVerified = r["verified"].bool
+            await mm.load(m.toolkit)
+            stage = .done
+        }
+    }
+
+    func joinProject(_ inv: JV) async {
+        guard let h = inv["agree"].str, let c = result?["code"].str else { return }
+        busy = true
+        defer { busy = false }
+        let (v, e) = await ProjectsModel.call(m.toolkit, ["join", "--code", c, "--agree", h], timeout: 120)
+        if v == nil { problem = e ?? "That didn't work."; return }
+        let starter = inv["from"]["name"].str ?? "the starter"
+        doneLine = "Asked to join \(inv["convener_text"]["name"].str ?? "the project"). You're in when \(starter) says yes."
+        doneVerified = false
+        stage = .done
+    }
+}
+
+// MARK: - Settings: details and advanced (all optional)
+
+struct MeshAdvanced: View {
+    @EnvironmentObject var m: AppModel
+    @ObservedObject var mm: MeshModel
+    @State private var relay = ""
+    @State private var showInviteFolder = false
+    @State private var showJoinFolder = false
+
+    var body: some View {
+        DisclosureGroup("Advanced") {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    TextField("Relay (empty = Turtle's relay)", text: $relay)
+                        .font(.system(.callout, design: .monospaced))
+                    Button("Save") { Task { await mm.setSettings(m.toolkit, ["--relay", relay]) } }
+                        .disabled(mm.busy || relay == (mm.settings?.relay_spec ?? ""))
+                }
+                Toggle("Relay only (hide my address)", isOn: Binding(
+                    get: { mm.settings?.relay_only ?? false },
+                    set: { v in Task { await mm.setSettings(m.toolkit, ["--relay-only", v ? "on" : "off"]) } }))
+                Text("Default: direct connection, relay when direct isn't possible. Relay only is slower; the other "
+                     + "turtles then never see your address.")
+                    .font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+                if let l = mm.status?.limits {
+                    Text("Limits per connection: \(l.in_per_day ?? 0) messages in and \(l.out_per_day ?? 0) out a day, "
+                         + "\(l.message_bytes ?? 0) bytes each. Each project has its own limits (open the project).")
+                        .font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+                HStack {
+                    Button("Invite Through a Shared Folder...") { mm.lastCode = nil; showInviteFolder = true }
+                    Button("Join Through a Shared Folder...") { showJoinFolder = true }
+                }
+                .controlSize(.small)
+            }
+            .padding(.top, 4)
+        }
+        .task {
+            guard !m.preview else { return }
+            await mm.loadSettings(m.toolkit)
+            relay = mm.settings?.relay_spec ?? ""
+        }
+        .sheet(isPresented: $showInviteFolder) { MeshInviteSheet(mm: mm, shown: $showInviteFolder).environmentObject(m) }
+        .sheet(isPresented: $showJoinFolder) { MeshJoinSheet(mm: mm, shown: $showJoinFolder).environmentObject(m) }
+    }
+}
+
+// MARK: - the Wi-Fi-style menu drawn as a plain view, for the CI screenshots of the first-run flow
+
+/// Menus can't be captured on a runner; this draws the same items MeshBar puts in its menu.
+struct MeshMenuPicture: View {
+    let on: Bool
+    let links: [(String, String, Bool)]      // name, dot, verified
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            row(on ? "Turn Mesh Off" : "Turn Mesh On...")
+            Divider().padding(.vertical, 4)
+            if on && links.isEmpty { row("No connections yet", dim: true) }
+            ForEach(links.indices, id: \.self) { i in
+                HStack(spacing: 8) {
+                    StatusDot(dot: links[i].1)
+                    Text(links[i].0)
+                    if links[i].2 { Image(systemName: "checkmark.seal.fill").foregroundColor(.green).font(.caption) }
+                    Spacer()
+                    Image(systemName: "chevron.right").font(.caption).foregroundColor(.secondary)
+                }
+                .padding(.horizontal, 10).padding(.vertical, 3)
+            }
+            if on || !links.isEmpty { Divider().padding(.vertical, 4) }
+            row("New Connection...")
+            row("Start a Project...")
+            Divider().padding(.vertical, 4)
+            row("Details...")
+        }
+        .padding(.vertical, 6)
+        .frame(width: 260)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .windowBackgroundColor)))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.secondary.opacity(0.3)))
+        .padding(16)
+    }
+
+    func row(_ s: String, dim: Bool = false) -> some View {
+        Text(s).foregroundColor(dim ? .secondary : .primary).padding(.horizontal, 10).padding(.vertical, 3)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+enum MeshSamples {
+    static let consent = MeshConsentText(
+        version: "x", title: "Turtle mesh",
+        lines: ["Link your turtle with people you choose.",
+                "Your Mac connects directly to people you link with; they can see your internet address.",
+                "It accepts connections only from them, while needed."],
+        new_line: "New: your Mac connects directly to people you link with; they can see your internet address.",
+        details: [.init(title: "Internet connections", version: "x",
+                        sections: [.init(heading: "Direct connections",
+                                         text: "Your turtle connects directly, over the internet, to the turtles you link with.")])])
+}

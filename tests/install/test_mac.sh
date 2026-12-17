@@ -72,11 +72,12 @@ EOF
 chmod +x "$TB/xattr"
 "$TB/bash" -c 'echo "toolkit scripts run with bash $BASH_VERSION"'
 
-# --- what the installer downloads, as local files with their own lock
+# --- what the installer downloads, as local files with their own lock (stand-ins quote the host path: in mac-app's
+# step 16 it is inside "Coherent Turtle.app"; unquoted, the stand-in Python failed and 47 checks with it, runs 50008465000/50155834914)
 mkdir -p "$T/pydist/python/bin"
-printf '#!/bin/sh\nexec %s "$@"\n' "$HOSTPY" > "$T/pydist/python/bin/python3"; chmod +x "$T/pydist/python/bin/python3"
+printf '#!/bin/sh\nexec "%s" "$@"\n' "$HOSTPY" > "$T/pydist/python/bin/python3"; chmod +x "$T/pydist/python/bin/python3"
 tar -czf "$T/py.tgz" -C "$T/pydist" python
-printf '#!/bin/sh\nexec %s "$@"\n' "$HOSTJQ" > "$T/jq.bin"; chmod +x "$T/jq.bin"
+printf '#!/bin/sh\nexec "%s" "$@"\n' "$HOSTJQ" > "$T/jq.bin"; chmod +x "$T/jq.bin"
 { echo "version python 3.12.16+test"; echo "version jq 1.8.2"
   echo "python test-plat $(sha "$T/py.tgz") file://$T/py.tgz"; echo "jq test-plat $(sha "$T/jq.bin") file://$T/jq.bin"; } > "$T/tools.lock"
 sed "s/^python test-plat [0-9a-f]*/python test-plat $(printf '0%.0s' $(seq 64))/" "$T/tools.lock" > "$T/tools-bad.lock"

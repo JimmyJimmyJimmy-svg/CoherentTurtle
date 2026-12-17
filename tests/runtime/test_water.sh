@@ -19,7 +19,9 @@ for p in claude codex gemini antigravity open; do
 done
 out="$(organism water sub-billing --task t --pipe claude --model claude-x-test --dry-run)"
 check "claude forwards its model" contains "$out" "--model claude-x-test"
-out="$(organism water sub-billing --task t --pipe codex --model claude-x-test --dry-run | tail -1)"
+# the command itself (lines 4+: the prompt keeps its newlines since water stopped using printf %q)
+out="$(organism water sub-billing --task t --pipe codex --model claude-x-test --dry-run | sed 1,3d)"
+check "the codex command is printed" contains "$out" "codex exec"
 check_not "codex ignores a claude model name" contains "$out" "claude-x-test"
 out="$(organism water sub-billing --task t --pipe codex --model gpt-5-test --dry-run)"
 check "codex forwards a gpt model" contains "$out" "model=gpt-5-test"
@@ -48,7 +50,7 @@ out="$(ORGANISM_PIPE_OVERRIDE=open:local organism water sub-billing --task t --d
 check "failover to open:local" contains "$out" "127.0.0.1:8080"
 out="$(organism water root --task "plan the week" --dry-run)"
 check "root can be watered" contains "$out" "cwd=$PWD"
-out="$(organism water sub-billing --task "continue" --resume abc-123 --dry-run | tail -1)"
+out="$(organism water sub-billing --task "continue" --resume abc-123 --dry-run | sed 1,3d)"
 check "resume passes the session id" contains "$out" "--resume abc-123"
 check_rc "resume on a non-claude pipe refused" 2 organism water sub-billing --task t --resume abc --pipe codex --dry-run
 jq '(.members[] | select(.id=="sub-support")) += {"status": "RETIRED"}' .organism/registry.json > r.tmp && mv r.tmp .organism/registry.json

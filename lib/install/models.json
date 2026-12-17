@@ -1,5 +1,5 @@
 {
- "_doc": "Models organism model get can download (one file each, checked against its sha256 before use, resumable). min_total_mb: the machine memory (Apple silicon: unified memory) at which the model is recommended; context: what the engine is started with. Licences are the model authors'; files are downloaded by the person running the command, not shipped with the toolkit.",
+ "_doc": "Models organism model get can download (one file each, checked against its sha256 before use, resumable). min_total_mb: the machine memory (Apple silicon: unified memory) at which the model is recommended; context: what the engine is started with at most (smaller when the machine's memory needs it: core/model/found.py fit_context). kv_mb_per_1k: the KV cache (q8_0) per 1024 tokens, read from the GGUF header (attention layers x KV heads x (key + value length)). Licences are the model authors'; files are downloaded by the person running the command, not shipped with the toolkit.",
  "models": [
   {
    "id": "qwen3.5-4b",
@@ -11,6 +11,7 @@
    "sha256": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
    "url": "https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/e87f176479d0855a907a41277aca2f8ee7a09523/Qwen3.5-4B-Q4_K_M.gguf",
    "min_total_mb": 0,
+   "kv_mb_per_1k": 17,
    "context": 32768,
    "for": "8-15 GB machines: proves the loop, small jobs"
   },
@@ -24,6 +25,7 @@
    "sha256": "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8",
    "url": "https://huggingface.co/unsloth/Qwen3.5-9B-GGUF/resolve/3885219b6810b007914f3a7950a8d1b469d598a5/Qwen3.5-9B-Q4_K_M.gguf",
    "min_total_mb": 14500,
+   "kv_mb_per_1k": 17,
    "context": 65536,
    "for": "16-47 GB machines: real work, leaves room for your apps"
   },
@@ -37,8 +39,129 @@
    "sha256": "3b46d1066bc91cc2d613e3bc22ce691dd77e6f0d33c9060690d24ce6de494375",
    "url": "https://huggingface.co/unsloth/Qwen3.5-35B-A3B-GGUF/resolve/bc014a17be43adabd7066b7a86075ff935c6a4e2/Qwen3.5-35B-A3B-Q4_K_M.gguf",
    "min_total_mb": 45000,
+   "kv_mb_per_1k": 11,
    "context": 65536,
    "for": "48 GB and more: the strongest that runs fast (mixture of experts)"
+  },
+  {
+   "id": "lamq-qwen4-35b-a3b-3.5gb",
+   "name": "Qwen4 35B-A3B (LookAtMyQuant, 3.5 GB in memory)",
+   "format": "lamq",
+   "licence": "Apache-2.0 (base model Qwen/Qwen4-35B-A3B; the packed build's own page states no licence)",
+   "repo": "shinmegamiboson/Qwen4-35B-A3B-LookAtMyQuant-3.5-17.1GB",
+   "revision": "80a08ecdc5c7cd0e95bac145ce3d8f6a14d69f04",
+   "size": 19929168216,
+   "resident_mb": 3338,
+   "streams": true,
+   "min_total_mb": 0,
+   "context": 16384,
+   "experimental": true,
+   "for": "8 GB Macs: a large model in little memory; most of it is read from the disk as it works (slower)"
+  },
+  {
+   "id": "lamq-inkling-2-mini-3.9gb-split",
+   "name": "Inkling 2 Mini (LookAtMyQuant, 3.9 GB in memory)",
+   "format": "lamq",
+   "licence": "Apache-2.0 plus the Inkling Acceptable Use Policy (base model thinkingmachines/Inkling-2-Mini; the packed build's own page states no licence)",
+   "repo": "shinmegamiboson/Inkling-2-Mini-LookAtMyQuant-3.9-5.6GB",
+   "revision": "c139358d84026fed1bf82378e982fd9e84a4d43e",
+   "size": 9374337412,
+   "resident_mb": 3700,
+   "streams": true,
+   "min_total_mb": 0,
+   "context": 16384,
+   "experimental": true,
+   "for": "8-16 GB Macs: part of it is read from the disk as it works (slower)"
+  },
+  {
+   "id": "lamq-qwen3.5-4b-turbo4",
+   "name": "Qwen3.5 4B Turbo4 (LookAtMyQuant)",
+   "format": "lamq",
+   "licence": "Apache-2.0 (base model Qwen/Qwen3.5-4B; the packed build's own page states no licence)",
+   "repo": "shinmegamiboson/Qwen3.5-4B-LookAtMyQuant-Turbo4-3.6GB",
+   "revision": "ce4d234b8c7d461e03ffa314e94e770b304137de",
+   "size": 3598540998,
+   "resident_mb": 3856,
+   "streams": false,
+   "min_total_mb": 0,
+   "context": 16384,
+   "experimental": true,
+   "for": "small Macs: the 4B model, faster on Apple's newest chips"
+  },
+  {
+   "id": "lamq-inkling-2-mini-3.9gb",
+   "name": "Inkling 2 Mini (LookAtMyQuant, 3.9 GB)",
+   "format": "lamq",
+   "licence": "Apache-2.0 plus the Inkling Acceptable Use Policy (base model thinkingmachines/Inkling-2-Mini; the packed build's own page states no licence)",
+   "repo": "shinmegamiboson/Inkling-2-Mini-LookAtMyQuant-3.9GB",
+   "revision": "da1cd5a55002dd38b57d5bfc66e4153dcd397b24",
+   "size": 4482606634,
+   "resident_mb": 4097,
+   "streams": false,
+   "min_total_mb": 0,
+   "context": 16384,
+   "experimental": true,
+   "for": "16 GB Macs: all in memory"
+  },
+  {
+   "id": "lamq-qwen4-35b-a3b-5.3gb",
+   "name": "Qwen4 35B-A3B (LookAtMyQuant, 5.3 GB in memory)",
+   "format": "lamq",
+   "licence": "Apache-2.0 (base model Qwen/Qwen4-35B-A3B; the packed build's own page states no licence)",
+   "repo": "shinmegamiboson/Qwen4-35B-A3B-LookAtMyQuant-5.3-17.5GB",
+   "revision": "8b8f65e274a31e9c706691c39c7930e219c3e3cf",
+   "size": 22094971400,
+   "resident_mb": 5054,
+   "streams": true,
+   "min_total_mb": 0,
+   "context": 16384,
+   "experimental": true,
+   "for": "16 GB Macs: a large model; part of it is read from the disk as it works (slower)"
+  },
+  {
+   "id": "lamq-qwen4-35b-a3b-11.8gb",
+   "name": "Qwen4 35B-A3B (LookAtMyQuant, 11.8 GB)",
+   "format": "lamq",
+   "licence": "Apache-2.0 (base model Qwen/Qwen4-35B-A3B; the packed build's own page states no licence)",
+   "repo": "shinmegamiboson/Qwen4-35B-A3B-LookAtMyQuant-11.8GB",
+   "revision": "d0cdc4f789fc6dc535f65b984e13492129ba0fe9",
+   "size": 19773079163,
+   "resident_mb": 11733,
+   "streams": false,
+   "min_total_mb": 0,
+   "context": 32768,
+   "experimental": true,
+   "for": "24 GB Macs: all in memory"
+  },
+  {
+   "id": "lamq-qwen4-35b-a3b-14.0gb",
+   "name": "Qwen4 35B-A3B (LookAtMyQuant, 14.0 GB)",
+   "format": "lamq",
+   "licence": "Apache-2.0 (base model Qwen/Qwen4-35B-A3B; the packed build's own page states no licence)",
+   "repo": "shinmegamiboson/Qwen4-35B-A3B-LookAtMyQuant-14.0GB",
+   "revision": "d2f4ea24f367a4df92e0f80ac558c3ccaba182fc",
+   "size": 21942994264,
+   "resident_mb": 13803,
+   "streams": false,
+   "min_total_mb": 0,
+   "context": 32768,
+   "experimental": true,
+   "for": "24 GB Macs and more: all in memory"
+  },
+  {
+   "id": "lamq-qwen4-35b-a3b-18.6gb",
+   "name": "Qwen4 35B-A3B (LookAtMyQuant, 18.6 GB)",
+   "format": "lamq",
+   "licence": "Apache-2.0 (base model Qwen/Qwen4-35B-A3B; the packed build's own page states no licence)",
+   "repo": "shinmegamiboson/Qwen4-35B-A3B-LookAtMyQuant-18.6GB",
+   "revision": "8e74cd0d3bc0d7a3abd0c22d5cc6b316d7521afa",
+   "size": 26485683643,
+   "resident_mb": 18135,
+   "streams": false,
+   "min_total_mb": 0,
+   "context": 32768,
+   "experimental": true,
+   "for": "32 GB Macs and more: the best of these builds"
   }
  ],
  "_image_doc": "Image models organism image can use. Each is a set of parts (the diffusion model, the text encoder it reads prompts with, the VAE that turns its output into pixels); parts already on this machine (e.g. downloaded by Unsloth into the Hugging Face cache) are used in place, missing ones are downloaded pinned like the models above. 'params' are the defaults the model's makers publish; a request may change width, height, steps, seed, cfg_scale and negative prompt only. mem_mb: memory a 1024x1024 image needs while it runs (starting value, replaced by what runs measure).",
@@ -159,5 +282,6 @@
     "turbo_match": "turbo|lightning"
    }
   }
- ]
+ ],
+ "_lamq_doc": "LookAtMyQuant models (format lamq): a Hugging Face repo at a pinned revision, every file checked against lib/install/lamq_models.lock.json (generated by lib/install/lamq_pin.py). Run by the lamq engine (lookatmyquant, MIT; Apple silicon only). resident_mb: the memory the build itself says it needs at its peak (weights, its KV cache and runtime); streams: the rest is read from the disk while it works. experimental: listed in the picker, never recommended until measured on small Macs (tests/mac/mem_small_mac.py)."
 }

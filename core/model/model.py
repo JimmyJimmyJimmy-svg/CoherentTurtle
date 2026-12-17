@@ -73,6 +73,9 @@ import model_probe  # noqa: E402
 import local_model  # noqa: E402
 import machine  # noqa: E402
 import slot as slotmod  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import found as fitmod  # noqa: E402  (the memory fit: one source for recommend, use, found models and the live view)
+import lamq  # noqa: E402  (LookAtMyQuant models and their engine)
 
 EP = "engine"                      # the endpoint name in the organism's open_endpoints.json
 KEY_ENV = "ORGANISM_ENGINE_KEY"
@@ -185,9 +188,10 @@ def _sha256(p: Path) -> str:
     return h.hexdigest()
 
 
-def download(url: str, dest: Path, sha256: str, size: int | None = None, quiet: bool = False) -> None:
+def download(url: str, dest: Path, sha256: str | None, size: int | None = None, quiet: bool = False) -> None:
     """Download url to dest through dest.part (resumed when it exists), refuse it unless its sha256 matches. A dropped
-    connection keeps the .part and says how far it got (run again to resume); only a complete file is hashed."""
+    connection keeps the .part and says how far it got (run again to resume); only a complete file is hashed.
+    sha256 None: the caller checks the file (lamq: small files pinned by their git blob id)."""
     part = dest.with_name(dest.name + ".part")
     have = part.stat().st_size if part.exists() else 0
     if size and have > size:
@@ -195,7 +199,7 @@ def download(url: str, dest: Path, sha256: str, size: int | None = None, quiet: 
         have = 0
 
     def finish() -> None:
-        if _sha256(part) != sha256:
+        if sha256 is not None and _sha256(part) != sha256:
             part.unlink()
             raise SystemExit(f"REFUSED: {dest.name} does not match its pinned sha256 (deleted; nothing used)")
         os.replace(part, dest)
@@ -251,7 +255,7 @@ def download(url: str, dest: Path, sha256: str, size: int | None = None, quiet: 
 
 # ------------------------------------------------------------------ engines
 def engine_for(fmt: str) -> str:
-    return "llama.cpp" if fmt == "gguf" else "mlx-lm"
+    return "llama.cpp" if fmt == "gguf" else "lamq" if fmt == "lamq" else "mlx-lm"
 
 
 def engine_home(engine: str) -> Path:
@@ -281,9 +285,13 @@ def engine_ok(engine: str) -> bool:
 
 def _untar(tgz: Path, into: Path, strip: int = 1) -> None:
     """Unpack below `into` only: no absolute or '..' names, no links pointing out, no devices or hard links (checked
-    here too, since Pythons without tarfile's data filter, e.g. 3.9-3.11, would follow them: P1 review m1)."""
+    here too, since Pythons without tarfile's data filter, e.g. 3.9-3.11, would follow them: P1 review m1).
+    A link that climbs with '..' but lands on a plain file inside the archive (lookatmyquant has one) is written as a
+    copy of that file, never as a link; one that lands outside, on a folder, on another link or on nothing is refused."""
+    import posixpath
     top = into.resolve()
     links: list[str] = []
+    copies: list[tuple[str, str]] = []
     with tarfile.open(tgz) as t:
         members = []
         for m in t.getmembers():
@@ -296,12 +304,36 @@ def _untar(tgz: Path, into: Path, strip: int = 1) -> None:
             if any(m.name == ln or m.name.startswith(ln + "/") for ln in links):
                 raise SystemExit(f"REFUSED: the archive writes through a link ({m.name}); nothing installed")
             if m.issym():
-                if os.path.isabs(m.linkname) or ".." in Path(m.linkname).parts:
+                target = posixpath.normpath(posixpath.join(posixpath.dirname(m.name), m.linkname))
+                if (os.path.isabs(m.linkname) or "\\" in m.linkname or target == ".."
+                        or target.startswith("../") or target == "."):
                     raise SystemExit(f"REFUSED: the archive links out of its folder ({m.name}); nothing installed")
                 links.append(m.name)
+                if ".." in Path(m.linkname).parts:
+                    copies.append((m.name, target))      # written as a copy after the plain files are out
+                    continue
             members.append(m)
+        kinds = {m.name: m for m in members}
+        for name, target in copies:
+            tm = kinds.get(target)
+            if tm is None or not tm.isfile():
+                raise SystemExit(f"REFUSED: the archive links to something that is not a file in it ({name}); "
+                                 "nothing installed")
         kw = {"filter": "data"} if hasattr(tarfile, "data_filter") else {}
         t.extractall(into, members=members, **kw)
+    for name, target in copies:
+        src, dst = into / target, into / name
+        dparent = dst.parent.resolve()
+        if (src.is_symlink() or not src.is_file() or top not in src.resolve().parents
+                or dparent != top.joinpath(*Path(name).parts[:-1])     # no link anywhere on the way to the copy
+                or dst.exists() or dst.is_symlink()):
+            raise SystemExit(f"REFUSED: the archive links out of its folder ({name}); nothing installed")
+        try:
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(src, dst)
+            os.chmod(dst, 0o644)
+        except OSError as e:
+            raise SystemExit(f"REFUSED: the archive's link {name} could not be copied ({e}); nothing installed")
 
 
 def _unzip(zp: Path, into: Path) -> None:
@@ -332,8 +364,8 @@ def install_engine(engine: str) -> Path:
         return engine_bin(engine)
     pl = plat()
     home = engine_home(engine)
-    if engine == "mlx-lm" and pl != "darwin-arm64":
-        raise SystemExit("mlx-lm runs only on Apple silicon Macs. On this machine use a GGUF model "
+    if engine in ("mlx-lm", "lamq") and pl != "darwin-arm64":
+        raise SystemExit(f"{engine} runs only on Apple silicon Macs. On this machine use a GGUF model "
                          "(organism model list) with llama.cpp.")
     vers, rows = lock("engines.lock")
     tmpd = Path(tempfile.mkdtemp(prefix=".engine-", dir=engines_dir()))
@@ -368,7 +400,7 @@ def install_engine(engine: str) -> Path:
             if ("python", pl) not in trows:
                 raise SystemExit(f"no pinned Python for {pl} in tools.lock")
             sha, url = trows[("python", pl)]
-            print(f"model: installing mlx-lm {vers.get('mlx-lm')} into {home}: the toolkit's pinned Python "
+            print(f"model: installing {engine} {vers.get(engine)} into {home}: the toolkit's pinned Python "
                   f"{tv.get('python')} (sha256 checked), then its packages from lib/install/mlx.lock (each hash checked)")
             tgz = tmpd / "python.tgz"
             download(url, tgz, sha)
@@ -376,11 +408,26 @@ def install_engine(engine: str) -> Path:
             (stage / "python").mkdir(parents=True)
             _untar(tgz, stage / "python")
             py = stage / "python" / "bin" / "python3"
+            locks = ["-r", os.environ.get("SEEDLING_MLX_LOCK") or str(KIT / "lib" / "install" / "mlx.lock")]
+            if engine == "lamq":       # the same MLX packages, plus what lookatmyquant needs beyond mlx-lm (lamq.lock)
+                locks += ["-r", str(KIT / "lib" / "install" / "lamq.lock")]
             r = subprocess.run([str(py), "-m", "pip", "install", "--disable-pip-version-check", "--no-input",
-                                "--require-hashes", "--only-binary=:all:", "-r",
-                                os.environ.get("SEEDLING_MLX_LOCK") or str(KIT / "lib" / "install" / "mlx.lock")])
+                                "--require-hashes", "--only-binary=:all:"] + locks)
             if r.returncode != 0:
-                raise SystemExit("pip could not install mlx-lm from the pinned list; nothing installed")
+                raise SystemExit(f"pip could not install {engine} from the pinned list; nothing installed")
+            if engine == "lamq":       # lookatmyquant itself: its source at a pinned commit (sha256), no build step;
+                if ("lamq", pl) not in rows:          # found by the engine's Python through a .pth file
+                    raise SystemExit(f"no pinned lookatmyquant for {pl}; see lib/install/engines.lock")
+                sha, url = rows[("lamq", pl)]
+                src = tmpd / "lamq.tgz"
+                download(url, src, sha)
+                _untar(src, stage / "src")
+                if not (stage / "src" / "runtime_mlx" / "cli.py").is_file():
+                    raise SystemExit("the lookatmyquant download has no runtime_mlx; nothing installed")
+                sp = next((stage / "python" / "lib").glob("python3.*/site-packages"), None)
+                if sp is None:
+                    raise SystemExit("the pinned Python has no site-packages folder; nothing installed")
+                (sp / "lookatmyquant-src.pth").write_text(str(home / "src") + "\n")
         (stage / ".complete").write_text(f"{engine} {vers.get(engine)} {pl}\n")
         if home.exists():
             shutil.rmtree(home)
@@ -434,6 +481,9 @@ def _detect(path: Path) -> dict:
                                           "holds it with config.json and the tokenizer files"}
         return {"format": None, "why": f"not a model file this toolkit can run yet (not GGUF; starts with {head!r}). "
                                       "Supported: GGUF files, and safetensors folders on Apple silicon"}
+    li = lamq.info(p)
+    if li:
+        return {"format": "lamq", "path": str(p.resolve()), "note": lamq.STREAM_NOTE if li["streams"] else ""}
     st = sorted(p.glob("*.safetensors"))
     if st and (p / "config.json").is_file():
         here = str(Path(__file__).resolve().parent)
@@ -818,6 +868,10 @@ def slug(s: str) -> str:
 
 
 # ------------------------------------------------------------------ models on this machine
+def lamq_dir(mid: str) -> Path:
+    return models_dir() / "lamq" / mid
+
+
 def present() -> dict:
     """id -> entry for every model on this machine (downloaded catalog models + imports), files that still exist.
     Entries that are not chat models carry kind ('draft', 'embedding'); they are never used (C4)."""
@@ -827,6 +881,12 @@ def present() -> dict:
     import found as foundmod
     out = {}
     for c in catalog():
+        if c.get("format") == "lamq":
+            d = lamq_dir(c["id"])
+            if (d / ".complete").is_file():
+                out[c["id"]] = {"id": c["id"], "path": str(d), "format": "lamq", "source": "downloaded",
+                                "context": c["context"], "name": c["name"]}
+            continue
         f = models_dir() / c["file"]
         if f.is_file():
             out[c["id"]] = {"id": c["id"], "path": str(f), "format": c["format"], "source": "downloaded",
@@ -847,17 +907,132 @@ def present() -> dict:
 
 
 def recommend(m: dict | None = None) -> dict:
+    """The biggest catalog model this machine is meant for (min_total_mb) that also fits its model budget at a context
+    of at least 16k (found.fit_context), and the context to start it with. Small Macs: <= 55% of memory (owner
+    2026-12-17: the 4B at 32k froze an 8 GB Mac)."""
     m = m or machine.detect()
     total = m.get("ram_mb") or 0
     apple = any(g.get("unified") for g in m.get("gpus") or [])
-    best = None
-    for c in catalog():
-        if c["min_total_mb"] <= total and (best is None or c["min_total_mb"] >= best["min_total_mb"]):
-            best = c
-    best = best or catalog()[0]
+    best, ctx, small = None, None, None
+    for c in sorted(catalog(), key=lambda c: c["min_total_mb"]):
+        if c["min_total_mb"] > total or c.get("experimental") or c.get("format") != "gguf":
+            continue
+        small = small or c
+        cx = fitmod.fit_context(c["size"] / (1 << 20), c.get("kv_mb_per_1k"), total, c.get("context"))
+        # never a model above its own budget (0.1.6): only models that fit at some context count; a bigger one wins
+        # when it fits at >= 16k (or at its own smaller context), or when nothing smaller fits at all
+        if cx and (best is None or cx >= min(fitmod.SMALL_CTX, c.get("context") or fitmod.SMALL_CTX)):
+            best, ctx = c, cx
+    fits = best is not None
+    if not fits:                # nothing fits this machine's budget: the smallest, said plainly
+        best, ctx = small or catalog()[0], fitmod.MIN_CTX
     why = (f"fits this Mac's {total // 1024} GB of memory" if apple else
            f"this machine has {total // 1024} GB of memory" + ("" if m.get("gpus") else " and no GPU (slow)"))
-    return {"model": best, "why": why, "total_mb": total, "apple_silicon": apple}
+    if not fits and total:
+        why = (f"the smallest model; it needs more memory than this machine's {total // 1024} GB leave for models, "
+               "so it may slow the machine down")
+    return {"model": best, "why": why, "total_mb": total, "apple_silicon": apple, "context": ctx, "fits": fits}
+
+
+def fitted_context(path: str | None, fmt: str | None, want: int | None, ram_mb: int | None = None) -> int:
+    """The context to start a model with on this machine: its own (want) or less, so weights + KV cache + engine stay
+    inside the model budget (found.model_budget_mb). A model too big for this machine gets the smallest context."""
+    ram = ram_mb if ram_mb is not None else (proc.memory().get("total_mb") or 0)
+    want = int(want or fitmod.LAUNCH_CTX)
+    p = Path(path or "")
+    if fmt == "lamq":           # the build's own peak memory already holds its cache for its context
+        return min(want, fitmod.SMALL_CTX) if ram and ram <= fitmod.SMALL_MAC_MB else want
+    try:
+        if fmt == "gguf" and p.is_file():
+            fit = fitmod.gguf_fit(p, sum(x.stat().st_size for x in fitmod.split_parts(p) if x.is_file()), ram, want)
+            c = fit.get("context") if fit.get("ok") else fitmod.MIN_CTX
+            return min(want, int(c or want))
+        size = sum(f.stat().st_size for f in p.rglob("*") if f.is_file()) if p.is_dir() else 0
+    except OSError:
+        return want
+    return min(want, fitmod.fit_context(size / (1 << 20), None, ram, want) or fitmod.MIN_CTX)
+
+
+def refit(root: Path, ch: dict | None = None, say=print) -> dict | None:
+    """Before an engine start: a context the person did not set (context_by != 'you') follows this machine's fit and
+    the memory guard's cap (context_cap, set by downshift). Rewrites the choice and the endpoint when it changes
+    (0.1.5 choices on 8 GB Macs carried 32k). Returns the choice."""
+    ch = ch or choice(root)
+    if not ch or ch.get("engine") in ("unsloth", None) or ch.get("context_by") == "you":
+        return ch
+    cat = {c["id"]: c for c in catalog()}
+    want = int(ch.get("context_want") or (cat.get(ch.get("model")) or {}).get("context") or ch.get("context")
+               or fitmod.LAUNCH_CTX)
+    new = fitted_context(ch.get("path"), ch.get("format"), want)
+    if ch.get("context_cap") and not _cap_expired(ch):
+        new = min(new, int(ch["context_cap"]))
+    if not ch.get("context_by") and ch.get("context"):
+        new = min(new, int(ch["context"]))     # a choice from before 0.1.7: lowered to fit, never raised (it may be
+                                               # a context the person set)
+    if new == ch.get("context"):
+        return ch
+    old = ch.get("context")
+    ch = dict(ch, context=new, context_want=want, context_by="fit")
+    _write_choice(root, ch)
+    say(f"model: {ch['model']} starts with a {new // 1024}k context on this machine (was {(old or 0) // 1024}k) so "
+        "it stays inside the memory it can use")
+    return ch
+
+
+CAP_DAYS = 7        # the memory guard's lower context holds this long (a spike from other apps does not last forever)
+
+
+def _cap_expired(ch: dict) -> bool:
+    import datetime as dt
+    try:
+        t = dt.datetime.strptime(str(ch.get("downshifted_at")), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc)
+    except ValueError:
+        return False
+    return time.time() - t.timestamp() > CAP_DAYS * 86400
+
+
+def restart_if_refit(root: Path, ch: dict, say=print) -> dict:
+    """Refit, and when the context changed while this organism's engine runs with the old one (a warm 0.1.5 engine
+    at 32k on an 8 GB Mac), stop it so the next start uses the new context."""
+    new = refit(root, ch, say=say) or ch
+    if new.get("context") != ch.get("context") and ch.get("port"):
+        ours, _ = holders(root, ch)
+        if ours:
+            _stop_pids(ours, root, ch, by="the turtle (a smaller context, to fit this Mac's memory)")
+    return new
+
+
+def downshift(root: Path, why: str) -> int | None:
+    """The memory guard (turtle): the Mac ran short of memory with this engine loaded. Lower the context one step
+    (never below MIN_CTX); the next start uses it. None when it is already at the smallest: a smaller model is the
+    fix (engine problem out_of_memory, choose_model)."""
+    ch = choice(root)
+    if not ch or ch.get("engine") in ("unsloth", None):
+        return None
+    cur = int(ch.get("context") or fitmod.LAUNCH_CTX)
+    lower = [s for s in fitmod.CTX_STEPS if s < cur and s >= fitmod.MIN_CTX]
+    if not lower:
+        set_engine_problem(root, model=ch.get("model"), engine=ch.get("engine"), kind="out_of_memory", fix="choose_model",
+                           line=f"this Mac ran short of memory with {ch.get('model')} loaded ({why}); a smaller model "
+                                "runs without slowing the Mac down")
+        return None
+    ch = dict(ch, context=lower[0], context_cap=lower[0], context_by="memory guard",
+              downshifted_at=oc.utc_now(), downshift_why=why)
+    _write_choice(root, ch)
+    return lower[0]
+
+
+def _write_choice(root: Path, ch: dict) -> None:
+    """Choice + the endpoint the harness reads (context and output follow the context)."""
+    if ch.get("port"):
+        local_model.write(root, EP, f"http://127.0.0.1:{ch['port']}/v1", ch.get("api_model") or ch["model"],
+                          int(ch["context"]), KEY_ENV,
+                          where="the toolkit's own engine (" + str(ch.get("engine")) + ") running " + str(ch["model"])
+                          + "; the turtle starts it when a turn needs it and keeps it warm (organism model "
+                          "status|stop|use)")
+    tmp = choice_path(root).with_suffix(".tmp")
+    tmp.write_text(json.dumps(ch, indent=1) + "\n")
+    os.replace(tmp, choice_path(root))
 
 
 # ------------------------------------------------------------------ the organism's choice
@@ -899,6 +1074,7 @@ def owner_only(what: str) -> None:
 # took the engine setup had just started for 'another program' on its own port (owner's Mac 2026-12-14, U2 D2).
 LLAMA_EXE_RE = re.compile(r"/\.?engines/llama\.cpp/[^/]+/llama-server$")
 MLX_EXE_RE = re.compile(r"/\.?engines/mlx-lm/[^/]+/python/bin/python3[.0-9]*$")
+LAMQ_EXE_RE = re.compile(r"/\.?engines/lamq/[^/]+/python/bin/python3[.0-9]*$")
 
 
 def _exe_path(pid: int) -> str:
@@ -928,6 +1104,8 @@ def turtle_engine_kind(pid: int, av: list[str] | None = None) -> str | None:
         return "llama.cpp"
     if real and MLX_EXE_RE.search(real) and any(x.endswith("/core/model/keyed_proxy.py") for x in av[1:3]):
         return "mlx-lm"
+    if real and LAMQ_EXE_RE.search(real) and any(x.endswith("/core/model/keyed_proxy.py") for x in av[1:3]):
+        return "lamq"
     test_py = os.environ.get("SEEDLING_TEST_ENGINE_INTERPRETER")      # tests: a stand-in engine is a Python script
     if test_py and real == os.path.realpath(test_py) and len(av) > 1 and LLAMA_EXE_RE.search(av[1]):
         return "llama.cpp"
@@ -943,8 +1121,8 @@ def is_ours(pid: int, root: Path, ch: dict) -> bool:
     if kf is None or kf.name != "engine.key" or kf.parent.name != "turtle" or kf.parent.parent.name != slotmod.org_id(root):
         return False
     kind = turtle_engine_kind(pid, av)
-    if ch.get("engine") == "mlx-lm":
-        return kind == "mlx-lm"
+    if ch.get("engine") in ("mlx-lm", "lamq"):
+        return kind == ch["engine"]
     if kind == "llama.cpp":
         return True
     exe = _exe_path(pid)
@@ -986,6 +1164,9 @@ def turtle_engines() -> list[dict]:
         if kind == "mlx-lm":
             tail = av[av.index("--") + 1:] if "--" in av else av
             mp, port = _arg(tail, "--model"), _arg(av, "--listen")
+        elif kind == "lamq":          # ... -- python -m runtime_mlx.cli serve <dir> ...
+            tail = av[av.index("--") + 1:] if "--" in av else av
+            mp, port = _arg(tail, "serve"), _arg(av, "--listen")
         else:
             mp, port = _arg(av, "-m", "--model"), _arg(av, "--port")
         out.append({"pid": pid, "kind": kind, "organism_id": kf.parent.parent.name, "key_file": str(kf),
@@ -1022,7 +1203,7 @@ def duplicate_engines(root: Path, ch: dict) -> list[dict]:
     """Turtle engines running the same model file as this organism's choice that are not this organism's engine on its
     port: a second 13 GB copy of one model in memory (owner's Mac 2026-12-14, U2 D5). One Turtle engine per model file:
     the caller stops them before starting (an engine starts again when its organism next needs it)."""
-    if ch.get("engine") not in ("llama.cpp", "mlx-lm") or not ch.get("path"):
+    if ch.get("engine") not in ("llama.cpp", "mlx-lm", "lamq") or not ch.get("path"):
         return []
     ours = set(holders(root, ch)[0]) if ch.get("port") else set()
     return [e for e in turtle_engines() if e["pid"] not in ours and _same_file(e["model_path"], ch["path"])]
@@ -1146,6 +1327,13 @@ def activate(root: Path, mid: str, context: int | None = None, port: int | None 
         why = mlx_cannot_run(Path(have[mid]["path"]))
         if why:
             raise SystemExit(f"model: cannot use {mid}: {why}")
+    if (have.get(mid) or cat.get(mid) or {}).get("format") == "lamq":
+        li = lamq.info(Path(have[mid]["path"])) if mid in have else None
+        res = (li or {}).get("resident_mb") or (cat.get(mid) or {}).get("resident_mb")
+        f = lamq.fit(res or 0, proc.memory().get("total_mb") or 0, plat() == "darwin-arm64")
+        if not res or not f["ok"] and not os.environ.get("SEEDLING_LAMQ_ANY"):    # (measurement runs only)
+            raise SystemExit(f"model: cannot use {mid}: " + (f["why"] or "not a LookAtMyQuant folder this version "
+                                                                         "can read"))
     if mid not in have:
         if mid in cat:
             cmd_get(mid)
@@ -1182,7 +1370,9 @@ def activate(root: Path, mid: str, context: int | None = None, port: int | None 
             raise SystemExit(f"port {port} is in use by another program; pick a free one (or leave --port out)")
     else:
         port = old.get("port") if old.get("port") and old["port"] not in busy else free_port()
-    ctx = int(context or e.get("context") or (cat.get(mid) or {}).get("context") or 32768)
+    want = int(e.get("context") or (cat.get(mid) or {}).get("context") or fitmod.LAUNCH_CTX)
+    # a context you give is used as it is; otherwise the largest that fits this machine (owner 2026-12-17: 8 GB Macs)
+    ctx = int(context) if context else fitted_context(e["path"], e["format"], want)
     if not model_probe.key_ok(local_model.getenv(root, KEY_ENV)):
         local_model.setenv(root, KEY_ENV, secrets.token_urlsafe(32))
     base = f"http://127.0.0.1:{port}/v1"
@@ -1192,7 +1382,7 @@ def activate(root: Path, mid: str, context: int | None = None, port: int | None 
                       where="the toolkit's own engine (" + eng + ") running " + mid + "; the turtle starts it when a "
                       "turn needs it and keeps it warm (organism model status|stop|use)")
     ch = {"model": mid, "api_model": api_model, "path": e["path"], "format": e["format"], "engine": eng, "port": port,
-          "context": ctx, "set_at": oc.utc_now()}
+          "context": ctx, "context_want": want, "context_by": "you" if context else "fit", "set_at": oc.utc_now()}
     if other:
         ch.update(engine_bin=other["bin"], engine_version=other["version"], engine_source=other["source"],
                   engine_sha256=file_sha256(Path(other["bin"])))
@@ -1263,20 +1453,17 @@ def roster_add(root: Path, mid: str, role: str | None, context: int | None = Non
 
 
 def mem_need_mb(path: str | None, context: int | None) -> int | None:
-    """Rough memory a text model needs loaded: its weights, the KV cache (q8_0) and the server (starting values)."""
+    """Memory a text model needs loaded: its weights, the KV cache (q8_0, from the GGUF header when it tells) and the
+    engine's buffers (found.need_mb)."""
     try:
         p = Path(path or "")
         if p.is_file():
-            here = str(Path(__file__).resolve().parent)
-            if here not in sys.path:
-                sys.path.insert(0, here)
-            import found as foundmod
-            size = sum(x.stat().st_size for x in foundmod.split_parts(p) if x.is_file())    # all parts of a split
+            size = sum(x.stat().st_size for x in fitmod.split_parts(p) if x.is_file())    # all parts of a split
         else:
             size = sum(f.stat().st_size for f in p.rglob("*") if f.is_file())
     except OSError:
         return None
-    return int(size / 1048576 * 1.05 + (context or 32768) / 1024 * 40 + 600)
+    return fitmod.need_mb(size / 1048576, fitmod.kv_mb_per_1k(p) if p.is_file() else None, context or 32768)
 
 
 def text_models(root: Path) -> list[dict]:
@@ -1472,6 +1659,10 @@ def serve_argv(root: Path, ch: dict) -> list[str]:
         # user", common/fit.cpp b13171), so a model a little bigger than GPU memory failed. Engines without --fit
         # (older builds) keep -ngl 99.
         place = ["--fit", "on"] if engine_has_fit(b) else ["-ngl", "99"]
+        # small Macs (owner 2026-12-17, 8 GB froze): one request slot (the turtle sends one at a time) and smaller
+        # batches. Measured 2026-12-17 (4B at 16k, llama.cpp b13171, CPU box): peak 4165-4343 MB -> 3714 MB.
+        if (proc.memory().get("total_mb") or 0) and (proc.memory().get("total_mb") or 0) <= fitmod.SMALL_MAC_MB:
+            place += ["-np", "1", "-ub", "256", "-b", "1024"]
         return [str(b), "-m", ch["path"], "--host", "127.0.0.1", "--port", str(ch["port"]),
                 "-c", str(ch["context"])] + place + ["--jinja", "-a", ch["model"], "--no-webui",
                 "-ctk", "q8_0", "-ctv", "q8_0", "--api-key-file", str(kf)] + (
@@ -1479,6 +1670,11 @@ def serve_argv(root: Path, ch: dict) -> list[str]:
     # mlx_lm.server has no key: the toolkit's keyed proxy owns the public port and starts it on a private one
     up = free_port(int(ch["port"]) + 1000)
     py = str(engine_bin(eng))
+    if eng == "lamq":            # lamq serve (loopback, no key of its own) behind the same keyed proxy
+        return [py, str(KIT / "core" / "model" / "keyed_proxy.py"), "--listen", str(ch["port"]), "--key-file", str(kf),
+                "--upstream-port", str(up), "--", py] + lamq.serve_args(
+                    ch["path"], up, ch["context"],
+                    small=0 < (proc.memory().get("total_mb") or 0) <= fitmod.SMALL_MAC_MB) + extra
     return [py, str(KIT / "core" / "model" / "keyed_proxy.py"), "--listen", str(ch["port"]), "--key-file", str(kf),
             "--upstream-port", str(up), "--", py, "-m", "mlx_lm.server", "--model", ch["path"], "--host", "127.0.0.1",
             "--port", str(up), "--allowed-origins", "http://127.0.0.1:1"] + extra
@@ -1511,8 +1707,8 @@ def cmd_serve(root: Path) -> int:
         raise SystemExit(foreign_holder(root) or f"port {ch['port']} is already in use (organism model status)")
     a = serve_argv(root, ch)
     env = dict(os.environ)
-    if ch["engine"] == "mlx-lm":
-        env.update({"HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1", "HF_HUB_DISABLE_TELEMETRY": "1"})
+    if ch["engine"] in ("mlx-lm", "lamq"):
+        env.update(lamq.env())
     sys.stdout.flush()
     os.execve(a[0], a, env)       # the turtle's start command becomes the engine itself (same pid: kept warm, stopped)
     return 1
@@ -1713,7 +1909,7 @@ def set_engine_problem(root: Path, *, model: str | None = None, engine: str | No
     if fix not in FIXES:
         fix = "free_memory" if kind == "out_of_memory" else (
             "use_unsloth" if kind == "unsupported_model" and unsloth_servers(reachable=True) else "choose_model")
-    if engine not in ("llama.cpp", "mlx-lm", "unsloth"):
+    if engine not in ("llama.cpp", "mlx-lm", "lamq", "unsloth"):
         engine = "llama.cpp"
     j = {"at": oc.utc_now(), "model": model, "engine": engine, "line": line, "kind": kind, "fix": fix}
     oc.atomic_write(problem_path(root), json.dumps(j, indent=1) + "\n")
@@ -1882,6 +2078,7 @@ def cmd_start(root: Path, timeout: float) -> int:
             return 1
         print(f"model: {ch['model']} answers at {ch['base_url']} (Unsloth Studio's server)")
         return 0
+    ch = restart_if_refit(root, ch)
     base = f"http://127.0.0.1:{ch['port']}/v1"
     lo = leftovers_on_port(root, ch)
     if lo:
@@ -2154,7 +2351,7 @@ def cmd_restart(root: Path, timeout: float) -> int:
 
 
 def cmd_status(root: Path | None, as_json: bool) -> int:
-    out: dict = {"engines": {e: engine_ok(e) for e in ("llama.cpp", "mlx-lm", SD)}, "data_home": str(data_home())}
+    out: dict = {"engines": {e: engine_ok(e) for e in ("llama.cpp", "mlx-lm", "lamq", SD)}, "data_home": str(data_home())}
     ch = choice(root) if root else None
     if ch and ch.get("engine") == "unsloth":
         sv = unsloth_servers(reachable=True)
@@ -2220,6 +2417,16 @@ def cmd_get(mid: str) -> int:
     if mid not in cat:
         raise SystemExit(f"no model '{mid}' to get; choose one of: {', '.join(cat)}")
     c = cat[mid]
+    if c.get("format") == "lamq":
+        if plat() != "darwin-arm64":
+            raise SystemExit("LookAtMyQuant models run on Apple silicon Macs only")
+        d = lamq_dir(mid)
+        if (d / ".complete").is_file() and not lamq.missing(mid, d):
+            print(f"model: {mid} is already here ({d})")
+            return 0
+        lamq.get(c, d, download)
+        print(f"model: {mid} ready (every file matches its pinned hash)")
+        return 0
     dest = models_dir() / c["file"]
     if dest.is_file():
         print(f"model: {mid} is already here ({dest})")
@@ -2286,9 +2493,17 @@ def cmd_list(root: Path | None, as_json: bool) -> int:
     ch = choice(root) if root else None
     rec = recommend()["model"]["id"]
     rows = []
+    mach = None
     for c in catalog():
-        rows.append({"id": c["id"], "name": c["name"], "format": c["format"], "size_gb": round(c["size"] / (1 << 30), 1),
-                     "here": c["id"] in have, "recommended": c["id"] == rec, "for": c["for"], "kind": "chat"})
+        row = {"id": c["id"], "name": c["name"], "format": c["format"], "size_gb": round(c["size"] / (1 << 30), 1),
+               "here": c["id"] in have, "recommended": c["id"] == rec, "for": c["for"], "kind": "chat"}
+        if c.get("format") == "lamq":        # the picker's memory tiers: whether it fits this Mac, and a plain note
+            mach = mach or recommend()
+            f = lamq.fit(c["resident_mb"], mach["total_mb"], plat() == "darwin-arm64", c.get("streams", False))
+            row.update(runs_here=f["ok"], why=f["why"], note=f["note"], experimental=True,
+                       memory_gb=round(c["resident_mb"] / 1024, 1), disk_free_gb=round(
+                           shutil.disk_usage(models_dir()).free / (1 << 30), 1))
+        rows.append(row)
     import found as foundmod
     for mid, e in have.items():
         if e.get("source") == "imported":
@@ -2297,6 +2512,10 @@ def cmd_list(root: Path | None, as_json: bool) -> int:
                 why = foundmod.USE_WHY.get(kind, "not a model to talk to")
             elif e["format"] == "gguf":
                 why = engine_cannot_run(Path(e["path"]), other_ok=True)
+            elif e["format"] == "lamq":
+                li = lamq.info(Path(e["path"]))
+                why = (lamq.fit(li["resident_mb"], recommend()["total_mb"], plat() == "darwin-arm64")["why"] if li
+                       else "not a LookAtMyQuant folder this version can read")
             else:
                 why = mlx_cannot_run(Path(e["path"]))
             rows.append({"id": mid, "name": e.get("name"), "format": e["format"], "here": True, "imported": True,
@@ -2457,14 +2676,14 @@ def cmd_bench(root: Path | None, url: str | None, key_env: str | None, model: st
 
 def cmd_engines(a: list[str]) -> int:
     if a[:1] == ["install"]:
-        if len(a) != 2 or a[1] not in ("llama.cpp", "mlx-lm", "mlx", SD):
-            raise SystemExit("usage: organism model engines install llama.cpp|mlx-lm|stable-diffusion.cpp")
+        if len(a) != 2 or a[1] not in ("llama.cpp", "mlx-lm", "mlx", "lamq", SD):
+            raise SystemExit("usage: organism model engines install llama.cpp|mlx-lm|lamq|stable-diffusion.cpp")
         install_engine("mlx-lm" if a[1] == "mlx" else a[1])
         return 0
     vers, rows = lock("engines.lock")
-    for e in ("llama.cpp", "mlx-lm", SD):
+    for e in ("llama.cpp", "mlx-lm", "lamq", SD):
         ok = engine_ok(e)
-        avail = e in ("llama.cpp", SD) and (e, plat()) in rows or e == "mlx-lm" and plat() == "darwin-arm64"
+        avail = e in ("llama.cpp", SD, "lamq") and (e, plat()) in rows or e == "mlx-lm" and plat() == "darwin-arm64"
         print(f"  {e:<10} {vers.get(e, '?'):<8} {'installed at ' + str(engine_home(e)) if ok else 'not installed'}"
               + ("" if ok or avail else f" (none for {plat()})"))
     return 0

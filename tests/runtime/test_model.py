@@ -250,9 +250,11 @@ def main() -> int:
     pids = s.get("pids") or []
     check("status: answering with the engine pid", s.get("state") == "answering" and len(pids) == 1, r.stdout)
     if pids:
-        a0 = Path(f"/proc/{pids[0]}/cmdline").read_bytes().split(b"\0") if Path(f"/proc/{pids[0]}").exists() else []
+        sys.path.insert(0, str(KIT / "lib"))
+        import organism_proc                # macOS has no /proc (mac-app runs 50008465000 / 50155834914 read [] here)
+        a0 = organism_proc.argv(pids[0]) or []
         check("serve: the start command became the engine (same process, no wrapper left)",
-              any(x.endswith(b"llama-server") for x in a0[:2]), str(a0[:2]))
+              any(x.endswith("llama-server") for x in a0[:2]), str(a0[:2]))
     r = subprocess.run(["curl", "-s", "-o", "/dev/null", "-w", "%{http_code}", "http://127.0.0.1:18481/v1/models"],
                        capture_output=True, text=True)
     check("engine refuses a request without the key", r.stdout == "401", r.stdout)

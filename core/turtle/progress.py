@@ -98,6 +98,9 @@ def _queued(root: Path, mid: str) -> set[str]:
 
 
 def snap(root: Path, mid: str) -> dict:
+    # resolved like reg.member_dir: an organism reached through a symlink (macOS /var -> /private/var) otherwise breaks
+    # relative_to/relpath below (the loop's ValueError, found once test_turtle got past mac-app's dry-run crash)
+    root = Path(root).resolve()
     r = reg.load(root)
     m = reg.must_get(r, mid)
     return {"files": _files(root, m), "walls": _walls(root), "members": len(r.get("members", [])),
@@ -107,6 +110,7 @@ def snap(root: Path, mid: str) -> dict:
 
 
 def diff(root: Path, mid: str, before: dict) -> dict:
+    root = Path(root).resolve()
     after = snap(root, mid)
     m = reg.must_get(reg.load(root), mid)
     mdir = str(reg.member_dir(root, m).relative_to(root)) if m.get("dir") not in (None, ".") else "."

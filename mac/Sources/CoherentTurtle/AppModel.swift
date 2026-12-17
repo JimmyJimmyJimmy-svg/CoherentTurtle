@@ -362,6 +362,8 @@ final class AppModel: ObservableObject {
         // turtle mesh (opt-in): read new notes and answer pings about once a minute; a no-op while it is off
         meshTick += 1
         if meshTick % 12 == 1 { Task { _ = await Mesh.call(toolkit, ["sync"], as: MeshOK.self) } }
+        // internet projects (0.1.6): fetch from the other members too (a no-op refusal while projects are off)
+        if meshTick % 12 == 7 { Task { _ = await ProjectsModel.call(toolkit, ["sync"], timeout: 120) } }
         // an engine problem: look once per problem for Unsloth Studio's server (offered as a fix)
         if let i = Presenter.engineIssue(s) {
             if i.line != unslothCheckedFor {

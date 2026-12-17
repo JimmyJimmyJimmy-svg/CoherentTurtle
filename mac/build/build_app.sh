@@ -106,8 +106,23 @@ T="$C/Resources/toolkit"
 mkdir -p "$T"
 # the toolkit as released, without this app's sources, the tests and CI files
 rsync -a --delete --exclude /mac/ --exclude /tests/ --exclude /integrations/browser/tests/ --exclude /.github/ --exclude /.git/ --exclude '__pycache__/' \
-  --exclude '*.pyc' --exclude /.tools/ --exclude /.engines/ --exclude /browser-capture/ --exclude 'browser-capture/' --exclude 'node_modules/' "$KIT/" "$T/"
+  --exclude '*.pyc' --exclude /.tools/ --exclude /.engines/ --exclude /browser-capture/ --exclude 'browser-capture/' --exclude 'node_modules/' \
+  --exclude /core/mesh/turtle-net/ "$KIT/" "$T/"
 test ! -e "$T/mac" && test ! -e "$T/tests" && test ! -e "$T/.github"     # (macOS 15.4+ rsync is openrsync)
+
+echo "== turtle-net (the mesh's network helper, Rust, from core/mesh/turtle-net with its Cargo.lock)"
+# Built here from the pinned lock (--locked), without the relay feature; it lands in toolkit/bin, where net.py looks.
+# TURTLE_NET_PREBUILT=<file> uses a binary built elsewhere (same source) instead.
+if [[ -n "${TURTLE_NET_PREBUILT:-}" ]]; then
+  install -m 755 "$TURTLE_NET_PREBUILT" "$T/bin/turtle-net"
+else
+  command -v cargo >/dev/null || { echo "cargo (Rust) is needed to build turtle-net"; exit 1; }
+  TN_TARGET="${TURTLE_NET_TARGET:-$OUT/turtle-net-target}"
+  MACOSX_DEPLOYMENT_TARGET="$MIN_MACOS" CARGO_TARGET_DIR="$TN_TARGET" \
+    cargo build --release --locked --manifest-path "$KIT/core/mesh/turtle-net/Cargo.toml"
+  install -m 755 "$TN_TARGET/release/turtle-net" "$T/bin/turtle-net"
+fi
+"$T/bin/turtle-net" version
 /usr/bin/python3 -I "$MAC/build/fetch_pinned.py" "$T" --cache "${FETCH_CACHE:-$HOME/.cache/coherent-turtle-build}"
 find "$T" -name '__pycache__' -type d -prune -exec rm -rf {} +
 # every program inside must run on the minimum macOS the app declares (jq 1.8.2 needs 14.0, llama.cpp 13.3)

@@ -1,0 +1,30 @@
+[package]
+name = "turtle-net"
+version = "0.1.6"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+publish = false
+description = "Turtle's network helper: copies turtle-mesh-2 outbox files between linked turtles over iroh (QUIC), and pairs turtles by a short code (SPAKE2). Holds no mesh-2 keys; moves only sealed files."
+
+[features]
+# `turtle-net relay`: a relay (iroh-relay, HTTP only) plus the pairing rendezvous, for tests on loopback and for
+# self-hosting. Not in the app's build.
+relay = ["dep:iroh-relay"]
+
+[dependencies]
+# default features off: no UPnP/NAT-PMP port mapping on the user's router, no n0 DNS address lookup
+iroh = { version = "=1.7.0", default-features = false, features = ["tls-ring"] }
+iroh-relay = { version = "=1.7.0", default-features = false, features = ["server"], optional = true }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "time", "sync", "fs", "signal"] }
+serde_json = "1"
+spake2 = "0.4"
+chacha20poly1305 = "0.10"
+hkdf = "0.12"
+sha2 = "0.10"
+bip39 = { version = "2", default-features = false }
+rand = "0.8"
+libc = "0.2"
+
+[profile.release]
+strip = true
+lto = "thin"

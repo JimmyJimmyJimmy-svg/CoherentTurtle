@@ -172,7 +172,7 @@ def main() -> int:
     j = js[-1][1] if js else {}
     img = (j.get("result") or {}).get("path") or ""
     check("normal ask: the picture is made without a turtle loop", ok and Path(img).is_file()
-          and Path(img).parent == org / "images", json.dumps(j)[:600] + (org / "logs" / "image-worker.log").read_text()
+          and Path(img).parent.resolve() == (org / "images").resolve(), json.dumps(j)[:600] + (org / "logs" / "image-worker.log").read_text()
           if (org / "logs" / "image-worker.log").exists() else json.dumps(j)[:600])
     walls = sorted((org / "walls" / "image-to-root").glob("*_IMAGE_READY.json"))
     wj = json.loads(walls[-1].read_text()) if walls else {}

@@ -1,0 +1,677 @@
+//! turtle-net: Turtle's network helper (Turtle 0.1.6, PRELIMINARY).
+//!
+//! It copies turtle-mesh-2 files between turtles that the owner linked with, over iroh (QUIC, dial by public key,
+//! hole punching, relay fallback), and pairs two turtles by a short code (SPAKE2). It never holds mesh-2 keys and
+//! makes no decisions: the toolkit (core/mesh/project.py) computes who may connect and which folders each peer may
+//! fill, hands that over as a config, and checks every file it reads (signatures, sequence, sizes). This program only
+//! enforces the config: unknown endpoints are refused right after the handshake, a peer can only add new files under
+//! the folders the config lists for it, files are write-once and at most 64 KiB, and daily byte and file caps apply.
+//!
+//!   turtle-net run --dir <private dir> [--relay <url>] [--rendezvous <id>] [--bind <ip:port>]... [--relay-only]
+//!   turtle-net relay --http <ip:port> --bind <ip:port> --key <file>   (feature "relay": tests and self-hosting)
+//!
+//! Control: JSON lines over <dir>/ctl.sock (mode 0600, in a 0700 directory). Spec: docs/mesh/NET.md.
+
+mod pair;
+#[cfg(feature = "relay")]
+mod relay;
+mod wire;
+
+use std::{
+    collections::{HashMap, HashSet},
+    io::Write,
+    net::SocketAddr,
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+use iroh::{
+    endpoint::{presets, AfterHandshakeOutcome, Connection, EndpointHooks, Side},
+    Endpoint, EndpointAddr, EndpointId, RelayMode, RelayUrl, SecretKey, TransportAddr,
+};
+use serde_json::{json, Value};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    net::UnixListener,
+};
+
+pub const SYNC_ALPN: &[u8] = b"turtle-net/sync/1";
+pub const MAX_FILE: usize = 65536;
+const MAX_LIST: usize = 4096;
+const MAX_REQ: usize = 4096;
+const DAY_BYTES_IN: u64 = 8 * 1024 * 1024; // per peer per day (plan e: G5 queue bound, measured later)
+const DAY_FILES_IN: u64 = 2000;
+const MIN_REQUESTS: u32 = 600; // requests served per peer per minute
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+
+#[derive(Clone, Debug)]
+struct Peer {
+    accept: Vec<String>,
+    relay: Option<RelayUrl>,
+}
+
+#[derive(Clone, Debug, Default)]
+struct TagCfg {
+    serve: Vec<String>,
+    peers: HashMap<EndpointId, Peer>,
+}
+
+#[derive(Default)]
+struct Counters {
+    day: u64,
+    bytes_in: HashMap<EndpointId, u64>,
+    files_in: HashMap<EndpointId, u64>,
+    minute: u64,
+    requests: HashMap<EndpointId, u32>,
+    refused_unknown: u64,
+}
+
+pub struct Shared {
+    dir: PathBuf,
+    cfg: Mutex<HashMap<String, TagCfg>>,
+    allowed: Arc<Mutex<HashSet<EndpointId>>>,
+    conns: Mutex<HashMap<EndpointId, Connection>>,
+    counters: Arc<Mutex<Counters>>,
+    pub pairings: Mutex<HashMap<String, Value>>,
+    pub relay: Option<RelayUrl>,
+    pub rendezvous: Option<EndpointId>,
+    relay_only: bool,
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+/// Refuses every incoming connection whose endpoint id is not on the allow-list, as soon as the handshake has
+/// given us the remote key. Outgoing connections (we dialed: a peer from the config or the rendezvous) pass.
+#[derive(Debug)]
+struct AllowList {
+    allowed: Arc<Mutex<HashSet<EndpointId>>>,
+    counters: Arc<Mutex<Counters>>,
+}
+
+impl EndpointHooks for AllowList {
+    fn after_handshake<'a>(
+        &'a self,
+        conn: &'a Connection,
+    ) -> impl std::future::Future<Output = AfterHandshakeOutcome> + Send + 'a {
+        async move {
+            if conn.side() == Side::Client {
+                return AfterHandshakeOutcome::accept();
+            }
+            let ok = conn.alpn() == SYNC_ALPN && self.allowed.lock().unwrap().contains(&conn.remote_id());
+            if ok {
+                AfterHandshakeOutcome::accept()
+            } else {
+                self.counters.lock().unwrap().refused_unknown += 1;
+                AfterHandshakeOutcome::Reject { error_code: 403u32.into(), reason: b"not linked".to_vec() }
+            }
+        }
+    }
+}
+
+impl std::fmt::Debug for Counters {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Counters")
+    }
+}
+
+// ------------------------------------------------------------------ paths
+
+/// One path step: a plain name, no leading dot (temporary files), no separators.
+pub fn plain_name(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 64
+        && !s.starts_with('.')
+        && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.')
+}
+
+/// A folder prefix from the config: one or two plain steps, ending in '/'.
+fn prefix_ok(p: &str) -> bool {
+    p.ends_with('/') && {
+        let steps: Vec<&str> = p[..p.len() - 1].split('/').collect();
+        (1..=2).contains(&steps.len()) && steps.iter().all(|s| plain_name(s))
+    }
+}
+
+/// `path` is exactly `<one of prefixes><plain file name>`.
+fn under(path: &str, prefixes: &[String]) -> bool {
+    prefixes.iter().any(|p| path.strip_prefix(p.as_str()).map(|rest| plain_name(rest)).unwrap_or(false))
+}
+
+fn tag_ok(t: &str) -> bool {
+    t.len() == 20 && t.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+impl Shared {
+    fn tag_dir(&self, tag: &str) -> PathBuf {
+        self.dir.join("turtle-project").join(tag)
+    }
+
+    /// A directory under the data dir, every step a real directory (never a symlink).
+    fn plain_dir(&self, rel: &[&str], make: bool) -> Option<PathBuf> {
+        let mut p = self.dir.clone();
+        for step in rel {
+            p.push(step);
+            if make {
+                let _ = std::fs::DirBuilder::new().mode(0o700).create(&p);
+            }
+            match std::fs::symlink_metadata(&p) {
+                Ok(m) if m.is_dir() => {}
+                _ => return None,
+            }
+        }
+        Some(p)
+    }
+
+    fn list(&self, tag: &str, prefixes: &[String]) -> Vec<(String, u64)> {
+        let mut out = Vec::new();
+        for pre in prefixes {
+            let mut steps = vec!["turtle-project", tag];
+            steps.extend(pre.trim_end_matches('/').split('/'));
+            let Some(d) = self.plain_dir(&steps, false) else { continue };
+            let Ok(rd) = std::fs::read_dir(&d) else { continue };
+            for e in rd.flatten() {
+                let name = e.file_name().to_string_lossy().to_string();
+                if !plain_name(&name) {
+                    continue;
+                }
+                if let Ok(m) = std::fs::symlink_metadata(e.path()) {
+                    if m.is_file() && m.len() as usize <= MAX_FILE {
+                        out.push((format!("{pre}{name}"), m.len()));
+                    }
+                }
+                if out.len() >= MAX_LIST {
+                    return out;
+                }
+            }
+        }
+        out
+    }
+
+    fn read_file(&self, tag: &str, path: &str) -> Option<Vec<u8>> {
+        let (dir, name) = path.rsplit_once('/')?;
+        let mut steps = vec!["turtle-project", tag];
+        steps.extend(dir.split('/'));
+        let d = self.plain_dir(&steps, false)?;
+        let f = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW).open(d.join(name)).ok()?;
+        let m = f.metadata().ok()?;
+        if !m.is_file() || m.len() as usize > MAX_FILE {
+            return None;
+        }
+        let mut buf = Vec::with_capacity(m.len() as usize);
+        use std::io::Read;
+        f.take(MAX_FILE as u64 + 1).read_to_end(&mut buf).ok()?;
+        (buf.len() <= MAX_FILE).then_some(buf)
+    }
+
+    /// Write-once: a file that exists is never replaced (single writer per file, as in the shared folder).
+    fn write_new(&self, tag: &str, path: &str, data: &[u8]) -> Result<bool, String> {
+        let (dir, name) = path.rsplit_once('/').ok_or("bad path")?;
+        let mut steps = vec!["turtle-project", tag];
+        steps.extend(dir.split('/'));
+        let d = self.plain_dir(&steps, true).ok_or("folder is not a plain directory")?;
+        let dst = d.join(name);
+        if std::fs::symlink_metadata(&dst).is_ok() {
+            return Ok(false);
+        }
+        let tmp = d.join(format!(".{name}.{:016x}.tmp", rand::random::<u64>()));
+        {
+            let mut f = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .custom_flags(libc::O_NOFOLLOW)
+                .open(&tmp)
+                .map_err(|e| e.to_string())?;
+            f.write_all(data).map_err(|e| e.to_string())?;
+            f.sync_all().map_err(|e| e.to_string())?;
+        }
+        // hard_link fails if dst exists: no replace, even in a race
+        let r = std::fs::hard_link(&tmp, &dst);
+        let _ = std::fs::remove_file(&tmp);
+        match r {
+            Ok(()) => Ok(true),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+
+    fn day_roll(c: &mut Counters) {
+        let day = unix_now() / 86400;
+        if c.day != day {
+            c.day = day;
+            c.bytes_in.clear();
+            c.files_in.clear();
+        }
+        let minute = unix_now() / 60;
+        if c.minute != minute {
+            c.minute = minute;
+            c.requests.clear();
+        }
+    }
+
+    /// The config: {"tags": {tag: {"serve": [prefix], "peers": {endpoint hex: {"accept": [prefix], "relay": url}}}}}
+    fn set_config(&self, v: &Value) -> Result<usize, String> {
+        let tags = v.get("tags").and_then(|t| t.as_object()).ok_or("config needs tags")?;
+        let mut cfg = HashMap::new();
+        for (tag, tv) in tags {
+            if !tag_ok(tag) {
+                return Err("bad tag".into());
+            }
+            let strs = |x: Option<&Value>| -> Result<Vec<String>, String> {
+                let a = x.and_then(|a| a.as_array()).ok_or("expected a list")?;
+                let v: Vec<String> = a.iter().filter_map(|s| s.as_str().map(String::from)).collect();
+                if v.len() != a.len() || !v.iter().all(|p| prefix_ok(p)) || v.len() > 16 {
+                    return Err("bad folder prefix".into());
+                }
+                Ok(v)
+            };
+            let mut tc = TagCfg { serve: strs(tv.get("serve"))?, peers: HashMap::new() };
+            let peers = tv.get("peers").and_then(|p| p.as_object()).ok_or("tag needs peers")?;
+            if peers.len() > 64 {
+                return Err("too many peers".into());
+            }
+            for (eid, pv) in peers {
+                let id: EndpointId = eid.parse().map_err(|_| "bad endpoint id")?;
+                let relay = match pv.get("relay").and_then(|r| r.as_str()) {
+                    Some(r) if !r.is_empty() => Some(r.parse::<RelayUrl>().map_err(|_| "bad relay url")?),
+                    _ => None,
+                };
+                tc.peers.insert(id, Peer { accept: strs(pv.get("accept"))?, relay });
+            }
+            cfg.insert(tag.clone(), tc);
+        }
+        let allowed: HashSet<EndpointId> = cfg.values().flat_map(|t: &TagCfg| t.peers.keys().copied()).collect();
+        let n = allowed.len();
+        *self.cfg.lock().unwrap() = cfg;
+        *self.allowed.lock().unwrap() = allowed.clone();
+        // a peer that is no longer listed (cut, removed, binding expired or revoked) is closed at once
+        let mut conns = self.conns.lock().unwrap();
+        conns.retain(|id, c| {
+            let keep = allowed.contains(id);
+            if !keep {
+                c.close(403u32.into(), b"no longer linked");
+            }
+            keep
+        });
+        Ok(n)
+    }
+}
+
+// ------------------------------------------------------------------ serving
+
+async fn serve_conn(sh: Arc<Shared>, conn: Connection) {
+    let remote = conn.remote_id();
+    sh.conns.lock().unwrap().insert(remote, conn.clone());
+    loop {
+        let Ok((mut send, mut recv)) = conn.accept_bi().await else { break };
+        let sh = sh.clone();
+        tokio::spawn(async move {
+            let Ok(req) = recv.read_to_end(MAX_REQ).await else { return };
+            let resp = serve_req(&sh, remote, &req);
+            let _ = send.write_all(&resp).await;
+            let _ = send.finish();
+        });
+    }
+}
+
+fn serve_req(sh: &Shared, remote: EndpointId, req: &[u8]) -> Vec<u8> {
+    {
+        let mut c = sh.counters.lock().unwrap();
+        Shared::day_roll(&mut c);
+        let n = c.requests.entry(remote).or_insert(0);
+        *n += 1;
+        if *n > MIN_REQUESTS {
+            return br#"{"error":"slow down"}"#.to_vec();
+        }
+    }
+    let Ok(v) = serde_json::from_slice::<Value>(req) else { return br#"{"error":"bad request"}"#.to_vec() };
+    let tag = v.get("tag").and_then(|t| t.as_str()).unwrap_or("");
+    let serve = {
+        let cfg = sh.cfg.lock().unwrap();
+        match cfg.get(tag) {
+            Some(t) if t.peers.contains_key(&remote) => t.serve.clone(),
+            _ => return br#"{"error":"not linked for this project"}"#.to_vec(),
+        }
+    };
+    match v.get("op").and_then(|o| o.as_str()) {
+        Some("list") => {
+            let files: Vec<Value> = sh.list(tag, &serve).into_iter().map(|(p, n)| json!([p, n])).collect();
+            serde_json::to_vec(&json!({ "files": files })).unwrap()
+        }
+        Some("get") => {
+            let path = v.get("path").and_then(|p| p.as_str()).unwrap_or("");
+            if !under(path, &serve) {
+                return Vec::new();
+            }
+            sh.read_file(tag, path).unwrap_or_default()
+        }
+        _ => br#"{"error":"unknown op"}"#.to_vec(),
+    }
+}
+
+// ------------------------------------------------------------------ pulling
+
+async fn connect(ep: &Endpoint, sh: &Arc<Shared>, id: EndpointId, relay: Option<RelayUrl>) -> Result<Connection, String> {
+    if let Some(c) = sh.conns.lock().unwrap().get(&id) {
+        if c.close_reason().is_none() {
+            return Ok(c.clone());
+        }
+    }
+    let mut addrs = Vec::new();
+    if let Some(r) = relay.or_else(|| sh.relay.clone()) {
+        addrs.push(TransportAddr::Relay(r));
+    }
+    let addr = EndpointAddr::from_parts(id, addrs);
+    let conn = tokio::time::timeout(CONNECT_TIMEOUT, ep.connect(addr, SYNC_ALPN))
+        .await
+        .map_err(|_| "no answer".to_string())?
+        .map_err(|e| format!("could not connect: {e}"))?;
+    // either side may ask over any connection between the two, so serve on dialed connections too
+    tokio::spawn(serve_conn(sh.clone(), conn.clone()));
+    Ok(conn)
+}
+
+async fn ask(conn: &Connection, req: Value, limit: usize) -> Result<Vec<u8>, String> {
+    tokio::time::timeout(Duration::from_secs(30), async {
+        let (mut send, mut recv) = conn.open_bi().await.map_err(|e| e.to_string())?;
+        send.write_all(&serde_json::to_vec(&req).unwrap()).await.map_err(|e| e.to_string())?;
+        send.finish().map_err(|e| e.to_string())?;
+        recv.read_to_end(limit).await.map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|_| "the peer did not answer in time".to_string())?
+}
+
+/// Pull every new file the peer offers under the folders it may fill for us.
+async fn pull_peer(ep: &Endpoint, sh: &Arc<Shared>, tag: &str, id: EndpointId, peer: &Peer) -> Value {
+    let mut got = 0u64;
+    let mut refused: Vec<Value> = Vec::new();
+    let conn = match connect(ep, sh, id, peer.relay.clone()).await {
+        Ok(c) => c,
+        Err(e) => return json!({"peer": id.to_string(), "error": e}),
+    };
+    let listing = match ask(&conn, json!({"op": "list", "tag": tag}), 1 << 20).await {
+        Ok(b) => b,
+        Err(e) => return json!({"peer": id.to_string(), "error": e}),
+    };
+    let files = serde_json::from_slice::<Value>(&listing)
+        .ok()
+        .and_then(|v| v.get("files").and_then(|f| f.as_array()).cloned())
+        .unwrap_or_default();
+    for f in files.iter().take(MAX_LIST) {
+        let (Some(path), Some(size)) = (f.get(0).and_then(|p| p.as_str()), f.get(1).and_then(|n| n.as_u64()))
+        else {
+            continue;
+        };
+        if !under(path, &peer.accept) {
+            if refused.len() < 20 {
+                refused.push(json!([path.chars().take(80).collect::<String>(), "outside what this peer may write"]));
+            }
+            continue;
+        }
+        if size as usize > MAX_FILE {
+            refused.push(json!([path, "too big"]));
+            continue;
+        }
+        let local = sh.tag_dir(tag).join(path);
+        if std::fs::symlink_metadata(&local).is_ok() {
+            continue;
+        }
+        {
+            let mut c = sh.counters.lock().unwrap();
+            Shared::day_roll(&mut c);
+            let b = *c.bytes_in.get(&id).unwrap_or(&0);
+            let n = *c.files_in.get(&id).unwrap_or(&0);
+            if b + size > DAY_BYTES_IN || n + 1 > DAY_FILES_IN {
+                refused.push(json!([path, "daily limit for this peer reached"]));
+                break;
+            }
+        }
+        let data = match ask(&conn, json!({"op": "get", "tag": tag, "path": path}), MAX_FILE).await {
+            Ok(d) if !d.is_empty() => d,
+            _ => continue,
+        };
+        {
+            let mut c = sh.counters.lock().unwrap();
+            *c.bytes_in.entry(id).or_insert(0) += data.len() as u64;
+            *c.files_in.entry(id).or_insert(0) += 1;
+        }
+        match sh.write_new(tag, path, &data) {
+            Ok(true) => got += 1,
+            Ok(false) => {}
+            Err(e) => refused.push(json!([path, e])),
+        }
+    }
+    json!({"peer": id.to_string(), "got": got, "refused": refused})
+}
+
+async fn sync(ep: &Endpoint, sh: &Arc<Shared>, only: Option<Vec<String>>) -> Value {
+    let cfg = sh.cfg.lock().unwrap().clone();
+    let mut tasks = Vec::new();
+    for (tag, tc) in cfg {
+        if let Some(o) = &only {
+            if !o.contains(&tag) {
+                continue;
+            }
+        }
+        for (id, peer) in tc.peers {
+            let (ep, tag, sh) = (ep.clone(), tag.clone(), sh.clone());
+            tasks.push(tokio::spawn(async move {
+                let r = pull_peer(&ep, &sh, &tag, id, &peer).await;
+                json!({"tag": tag, "result": r})
+            }));
+        }
+    }
+    let mut out = Vec::new();
+    for t in tasks {
+        if let Ok(v) = t.await {
+            out.push(v);
+        }
+    }
+    json!({"ok": true, "pulled": out})
+}
+
+// ------------------------------------------------------------------ control socket
+
+async fn control(ep: Endpoint, sh: Arc<Shared>, line: &str) -> Value {
+    let v: Value = match serde_json::from_str(line) {
+        Ok(v) => v,
+        Err(_) => return json!({"error": "bad request"}),
+    };
+    match v.get("op").and_then(|o| o.as_str()).unwrap_or("") {
+        "status" => {
+            let bound: Vec<String> = ep.bound_sockets().iter().map(|a| a.to_string()).collect();
+            let c = sh.counters.lock().unwrap();
+            json!({"ok": true, "endpoint": ep.id().to_string(), "relay": sh.relay.as_ref().map(|r| r.to_string()),
+                   "relay_only": sh.relay_only, "bound": bound, "allowed": sh.allowed.lock().unwrap().len(),
+                   "refused_unknown": c.refused_unknown, "pid": std::process::id()})
+        }
+        "config" => match sh.set_config(&v) {
+            Ok(n) => json!({"ok": true, "allowed": n}),
+            Err(e) => json!({"error": e}),
+        },
+        "sync" => {
+            let only = v.get("tags").and_then(|t| t.as_array()).map(|a| {
+                a.iter().filter_map(|x| x.as_str().map(String::from)).collect::<Vec<_>>()
+            });
+            sync(&ep, &sh, only).await
+        }
+        "pair_open" => pair::open(ep, sh, v.get("card").cloned().unwrap_or(Value::Null)).await,
+        "pair_join" => {
+            let code = v.get("code").and_then(|c| c.as_str()).unwrap_or("").to_string();
+            pair::join(ep, sh, &code, v.get("card").cloned().unwrap_or(Value::Null)).await
+        }
+        "pair_result" => {
+            let code = v.get("code").and_then(|c| c.as_str()).unwrap_or("");
+            let mut p = sh.pairings.lock().unwrap();
+            match p.get(code).cloned() {
+                Some(r) => {
+                    if r.get("state").and_then(|s| s.as_str()) != Some("waiting") {
+                        p.remove(code); // handed over once, then forgotten
+                    }
+                    r
+                }
+                None => json!({"state": "unknown"}),
+            }
+        }
+        "stop" => {
+            let ep2 = ep.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                ep2.close().await;
+                std::process::exit(0);
+            });
+            json!({"ok": true})
+        }
+        _ => json!({"error": "unknown op"}),
+    }
+}
+
+fn load_key(dir: &Path) -> std::io::Result<SecretKey> {
+    let p = dir.join("transport.key");
+    if let Ok(b) = std::fs::read(&p) {
+        if b.len() == 32 {
+            let mut k = [0u8; 32];
+            k.copy_from_slice(&b);
+            return Ok(SecretKey::from_bytes(&k));
+        }
+    }
+    let k = SecretKey::generate();
+    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&p)?;
+    f.write_all(&k.to_bytes())?;
+    f.sync_all()?;
+    Ok(k)
+}
+
+fn arg(args: &[String], flag: &str) -> Option<String> {
+    args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).cloned()
+}
+
+fn args_all(args: &[String], flag: &str) -> Vec<String> {
+    args.windows(2).filter(|w| w[0] == flag).map(|w| w[1].clone()).collect()
+}
+
+async fn run(args: Vec<String>) -> Result<(), String> {
+    let dir = PathBuf::from(arg(&args, "--dir").ok_or("--dir is required")?);
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir).map_err(|e| e.to_string())?;
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())?;
+    let relay: Option<RelayUrl> = match arg(&args, "--relay") {
+        Some(r) => Some(r.parse().map_err(|_| "bad --relay")?),
+        None => None,
+    };
+    let rendezvous: Option<EndpointId> = match arg(&args, "--rendezvous") {
+        Some(r) => Some(r.parse().map_err(|_| "bad --rendezvous")?),
+        None => None,
+    };
+    let relay_only = args.iter().any(|a| a == "--relay-only");
+    if relay_only && relay.is_none() {
+        return Err("--relay-only needs --relay".into());
+    }
+    let key = load_key(&dir).map_err(|e| format!("transport key: {e}"))?;
+    let allowed = Arc::new(Mutex::new(HashSet::new()));
+    let counters = Arc::new(Mutex::new(Counters::default()));
+    let mut b = Endpoint::builder(presets::Minimal)
+        .secret_key(key)
+        .alpns(vec![SYNC_ALPN.to_vec()])
+        .hooks(AllowList { allowed: allowed.clone(), counters: counters.clone() });
+    if let Some(r) = &relay {
+        b = b.relay_mode(RelayMode::custom([r.clone()]));
+    }
+    let binds = args_all(&args, "--bind");
+    if relay_only {
+        b = b.clear_ip_transports(); // no UDP socket at all: peers see only the relay
+    } else if !binds.is_empty() {
+        b = b.clear_ip_transports();
+        for a in binds {
+            let sa: SocketAddr = a.parse().map_err(|_| "bad --bind")?;
+            b = b.bind_addr(sa).map_err(|e| format!("bind: {e}"))?;
+        }
+    }
+    let ep = b.bind().await.map_err(|e| format!("could not start: {e}"))?;
+    let sh = Arc::new(Shared {
+        dir: dir.clone(),
+        cfg: Mutex::new(HashMap::new()),
+        allowed,
+        conns: Mutex::new(HashMap::new()),
+        counters,
+        pairings: Mutex::new(HashMap::new()),
+        relay,
+        rendezvous,
+        relay_only,
+    });
+    let sock = dir.join("ctl.sock");
+    let _ = std::fs::remove_file(&sock);
+    let listener = UnixListener::bind(&sock).map_err(|e| format!("control socket: {e}"))?;
+    std::fs::set_permissions(&sock, std::fs::Permissions::from_mode(0o600)).map_err(|e| e.to_string())?;
+    // tell the starter we are up (one JSON line on stdout), then serve
+    println!("{}", json!({"ok": true, "endpoint": ep.id().to_string(), "pid": std::process::id()}));
+    let _ = std::io::stdout().flush();
+
+    {
+        let (ep, sh) = (ep.clone(), sh.clone());
+        tokio::spawn(async move {
+            while let Some(inc) = ep.accept().await {
+                let sh = sh.clone();
+                tokio::spawn(async move {
+                    let Ok(acc) = inc.accept() else { return };
+                    if let Ok(conn) = acc.await {
+                        serve_conn(sh, conn).await;
+                    }
+                });
+            }
+        });
+    }
+    {
+        // background pull every 30 s, so files arrive while the app is idle
+        let (ep, sh) = (ep.clone(), sh.clone());
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(30)).await;
+                let _ = sync(&ep, &sh, None).await;
+            }
+        });
+    }
+    loop {
+        let (stream, _) = listener.accept().await.map_err(|e| e.to_string())?;
+        let (ep, sh) = (ep.clone(), sh.clone());
+        tokio::spawn(async move {
+            let (r, mut w) = stream.into_split();
+            let mut lines = BufReader::new(r.take(1 << 20)).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                let resp = control(ep.clone(), sh.clone(), &line).await;
+                let mut out = serde_json::to_vec(&resp).unwrap();
+                out.push(b'\n');
+                if w.write_all(&out).await.is_err() {
+                    break;
+                }
+            }
+        });
+    }
+}
+
+use tokio::io::AsyncReadExt;
+
+#[tokio::main]
+async fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let r = match args.get(1).map(|s| s.as_str()) {
+        Some("run") => run(args[2..].to_vec()).await,
+        #[cfg(feature = "relay")]
+        Some("relay") => relay::run(args[2..].to_vec()).await,
+        Some("version") => {
+            println!("turtle-net {}", env!("CARGO_PKG_VERSION"));
+            Ok(())
+        }
+        _ => Err("usage: turtle-net run --dir <dir> [--relay <url>] [--rendezvous <id>] [--bind <ip:port>]... \
+                  [--relay-only]"
+            .into()),
+    };
+    if let Err(e) = r {
+        eprintln!("turtle-net: {e}");
+        std::process::exit(2);
+    }
+}

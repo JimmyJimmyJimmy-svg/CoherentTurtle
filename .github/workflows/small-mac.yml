@@ -1,0 +1,79 @@
+# small-mac: measure models on GitHub's macOS arm64 runner (7 GB of memory, the closest thing to an 8 GB Mac; owner
+# 2026-12-17: an 8 GB Mac froze with the recommended model and a user uninstalled Turtle). One job, through the
+# toolkit's own path (organism model use / start): the GGUF default at 16k (the 0.1.7 fit) and at 32k (0.1.5), then the
+# LookAtMyQuant builds that the fit rule allows on 8 GB. Results in the job summary and the artifact small-mac.
+# Runs on a push of the lamq-017 test branch and by hand; never on tags (Mac runners are scarce: release.yml publishes).
+name: small-mac
+permissions:
+  contents: read
+on:
+  workflow_dispatch:
+    inputs:
+      only:
+        description: 'comma-separated model ids (empty = all candidates)'
+        required: false
+        default: ''
+  push:
+    branches: [lamq-017]
+
+jobs:
+  measure:
+    runs-on: macos-15
+    timeout-minutes: 240
+    env:
+      BASE_PATH: /usr/bin:/bin:/usr/sbin:/sbin
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Machine (memory, chip, disk)
+        run: |
+          sw_vers; uname -m; sysctl -n machdep.cpu.brand_string hw.memsize hw.ncpu; sysctl vm.swapusage
+          df -h "$HOME"
+
+      - name: Free disk for the large downloads (extra Xcode copies and simulators; this job builds nothing)
+        run: |
+          keep="$(xcode-select -p | sed 's#/Contents/Developer##')"
+          for x in /Applications/Xcode*.app; do [ "$x" = "$keep" ] || sudo rm -rf "$x"; done
+          sudo rm -rf ~/Library/Developer/CoreSimulator /Library/Developer/CoreSimulator/Profiles/Runtimes 2>/dev/null || true
+          df -h "$HOME"
+
+      - name: Install the toolkit as the owner gets it
+        run: |
+          /bin/bash lib/install/make_tarball.sh --copy "$RUNNER_TEMP/dist"
+          mkdir -p "$HOME/ci" && tar -xzf "$RUNNER_TEMP/dist/seedling.tar.gz" -C "$HOME/ci"
+          K="$HOME/ci/seedling"
+          /usr/bin/python3 "$K/tests/install/fake_openai_server.py" 18080 tools-ok llama.cpp > "$RUNNER_TEMP/server.log" 2>&1 &
+          sleep 2
+          cd "$K"
+          env -i HOME="$HOME" PATH="$BASE_PATH" SHELL=/bin/zsh LANG=en_US.UTF-8 TMPDIR="$RUNNER_TEMP" \
+            /bin/bash ./install.sh --no-git --yes --org "$HOME/ci-org" --name ci --purpose "Measure small-Mac models." \
+              --endpoint http://127.0.0.1:18080 | tee "$RUNNER_TEMP/install.log"
+          test "${PIPESTATUS[0]}" = 0
+
+      - name: What the toolkit recommends here
+        run: |
+          K="$HOME/ci/seedling"
+          env ORGANISM_ROOT="$HOME/ci-org" "$K/bin/organism" model recommend --json | tee "$RUNNER_TEMP/recommend.json"
+          env ORGANISM_ROOT="$HOME/ci-org" "$K/bin/organism" model list
+
+      - name: Measure (time to ready, peak memory, swap, pressure, first word, tokens per second, tool call)
+        env:
+          ONLY: ${{ inputs.only }}
+        run: |
+          K="$HOME/ci/seedling"
+          cd "$HOME/ci-org"
+          env PATH="$K/.tools/bin:$K/bin:$BASE_PATH" HOME="$HOME" \
+            SEEDLING_LAMQ_ANY=1 "$K/.tools/bin/python3" -B "$K/tests/mac/mem_small_mac.py" --org "$HOME/ci-org" \
+            --out "$RUNNER_TEMP/small-mac" ${ONLY:+--only "$ONLY"}
+          { echo "### Small Mac measurements ($(sysctl -n hw.memsize | awk '{print int($1/1048576)}') MB, $(sysctl -n machdep.cpu.brand_string))"; echo
+            cat "$RUNNER_TEMP/small-mac/small_mac.md"; } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: small-mac
+          path: |
+            ${{ runner.temp }}/small-mac/
+            ${{ runner.temp }}/recommend.json
+            ${{ runner.temp }}/install.log
+            ~/ci-org/logs/

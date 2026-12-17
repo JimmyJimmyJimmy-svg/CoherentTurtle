@@ -117,7 +117,12 @@ if [[ "$DRY" -eq 1 ]]; then
   echo "DRY-RUN member=$MEMBER pipe=$PIPE model=${MODEL:-<cli default>} cwd=$MDIR"
   echo "keys exported on a real run (names only): ${DISPATCH_KEYS[*]:-none}"
   echo "log on a real run: $LOG"
-  printf '%q ' "${DISPATCH_CMD[@]}"; echo
+  # Shell-quoted without printf %q: macOS bash 3.2's %q escapes each byte of a UTF-8 character on its own and prints
+  # invalid UTF-8 (mac-app runs 50008465000 / 50155834914, test_turtle.py UnicodeDecodeError). Plain words stay bare.
+  sq="'"; esq="'\\''"
+  for a in "${DISPATCH_CMD[@]}"; do
+    if [[ -n "$a" && "$a" =~ ^[A-Za-z0-9_./:=,@+%-]+$ ]]; then printf '%s ' "$a"; else printf "'%s' " "${a//$sq/$esq}"; fi
+  done; echo
   exit 0
 fi
 

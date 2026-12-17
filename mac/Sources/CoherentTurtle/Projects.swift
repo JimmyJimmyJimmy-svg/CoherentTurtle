@@ -105,60 +105,42 @@ enum Projects {
 struct ProjectsSection: View {
     @EnvironmentObject var m: AppModel
     @StateObject private var pm = ProjectsModel()
-    @State private var showConsent = false
     @State private var showStart = false
     @State private var showJoin = false
     @State private var open: ProjectRef?
-    @State private var confirmOff = false
 
     var body: some View {
         Section("Turtle projects (test)") {
             if pm.on {
-                if let fp = pm.myFingerprint {
-                    LabeledContent("Your turtle") {
-                        Text("\(pm.list?["name"].str ?? "-")  ·  \(fp)").textSelection(.enabled)
-                    }
-                }
                 let rows = pm.list?["projects"].arr ?? []
-                if rows.isEmpty {
-                    Text("No projects yet. Start one and invite people you know, or join with a code someone sent you.")
-                        .font(.callout).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
-                }
                 ForEach(rows.indices, id: \.self) { i in
                     ProjectListRow(p: rows[i]) { open = ProjectRef(id: rows[i]["id"].str ?? "") }
                 }
                 HStack {
                     Button("Start a Project...") { pm.note = nil; showStart = true }
-                    Button("Join with a Project Code...") { pm.note = nil; showJoin = true }
                     Spacer()
                     Button("Refresh") { Task { await pm.load(m.toolkit, sync: true) } }
-                    Button("Turn Off...") { confirmOff = true }
                 }
                 .disabled(pm.busy)
+                DisclosureGroup("Advanced") {
+                    Button("Join a Project Through a Shared Folder...") { pm.note = nil; showJoin = true }
+                        .controlSize(.small)
+                }
             } else {
-                Text("Off. Projects let turtles run by people you know work on one larger piece of work together, "
-                     + "each turtle owning one part. In this test version requests are shown to you; nothing is run.")
-                    .font(.callout).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
-                Button("Learn More...") { showConsent = true }.disabled(m.preview)
+                Text("Turn on Turtle mesh above to start or join projects.")
+                    .font(.callout).foregroundColor(.secondary)
             }
             if let n = pm.note {
                 Text(n).font(.caption).foregroundColor(.red).fixedSize(horizontal: false, vertical: true)
             }
         }
         .task { if !m.preview { await pm.load(m.toolkit, sync: true) } }
-        .sheet(isPresented: $showConsent) { ProjectsConsentSheet(pm: pm, shown: $showConsent).environmentObject(m) }
         .sheet(isPresented: $showStart) {
             StartProjectSheet(pm: pm, shown: $showStart) { id in open = ProjectRef(id: id) }.environmentObject(m)
         }
         .sheet(isPresented: $showJoin) { JoinProjectSheet(pm: pm, shown: $showJoin).environmentObject(m) }
         .sheet(item: $open, onDismiss: { Task { await pm.load(m.toolkit) } }) { r in
             ProjectSheet(pid: r.id, pm: pm, open: $open).environmentObject(m)
-        }
-        .confirmationDialog("Turn off turtle projects?", isPresented: $confirmOff) {
-            Button("Turn Off") { Task { await pm.act(m.toolkit, ["off"]); await pm.load(m.toolkit) } }
-        } message: {
-            Text("Your turtle stops reading and sending anything for every project. Your projects and record stay on "
-                 + "this Mac; turn projects on again to continue.")
         }
     }
 }
@@ -191,64 +173,6 @@ struct ProjectListRow: View {
     }
 }
 
-// MARK: - turning projects on
-
-struct ProjectsConsentSheet: View {
-    @EnvironmentObject var m: AppModel
-    @ObservedObject var pm: ProjectsModel
-    @Binding var shown: Bool
-    @State private var explain: JV?
-    @State private var name = ""
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(explain?["title"].str ?? "Turtle projects").font(.title2).bold()
-            ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    if let x = explain {
-                        let parts = x["sections"].arr
-                        ForEach(parts.indices, id: \.self) { i in
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(parts[i]["heading"].str ?? "").font(.headline)
-                                Text(parts[i]["text"].str ?? "").font(.callout)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
-                        }
-                    } else {
-                        ProgressView().controlSize(.small)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            TextField("The name other members will see", text: $name)
-            if let n = pm.note { Text(n).font(.caption).foregroundColor(.red) }
-            HStack {
-                Spacer()
-                Button("Not Now") { shown = false }.keyboardShortcut(.cancelAction)
-                Button("Turn On") {
-                    guard let v = explain?["version"].str else { return }
-                    Task {
-                        if await pm.act(m.toolkit, ["on", "--agree", v, "--name", name]) != nil {
-                            await pm.load(m.toolkit)
-                            shown = false
-                        }
-                    }
-                }
-                .keyboardShortcut(.defaultAction)
-                .disabled(explain == nil || pm.busy || name.trimmingCharacters(in: .whitespaces).isEmpty)
-            }
-        }
-        .padding(20)
-        .frame(width: 540, height: 620)
-        .task {
-            name = pm.list?["name"].str ?? m.turtleName
-            let (x, e) = await ProjectsModel.call(m.toolkit, ["explain", "--json"])
-            explain = x
-            if x == nil { pm.note = e ?? "The explanation couldn't be read. Try again in a moment." }
-        }
-    }
-}
-
 // MARK: - starting a project
 
 struct StartProjectSheet: View {
@@ -259,41 +183,43 @@ struct StartProjectSheet: View {
     @State private var name = ""
     @State private var purpose = ""
     @State private var plan = ""
+    @State private var useFolder = false
     @State private var folder: URL?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Start a project").font(.title2).bold()
-            Text("You describe the work and split it into parts; each part will belong to one turtle. What you write "
-                 + "here is shown to the people you invite as your words.")
-                .font(.callout).fixedSize(horizontal: false, vertical: true)
             TextField("Project name", text: $name)
             TextField("What it is for, in one sentence", text: $purpose)
-            Text("Plan (optional)").font(.caption).foregroundColor(.secondary)
-            TextEditor(text: $plan).font(.callout).frame(height: 90)
-                .overlay(RoundedRectangle(cornerRadius: 4).stroke(Color.secondary.opacity(0.3)))
-            Divider()
-            SharedFolderExplainer()
-            HStack {
-                Button(folder == nil ? "Choose Shared Folder..." : "Change Folder...") {
-                    folder = m.chooseFolder("Choose the folder you share with the people you'll invite",
-                                            prompt: "Use This Folder",
-                                            message: "Pick a folder everyone in the project can see (iCloud Drive, "
-                                                + "Dropbox, Syncthing or a USB stick).")
+            DisclosureGroup("More options") {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Plan (optional; shown to the people you invite as your words)")
+                        .font(.caption).foregroundColor(.secondary)
+                    TextEditor(text: $plan).font(.callout).frame(height: 80)
+                        .overlay(RoundedRectangle(cornerRadius: 4).stroke(Color.secondary.opacity(0.3)))
+                    Toggle("Use a shared folder instead of the internet", isOn: $useFolder)
+                    if useFolder {
+                        SharedFolderExplainer()
+                        HStack {
+                            Button(folder == nil ? "Choose Shared Folder..." : "Change Folder...") {
+                                folder = m.chooseFolder("Choose the folder you share with the people you'll invite",
+                                                        prompt: "Use This Folder")
+                            }
+                            if let f = folder { Text(f.lastPathComponent).font(.callout).foregroundColor(.secondary) }
+                        }
+                    }
                 }
-                if let f = folder { Text(f.lastPathComponent).font(.callout).foregroundColor(.secondary) }
+                .padding(.top, 4)
             }
-            Text("What happens next: the project opens; add its parts, then invite one person per part.")
-                .font(.caption).foregroundColor(.secondary)
             if let n = pm.note { Text(n).font(.caption).foregroundColor(.red).fixedSize(horizontal: false, vertical: true) }
             HStack {
                 Spacer()
                 Button("Cancel") { shown = false }.keyboardShortcut(.cancelAction)
                 Button("Start Project") {
-                    guard let f = folder else { return }
+                    let carrier = useFolder ? ["--folder", folder?.path ?? ""] : ["--internet"]
                     Task {
-                        if let r = await pm.act(m.toolkit, ["new", "--folder", f.path, "--name", name,
-                                                            "--binder", purpose, "--plan", plan]),
+                        if let r = await pm.act(m.toolkit, ["new"] + carrier + ["--name", name, "--binder", purpose,
+                                                                              "--plan", plan]),
                            let id = r["id"].str {
                             await pm.load(m.toolkit)
                             shown = false
@@ -302,12 +228,12 @@ struct StartProjectSheet: View {
                     }
                 }
                 .keyboardShortcut(.defaultAction)
-                .disabled(pm.busy || folder == nil || name.trimmingCharacters(in: .whitespaces).isEmpty
+                .disabled(pm.busy || (useFolder && folder == nil) || name.trimmingCharacters(in: .whitespaces).isEmpty
                           || purpose.trimmingCharacters(in: .whitespaces).isEmpty)
             }
         }
         .padding(20)
-        .frame(width: 540)
+        .frame(width: 500)
     }
 }
 
@@ -406,17 +332,20 @@ struct ConvenerTextBox<Content: View>: View {
 
 struct InvitationView: View {
     let inv: JV
+    /// came inside a code-locked pairing (0.1.6): the starter's key is already checked; no compare step
+    var verified = false
+    @State private var details = false
 
     var body: some View {
         let t = inv["convener_text"]
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
-                Text("Invitation to a project").font(.title2).bold()
-                Text("From \(inv["from"]["name"].str ?? "-")").font(.headline)
-                Text("Fingerprint \(inv["from"]["fingerprint"].str ?? "-")")
-                    .font(.system(.callout, design: .monospaced)).textSelection(.enabled)
-                Text("Compare this fingerprint with the one they see in their app, by voice or message, if you can.")
-                    .font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+                Text("Join \u{201C}\(t["name"].str ?? "a project")\u{201D}?").font(.title2).bold()
+                HStack(spacing: 8) {
+                    Text("From \(inv["from"]["name"].str ?? "-") · your part: \(inv["your_part"].str ?? "-")")
+                        .font(.headline)
+                    if verified { VerifiedBadge(theirs: inv["from"]["fingerprint"].str) }
+                }
                 ConvenerTextBox {
                     Text(t["name"].str ?? "Project").font(.headline)
                     if let p = t["purpose"].str { Text(p).font(.callout).fixedSize(horizontal: false, vertical: true) }
@@ -430,18 +359,26 @@ struct InvitationView: View {
                             .font(.callout).fixedSize(horizontal: false, vertical: true)
                     }
                 }
-                LabeledContent("Your turtle would own") { Text(inv["your_part"].str ?? "-").bold() }
-                LabeledContent("Members now") { Text(inv["members"].strings.joined(separator: ", ")) }
-                Text("If you join").font(.headline)
-                ForEach(inv["if_you_join"].strings, id: \.self) { line in
-                    Text("• " + line).font(.callout).fixedSize(horizontal: false, vertical: true)
+                DisclosureGroup("Details", isExpanded: $details) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        LabeledContent("Members now") { Text(inv["members"].strings.joined(separator: ", ")) }
+                        ForEach(inv["if_you_join"].strings, id: \.self) { line in
+                            Text("• " + line).font(.callout).fixedSize(horizontal: false, vertical: true)
+                        }
+                        if !verified {
+                            Text("Fingerprint \(inv["from"]["fingerprint"].str ?? "-"): compare it with the one they "
+                                 + "see in their app, by voice or message, if you can.")
+                                .font(.caption).fixedSize(horizontal: false, vertical: true)
+                        }
+                        Text("Text fingerprint \(inv["text_fingerprint"].str ?? "")")
+                            .font(.system(.caption, design: .monospaced)).foregroundColor(.secondary)
+                    }
+                    .padding(.top, 4)
                 }
-                Text("Text fingerprint \(inv["text_fingerprint"].str ?? "")")
-                    .font(.system(.caption, design: .monospaced)).foregroundColor(.secondary)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .frame(minHeight: 360)
+        .frame(minHeight: 300)
     }
 }
 
@@ -525,7 +462,8 @@ struct ProjectSheet: View {
         }
         .sheet(isPresented: $showRecord) { ProjectRecordSheet(pid: pid, shown: $showRecord).environmentObject(m) }
         .sheet(item: inviteCodeRef) { _ in
-            ProjectInviteSheet(part: invitePart ?? "", reply: inviteCode, folder: p?["folder"].str) {
+            ProjectInviteSheet(part: invitePart ?? "", reply: inviteCode, folder: p?["folder"].str,
+                               internet: p?["carrier"].str == "internet") {
                 inviteCode = nil
             }
         }
@@ -563,8 +501,8 @@ struct ProjectSheet: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(p["convener_text"]["name"].str ?? "Project").font(.title2).bold()
                 Text(headerLine(p)).font(.caption).foregroundColor(Projects.statusColor(p["status"].str))
-                Text("Test version: everything here is labelled preliminary, and requests are shown, never run.")
-                    .font(.caption2).foregroundColor(.secondary)
+                Text("Test version").font(.caption2).foregroundColor(.secondary)
+                    .help("Everything here is labelled preliminary, and requests are shown, never run.")
             }
             Spacer()
             Button("Renew 7 Days") {
@@ -646,18 +584,24 @@ struct ProjectSheet: View {
                     let r = reqs[i]
                     HStack(alignment: .firstTextBaseline) {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(r["name"].str ?? "A turtle").bold()
-                            Text(r["fingerprint"].str ?? "").font(.system(.title3, design: .monospaced))
-                                .textSelection(.enabled)
-                            Text("Ask them, by voice or message, to read you the fingerprint their app shows. Let them "
-                                 + "in only if it matches exactly.")
-                                .font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+                            HStack(spacing: 8) {
+                                Text(r["name"].str ?? "A turtle").bold()
+                                if r["verified"].bool { VerifiedBadge(theirs: r["fingerprint"].str) }
+                            }
+                            if !r["verified"].bool {
+                                Text(r["fingerprint"].str ?? "").font(.system(.title3, design: .monospaced))
+                                    .textSelection(.enabled)
+                                Text("Ask them, by voice or message, to read you the fingerprint their app shows. Let "
+                                     + "them in only if it matches exactly.")
+                                    .font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+                            }
                         }
                         Spacer()
                         Button("Let In...") {
                             confirm = ProjectConfirm(
                                 text: "Let \(r["name"].str ?? "this turtle") in?",
-                                detail: "Only if their fingerprint is \(r["fingerprint"].str ?? ""). They will own "
+                                detail: r["verified"].bool ? "They will own the part you invited them to."
+                                    : "Only if their fingerprint is \(r["fingerprint"].str ?? ""). They will own "
                                     + "the part you invited them to.",
                                 args: ["admit", pid, r["fingerprint"].str ?? "", "--yes"], button: "Let In")
                         }
@@ -878,19 +822,45 @@ struct ProjectInviteSheet: View {
     let part: String
     let reply: JV?
     let folder: String?
+    var internet = false
     let done: () -> Void
+    @State private var copied = false
 
     var body: some View {
+        if internet { codeOnly } else { withFolder }
+    }
+
+    /// Internet projects (0.1.6): the code, Copy, and when it stops working. Nothing else up front.
+    var codeOnly: some View {
+        let code = reply?["code"].str ?? ""
+        return VStack(alignment: .leading, spacing: 12) {
+            Text("Invite for \u{201C}\(part)\u{201D}").font(.title2).bold()
+            HStack {
+                Text(code).font(.system(.title, design: .monospaced)).textSelection(.enabled)
+                Spacer()
+                Button(copied ? "Copied" : "Copy") { Projects.copy(code); copied = true }
+            }
+            .padding(12)
+            .background(RoundedRectangle(cornerRadius: 8).fill(Color.secondary.opacity(0.1)))
+            Text("Works once, for 10 minutes. They join with New Connection > Join.")
+                .font(.callout).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+            HStack { Spacer(); Button("Done") { done() }.keyboardShortcut(.defaultAction) }
+        }
+        .padding(20)
+        .frame(width: 440)
+    }
+
+    var withFolder: some View {
         let code = reply?["code"].str ?? ""
         let folderName = folder.map { ($0 as NSString).lastPathComponent }
-        VStack(alignment: .leading, spacing: 14) {
+        return VStack(alignment: .leading, spacing: 14) {
             Text("Invite someone for \u{201C}\(part)\u{201D}").font(.title2).bold()
             Text("Send this to one person you know, in a way you trust. The code only lets them read the invitation; "
                  + "they join after they agree, and you then check their fingerprint before letting them in.")
                 .font(.callout).fixedSize(horizontal: false, vertical: true)
             InviteCodeBox(code: code, message: "I'd like your turtle to take the \u{201C}\(part)\u{201D} part of a "
-                          + "project. Install Coherent Turtle, open Settings > Turtle projects > Join with a Project "
-                          + "Code, choose the same shared folder" + (folderName.map { " (\($0))" } ?? "")
+                          + "project. Install Coherent Turtle, open Settings > Turtle projects > Advanced > Join a "
+                          + "Project Through a Shared Folder, choose the same shared folder" + (folderName.map { " (\($0))" } ?? "")
                           + ", and paste this code: \(code)")
             Text("What happens next: when they agree, they show under \u{201C}Asking to join\u{201D} in this project "
                  + "with their fingerprint. The code works for one person and for 7 days.")
@@ -1039,42 +1009,38 @@ struct ProjectRecordSheet: View {
 
 // MARK: - the mesh control at the top of the Turtle window (owner 2026-12-17: "like Wi-Fi")
 
-/// The turtle's ID and a menu like the Wi-Fi menu: on/off first, then each connection (turtles and projects) with its
-/// own actions, and New Connection at the bottom. Sheets open in the ordinary Turtle window: the menu-bar window closes
-/// when a sheet takes the keyboard, so from there the action is handed to the Turtle window (m.meshAction).
+/// A menu like the Wi-Fi menu (0.1.6: kept to the essentials): the switch, each connection (turtles and projects)
+/// with a status dot and its own few actions, New Connection, Start a Project, Details. Sheets open in the ordinary
+/// Turtle window: the menu-bar window closes when a sheet takes the keyboard, so from there the action is handed to
+/// the Turtle window (m.meshAction).
 struct MeshBar: View {
     @EnvironmentObject var m: AppModel
     @Environment(\.inPanelWindow) var inPanelWindow
     @StateObject private var mm = MeshModel()
     @StateObject private var pm = ProjectsModel()
     @State private var sheet: MeshSheet?
+    @State private var after: MeshSheet?
     @State private var openProject: ProjectRef?
     @State private var removeLink: MeshLink?
 
     enum MeshSheet: String, Identifiable {
-        case consent, invite, join, projectsConsent, startProject, joinProject
+        case consent, connect, startProject
         var id: String { rawValue }
     }
 
     var meshOn: Bool { mm.status?.on == true }
     var paused: Bool { mm.status?.paused == true }
-    var fingerprint: String? { mm.status?.me?.fingerprint ?? pm.myFingerprint }
+    var running: Bool { meshOn && !paused }
 
     var title: String {
-        if !meshOn && !pm.on { return "Mesh off" }
-        if meshOn && paused { return "Mesh paused" }
+        if !meshOn { return "Mesh off" }
+        if paused { return "Mesh off" }
         let n = (mm.status?.links.count ?? 0) + (pm.list?["projects"].arr.count ?? 0)
         return n == 0 ? "Mesh on" : "Mesh · \(n)"
     }
 
     var body: some View {
         HStack(spacing: 6) {
-            if let fp = fingerprint {
-                Text("ID \(fp)").font(.caption2.monospaced()).foregroundColor(.secondary).textSelection(.enabled)
-                    .help("Your turtle's ID (fingerprint). Others compare it before linking.")
-            } else {
-                Text("No mesh ID yet").font(.caption2).foregroundColor(.secondary)
-            }
             Spacer()
             Menu { items } label: {
                 Label(title, systemImage: "point.3.connected.trianglepath.dotted")
@@ -1093,67 +1059,71 @@ struct MeshBar: View {
         .confirmationDialog("Remove \(removeLink?.name ?? "this turtle")?",
                             isPresented: Binding(get: { removeLink != nil }, set: { if !$0 { removeLink = nil } })) {
             Button("Remove", role: .destructive) {
-                if let l = removeLink { Task { await mm.act(m.toolkit, ["remove", l.id]) } }
+                if let l = removeLink { Task { await mm.act(m.toolkit, ["remove", l.id]); await reload() } }
             }
         } message: {
-            Text("Your turtle forgets this contact and removes the notes it left for it. Your record keeps what happened.")
+            Text("Your turtle forgets this contact. Your record keeps what happened.")
+        }
+    }
+
+    static func dotSymbol(_ l: MeshLink) -> String {
+        switch l.dot ?? (l.state == "live" ? "green" : l.state == "waiting" ? "yellow" : "gray") {
+        case "green": return "circle.fill"
+        case "yellow": return "circle.dashed"
+        default: return "circle"
         }
     }
 
     @ViewBuilder var items: some View {
-        if meshOn {
-            Button(paused ? "Resume Mesh" : "Pause Mesh") {
-                Task { await mm.act(m.toolkit, [paused ? "unpause" : "pause"]) }
-            }
+        if running {
+            Button("Turn Mesh Off") { Task { await mm.act(m.toolkit, ["off"]); await reload() } }
+        } else if meshOn && mm.status?.needs_new_agreement != true {
+            Button("Turn Mesh On") { Task { await mm.act(m.toolkit, ["on"]); await reload() } }
         } else {
             Button("Turn Mesh On...") { go("consent") }
         }
         Divider()
-        if meshOn {
+        if running {
             let links = mm.status?.links ?? []
-            if links.isEmpty { Text("No turtles linked yet") }
+            let projects = pm.on ? (pm.list?["projects"].arr ?? []) : []
+            if links.isEmpty && projects.isEmpty { Text("No connections yet") }
             ForEach(links) { l in
-                Menu(linkTitle(l)) {
-                    if let fp = l.fingerprint { Text("ID \(fp)") }
-                    if l.state == "live" { Button("Ping") { Task { await mm.act(m.toolkit, ["ping", l.id]) } } }
+                Menu {
+                    if l.verified == true { Text("Verified · ID \(l.fingerprint ?? "")") }
+                    else if let fp = l.fingerprint { Text("ID \(fp)") }
+                    if l.state == "live" {
+                        Button("Ping") { Task { await mm.act(m.toolkit, ["ping", l.id]) } }
+                    }
                     if l.state == "paused" || l.state == "blocked" {
                         Button("Unblock") { Task { await mm.act(m.toolkit, ["resume", l.id]) } }
                     } else if l.state != "contact" {
                         Button("Block") { Task { await mm.act(m.toolkit, ["block", l.id]) } }
                     }
                     Button("Remove...") { go("remove:" + l.id) }
+                } label: {
+                    Label([l.name ?? "Turtle", l.subtitle].compactMap { $0 }.joined(separator: " · "),
+                          systemImage: MeshBar.dotSymbol(l))
                 }
             }
-        }
-        if pm.on {
-            let projects = pm.list?["projects"].arr ?? []
-            if !projects.isEmpty { Divider() }
             ForEach(projects.indices, id: \.self) { i in
                 let p = projects[i]
                 let pid = p["id"].str ?? ""
-                Menu("Project: \(p["name"].str ?? "") · \(p["status"].str ?? "")") {
-                    Button("Open Project...") { go("project:" + pid) }
+                Menu {
+                    Button("Open") { go("project:" + pid) }
                     Button("Renew 7 Days") {
                         Task { await pm.act(m.toolkit, ["renew", pid, "--yes"]); await reload() }
                     }
+                } label: {
+                    Label(p["name"].str ?? "Project",
+                          systemImage: p["status"].str == "active" ? "square.grid.2x2.fill" : "square.grid.2x2")
                 }
             }
-        }
-        Divider()
-        Menu("New Connection") {
-            Button("Invite a Turtle...") { go(meshOn ? "invite" : "consent") }
-            Button("Join with a Code...") { go(meshOn ? "join" : "consent") }
             Divider()
-            Button(pm.on ? "Start a Project..." : "Turn On Projects...") { go(pm.on ? "startProject" : "projectsConsent") }
-            Button("Join a Project...") { go(pm.on ? "joinProject" : "projectsConsent") }
         }
+        Button("New Connection...") { go(mm.consentCurrent ? "connect" : "consent>connect") }
+        Button("Start a Project...") { go(mm.consentCurrent ? "startProject" : "consent>startProject") }
         Divider()
-        Button("Refresh") { Task { await reload() } }
-        Button("Mesh Settings...") { m.windows.showSettings() }
-    }
-
-    func linkTitle(_ l: MeshLink) -> String {
-        [l.name ?? "Turtle", l.subtitle, Mesh.stateLine(l)].compactMap { $0 }.joined(separator: " · ")
+        Button("Details...") { m.windows.showSettings() }
     }
 
     func reload() async {
@@ -1175,23 +1145,31 @@ struct MeshBar: View {
         } else if a.hasPrefix("remove:") {
             let id = String(a.dropFirst(7))
             removeLink = mm.status?.links.first { $0.id == id }
+        } else if a.hasPrefix("consent>") {
+            mm.note = nil
+            after = MeshSheet(rawValue: String(a.dropFirst(8)))
+            sheet = .consent
         } else if let s = MeshSheet(rawValue: a) {
             mm.note = nil
             pm.note = nil
-            if s == .invite { mm.lastCode = nil }
+            if s == .consent { after = nil }
             sheet = s
         }
     }
 
     var shown: Binding<Bool> { Binding(get: { sheet != nil }, set: { if !$0 { sheet = nil } }) }
 
+    /// After the one consent, open what the person was going for.
+    var thenAfter: (() -> Void)? {
+        guard let next = after else { return nil }
+        return { sheet = next }
+    }
+
     @ViewBuilder func sheetView(_ s: MeshSheet) -> some View {
         switch s {
-        case .consent: MeshConsentSheet(mm: mm, shown: shown).environmentObject(m)
-        case .invite: MeshInviteSheet(mm: mm, shown: shown).environmentObject(m)
-        case .join: MeshJoinSheet(mm: mm, shown: shown).environmentObject(m)
-        case .projectsConsent: ProjectsConsentSheet(pm: pm, shown: shown).environmentObject(m)
-        case .joinProject: JoinProjectSheet(pm: pm, shown: shown).environmentObject(m)
+        case .consent:
+            OneConsentSheet(mm: mm, shown: shown, then: thenAfter).environmentObject(m)
+        case .connect: NewConnectionSheet(mm: mm, shown: shown).environmentObject(m)
         case .startProject:
             StartProjectSheet(pm: pm, shown: shown) { id in
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { openProject = ProjectRef(id: id) }

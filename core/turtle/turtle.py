@@ -1192,6 +1192,11 @@ def ensure_model(root: Path, pipe: str, env: dict, cfg: dict, tick=None) -> str 
                 time.sleep(0.25)
         except Exception:      # noqa: BLE001
             pass
+    if name == "engine" and ch and not loading:
+        try:      # the context follows this machine's memory (0.1.5 choices on 8 GB Macs carried 32k); a warm
+            ch = modelmod.restart_if_refit(root, ch, say=lambda s: notice(root, s, "memory")) or ch    # engine
+        except (Exception, SystemExit):      # noqa: BLE001                                 # at 32k is restarted
+            pass
     if up():
         return _note_check(root, ready()) if name == "engine" else ready()
     if model_probe.state(last["st"]) == "refused the key":     # it is running: starting it again would not help
@@ -2161,6 +2166,8 @@ class Loop:
         cur.setdefault("i1_violations", [])
         last_mem = 0.0
         mem = {"peak_rss_mb": 0, "model_rss_mb": 0, "vram_mb": None}
+        guard: dict = {}
+        mem_why = None
         model_port = None
         if cur.get("billing") == "local":
             _env = env_values(root)
@@ -2223,6 +2230,8 @@ class Loop:
             elif isinstance(capv, (int, float)) and capv > 0 and cur.get("billing") == "api" \
                     and sp0 + usd + (usd / max(el / 60, 0.5)) * 1.0 >= capv * 0.95:    # reserve ~1 min of spend
                 why = f"your spending limit (${capv:.2f}) is nearly reached"
+            elif mem_why:
+                why = mem_why
             elif time.time() - last_grow > stall:
                 # with a local model the work happens in the model server: its CPU counts as the turn working
                 cpu = _cpu_seconds(slotmod.marked(root, cur["turn_id"])
@@ -2240,8 +2249,10 @@ class Loop:
                     save_control(root, ctl)
                 self.set_state(**{**self.state, "status": "stopping", "stop_reason": why})
                 grace = (300 if why.startswith("you sent") else 30 if "spending limit" in why
+                         else 20 if why.startswith("this Mac ran short")
                          else 60 if why == "the turtle is stopping" else float(cfg["stop_grace_sec"]))
-                kill_after = (90 if why == "the turtle is stopping" else float(cfg["stop_grace_sec"]) + 330)
+                kill_after = (90 if why == "the turtle is stopping" else 60 if why.startswith("this Mac ran short")
+                              else float(cfg["stop_grace_sec"]) + 330)    # the model is gone: no slow wind-down
                 threading.Thread(target=lambda: subprocess.run(
                     [str(KIT / "bin" / "organism"), "stop", mid, "--grace", str(grace), "--from", "root", "--message",
                      f"Turn ending ({why}): finish the current step, write .swarms/HANDOFF.md, update state.json, "
@@ -2278,6 +2289,19 @@ class Loop:
                 if v is not None:
                     mem["vram_mb"] = max(mem.get("vram_mb") or 0, v)
                 cur["memory"] = mem
+                if model_port and MODEL_PIDS and not mem_why and not stopping and _own_engine_port(root) == model_port:
+                    g = memory_guard(guard)
+                    if g:              # stop the engine now (the Mac comes back), lower its context, end the turn
+                        mem_why = f"this Mac ran short of memory ({g})"
+                        cur["memory_guard"] = {"at": oc.utc_now(), "why": g}
+                        release_model_on_pressure(root, force=g)
+                        try:
+                            lower = _modelmod().downshift(root, g)
+                        except (Exception, SystemExit):      # noqa: BLE001
+                            lower = None
+                        notice(root, (f"the model now starts with a {lower // 1024}k context so it fits this Mac's "
+                                      "memory" if lower else "the model is too big for this Mac's free memory even "
+                                      "with the smallest context: choose a smaller model"), "memory")
             if time.time() - last_live >= 10:
                 last_live = time.time()
                 cur["live"] = {"minutes": round(el / 60, 1), "steps": meter.steps, "usd": usd,
@@ -2759,11 +2783,65 @@ _PRESSURE: dict = {"warn_since": None}
 PRESSURE_WARN_SEC = float(os.environ.get("ORGANISM_TEST_PRESSURE_WARN_SEC") or 120)
 
 
-def release_model_on_pressure(root: Path) -> list[int]:
+GUARD_CRIT_SEC = float(os.environ.get("ORGANISM_TEST_GUARD_CRIT_SEC") or 10)
+GUARD_WARN_SEC = float(os.environ.get("ORGANISM_TEST_GUARD_WARN_SEC") or 180)
+GUARD_SWAP_MB = 1024
+
+
+def swap_used_mb() -> float | None:
+    """macOS swap in use (sysctl vm.swapusage 'used = 123.45M'); None elsewhere or when it cannot be read."""
+    if not sys.platform.startswith("darwin") and not os.environ.get("ORGANISM_TEST_SWAPUSAGE"):
+        return None
+    out = os.environ.get("ORGANISM_TEST_SWAPUSAGE")
+    if out is None:
+        try:
+            out = subprocess.run(["sysctl", "-n", "vm.swapusage"], capture_output=True, text=True, timeout=5).stdout
+        except (OSError, subprocess.SubprocessError):
+            return None
+    m = re.search(r"used\s*=\s*([\d.]+)([KMG])", out or "")
+    if not m:
+        return None
+    return float(m.group(1)) * {"K": 1 / 1024, "M": 1, "G": 1024}[m.group(2)]
+
+
+def _own_engine_port(root: Path) -> int | None:
+    """The port of the turtle's own engine (not Unsloth's server, not one you run yourself), or None."""
+    try:
+        ch = _modelmod().choice(root) or {}
+    except (Exception, SystemExit):      # noqa: BLE001
+        return None
+    return int(ch["port"]) if ch.get("port") and ch.get("engine") in ("llama.cpp", "mlx-lm", "lamq") else None
+
+
+def memory_guard(g: dict) -> str | None:
+    """During a turn on the turtle's own engine (owner 2026-12-17: an 8 GB Mac froze and a user uninstalled): macOS
+    memory pressure critical for GUARD_CRIT_SEC, or warn for GUARD_WARN_SEC while swap grew by GUARD_SWAP_MB since the
+    turn started, means the Mac is about to freeze. Returns why (the turn then ends, the engine is stopped and its
+    context lowered one step) or None. g holds the guard's state for one turn. Linux reports no pressure: never."""
+    pr = proc.memory().get("pressure")
+    now = time.time()
+    sw = swap_used_mb()
+    if sw is not None and g.get("swap0") is None:
+        g["swap0"] = sw
+    g["crit_since"] = (g.get("crit_since") or now) if pr == "critical" else None
+    g["warn_since"] = (g.get("warn_since") or now) if pr in ("warn", "critical") else None
+    grew = sw is not None and g.get("swap0") is not None and sw - g["swap0"] >= GUARD_SWAP_MB
+    if g["crit_since"] and now - g["crit_since"] >= GUARD_CRIT_SEC:
+        return "macOS memory pressure was critical"
+    if g["warn_since"] and now - g["warn_since"] >= GUARD_WARN_SEC and grew:
+        return f"the Mac swapped {sw - g['swap0']:.0f} MB to disk under memory pressure"
+    return None
+
+
+def release_model_on_pressure(root: Path, force: str | None = None) -> list[int]:
     """Between turns, when macOS reports memory pressure (warn or critical), stop the model server the turtle itself
     started (never one you run yourself): its memory goes back to your apps, and ensure_model starts it again before
-    the next turn on it. Linux reports no pressure level here: nothing changes there."""
+    the next turn on it. Linux reports no pressure level here: nothing changes there. force: the memory guard's
+    reason (during a turn): stop it now."""
     pr = proc.memory().get("pressure")
+    if force:
+        _PRESSURE["warn_since"] = None
+        return _release_models(root, force)
     # the engine's own memory can hold macOS at 'warn': only critical, or warn lasting 2 minutes while the turtle holds
     # a server, stops it, so it is not reloaded around every turn (P1 review m5, recheck N9: wall time, not checks)
     if pr != "warn" or not MODEL_PIDS:
@@ -2774,6 +2852,10 @@ def release_model_on_pressure(root: Path) -> list[int]:
             _PRESSURE.get("warn_since") and time.time() - _PRESSURE["warn_since"] >= PRESSURE_WARN_SEC):
         return []
     _PRESSURE["warn_since"] = None
+    return _release_models(root, f"macOS memory pressure {pr}")
+
+
+def _release_models(root: Path, why: str) -> list[int]:
     alive = []
     for p in list(MODEL_PIDS):
         av = proc.argv(p)
@@ -2794,11 +2876,11 @@ def release_model_on_pressure(root: Path) -> list[int]:
             pass
         MODEL_PIDS.discard(p)
     if alive:
-        notice(root, f"stopped the model server to give memory back (macOS memory pressure {pr}); it starts again "
+        notice(root, f"stopped the model server to give memory back ({why}); it starts again "
                      "before the next turn that needs it", "memory")
         try:
             _modelmod().note_run(root, released_for_memory_at=oc.utc_now(), stopped_at=oc.utc_now(),
-                                 stopped_by=f"the turtle (macOS memory pressure {pr})")
+                                 stopped_by=f"the turtle ({why})")
         except (Exception, SystemExit):      # noqa: BLE001
             pass
     return alive

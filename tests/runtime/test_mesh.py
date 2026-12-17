@@ -130,7 +130,7 @@ class Consent(Pair):
     def test_explanation_covers_what_owner_asked(self):
         text = " ".join(t for _, t in mesh.EXPLAIN).lower()
         for must in ("ping", "never your files", "prompts", "models, keys", "own record", "block", "pause", "leave",
-                     "delete", "jimmy", "originator turtle", "no turtle server", "cannot run anything"):
+                     "delete", "jimmy", "originator turtle", "relay", "internet", "cannot run anything"):
             self.assertIn(must, text)
         self.assertIn("in settings", text)
         for jargon in ("coherence", "hodge", "b_leak", "binder", "scaffold", "selection"):

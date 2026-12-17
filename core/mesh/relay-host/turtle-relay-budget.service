@@ -1,0 +1,5 @@
+[Unit]
+Description=Turtle relay monthly byte budget
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/turtle-relay/budget.sh update

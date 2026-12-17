@@ -40,6 +40,7 @@ jobs:
     env:
       BASE_PATH: /usr/bin:/bin:/usr/sbin:/sbin
       FETCH_CACHE: ${{ github.workspace }}/../fetch-cache
+      TURTLE_NET_TARGET: ${{ github.workspace }}/../turtle-net-target
     steps:
       - uses: actions/checkout@v4
 
@@ -55,7 +56,28 @@ jobs:
           path: |
             ${{ env.FETCH_CACHE }}
             mac/.build
-          key: mac-app-${{ env.XCODE_ID }}-${{ hashFiles('lib/install/tools.lock', 'lib/install/engines.lock', 'lib/install/opencode.lock', 'mac/Package.swift') }}
+            ~/.cargo/registry
+            ~/.cargo/git
+            ${{ env.TURTLE_NET_TARGET }}
+          key: mac-app-${{ env.XCODE_ID }}-${{ hashFiles('lib/install/tools.lock', 'lib/install/engines.lock', 'lib/install/opencode.lock', 'mac/Package.swift', 'core/mesh/turtle-net/Cargo.lock') }}
+
+      - name: Rust for turtle-net (the mesh's network helper)
+        # The macos-15 image ships Rust (rustup + stable): use it as it is. Install only when no cargo works, and never
+        # hide output (run 50112253716 failed here in 45 ms with rustup's output sent to /dev/null and no message).
+        run: |
+          set -x
+          case ":$PATH:" in *":$HOME/.cargo/bin:"*) ;; *) export PATH="$HOME/.cargo/bin:$PATH" ;; esac
+          if ! cargo --version; then
+            if command -v rustup; then
+              rustup show || true
+              rustup default stable
+            else
+              curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o "$RUNNER_TEMP/rustup-init.sh"
+              sh "$RUNNER_TEMP/rustup-init.sh" -y --profile minimal --default-toolchain stable
+            fi
+          fi
+          rustc --version; cargo --version
+          dirname "$(command -v cargo)" >> "$GITHUB_PATH"
 
       - name: App tests (informational; also a first compile of every target)
         continue-on-error: true
@@ -67,6 +89,48 @@ jobs:
         run: |
           rc=0; BUILD_NUMBER="${{ github.run_number }}" /bin/bash mac/build/build_app.sh "$RUNNER_TEMP/out" > "$RUNNER_TEMP/out/build.log" 2>&1 || rc=$?
           tail -60 "$RUNNER_TEMP/out/build.log"; exit $rc
+
+      - name: turtle-net supply chain - cargo deny (licences, bans, sources, advisories) and cargo audit (informational)
+        continue-on-error: true
+        run: |
+          cargo install --locked cargo-deny cargo-audit > "$RUNNER_TEMP/checks/cargo-install.log" 2>&1 || tail -20 "$RUNNER_TEMP/checks/cargo-install.log"
+          cd core/mesh/turtle-net
+          rc=0
+          cargo deny --locked check licenses bans sources advisories > "$RUNNER_TEMP/checks/cargo-deny.log" 2>&1 || rc=1
+          tail -25 "$RUNNER_TEMP/checks/cargo-deny.log"
+          cargo audit --deny warnings > "$RUNNER_TEMP/checks/cargo-audit.log" 2>&1 || rc=1
+          tail -25 "$RUNNER_TEMP/checks/cargo-audit.log"
+          exit $rc
+
+      - name: turtle-net on macOS - internet projects and pings over a local relay, loopback only (informational)
+        continue-on-error: true
+        run: |
+          CARGO_TARGET_DIR="$TURTLE_NET_TARGET-relay" cargo build --locked --features relay --manifest-path core/mesh/turtle-net/Cargo.toml > "$RUNNER_TEMP/checks/turtle-net-relay-build.log" 2>&1
+          T="$RUNNER_TEMP/out/Coherent Turtle.app/Contents/Resources/toolkit"
+          codesign -dv "$T/bin/turtle-net" 2>&1 | head -3
+          rc=0; env TURTLE_NET_BIN="$TURTLE_NET_TARGET-relay/debug/turtle-net" PYTHONDONTWRITEBYTECODE=1 \
+            "$T/.tools/bin/python3" -B tests/runtime/test_mesh3.py > "$RUNNER_TEMP/checks/test_mesh3.log" 2>&1 || rc=$?
+          tail -8 "$RUNNER_TEMP/checks/test_mesh3.log"; exit $rc
+
+      # Cross-network: the signed app's turtle-net on this runner pairs and syncs through the real turtle relay (the
+      # bundled default in core/mesh/relay_default.json, or the repository variable TURTLE_NET_TEST_RELAY =
+      # "https://host/#<rendezvous id>"), every turtle relay-only so all bytes cross the internet. Skipped while the
+      # relay's name does not resolve.
+      - name: turtle-net across the internet - pairing and sync through the turtle relay (informational)
+        continue-on-error: true
+        env:
+          RELAY_SPEC: ${{ vars.TURTLE_NET_TEST_RELAY }}
+        run: |
+          T="$RUNNER_TEMP/out/Coherent Turtle.app/Contents/Resources/toolkit"
+          [ -n "$RELAY_SPEC" ] || RELAY_SPEC="$(/usr/bin/python3 -c 'import json; d = json.load(open("core/mesh/relay_default.json")); print(d["relay"] + ("#" + d["rendezvous"] if d.get("rendezvous") else ""))')"
+          HOST="$(printf '%s' "$RELAY_SPEC" | sed -n 's|^https://\([^/:#]*\).*|\1|p')"
+          if [ -z "$HOST" ] || ! /usr/bin/dscacheutil -q host -a name "$HOST" | grep -q ip_address; then
+            echo "no relay to test (spec '$RELAY_SPEC'; host '$HOST' does not resolve yet): skipped"; exit 0
+          fi
+          curl -sS -o /dev/null -w "relay $HOST /ping: %{http_code}\n" --max-time 15 "https://$HOST/ping"
+          rc=0; env TURTLE_NET_BIN="$T/bin/turtle-net" TURTLE_NET_TEST_RELAY="$RELAY_SPEC" PYTHONDONTWRITEBYTECODE=1 \
+            "$T/.tools/bin/python3" -B tests/runtime/test_mesh3.py -v > "$RUNNER_TEMP/checks/test_mesh3_internet.log" 2>&1 || rc=$?
+          grep -E " \.\.\. |^Ran |^OK|^FAILED" "$RUNNER_TEMP/checks/test_mesh3_internet.log" | tail -25; exit $rc
 
       - name: Disk image (from the freshly built app)
         run: |

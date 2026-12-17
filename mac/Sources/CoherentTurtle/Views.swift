@@ -1156,6 +1156,32 @@ struct FoundModelsList: View {
     }
 }
 
+/// LookAtMyQuant builds that fit this Mac (test models, never recommended until measured): one line each.
+struct SmallMemoryModels: View {
+    @EnvironmentObject var m: AppModel
+
+    var body: some View {
+        let rows = ModelRow.memoryTierOffers(m.models)
+        if !rows.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("More models that fit this Mac (test)").font(.caption).foregroundColor(.secondary)
+                ForEach(rows) { r in
+                    HStack(alignment: .top) {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(r.name ?? r.id).font(.callout).lineLimit(1).truncationMode(.middle)
+                            Text(r.tierLine).font(.caption).foregroundColor(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        Spacer()
+                        Button("Download and Use") { Task { _ = await m.useModel(r.id) } }.controlSize(.small)
+                            .disabled(m.downloadCancel != nil || !r.diskEnough)
+                    }
+                }
+            }
+        }
+    }
+}
+
 // MARK: - settings
 
 struct SettingsView: View {
@@ -1195,6 +1221,7 @@ struct SettingsView: View {
                 }
                 RosterList()
                 FoundModelsList(useLabel: "Use as Main") { f in Task { _ = await m.useFound(f) } }
+                SmallMemoryModels()
                 if let r = m.recommendation, r.model.id != m.state?.model?.model {
                     Button("Download \(r.model.name ?? r.model.id)") { Task { _ = await m.useModel(r.model.id) } }
                         .disabled(m.downloadCancel != nil)

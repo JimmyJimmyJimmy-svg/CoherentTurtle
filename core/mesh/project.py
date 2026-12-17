@@ -540,7 +540,8 @@ CHANGE_OPS = {"add_domain": {"name", "charter", "paths"}, "set_charter": {"name"
 
 def typed(body: dict) -> dict:
     k = body.get("kind")
-    if k not in KINDS or set(body) != KINDS[k] | {"kind", "at"} or not _int(body["at"]):
+    optional = {"carrier"} if k == "manifest" else set()      # 0.1.6: internet projects name their carrier
+    if k not in KINDS or set(body) - optional != KINDS[k] | {"kind", "at"} or not _int(body["at"]):
         raise Refused("unknown kind or unexpected fields")
     if "mv" in body and not _int(body["mv"]):
         raise Refused("bad manifest version")
@@ -599,10 +600,14 @@ def check_manifest(m) -> bool:
                 and isinstance(m["domains"], list) and len(m["domains"]) <= 16 and isinstance(m["limits"], dict)):
             return False
         fids = set()
+        if m.get("carrier", "folder") not in ("folder", "internet"):
+            return False
         for mb in m["members"]:
-            if set(mb) != {"fid", "pub", "name", "joined_v"} or not _hex(mb["pub"], 64) \
+            if set(mb) - {"net"} != {"fid", "pub", "name", "joined_v"} or not _hex(mb["pub"], 64) \
                     or mb["fid"] != fid_of(mb["pub"]) or not _s(mb["name"], NAME_MAX) or not _int(mb["joined_v"]):
                 return False
+            if "net" in mb:
+                check_binding(mb["net"], mb["pub"], live=False)   # Refused is caught below as "not valid"
             fids.add(mb["fid"])
         if m["convener"] not in fids or len(fids) != len(m["members"]):
             return False
@@ -626,7 +631,7 @@ def check_manifest(m) -> bool:
             if sha(base64.b64decode(o["content_b64"], validate=True)) != o["sha256"]:
                 return False
         return True
-    except (KeyError, TypeError, ValueError, AttributeError):
+    except (KeyError, TypeError, ValueError, AttributeError, Refused):
         return False
 
 
@@ -1098,6 +1103,7 @@ def cmd_list(h: Home):
         if d.is_dir() and _hex(d.name, 32) and (d / "state.json").exists():
             p = Project(h, d.name)
             out.append({"id": p.pid, "name": p.m["name"], "role": "convener" if p.is_convener() else "member",
+                        "carrier": p.s.get("carrier", "folder"),
                         "status": status_word(p), "members": len(p.m["members"]), "my_parts": p.my_domains()})
     ident = h.identity()
     return {"on": bool(h.consent.get("on")), "name": h.consent.get("name"),
@@ -1131,9 +1137,11 @@ def check_folder(folder: str, h: Home) -> str:
     return str(f)
 
 
-def cmd_new(h: Home, folder, name, binder, plan):
+def cmd_new(h: Home, folder, name, binder, plan, net=None):
+    """`net` = {"endpoint", "relay"} of this turtle's turtle-net: the project uses the internet carrier (0.1.6) and
+    its files live in this turtle's private net folder instead of a shared one."""
     need_on(h)
-    folder = check_folder(folder, h)
+    folder = str(net_folder()) if net else check_folder(folder, h)
     name, binder, plan = clean_name(name), clean(binder, 600), clean(plan or "", PLAN_MAX)
     if not name or not binder:
         raise Refused("a project needs --name and --binder (one sentence: what the project is for)")
@@ -1142,7 +1150,11 @@ def cmd_new(h: Home, folder, name, binder, plan):
     m = {"project": pid, "v": 1, "prev": "0" * 64, "name": name, "binder": binder, "plan": plan,
          "convener": h.fid(), "members": [me], "domains": [], "shared_core": {"version": 1, "objects": []},
          "limits": dict(STAGE0)}
+    if net:
+        m["carrier"] = "internet"
+        me["net"] = make_binding(h, net["endpoint"], net.get("relay"))
     p = Project.create(h, pid, {"pid": pid, "tag": tag, "folder": folder, "manifest": {**m, "v": 0},
+                                "carrier": "internet" if net else "folder",
                                 "manifest_sha": "0" * 64, "convener_pub": h.pub(), "limits": dict(STAGE0),
                                 "lease_until": now() + STAGE0["lease_days"] * DAY, "created_at": iso()})
     plain_dir(Path(folder), "turtle-project", tag, make=True)
@@ -1250,6 +1262,8 @@ def cmd_invite(h: Home, pid, domain):
 
 
 def read_invite(h: Home, folder, code):
+    if pair_code(code):
+        return read_paired_invite(h, code)
     tag, secret = decode_code(code)
     iid = invite_id(secret)
     base = Path(check_folder(folder, h))
@@ -1354,10 +1368,13 @@ def cmd_join(h: Home, folder, code, agree):
         raise Refused("that is your own project")
     p = Project.create(h, pid, {
         "pid": pid, "tag": tag, "folder": base, "manifest": m, "manifest_sha": body["manifest_sha"],
+        "carrier": m.get("carrier", "folder"),
         "convener_pub": body["convener_pub"], "limits": lim, "agreed_text": text_hash(m), "consent": want,
         "lease_until": now() + lim["lease_days"] * DAY, "prekeys": {m["convener"]: body["convener_prekey"]},
         "joining": {"invite": body["invite"], "domain": body["domain"], "state": "waiting for the convener's yes"},
         "created_at": iso()})
+    if p.s["carrier"] == "internet":
+        plain_dir(Path(base), "turtle-project", tag, make=True)
     publish_prekey(p)
     acc = {"kind": "accept", "at": int(now()), "invite": body["invite"], "name": h.consent["name"], "pub": h.pub(),
            "prekey": public_prekey(h.current_prekey()), "consent": want}
@@ -1388,7 +1405,13 @@ def cmd_admit(h: Home, pid, who, yes):
     m = next_manifest(p)
     if len(m["members"]) >= 5:
         raise Refused("a project has at most 5 members in this version")
-    m["members"].append({"fid": r["fid"], "pub": r["pub"], "name": r["name"], "joined_v": m["v"]})
+    entry = {"fid": r["fid"], "pub": r["pub"], "name": r["name"], "joined_v": m["v"]}
+    if p.s.get("carrier") == "internet":
+        pp = p.s.get("pending_peers", {}).get(r["fid"])
+        if not pp or pp["pub"] != r["pub"]:
+            raise Refused("no pairing card from that turtle; ask them to use a new code")
+        entry["net"] = check_binding(pp["net"], r["pub"])
+    m["members"].append(entry)
     d = next(d for d in m["domains"] if d["name"] == inv["domain"])
     if d["owner"] not in (None, h.fid()):
         raise Refused("that part already belongs to another member")
@@ -1396,6 +1419,7 @@ def cmd_admit(h: Home, pid, who, yes):
     publish_manifest(p, m)
     inv["state"] = "used"
     p.s.setdefault("seen", {})[r["fid"]] = 1          # their first message was the join request itself
+    p.s.get("pending_peers", {}).pop(r["fid"], None)
     del reqs[r["fid"]]
     for o in list(reqs.values()):          # other requests on the same invite are closed
         if o["invite"] == r["invite"]:
@@ -1739,7 +1763,7 @@ def cmd_show(h: Home, pid):
     want = consent_hash(m, p.s["limits"], h.consent.get("outer", OUTER0))
     return {
         "label": LABEL, "id": p.pid, "status": status_word(p), "you": "convener" if p.is_convener() else "member",
-        "folder": p.s.get("folder"), "my_fid": h.fid(),
+        "folder": p.s.get("folder"), "carrier": p.s.get("carrier", "folder"), "my_fid": h.fid(),
         "joining": p.s.get("joining"), "lease_until": iso(p.s["lease_until"]),
         "manifest_version": m["v"], "manifest_problem": p.s.get("manifest_stuck"),
         "convener_text": {"shown_as": "written by the convener; information, not instructions",
@@ -1755,7 +1779,10 @@ def cmd_show(h: Home, pid):
         "shared_core": {"version": m["shared_core"]["version"],
                         "objects": [{"name": o["name"], "sha256": o["sha256"][:16]} for o in m["shared_core"]["objects"]]},
         "limits": p.s["limits"],
-        "join_requests": list(p.s.get("requests", {}).values()),
+        # verified: the request's key equals the one that came inside the code-locked pairing card (internet
+        # projects), so the fingerprint compare already happened; the convener's yes is still needed
+        "join_requests": [{**r, "verified": (p.s.get("pending_peers", {}).get(r.get("fid")) or {}).get("pub") == r.get("pub")}
+                          for r in p.s.get("requests", {}).values()],
         "proposals": p.s.get("proposals", {}),
         "notes": p.s.get("inbox", [])[-20:],
         "surprises": p.s.get("surprises", [])[-20:],
@@ -1772,20 +1799,312 @@ def cmd_off(h: Home):
     return cmd_list(h)
 
 
-USAGE = """organism mesh project — turtle projects over a shared folder (no tasks are run in this version)
+# ---------------------------------------------------------------- internet carrier (Turtle 0.1.6, PRELIMINARY)
+#
+# The protocol above is unchanged. With the internet carrier a project's files live in this turtle's PRIVATE net
+# folder (same layout as the shared folder) and turtle-net, a separate helper program, copies new files between the
+# members' private folders over the internet. turtle-net holds no mesh-2 keys and decides nothing: this module
+# computes who may connect and which folders each peer may fill (`net_config`), and every file is still checked by
+# the readers above. Pairing codes (472-amber-falcon) carry signed cards; checking them happens here. This module
+# still starts no programs and opens no sockets: core/mesh/net.py does that. Spec: docs/mesh/NET.md.
+
+TRANSPORT_CTX = b"turtle-mesh-2|transport|"
+CARD_CTX = b"turtle-mesh-2|card|"
+BINDING_LIFE = 365 * DAY       # a binding is replaced by a manifest change; expiry closes the endpoint (NB-12)
+PAIRED_KEEP = DAY              # an invitation received by code is kept this long for `look` and `join`
+RELAY_RE = re.compile(r"https?://[A-Za-z0-9.\-]+(:[0-9]{1,5})?/?")
+
+
+# Its own consent, separate from EXPLAIN (which is part of every project's consent value and stays unchanged, so
+# folder projects from 0.1.5 keep running without a new yes; protocol review of 0.1.6, Q8). Shown when the owner first
+# chooses internet connections.
+NET_EXPLAIN = [
+    ["Direct connections",
+     "Your turtle connects directly, over the internet, to the turtles you link with: members of your internet "
+     "projects and turtles you pair with by code. To do that, those turtles see your Mac's internet address (IP), "
+     "which can show roughly where you are and which network you use."],
+    ["Your Mac accepts incoming connections",
+     "While an internet project or a pairing code needs it, your Mac accepts incoming connections, but only from "
+     "turtles you have linked with or are pairing with right now. Anyone else is refused right after the "
+     "connection's encryption handshake, before anything they send is read. With projects off, or with no internet "
+     "project, nothing listens."],
+    ["The relay",
+     "When a direct connection is not possible, the connection goes through a relay run by Turtle's makers (or one "
+     "you choose). The relay cannot read anything: everything is encrypted between the turtles. It does see that two "
+     "turtles are connected, when, how much they send, and both internet addresses. It keeps no records."],
+    ["Hide my address",
+     "\"Relay only\" sends everything through the relay, so other turtles never learn your internet address. It is "
+     "slower and only the relay sees your address."],
+    ["Pairing codes",
+     "A code like 472-amber-falcon works once and expires after 10 minutes. A wrong code uses it up. Always compare "
+     "the fingerprints you are shown with the other person."],
+    ["Unchanged",
+     "Nothing a turtle sends can open or change your files, your other projects, your settings or your model. "
+     "Requests are shown, never run. The network helper holds none of your project keys: it only moves locked "
+     "files."],
+]
+NET_EXPLAIN_VERSION = hashlib.sha256(json.dumps(NET_EXPLAIN).encode()).hexdigest()[:12]
+
+
+def need_net_consent(h: Home):
+    need_on(h)
+    if h.consent.get("net_agreed") != NET_EXPLAIN_VERSION:
+        raise Refused("internet connections are off; read `organism mesh project net explain` and turn them on "
+                      f"with `organism mesh project net on --agree {NET_EXPLAIN_VERSION}`")
+
+
+def cmd_net_on(h: Home, agree: str):
+    need_on(h)
+    if agree != NET_EXPLAIN_VERSION:
+        raise Refused(f"read `organism mesh project net explain` first; agree with --agree {NET_EXPLAIN_VERSION}")
+    h.consent.update(net_agreed=NET_EXPLAIN_VERSION, net_agreed_at=iso())
+    h.save_consent()
+    return {"internet_connections": "on", "agreed": NET_EXPLAIN_VERSION}
+
+
+def cmd_net_off(h: Home):
+    h.consent["net_agreed"] = None
+    h.save_consent()
+    return {"internet_connections": "off"}
+
+
+def net_folder() -> Path:
+    """The private folder turtle-net mirrors (next to the projects store, never inside it)."""
+    d = home().parent / "net"
+    d.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(d, 0o700)
+    return d
+
+
+def pair_code(code) -> bool:
+    return bool(re.fullmatch(r"[0-9]{1,3}-[a-z]{3,8}-[a-z]{3,8}", "".join((code or "").split()).lower()))
+
+
+def make_binding(h: Home, endpoint: str, relay) -> dict:
+    """The identity key vouches for a separate transport key (turtle-net's): it gives continuity only (NB-8)."""
+    if not _hex(endpoint, 64):
+        raise Refused("turtle-net gave no endpoint")
+    b = {"endpoint": endpoint, "relay": relay or "", "not_after": int(now()) + BINDING_LIFE}
+    b["sig"] = C.ed_sign(h.seed(), TRANSPORT_CTX + canon(b)).hex()
+    return b
+
+
+def check_binding(b, pub_hex: str, live=True) -> dict:
+    if not isinstance(b, dict) or set(b) != {"endpoint", "relay", "not_after", "sig"}:
+        raise Refused("bad transport binding")
+    if not (_hex(b["endpoint"], 64) and isinstance(b["relay"], str) and (not b["relay"] or RELAY_RE.fullmatch(b["relay"]))
+            and _int(b["not_after"]) and _hex(b["sig"], 128)):
+        raise Refused("bad transport binding")
+    body = {k: b[k] for k in ("endpoint", "relay", "not_after")}
+    if not C.ed_verify(bytes.fromhex(pub_hex), TRANSPORT_CTX + canon(body), bytes.fromhex(b["sig"])):
+        raise Refused("transport binding signature does not check out")
+    if live and b["not_after"] < now():
+        raise Refused("transport binding expired")
+    return b
+
+
+def join_card(h: Home, endpoint: str, relay) -> dict:
+    """What a joiner sends over a pairing code: name, identity key, transport binding; signed by the identity key."""
+    need_on(h)
+    c = {"kind": "turtle-pair-card", "v": 1, "name": h.consent["name"], "pub": h.pub(),
+         "net": make_binding(h, endpoint, relay), "at": int(now())}
+    c["sig"] = C.ed_sign(h.seed(), CARD_CTX + canon(c)).hex()
+    return c
+
+
+def check_card(c) -> dict:
+    if not isinstance(c, dict) or set(c) != {"kind", "v", "name", "pub", "net", "at", "sig"} \
+            or c["kind"] != "turtle-pair-card" or c["v"] != 1 or not _s(c["name"], NAME_MAX) \
+            or not _hex(c["pub"], 64) or not _int(c["at"]) or not _hex(c["sig"], 128):
+        raise Refused("the other turtle's card is not valid")
+    body = {k: c[k] for k in c if k != "sig"}
+    if not C.ed_verify(bytes.fromhex(c["pub"]), CARD_CTX + canon(body), bytes.fromhex(c["sig"])):
+        raise Refused("the other turtle's card signature does not check out")
+    check_binding(c["net"], c["pub"])
+    return c
+
+
+def invite_card(h: Home, pid, domain) -> dict:
+    """The invitation sent over a pairing code (internet projects): the same signed body as a folder invitation."""
+    p = Project(h, pid)
+    need_active(p)
+    if not p.is_convener():
+        raise Refused("only the convener invites")
+    if p.s.get("carrier") != "internet":
+        raise Refused("this project uses a shared folder; invite with a folder code")
+    if not p.domain(domain or ""):
+        raise Refused("say which part the new member would own (--domain)")
+    secret = secrets.token_bytes(32)
+    iid = invite_id(secret)
+    body = {"pid": p.pid, "convener_pub": h.pub(), "convener_prekey": public_prekey(h.current_prekey()),
+            "manifest": p.m, "manifest_sha": p.s["manifest_sha"], "domain": domain, "invite": iid,
+            "expires": int(now()) + 7 * DAY}
+    sig = C.ed_sign(h.seed(), b"turtle-mesh-2|invite|" + canon(body)).hex()
+    p.s.setdefault("invites", {})[iid] = {"domain": domain, "state": "open", "created_at": iso(), "by": "code"}
+    p.save()
+    p.log("out", "invite", "offered by code", domain=domain, invite=iid[:8])
+    return {"kind": "turtle-project-invite", "v": 1, "tag": p.s["tag"], "inv": {"body": body, "sig": sig},
+            "pid": pid, "iid": iid}
+
+
+def set_invite_code(h: Home, pid, iid, code):
+    p = Project(h, pid)
+    p.s["invites"][iid].update(pair_code=code, pair_until=int(now()) + 660)
+    p.save()
+
+
+def check_invite_body(body: dict, sig) -> dict:
+    if not (isinstance(body, dict) and _hex(sig, 128) and _hex(body.get("convener_pub"), 64)):
+        raise Refused("the invitation is not valid")
+    if not C.ed_verify(bytes.fromhex(body["convener_pub"]), b"turtle-mesh-2|invite|" + canon(body),
+                       bytes.fromhex(sig)):
+        raise Refused("the invitation's signature does not check out")
+    m = body["manifest"]
+    if not check_manifest({**m}) or m["convener"] != fid_of(body["convener_pub"]) or not _hex(body["invite"], 24) \
+            or m["project"] != body["pid"]:
+        raise Refused("the invitation is not valid")
+    if body["expires"] < now():
+        raise Refused("that invitation has expired; ask for a new one")
+    check_prekey(body["convener_prekey"], body["convener_pub"])
+    if not any(d["name"] == body["domain"] for d in m["domains"]):
+        raise Refused("the invitation names a part that does not exist")
+    return body
+
+
+def take_invite_card(h: Home, code, card):
+    """Joiner: keep an invitation received over a pairing code for `look` and `join` (one day)."""
+    if not isinstance(card, dict) or card.get("kind") != "turtle-project-invite" or not isinstance(card.get("inv"), dict):
+        raise Refused("the other turtle did not send a project invitation")
+    body = check_invite_body(card["inv"].get("body"), card["inv"].get("sig"))
+    m = body["manifest"]
+    conv = next(mb for mb in m["members"] if mb["fid"] == m["convener"])
+    if m.get("carrier") != "internet" or "net" not in conv or not _hex(card.get("tag"), 20):
+        raise Refused("the invitation has no internet address for the convener")
+    check_binding(conv["net"], conv["pub"])
+    path = h.root / "paired_invites.json"
+    store = {k: v for k, v in read_json(path, {}).items() if v["at"] + PAIRED_KEEP > now()}
+    store["".join(code.split()).lower()] = {"tag": card["tag"], "body": body, "sig": card["inv"]["sig"],
+                                            "at": int(now())}
+    write_json(path, dict(sorted(store.items(), key=lambda kv: -kv[1]["at"])[:8]))
+
+
+def read_paired_invite(h: Home, code):
+    got = read_json(h.root / "paired_invites.json", {}).get("".join(code.split()).lower())
+    if not got or got["at"] + PAIRED_KEEP < now():
+        raise Refused("no invitation received with that code yet")
+    return got["tag"], str(net_folder()), check_invite_body(got["body"], got["sig"])
+
+
+def take_join_card(h: Home, pid, iid, card):
+    """Convener: a turtle paired with an invite code. It may now fill only its own outbox here, until the convener
+    says yes or no (`admit`), or 7 days pass."""
+    p = Project(h, pid)
+    inv = p.s.get("invites", {}).get(iid)
+    try:
+        c = check_card(card)
+    except Refused as e:
+        p.log("in", "pairing", "refused", invite=iid[:8], why=str(e))
+        if inv:
+            inv.pop("pair_code", None)
+        p.save()
+        return
+    f = fid_of(c["pub"])
+    if f == h.fid() or p.member(f) or f in p.s.get("fences", {}):
+        p.log("in", "pairing", "ignored", invite=iid[:8], why="already a member, cut, or yourself")
+    elif inv and inv["state"] == "open" and len(p.s.get("pending_peers", {})) < MAX_REQUESTS:
+        p.s.setdefault("pending_peers", {})[f] = {"pub": c["pub"], "name": clean_name(c["name"]), "net": c["net"],
+                                                  "invite": iid, "until": int(now()) + 7 * DAY}
+        p.log("in", "pairing", "paired; waiting for their join request", name=clean_name(c["name"]),
+              fingerprint=display_fpr(c["pub"]), invite=iid[:8])
+    if inv:
+        inv.pop("pair_code", None)
+    p.save()
+
+
+def pair_failed(h: Home, pid, iid, why):
+    p = Project(h, pid)
+    inv = p.s.get("invites", {}).get(iid)
+    if inv:
+        inv.pop("pair_code", None)
+        inv["state"] = "closed" if inv["state"] == "open" else inv["state"]
+    p.save()
+    p.log("in", "pairing", "failed", invite=iid[:8], why=clean(why, 200))
+
+
+def _projects(h: Home):
+    for d in sorted(h.root.iterdir()) if h.root.is_dir() else []:
+        if d.is_dir() and _hex(d.name, 32) and (d / "state.json").exists():
+            yield Project(h, d.name)
+
+
+def waiting_pairings(h: Home) -> list:
+    """(project, invite, code) for invitations whose code is still waiting for someone."""
+    out = []
+    for p in _projects(h):
+        for iid, inv in p.s.get("invites", {}).items():
+            if inv.get("pair_code") and inv.get("pair_until", 0) > now() - 60:
+                out.append((p.pid, iid, inv["pair_code"]))
+    return out
+
+
+def net_config(h: Home) -> dict:
+    """Who turtle-net may talk to, per project tag, and which folders each peer may fill. A peer that is cut,
+    removed, left, expired or whose binding expired is simply absent: turtle-net then refuses and closes it."""
+    tags = {}
+    if not h.consent.get("on") or not h.identity() or h.consent.get("net_agreed") != NET_EXPLAIN_VERSION:
+        return {"tags": tags}
+    me = h.fid()
+    for p in _projects(h):
+        if p.s.get("carrier") != "internet" or p.s.get("left") or p.s.get("removed") or p.s.get("paused") \
+                or p.s["lease_until"] < now():
+            continue
+        conv = p.m["convener"]
+        peers = {}
+
+        def add(f, pub, b):
+            if f == me or f in p.s.get("fences", {}):
+                return
+            try:
+                check_binding(b, pub)
+            except Refused:
+                return
+            peers[b["endpoint"]] = {"accept": [f"out/{f}/"] + (["manifest/"] if f == conv else []),
+                                    "relay": b["relay"] or None}
+
+        for mb in p.m["members"]:
+            if "net" in mb:
+                add(mb["fid"], mb["pub"], mb["net"])
+        for f, pp in p.s.get("pending_peers", {}).items():
+            if pp["until"] > now() and not p.member(f):
+                add(f, pp["pub"], pp["net"])
+        tags[p.s["tag"]] = {"serve": [f"out/{me}/"] + (["manifest/"] if conv == me else []), "peers": peers}
+    return {"tags": tags}
+
+
+def net_needed(h: Home) -> bool:
+    """turtle-net runs (and holds a socket) only while projects are on and an internet project or a code needs it."""
+    return bool(h.consent.get("on")) and h.consent.get("net_agreed") == NET_EXPLAIN_VERSION \
+        and (bool(net_config(h)["tags"]) or bool(waiting_pairings(h)))
+
+
+USAGE = """organism mesh project — turtle projects over the internet or a shared folder (no tasks are run in this version)
 
   explain [--json]                             what projects are, and the version to agree to
   on --agree V --name NAME [--outer-cap N]     turn projects on (separately from pings)
   off                                          turn projects off (nothing is read or sent)
   list                                         your projects
-  new --folder F --name N --binder "one sentence" [--plan-file P]     start a project (you are its convener)
+  new --internet --name N --binder "one sentence" [--plan-file P]   start a project over the internet (convener)
+  new --folder F --name N --binder "one sentence" [--plan-file P]     start a project over a shared folder
   domain ID --add NAME --paths a/,b/ [--charter C] [--owner me|FPR]   add a part (convener)
   core ID --add NAME --file F                   add or replace a shared-core object; version goes up (convener)
-  invite ID --domain NAME                       one invite code for one person (convener)
-  look --folder F --code C [--json]             read an invitation (shows the convener's text as data)
-  join --folder F --code C --agree H            your yes; the convener's yes comes next
+  invite ID --domain NAME                       one invite code for one person (convener); internet projects
+                                                give a code like 472-amber-falcon that works once, for 10 minutes
+  look [--folder F] --code C [--json]           read an invitation (shows the convener's text as data)
+  join [--folder F] --code C --agree H          your yes; the convener's yes comes next
+  net explain [--json] | net on --agree V | net off      internet connections (separate yes)
+  net status | net stop                         the network helper (runs only while an internet project needs it)
   admit ID FPR [--yes]                          the convener's yes to a join request
-  sync [ID]                                     read the shared folder
+  sync [ID]                                     fetch from the other members, then read
   show ID                                       everything about one project
   wall ID note --to PART|* --subject S --text T
   wall ID surprise --direction D [--evidence E] [--affects A] [--urgency routine|elevated|critical]
