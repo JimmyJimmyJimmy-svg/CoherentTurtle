@@ -39,8 +39,10 @@ def settings() -> dict:
     d = P.read_json(DEFAULT, {})
     s = {"relay": d.get("relay", ""), "rendezvous": d.get("rendezvous", ""), "relay_only": False, "default": True}
     own = P.read_json(P.net_folder() / "settings.json", {})
-    if own.get("relay"):
+    if own.get("relay") and P.relay_ok(own["relay"]):
         s.update(relay=own["relay"], rendezvous=own.get("rendezvous", ""), default=False)
+    elif own.get("relay"):                            # set under 0.1.6 (http, an IP, a local name): no longer used
+        s["relay_ignored"] = str(own["relay"])[:200]
     s["relay_only"] = bool(own.get("relay_only", False))
     env = os.environ
     if env.get("TURTLE_NET_RELAY"):
@@ -60,9 +62,20 @@ def parse_relay(spec: str):
     if not spec:
         return "", ""
     url, _, rv = spec.partition("#")
-    if not P.RELAY_RE.fullmatch(url) or (rv and not P._hex(rv.lower(), RV_HEX)):
-        raise P.Refused("a relay looks like https://relay.example/#<64-character pairing id>")
+    if not P.relay_ok(url) or (rv and not P._hex(rv.lower(), RV_HEX)):
+        raise P.Refused("a relay looks like https://relay.example/#<64-character pairing id> (https and a public "
+                        "name: no IP address, no local-network name)")
     return url, rv.lower()
+
+
+def allowed_relays(st=None) -> list:
+    """The only relays turtle-net will dial a PEER through (F1): the bundled turtle relay and our own setting. A relay
+    a peer names in its binding but not on this list is ignored (turtle-net uses our relay instead); with Relay only,
+    turtle-net always uses our own relay."""
+    st = st or settings()
+    d = P.read_json(DEFAULT, {}).get("relay", "")
+    out = [r for r in (st.get("relay", ""), d if P.relay_ok(d) else "") if r]
+    return list(dict.fromkeys(out))
 
 
 def cmd_settings(args) -> dict:
@@ -87,7 +100,8 @@ def cmd_settings(args) -> dict:
     s = settings()
     return {"relay": s.get("relay", ""), "rendezvous": s.get("rendezvous", ""), "default": s.get("default", True),
             "relay_spec": (s.get("relay", "") + ("#" + s["rendezvous"] if s.get("rendezvous") else "")),
-            "relay_only": bool(s.get("relay_only")), "running": running()}
+            "relay_only": bool(s.get("relay_only")), "running": running(),
+            **({"relay_ignored": s["relay_ignored"]} if s.get("relay_ignored") else {})}
 
 
 def binary() -> Path:
@@ -138,8 +152,42 @@ def running() -> bool:
         return False
 
 
+def pid_path() -> Path:
+    return P.home().parent / "net" / "turtle-net.pid"
+
+
+def stop_stale():
+    """F7: a turtle-net that no longer answers (hung, or left from an earlier run) is stopped before a new one starts.
+    Only a process whose program name is turtle-net is signalled."""
+    try:
+        pid = int(pid_path().read_text().strip())
+    except (OSError, ValueError):
+        return
+    try:
+        name = subprocess.run(["ps", "-p", str(pid), "-o", "comm="], capture_output=True, text=True,
+                              timeout=5).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return
+    if pid > 1 and pid != os.getpid() and os.path.basename(name) == "turtle-net":
+        try:
+            os.kill(pid, 15)
+        except OSError:
+            pass
+        for _ in range(30):
+            try:
+                os.kill(pid, 0)
+            except OSError:
+                break
+            time.sleep(0.1)
+    try:
+        pid_path().unlink()
+    except OSError:
+        pass
+
+
 def start() -> dict:
     st = settings()
+    stop_stale()
     if not st.get("relay"):
         raise P.Refused("no relay is set yet: add one under Turtle mesh > Advanced")
     cmd = [str(binary()), "run", "--dir", str(P.net_folder()), "--relay", st["relay"]]
@@ -147,6 +195,8 @@ def start() -> dict:
         cmd += ["--rendezvous", st["rendezvous"]]
     if st.get("relay_only"):
         cmd += ["--relay-only"]
+    for r in allowed_relays(st):
+        cmd += ["--peer-relay", r]
     for b in st.get("bind", []):
         cmd += ["--bind", b]
     log = os.open(P.net_folder() / "turtle-net.log", os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
@@ -181,6 +231,7 @@ def stop():
         sock_path().unlink()
     except OSError:
         pass
+    stop_stale()                           # a helper that did not answer (hung) is stopped by its pid (F7)
 
 
 def status() -> dict:
@@ -224,7 +275,16 @@ def config(h) -> dict:
     cfg = P.net_config(h)
     if h.consent.get("net_agreed") == P.NET_EXPLAIN_VERSION:
         cfg["tags"].update(_mesh().net_links()[0])
+    ok = {_norm(r): r for r in allowed_relays()}   # F1: a peer's relay is handed over only if we allow it anyway
+    for t in cfg["tags"].values():
+        for peer in t["peers"].values():
+            peer["relay"] = ok.get(_norm(peer.get("relay")))
     return cfg
+
+
+def _norm(url):
+    """Relay URLs compare without a trailing '/' and case-insensitively (as turtle-net's parsed URLs do)."""
+    return url.rstrip("/").lower() if isinstance(url, str) and url else None
 
 
 def upkeep(h, pull=False, tags=None) -> dict:
@@ -278,7 +338,11 @@ def ping_upkeep(st, pull=False) -> dict:
             M.pairing_failed(st, lid, r.get("why", "the code was not used"))
     st.save()
     with P.Home(P.home()) as h:
-        return upkeep(h, pull=pull)
+        upkeep(h)                          # the allow-list, under the project lock
+    if not pull or not running():
+        return {}
+    tags = list(M.net_links()[0])          # pull ping links only, after the project lock is released (C1)
+    return ask({"op": "sync", "tags": tags}) if tags else {}
 
 
 def need_ready(st):
@@ -338,7 +402,9 @@ def summary(pulled: dict) -> dict:
     got = sum(x["result"].get("got", 0) for x in pulled.get("pulled", []))
     errs = [x["result"]["error"] for x in pulled.get("pulled", []) if x["result"].get("error")]
     refused = sum(len(x["result"].get("refused", [])) for x in pulled.get("pulled", []))
-    return {"files_received": got, "peers_unreachable": len(errs), "refused_by_transport": refused}
+    partial = sum(1 for x in pulled.get("pulled", []) if x["result"].get("partial"))
+    return {"files_received": got, "peers_unreachable": len(errs), "refused_by_transport": refused,
+            "peers_partial": partial}
 
 
 def run(cmd, args) -> object:
@@ -357,6 +423,7 @@ def run(cmd, args) -> object:
             p = P.Project(h, P.find_pid(h, pos[0] if pos else ""))
             if p.s.get("carrier") != "internet":
                 return None
+            P.need_net_consent(h)                     # F6: an internet invite needs the internet yes, like join
             card = P.invite_card(h, p.pid, P.arg(args, "--domain", ""))
             status()
             r = ask({"op": "pair_open", "card": {k: card[k] for k in ("kind", "v", "tag", "inv")}})
@@ -387,10 +454,15 @@ def run(cmd, args) -> object:
             return out
         if cmd == "sync":
             P.need_on(h)
-            pulled = upkeep(h, pull=True)
+            try:
+                pulled, err = upkeep(h, pull=True), None
+            except P.Refused as e:                    # F2: files already here are still read when a pull fails
+                pulled, err = {}, str(e.args[0] if e.args else e)
             out = P.cmd_sync(h, P.find_pid(h, pos[0]) if pos else None)
             if pulled:
                 out["internet"] = summary(pulled)
+            if err:
+                out["internet"] = {"error": err}
             return out
         if cmd == "net":
             sub = pos[0] if pos else "status"

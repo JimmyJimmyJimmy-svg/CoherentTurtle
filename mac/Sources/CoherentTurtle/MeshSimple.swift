@@ -5,7 +5,7 @@ import TurtleCore
 // Turtle 0.1.6 (N3): the simple mesh (owner 2026-12-17: "the experience from a user perspective should be as seamless
 // and frictionless as possible"). One consent, once (three lines; the full texts behind Learn more). Connect = one
 // code: New Connection -> Invite shows a code, Join takes one. The key check happens inside the code-locked pairing
-// and shows as a small Verified badge. Relay, Relay only, limits, record and fingerprints live behind Details and
+// and shows as a small "Paired by code" badge. Relay, Relay only, limits, record and fingerprints live behind Details and
 // Advanced. Every word shown comes from the toolkit (`organism mesh consent|connect|settings --json`) or is a label.
 
 struct MeshConsentText: Decodable {
@@ -60,7 +60,8 @@ extension MeshModel {
     }
 }
 
-/// A small green "Verified" badge; tap shows the fingerprints (detail on demand).
+/// A small green "Paired by code" badge; tap shows the fingerprints (detail on demand). It says what the code proves
+/// (whoever answered had the code), not more: comparing fingerprints with the person is what verifies them (F8).
 struct VerifiedBadge: View {
     let theirs: String?
     var mine: String?
@@ -68,14 +69,15 @@ struct VerifiedBadge: View {
 
     var body: some View {
         Button { show.toggle() } label: {
-            Label("Verified", systemImage: "checkmark.seal.fill").font(.caption).foregroundColor(.green)
+            Label("Paired by code", systemImage: "checkmark.seal.fill").font(.caption).foregroundColor(.green)
         }
         .buttonStyle(.plain)
-        .help("Checked automatically by the code")
+        .help("Linked with the one-time code; compare fingerprints to be sure")
         .popover(isPresented: $show) {
             VStack(alignment: .leading, spacing: 6) {
-                Text("Checked automatically: this turtle's key came inside the one-time code, so nobody else "
-                     + "could have answered it.").fixedSize(horizontal: false, vertical: true)
+                Text("This turtle's key came inside the one-time code, so only someone who had the code could "
+                     + "answer it. To be sure the code reached the right person, compare these fingerprints with "
+                     + "them.").fixedSize(horizontal: false, vertical: true)
                 if let f = theirs { Text("Theirs  \(f)").font(.system(.caption, design: .monospaced)).textSelection(.enabled) }
                 if let f = mine { Text("Yours   \(f)").font(.system(.caption, design: .monospaced)).textSelection(.enabled) }
             }

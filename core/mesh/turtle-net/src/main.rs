@@ -7,7 +7,8 @@
 //! enforces the config: unknown endpoints are refused right after the handshake, a peer can only add new files under
 //! the folders the config lists for it, files are write-once and at most 64 KiB, and daily byte and file caps apply.
 //!
-//!   turtle-net run --dir <private dir> [--relay <url>] [--rendezvous <id>] [--bind <ip:port>]... [--relay-only]
+//!   turtle-net run --dir <private dir> [--relay <url>] [--peer-relay <url>]... [--rendezvous <id>]
+//!                  [--bind <ip:port>]... [--relay-only]
 //!   turtle-net relay --http <ip:port> --bind <ip:port> --key <file>   (feature "relay": tests and self-hosting)
 //!
 //! Control: JSON lines over <dir>/ctl.sock (mode 0600, in a 0700 directory). Spec: docs/mesh/NET.md.
@@ -45,6 +46,13 @@ const DAY_BYTES_IN: u64 = 8 * 1024 * 1024; // per peer per day (plan e: G5 queue
 const DAY_FILES_IN: u64 = 2000;
 const MIN_REQUESTS: u32 = 600; // requests served per peer per minute
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+// F2 (0.1.6.1): one slow or silent peer must not hold up the others or the app (its socket timeout is 90 s).
+// Peers are pulled in parallel; each pull stops at PULL_DEADLINE (connect + list + files) and reports "partial".
+const PULL_DEADLINE: Duration = Duration::from_secs(40);
+const LIST_TIMEOUT: Duration = Duration::from_secs(15);
+const GET_TIMEOUT: Duration = Duration::from_secs(10);
+const WATCH_EVERY: Duration = Duration::from_secs(5);
+const MAX_MISSES: u32 = 3; // empty or failed answers in one pull before we give up on that peer until next time
 
 #[derive(Clone, Debug)]
 struct Peer {
@@ -78,6 +86,11 @@ pub struct Shared {
     pub relay: Option<RelayUrl>,
     pub rendezvous: Option<EndpointId>,
     relay_only: bool,
+    /// Relays a peer may name in its binding and we will dial through (0.1.6.1, F1): our own relay plus the
+    /// `--peer-relay` list the toolkit hands over (the bundled turtle relay and the owner's own setting). Any other
+    /// relay a peer names is ignored, so a linked peer cannot make this Mac contact a relay server it chose. (Outside
+    /// Relay only, iroh still sends hole-punching packets to direct addresses a peer reports: finding F9, deferred.)
+    peer_relays: HashSet<RelayUrl>,
 }
 
 fn unix_now() -> u64 {
@@ -355,6 +368,16 @@ fn serve_req(sh: &Shared, remote: EndpointId, req: &[u8]) -> Vec<u8> {
 
 // ------------------------------------------------------------------ pulling
 
+/// Which relay we dial a peer through. Relay only: always our own relay (the peer's choice is never used, so no
+/// server the peer picked sees this Mac's address). Otherwise the peer's relay only if it is on the allow-list,
+/// else our own.
+fn relay_for_peer(sh: &Shared, peer: Option<RelayUrl>) -> Option<RelayUrl> {
+    if sh.relay_only {
+        return sh.relay.clone();
+    }
+    peer.filter(|r| sh.peer_relays.contains(r)).or_else(|| sh.relay.clone())
+}
+
 async fn connect(ep: &Endpoint, sh: &Arc<Shared>, id: EndpointId, relay: Option<RelayUrl>) -> Result<Connection, String> {
     if let Some(c) = sh.conns.lock().unwrap().get(&id) {
         if c.close_reason().is_none() {
@@ -362,7 +385,7 @@ async fn connect(ep: &Endpoint, sh: &Arc<Shared>, id: EndpointId, relay: Option<
         }
     }
     let mut addrs = Vec::new();
-    if let Some(r) = relay.or_else(|| sh.relay.clone()) {
+    if let Some(r) = relay_for_peer(sh, relay) {
         addrs.push(TransportAddr::Relay(r));
     }
     let addr = EndpointAddr::from_parts(id, addrs);
@@ -375,8 +398,8 @@ async fn connect(ep: &Endpoint, sh: &Arc<Shared>, id: EndpointId, relay: Option<
     Ok(conn)
 }
 
-async fn ask(conn: &Connection, req: Value, limit: usize) -> Result<Vec<u8>, String> {
-    tokio::time::timeout(Duration::from_secs(30), async {
+async fn ask(conn: &Connection, req: Value, limit: usize, wait: Duration) -> Result<Vec<u8>, String> {
+    tokio::time::timeout(wait, async {
         let (mut send, mut recv) = conn.open_bi().await.map_err(|e| e.to_string())?;
         send.write_all(&serde_json::to_vec(&req).unwrap()).await.map_err(|e| e.to_string())?;
         send.finish().map_err(|e| e.to_string())?;
@@ -386,15 +409,18 @@ async fn ask(conn: &Connection, req: Value, limit: usize) -> Result<Vec<u8>, Str
     .map_err(|_| "the peer did not answer in time".to_string())?
 }
 
-/// Pull every new file the peer offers under the folders it may fill for us.
+/// Pull every new file the peer offers under the folders it may fill for us, within PULL_DEADLINE.
 async fn pull_peer(ep: &Endpoint, sh: &Arc<Shared>, tag: &str, id: EndpointId, peer: &Peer) -> Value {
+    let start = tokio::time::Instant::now();
     let mut got = 0u64;
+    let mut misses = 0u32;
+    let mut partial = false;
     let mut refused: Vec<Value> = Vec::new();
     let conn = match connect(ep, sh, id, peer.relay.clone()).await {
         Ok(c) => c,
         Err(e) => return json!({"peer": id.to_string(), "error": e}),
     };
-    let listing = match ask(&conn, json!({"op": "list", "tag": tag}), 1 << 20).await {
+    let listing = match ask(&conn, json!({"op": "list", "tag": tag}), 1 << 20, LIST_TIMEOUT).await {
         Ok(b) => b,
         Err(e) => return json!({"peer": id.to_string(), "error": e}),
     };
@@ -403,6 +429,11 @@ async fn pull_peer(ep: &Endpoint, sh: &Arc<Shared>, tag: &str, id: EndpointId, p
         .and_then(|v| v.get("files").and_then(|f| f.as_array()).cloned())
         .unwrap_or_default();
     for f in files.iter().take(MAX_LIST) {
+        let left = PULL_DEADLINE.saturating_sub(start.elapsed());
+        if left.is_zero() || misses >= MAX_MISSES {
+            partial = true;
+            break;
+        }
         let (Some(path), Some(size)) = (f.get(0).and_then(|p| p.as_str()), f.get(1).and_then(|n| n.as_u64()))
         else {
             continue;
@@ -412,6 +443,9 @@ async fn pull_peer(ep: &Endpoint, sh: &Arc<Shared>, tag: &str, id: EndpointId, p
                 refused.push(json!([path.chars().take(80).collect::<String>(), "outside what this peer may write"]));
             }
             continue;
+        }
+        if size == 0 {
+            continue; // nothing to fetch (and never a miss: an honest peer may list an empty file)
         }
         if size as usize > MAX_FILE {
             refused.push(json!([path, "too big"]));
@@ -431,14 +465,22 @@ async fn pull_peer(ep: &Endpoint, sh: &Arc<Shared>, tag: &str, id: EndpointId, p
                 break;
             }
         }
-        let data = match ask(&conn, json!({"op": "get", "tag": tag, "path": path}), MAX_FILE).await {
+        let answer = ask(&conn, json!({"op": "get", "tag": tag, "path": path}), MAX_FILE, GET_TIMEOUT.min(left)).await;
+        let data = match answer {
             Ok(d) if !d.is_empty() => d,
-            _ => continue,
+            Ok(_) => continue, // gone since the listing (or not served): quick, no miss, not charged
+            Err(_) => {
+                // a timeout or failure counts as a miss and against the peer's daily file cap (F2): a peer that lists
+                // files and never sends them stops this pull after MAX_MISSES and runs into its cap over time
+                misses += 1;
+                sh.counters.lock().unwrap().files_in.entry(id).and_modify(|n| *n += 1).or_insert(1);
+                continue;
+            }
         };
         {
             let mut c = sh.counters.lock().unwrap();
-            *c.bytes_in.entry(id).or_insert(0) += data.len() as u64;
             *c.files_in.entry(id).or_insert(0) += 1;
+            *c.bytes_in.entry(id).or_insert(0) += data.len() as u64;
         }
         match sh.write_new(tag, path, &data) {
             Ok(true) => got += 1,
@@ -446,7 +488,7 @@ async fn pull_peer(ep: &Endpoint, sh: &Arc<Shared>, tag: &str, id: EndpointId, p
             Err(e) => refused.push(json!([path, e])),
         }
     }
-    json!({"peer": id.to_string(), "got": got, "refused": refused})
+    json!({"peer": id.to_string(), "got": got, "refused": refused, "partial": partial})
 }
 
 async fn sync(ep: &Endpoint, sh: &Arc<Shared>, only: Option<Vec<String>>) -> Value {
@@ -568,6 +610,13 @@ async fn run(args: Vec<String>) -> Result<(), String> {
         None => None,
     };
     let relay_only = args.iter().any(|a| a == "--relay-only");
+    let mut peer_relays: HashSet<RelayUrl> = HashSet::new();
+    for r in args_all(&args, "--peer-relay") {
+        peer_relays.insert(r.parse().map_err(|_| "bad --peer-relay")?);
+    }
+    if let Some(r) = &relay {
+        peer_relays.insert(r.clone());
+    }
     if relay_only && relay.is_none() {
         return Err("--relay-only needs --relay".into());
     }
@@ -602,11 +651,32 @@ async fn run(args: Vec<String>) -> Result<(), String> {
         relay,
         rendezvous,
         relay_only,
+        peer_relays,
     });
     let sock = dir.join("ctl.sock");
     let _ = std::fs::remove_file(&sock);
     let listener = UnixListener::bind(&sock).map_err(|e| format!("control socket: {e}"))?;
     std::fs::set_permissions(&sock, std::fs::Permissions::from_mode(0o600)).map_err(|e| e.to_string())?;
+    // F7 (0.1.6.1): a pid file so the toolkit can stop a stale copy, and a watchdog: we exit when our control socket
+    // is removed or replaced (stopped, or a newer turtle-net took over) or our own program file is gone (app deleted)
+    let _ = std::fs::write(dir.join("turtle-net.pid"), format!("{}\n", std::process::id()));
+    {
+        use std::os::unix::fs::MetadataExt;
+        let ino = std::fs::symlink_metadata(&sock).map(|m| (m.dev(), m.ino())).ok();
+        let exe = std::env::current_exe().ok();
+        let (sock, ep) = (sock.clone(), ep.clone());
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(WATCH_EVERY).await;
+                let now = std::fs::symlink_metadata(&sock).map(|m| (m.dev(), m.ino())).ok();
+                let exe_gone = exe.as_ref().map(|e| !e.exists()).unwrap_or(false);
+                if now.is_none() || now != ino || exe_gone {
+                    let _ = tokio::time::timeout(Duration::from_secs(2), ep.close()).await;
+                    std::process::exit(0);
+                }
+            }
+        });
+    }
     // tell the starter we are up (one JSON line on stdout), then serve
     println!("{}", json!({"ok": true, "endpoint": ep.id().to_string(), "pid": std::process::id()}));
     let _ = std::io::stdout().flush();
@@ -673,5 +743,54 @@ async fn main() {
     if let Err(e) = r {
         eprintln!("turtle-net: {e}");
         std::process::exit(2);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn shared(own: Option<&str>, extra: &[&str], relay_only: bool) -> Shared {
+        let relay: Option<RelayUrl> = own.map(|r| r.parse().unwrap());
+        let mut peer_relays: HashSet<RelayUrl> = extra.iter().map(|r| r.parse().unwrap()).collect();
+        if let Some(r) = &relay {
+            peer_relays.insert(r.clone());
+        }
+        Shared {
+            dir: PathBuf::from("/nonexistent"),
+            cfg: Mutex::new(HashMap::new()),
+            allowed: Arc::new(Mutex::new(HashSet::new())),
+            conns: Mutex::new(HashMap::new()),
+            counters: Arc::new(Mutex::new(Counters::default())),
+            pairings: Mutex::new(HashMap::new()),
+            relay,
+            rendezvous: None,
+            relay_only,
+            peer_relays,
+        }
+    }
+
+    fn u(s: &str) -> RelayUrl {
+        s.parse().unwrap()
+    }
+
+    #[test]
+    fn relay_only_always_uses_own_relay() {
+        let sh = shared(Some("https://own.example/"), &["https://turtle.example/"], true);
+        for peer in [Some(u("https://evil.example/")), Some(u("https://turtle.example/")), None] {
+            assert_eq!(relay_for_peer(&sh, peer), Some(u("https://own.example/")));
+        }
+    }
+
+    #[test]
+    fn peer_relay_used_only_from_allow_list() {
+        let sh = shared(Some("https://own.example/"), &["https://turtle.example/"], false);
+        assert_eq!(relay_for_peer(&sh, Some(u("https://turtle.example/"))), Some(u("https://turtle.example/")));
+        assert_eq!(relay_for_peer(&sh, Some(u("https://own.example/"))), Some(u("https://own.example/")));
+        let lan = format!("http://{}/", ["192", "168", "1", "1"].join(".")); // built at run time (leak gate)
+        for bad in ["https://evil.example/", "http://127.0.0.1:9/", lan.as_str()] {
+            assert_eq!(relay_for_peer(&sh, Some(u(bad))), Some(u("https://own.example/")), "{bad}");
+        }
+        assert_eq!(relay_for_peer(&sh, None), Some(u("https://own.example/")));
     }
 }

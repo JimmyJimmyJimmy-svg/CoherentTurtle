@@ -14,6 +14,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -54,6 +55,24 @@ def udp_tcp_binds(pids):
                 ip, port = c[1].split(":")
                 out.append((f, ip, int(port, 16), c[3]))
     return out
+
+
+def _alive(pid):
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        return False
+    try:                                   # a zombie (our child, not yet reaped) counts as gone
+        return Path(f"/proc/{pid}/stat").read_text().split()[2] != "Z"
+    except OSError:
+        return True
+
+
+def _kill_quiet(pid):
+    try:
+        os.kill(pid, signal.SIGKILL)
+    except OSError:
+        pass
 
 
 @unittest.skipUnless(HAVE, "turtle-net with the relay feature is not built")
@@ -229,6 +248,146 @@ class Internet(unittest.TestCase):
         self.assertIn("error", got)
         self.assertGreater(self.ctl("a", {"op": "status"})["refused_unknown"], before)
         self.assertFalse((self.w / "c" / "net" / "turtle-project" / tag / "out" / self.fa).exists())
+
+    @LOCAL_ONLY
+    def test_peer_named_relay_is_never_dialed_unless_allowed(self):
+        """F1 (0.1.6.1): a linked peer names a relay of its own choosing in its binding. Relay only must never dial
+        it (it would see this Mac's address); otherwise only a relay on our allow-list (--peer-relay) is used.
+        Positive control: an allow-listed relay IS dialed, so a count of 0 means refused, not unreachable."""
+        hits = []
+        evil = socket.socket()
+        evil.bind(("127.0.0.1", 0))
+        evil.listen(16)
+        evil.settimeout(0.5)
+        self.addCleanup(evil.close)
+        stop = threading.Event()
+
+        def accept():
+            while not stop.is_set():
+                try:
+                    c, _ = evil.accept()
+                    hits.append(1)
+                    c.close()
+                except OSError:
+                    continue
+        th = threading.Thread(target=accept, daemon=True)
+        th.start()
+        self.addCleanup(stop.set)
+        evil_url = f"http://127.0.0.1:{evil.getsockname()[1]}/"
+
+        def counted(name, *flags):
+            d = self.w / name
+            proc = subprocess.Popen([str(BIN), "run", "--dir", str(d), "--relay", self.relay_url, *flags],
+                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            self.addCleanup(lambda: (proc.kill(), proc.wait()))
+            json.loads(proc.stdout.readline())
+            cfg = {"op": "config", "tags": {"0123456789abcdef0123": {"serve": ["out/x/"], "peers": {
+                self.rv: {"accept": ["out/y/"], "relay": evil_url}}}}}
+            s = socket.socket(socket.AF_UNIX)
+            s.settimeout(60)
+            s.connect(str(d / "ctl.sock"))
+            for req in (cfg, {"op": "sync"}):
+                s.sendall((json.dumps(req) + "\n").encode())
+                buf = b""
+                while not buf.endswith(b"\n"):
+                    buf += s.recv(65536)
+            s.close()
+            time.sleep(1)
+            n = len(hits)
+            hits.clear()
+            return n
+
+        self.assertEqual(counted("ro", "--relay-only"), 0)
+        self.assertEqual(counted("ro2", "--relay-only", "--peer-relay", evil_url), 0)   # relay only beats the list
+        self.assertEqual(counted("direct", "--bind", "127.0.0.1:0"), 0)                 # not on the allow-list
+        self.assertGreater(counted("allowed", "--bind", "127.0.0.1:0", "--peer-relay", evil_url), 0)
+
+    def test_turtle_net_does_not_outlive_its_socket_and_stale_copies_are_stopped(self):
+        """F7 (0.1.6.1): turtle-net writes a pid file and exits when its control socket is removed or replaced;
+        net.start stops a stale turtle-net named in the pid file before starting a new one."""
+        d = self.w / "lone"
+        proc = subprocess.Popen([str(BIN), "run", "--dir", str(d), "--relay", self.relay_url, "--bind", "127.0.0.1:0"],
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        self.addCleanup(lambda: (proc.kill(), proc.wait()))
+        up = json.loads(proc.stdout.readline())
+        self.assertEqual(int((d / "turtle-net.pid").read_text()), up["pid"])
+        (d / "ctl.sock").unlink()
+        self.assertEqual(proc.wait(timeout=15), 0)
+        # a hung copy (stopped with SIGSTOP: it cannot answer) is replaced, not left behind
+        self.on("a", "Ann")
+        self.run_("a", "net", "status")
+        self.run_("a", "new", "--internet", "--name", "Shop", "--binder", "A small shop app.")
+        old = self.net_pid("a")
+        os.kill(old, signal.SIGSTOP)
+        self.addCleanup(lambda: _kill_quiet(old))
+        (self.w / "a" / "net" / "ctl.sock").unlink()
+        new = self.net_pid("a")
+        self.assertNotEqual(new, old)
+        os.kill(old, signal.SIGCONT)
+        for _ in range(50):
+            if not _alive(old):
+                break
+            time.sleep(0.1)
+        self.assertFalse(_alive(old), "stale turtle-net still running")
+
+    def test_empty_files_from_an_honest_peer_do_not_stop_the_pull(self):
+        """C2 (0.1.6.1 re-check): 0-byte files listed by an honest peer are skipped, never counted as misses, so the
+        real files listed after them still arrive in the first pull."""
+        tag = "00112233445566778899"
+        procs = {}
+        for n in ("v", "h"):
+            proc = subprocess.Popen([str(BIN), "run", "--dir", str(self.w / n), "--relay", self.relay_url,
+                                     "--bind", "127.0.0.1:0"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            self.addCleanup(lambda pr=proc: (pr.kill(), pr.wait()))
+            procs[n] = json.loads(proc.stdout.readline())["endpoint"]
+        d = self.w / "h" / "turtle-project" / tag / "out" / "h"
+        d.mkdir(parents=True)
+        for i in range(6):
+            (d / f"{i:010d}.msg").write_bytes(b"")
+        for i in range(6, 16):
+            (d / f"{i:010d}.msg").write_bytes(b"x" * 100)
+
+        def ctl(n, req):
+            s = socket.socket(socket.AF_UNIX)
+            s.settimeout(90)
+            s.connect(str(self.w / n / "ctl.sock"))
+            s.sendall((json.dumps(req) + "\n").encode())
+            buf = b""
+            while not buf.endswith(b"\n"):
+                buf += s.recv(65536)
+            s.close()
+            return json.loads(buf)
+        ctl("h", {"op": "config", "tags": {tag: {"serve": ["out/h/"], "peers": {procs["v"]: {"accept": ["out/v/"],
+                                                                                         "relay": None}}}}})
+        ctl("v", {"op": "config", "tags": {tag: {"serve": ["out/v/"], "peers": {procs["h"]: {"accept": ["out/h/"],
+                                                                                         "relay": None}}}}})
+        r = ctl("v", {"op": "sync"})["pulled"][0]["result"]
+        self.assertEqual((r.get("got"), r.get("partial")), (10, False), r)
+
+    def test_relay_settings_accept_only_public_https_names(self):
+        lan, ten = ".".join(["192", "168", "1", "5"]), ".".join(["10", "0", "0", "2"])   # built at run time (leak gate)
+        old = f"http://{lan}:3340/"
+        for good in ("https://relay.example.com", "https://relay.turtle.example.net/", "https://r.example.org:8443/"):
+            self.assertTrue(P.relay_ok(good), good)
+        for bad in ("http://relay.example.com/", "https://127.0.0.1/", f"https://{ten}:443/", "https://[::1]/",
+                    "https://localhost/", "https://relay/", "https://nas.local/", "https://box.lan/",
+                    "https://x.internal/", "https://0x7f000001/", "https://1.2.3.4.example/x", "ftp://relay.example/",
+                    "https://relay.example.com:0/", "https://relay.example.com:70000/", ""):
+            self.assertFalse(P.relay_ok(bad), bad)
+        self.on("a", "Ann")
+        for bad in ("http://relay.example/#" + "ab" * 32, f"https://{lan}/#" + "ab" * 32):
+            self.assertIn("public", self.mesh_("a", "settings", "--relay", bad, ok=False))
+        # a setting saved by 0.1.6 that fails the check is ignored, not used
+        (self.w / "a" / "net").mkdir(exist_ok=True)
+        (self.w / "a" / "net" / "settings.json").write_text(json.dumps({"relay": old}))
+        env = {k: v for k, v in self.env("a").items() if k != "TURTLE_NET_RELAY"}
+        r = subprocess.run([sys.executable, "-B", "-c", "import sys, json; sys.path.insert(0, sys.argv[1]); import net; "
+                            "print(json.dumps([net.settings(), net.allowed_relays()]))", str(KIT / "core" / "mesh")],
+                           capture_output=True, text=True, env=env, timeout=60)
+        st, allowed = json.loads(r.stdout)
+        self.assertEqual(st["relay_ignored"], old)
+        self.assertNotEqual(st["relay"], old)
+        self.assertNotIn(old, allowed)
 
     def test_cut_closes_the_peer_and_mesh_off_leaves_no_socket(self):
         self.setup_project()

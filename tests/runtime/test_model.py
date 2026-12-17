@@ -549,6 +549,17 @@ http.server.ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_foreve
     # ---- recommend
     r = run("recommend", "--json")
     check("recommend: picks from the catalog by machine memory", json.loads(r.stdout)["model"]["id"] == "tiny")
+    # F10 (0.1.6.1): when nothing fits, the fallback (smallest) model is never marked "recommended" in the list
+    code = ("import sys, json, io, contextlib; sys.path.insert(0, sys.argv[1]); import model as M; "
+            "real = M.recommend; M.recommend = lambda *a, **k: dict(real(*a, **k), fits=sys.argv[2] == '1'); "
+            "buf = io.StringIO()\nwith contextlib.redirect_stdout(buf): M.cmd_list(None, True)\n"
+            "print(json.dumps([r['id'] for r in json.loads(buf.getvalue()) if r.get('recommended')]))")
+    marked = {}
+    for f in ("1", "0"):
+        rr = subprocess.run([sys.executable, "-B", "-c", code, str(KIT / "core" / "model"), f], env=env(),
+                            capture_output=True, text=True, timeout=60, cwd=str(W / "org"))
+        marked[f] = json.loads(rr.stdout.strip().splitlines()[-1]) if rr.returncode == 0 else rr.stderr[-300:]
+    check("list: recommended only when it fits (F10)", marked == {"1": ["tiny"], "0": []}, str(marked))
     print(f"\n{N - len(FAILS)}/{N} passed")
     return 1 if FAILS else 0
 

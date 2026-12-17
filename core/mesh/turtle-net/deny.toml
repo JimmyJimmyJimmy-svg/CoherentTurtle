@@ -18,3 +18,13 @@ unknown-git = "deny"
 
 [advisories]
 yanked = "deny"
+# Reasoned ignores (each with the reason; review at every release, remove as soon as the cause is gone).
+ignore = [
+  # curve25519-dalek 4.1.3, pulled in only by spake2 0.4.0 (pairing codes). The advisory concerns the AVX-512
+  # (avx512ifma) backend. In 4.1.3 that code exists only under cfg(all(curve25519_dalek_backend = "simd", nightly))
+  # (src/backend/mod.rs; build.rs sets "simd" only on x86_64 and "nightly" only on a nightly rustc). turtle-net is
+  # built with stable Rust (Mac app: aarch64; relay host: x86_64 stable), so the affected code is not compiled.
+  # Seen in mac-app run 50155834914 (0.1.6). Remove when spake2 moves to curve25519-dalek 5.1 (already in the tree
+  # via iroh). Recorded for Turtle 0.1.6.1.
+  { id = "RUSTSEC-2026-0620", reason = "AVX-512 backend of curve25519-dalek 4.1.3 (via spake2 0.4.0) is compiled only on x86_64 with a nightly rustc; turtle-net builds use stable" },
+]

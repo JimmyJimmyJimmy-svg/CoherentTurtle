@@ -36,9 +36,25 @@ off: no UPnP/NAT-PMP port mapping on the router and no public address lookup; it
 - **Control.** JSON lines on `<mesh>/net/ctl.sock` (0600 in a 0700 folder): `status`, `config`, `sync`,
   `pair_open`, `pair_join`, `pair_result`, `stop`.
 - **Lifetime.** `net.py` starts turtle-net only while projects are on, internet connections are agreed to (section
-  5), and an internet project or a waiting code needs it; otherwise it stops it. With the mesh off nothing listens.
+  5), and an internet project, a turtle linked by code or a waiting code needs it; otherwise it stops it. With the
+  mesh off nothing listens. turtle-net writes `turtle-net.pid` and exits by itself when its control socket is removed
+  or replaced or its program file is gone (app deleted); `net.py` stops a stale copy (program name checked) before
+  starting a new one, and the app stops it on quit (0.1.6.1).
 - **Relay only (hide my address).** Setting `relay_only` (or `TURTLE_NET_RELAY_ONLY=1`): turtle-net opens no UDP
-  socket at all and every connection goes through the relay, so peers never learn this Mac's address.
+  socket at all and every connection goes through **our own relay setting**, never through a relay a peer names in its
+  binding, so peers never learn this Mac's address (0.1.6.1; in 0.1.6 the peer's relay was dialed, which a linked
+  peer could point at its own server).
+- **Which relay a peer is dialed through (0.1.6.1).** A binding names the peer's relay, but turtle-net uses it only
+  if it is on the allow-list `--peer-relay` (`net.allowed_relays`: the bundled turtle relay and the owner's own
+  setting); otherwise it dials through our own relay. A relay the owner sets must be `https://` with a public DNS
+  name: no IP address, no `localhost`, no local-network name (`project.relay_ok`); a setting saved by 0.1.6 that
+  fails this is ignored (shown as `relay_ignored`). The check is on the name only: a public name that resolves to a
+  private address (for example a wildcard DNS service) is not refused; only the owner can set it. Environment overrides (`TURTLE_NET_RELAY`) are for tests on one
+  machine and are not checked.
+- **Pull limits (0.1.6.1).** Peers are pulled in parallel; one pull stops after 40 s (connect, list, files) or after 3
+  timed-out or failed answers and reports `partial`; a timed-out or failed request counts against the peer's daily file
+  cap like a received file (empty files and files gone since the listing are skipped). `project sync` and `mesh sync`
+  read what is already here even when the pull fails; the ping pull runs without holding the project lock.
 
 ## 3. Pairing by code
 
@@ -113,6 +129,8 @@ and how much, not what; "relay only" hides the address; codes work once for 10 m
   is a year. Rotation by a member is N3/N5 work.
 - **Changing the relay** (Advanced) changes the relay named in new bindings only; turtles already linked keep the
   relay they were given until bindings are renewed (member rotation is N5 work). Direct connections are unaffected.
+  A peer whose relay is not on our allow-list (for example one that runs its own relay) is dialed through our relay:
+  if neither a direct path nor our relay reaches it, the link waits.
 - **Mac build.** turtle-net is built from the lock (`--locked`) in Mac CI by `mac/build/build_app.sh`, placed in
   `toolkit/bin/turtle-net` and signed with the rest of the toolkit (ad-hoc until Developer ID). The first compile and
   the first macOS run of it are the first Mac CI run after a push (no Swift or macOS on the box).
@@ -148,7 +166,8 @@ is a **ping card**: name, mesh-1 key, a transport binding signed by that key, an
 of code it typed); the inviter keeps the part it asked for (`net.unwrap`). A ping code makes a link at once; a
 project code returns the invitation to read (then `project join --code C --agree H`). The other turtle's key came
 inside the code-locked channel, and its first hello must carry the same key (else the link pauses): that is the
-fingerprint compare, done automatically, shown as **Verified**. Project join requests from a code-paired turtle are
+fingerprint check that the code allows, done automatically, shown as **Paired by code** (it proves the other side had
+the code, not who they are: compare fingerprints with the person to be sure; called Verified in 0.1.6). Project join requests from a code-paired turtle are
 marked `verified` the same way; the convener's yes is still needed.
 
 **Pings over turtle-net.** An internet link keeps its mailboxes in the private net folder
@@ -160,7 +179,7 @@ turtle-mesh-1, unchanged. A blocked, paused or removed link, or an expired bindi
 **Settings (optional).** `organism mesh settings [--relay URL#RENDEZVOUS] [--relay-only on|off]`. Default: direct with
 relay fallback, relay from `core/mesh/relay_default.json` (the turtle relay, section 4). The app shows these under Advanced.
 
-**App.** Settings > Turtle mesh: a switch, connections with a status dot and a Verified badge, New Connection; Details
+**App.** Settings > Turtle mesh: a switch, connections with a status dot and a Paired by code badge, New Connection; Details
 (ID, record, full text, leave) and Advanced (relay, Relay only, limits, shared-folder links). The Wi-Fi-style menu:
 switch, connections, New Connection, Start a Project, Details. Projects start over the internet by default (shared
 folder under More options). Tests: `tests/runtime/test_mesh3.py` (N3 section).

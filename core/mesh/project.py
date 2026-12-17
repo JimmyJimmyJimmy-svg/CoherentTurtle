@@ -1812,7 +1812,25 @@ TRANSPORT_CTX = b"turtle-mesh-2|transport|"
 CARD_CTX = b"turtle-mesh-2|card|"
 BINDING_LIFE = 365 * DAY       # a binding is replaced by a manifest change; expiry closes the endpoint (NB-12)
 PAIRED_KEEP = DAY              # an invitation received by code is kept this long for `look` and `join`
-RELAY_RE = re.compile(r"https?://[A-Za-z0-9.\-]+(:[0-9]{1,5})?/?")
+RELAY_RE = re.compile(r"https?://[A-Za-z0-9.\-]+(:[0-9]{1,5})?/?")   # syntax of the relay field in a signed binding
+# A relay the owner may set (0.1.6.1, F1): https and a public DNS name only, no IP literal, no loopback or local-network
+# name. A relay a PEER names in its binding is never trusted on that basis: turtle-net dials a peer through it only if
+# it is on our own allow-list (the bundled turtle relay and the owner's setting; net.allowed_relays), and never in
+# Relay only mode.
+RELAY_SETTING_RE = re.compile(r"https://((?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+"
+                              r"(?:[A-Za-z]{2,63}|xn--[A-Za-z0-9-]{1,59}))(:[0-9]{1,5})?/?")
+LOCAL_SUFFIXES = (".local", ".localhost", ".localdomain", ".internal", ".intranet", ".lan", ".home", ".corp",
+                  ".private", ".arpa", ".test", ".invalid")
+
+
+def relay_ok(url) -> bool:
+    """True for a relay URL the owner may choose: https://<public DNS name>[:port][/]."""
+    m = RELAY_SETTING_RE.fullmatch(url or "") if isinstance(url, str) and len(url) <= 200 else None
+    if not m:
+        return False
+    host = m.group(1).lower().rstrip(".")
+    return not (host == "localhost" or host.endswith(LOCAL_SUFFIXES)
+                or (m.group(2) and not 0 < int(m.group(2)[1:]) < 65536))
 
 
 # Its own consent, separate from EXPLAIN (which is part of every project's consent value and stays unchanged, so
@@ -1826,15 +1844,16 @@ NET_EXPLAIN = [
     ["Your Mac accepts incoming connections",
      "While an internet project or a pairing code needs it, your Mac accepts incoming connections, but only from "
      "turtles you have linked with or are pairing with right now. Anyone else is refused right after the "
-     "connection's encryption handshake, before anything they send is read. With projects off, or with no internet "
-     "project, nothing listens."],
+     "connection's encryption handshake, before anything they send is read. When nothing needs it (no internet "
+     "project, no turtle linked by code, no code waiting), nothing listens."],
     ["The relay",
      "When a direct connection is not possible, the connection goes through a relay run by Turtle's makers (or one "
      "you choose). The relay cannot read anything: everything is encrypted between the turtles. It does see that two "
      "turtles are connected, when, how much they send, and both internet addresses. It keeps no records."],
     ["Hide my address",
-     "\"Relay only\" sends everything through the relay, so other turtles never learn your internet address. It is "
-     "slower and only the relay sees your address."],
+     "\"Relay only\" sends everything through your own relay setting (Turtle's relay unless you chose another), "
+     "never through a relay another turtle names, so other turtles never learn your internet address. It is slower "
+     "and only that relay sees your address."],
     ["Pairing codes",
      "A code like 472-amber-falcon works once and expires after 10 minutes. A wrong code uses it up. Always compare "
      "the fingerprints you are shown with the other person."],

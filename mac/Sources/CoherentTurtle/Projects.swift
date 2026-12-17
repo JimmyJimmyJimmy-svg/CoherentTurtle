@@ -1089,7 +1089,7 @@ struct MeshBar: View {
             if links.isEmpty && projects.isEmpty { Text("No connections yet") }
             ForEach(links) { l in
                 Menu {
-                    if l.verified == true { Text("Verified · ID \(l.fingerprint ?? "")") }
+                    if l.verified == true { Text("Paired by code · ID \(l.fingerprint ?? "")") }
                     else if let fp = l.fingerprint { Text("ID \(fp)") }
                     if l.state == "live" {
                         Button("Ping") { Task { await mm.act(m.toolkit, ["ping", l.id]) } }

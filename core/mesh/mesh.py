@@ -1181,10 +1181,15 @@ def main(argv):
             elif cmd == "ping":
                 out = cmd_ping(st, args[0] if args else "")
             elif cmd == "sync":
-                pulled = _net().ping_upkeep(st, pull=True) if wants_net(st) else {}
+                try:
+                    pulled, err = (_net().ping_upkeep(st, pull=True) if wants_net(st) else {}), None
+                except (Refused, _project().Refused) as e:   # pings here are still read if a pull fails (C1)
+                    pulled, err = {}, str(e.args[0] if e.args else e)
                 out = cmd_sync(st)
                 if pulled:
                     out["internet"] = _net().summary(pulled)
+                if err:
+                    out["internet"] = {"error": err}
             elif cmd in ("block", "resume", "remove"):
                 need_on(st)
                 {"block": cmd_block, "resume": cmd_resume, "remove": cmd_remove}[cmd](st, args[0] if args else "")

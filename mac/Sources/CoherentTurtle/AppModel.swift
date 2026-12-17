@@ -177,6 +177,20 @@ final class AppModel: ObservableObject {
 
     let places: Places
     let toolkit: Toolkit
+
+    /// Quitting stops turtle-net, the internet helper (0.1.6.1, F7): `organism mesh project net stop` is started
+    /// and left to finish after the app has quit. Turtle starts the helper again the next time it is needed.
+    func stopNetworkHelper() {
+        let p = Process()
+        p.executableURL = toolkit.organismCommand
+        p.arguments = ["mesh", "project", "net", "stop"]
+        p.environment = toolkit.environment()
+        p.currentDirectoryURL = URL(fileURLWithPath: NSHomeDirectory())
+        p.standardInput = FileHandle.nullDevice
+        p.standardOutput = FileHandle.nullDevice
+        p.standardError = FileHandle.nullDevice
+        try? p.run()
+    }
     let service = BackgroundService()
     lazy var windows = Windows(model: self)
     private var timer: Timer?

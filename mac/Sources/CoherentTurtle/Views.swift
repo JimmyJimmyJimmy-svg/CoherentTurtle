@@ -838,7 +838,8 @@ struct SetupView: View {
         Text("Choose \(m.turtleName)'s AI model").font(.headline)
         if let r = m.recommendation {
             Card {
-                Text("Recommended for this Mac").font(.caption).foregroundColor(.secondary)
+                Text(r.fits == false ? "Smallest model (needs more memory than this Mac has free for models)"
+                                     : "Recommended for this Mac").font(.caption).foregroundColor(.secondary)
                 Text("\(r.model.name ?? r.model.id)").font(.title3)
                 Text(recommendationLine(r)).font(.caption).foregroundColor(.secondary)
                 Button("Download and Use") { Task { await m.setupModel(r.model.id) } }

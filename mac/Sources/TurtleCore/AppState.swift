@@ -300,6 +300,9 @@ public struct ModelRow: Decodable, Equatable, Identifiable {
 public struct Recommendation: Decodable, Equatable {
     public var model: Entry
     public var why: String?
+    /// false when nothing fits this Mac's memory budget: the model is then the smallest one, not a recommendation
+    /// (0.1.6.1, F10). nil from older toolkits = fits.
+    public var fits: Bool?
     public struct Entry: Decodable, Equatable {
         public var id: String
         public var name: String?

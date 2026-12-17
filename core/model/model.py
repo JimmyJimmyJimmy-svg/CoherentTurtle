@@ -2491,7 +2491,8 @@ def cmd_forget(mid: str) -> int:
 def cmd_list(root: Path | None, as_json: bool) -> int:
     have = present()
     ch = choice(root) if root else None
-    rec = recommend()["model"]["id"]
+    r0 = recommend()
+    rec = r0["model"]["id"] if r0.get("fits") else None    # F10: a model that does not fit is never "recommended"
     rows = []
     mach = None
     for c in catalog():
