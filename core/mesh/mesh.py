@@ -848,8 +848,8 @@ def main(argv):
         return 0
     cmd, args = argv[0], argv[1:]
     if cmd == "project":         # turtle-mesh-2 projects: their own module, store and consent
-        import project
-        return project.main(args)
+        import net                 # 0.1.6: routes internet-carrier commands, then project.main
+        return net.main(args)
     as_json = "--json" in args
     try:
         if cmd == "explain":
