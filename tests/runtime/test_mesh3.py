@@ -153,7 +153,7 @@ class Internet(unittest.TestCase):
         self.assertEqual(sh["carrier"], "internet")
         self.assertEqual(sorted(m["name"] for m in sh["members"]), ["Ann", "Bob"])
         # the project's files live in each turtle's PRIVATE net folder, never a shared one
-        self.assertEqual(Path(sh["folder"]), (self.w / "b" / "net").resolve())
+        self.assertEqual(Path(sh["folder"]).resolve(), (self.w / "b" / "net").resolve())
         self.run_("b", "wall", self.pid, "note", "--to", "*", "--subject", "hello", "--text", "from Bob")
         out = self.run_("a", "sync")
         self.assertGreaterEqual(out["internet"]["files_received"], 1, out)
