@@ -817,6 +817,7 @@ def cmd_card(st: Store) -> dict:
 
 
 USAGE = """usage: organism mesh <command>   (opt-in turtle-to-turtle pings; off until you agree)
+  project ...                       turtle projects (test build); see `organism mesh project help`
   explain [--json]                      what the mesh is, what is shared and what never is
   on --agree VERSION --name NAME        turn it on (VERSION is printed by explain)
   status [--json]                       on/off, your turtle, your links
@@ -846,6 +847,9 @@ def main(argv):
         print(USAGE)
         return 0
     cmd, args = argv[0], argv[1:]
+    if cmd == "project":         # turtle-mesh-2 projects (test build): their own module, store and consent
+        import project
+        return project.main(args)
     as_json = "--json" in args
     try:
         if cmd == "explain":
