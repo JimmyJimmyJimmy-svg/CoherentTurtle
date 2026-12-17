@@ -3,6 +3,16 @@
   <channel>
     <title>Coherent Turtle</title>
     <item>
+      <title>Version 0.1.6</title>
+      <pubDate>Thu, 17 Dec 2026 23:43:56 GMT</pubDate>
+      <sparkle:version>47</sparkle:version>
+      <sparkle:shortVersionString>0.1.6</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <description>&lt;p&gt;Turtles can now connect over the internet with a short code, and Turtle fits 8 GB Macs. Beta: tell us what breaks.&lt;/p&gt;
+&lt;ul&gt;&lt;li&gt;&lt;b&gt;Connect with a short code.&lt;/b&gt; In the mesh menu, New Connection &amp;gt; Invite shows a code like 472-amber-falcon. Send it; the other person picks Join and types it. No shared folder, no fingerprint to read out: the check happens inside the code and shows as a small Verified badge.&lt;/li&gt;&lt;li&gt;&lt;b&gt;Works over the internet.&lt;/b&gt; Linked turtles ping each other directly, or through the Coherent Turtle relay when a direct connection isn't possible. Under Advanced you can use your own relay, or choose Relay only to keep your address hidden from the other turtle.&lt;/li&gt;&lt;li&gt;&lt;b&gt;One short yes.&lt;/b&gt; Turning the mesh on shows three short lines and Turn On. What is shared, the relay, projects and your record are under Learn more. The mesh stays off until you turn it on, and you can turn it off at any time.&lt;/li&gt;&lt;li&gt;&lt;b&gt;Simpler mesh menu.&lt;/b&gt; Like the Wi-Fi menu: an on/off switch, your connections with a dot for each, New Connection, Start a Project and Details.&lt;/li&gt;&lt;li&gt;&lt;b&gt;Projects over the internet.&lt;/b&gt; Start a Project needs a name and one sentence; the plan and the shared-folder option are under More options. A project code goes in the same Join box.&lt;/li&gt;&lt;li&gt;&lt;b&gt;Fits 8 GB Macs.&lt;/b&gt; Turtle now works out how much memory a model really needs (the model, its memory for the conversation, and the engine) and keeps it within what your Mac can spare. On an 8 GB Mac it recommends the 4B model with a shorter memory, and a model you already chose is started with a context that fits. If the Mac still runs short of memory during a task, Turtle stops its own engine at once and uses less memory next time.&lt;/li&gt;&lt;li&gt;&lt;b&gt;More models (test).&lt;/b&gt; Settings &amp;gt; Models has "More models that fit this Mac (test)": LookAtMyQuant builds for Macs with Apple silicon, never recommended until we have measured them. A model you already downloaded with Hugging Face is found too.&lt;/li&gt;&lt;li&gt;Beta: the internet connection is new. If something doesn't connect, turn the mesh off and on, or tell us.&lt;/li&gt;&lt;/ul&gt;</description>
+      <enclosure url="https://github.com/JimmyJimmyJimmy-svg/CoherentTurtle/releases/download/v0.1.6/Coherent-Turtle-0.1.6.dmg" length="117956532" type="application/octet-stream" sparkle:edSignature="b78M/nPHToRsAOhuSD6DEIcAW32dc9fuVz4qo9cegpabbkf5HQJ9gEMuvG4YUVi4ZKQBEyEaCzR+EFW4KMtkCw==" />
+    </item>
+    <item>
       <title>Version 0.1.5</title>
       <pubDate>Thu, 17 Dec 2026 08:36:59 GMT</pubDate>
       <sparkle:version>39</sparkle:version>
