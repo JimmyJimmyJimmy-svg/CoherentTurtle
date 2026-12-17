@@ -130,6 +130,8 @@ final class AppModel: ObservableObject {
     /// Files tab paging: how many files are asked for, and whether the list has more (owner 2026-12-17)
     @Published var filesWanted = 20
     @Published var filesMore = false
+    /// a mesh action chosen in the menu-bar window, done by the Turtle window (sheets need an ordinary window)
+    @Published var meshAction: String?
     static let filesPage = 20
     @Published var folders: FolderList?
     @Published var foldersNote: String?

@@ -249,6 +249,11 @@ enum Checks {
         shots.append(("settings-downloading", dm, 2))
         shots += p26States(picture: standIn)
         shots += engineFit2States()
+        // 0.1.5 mesh screens with sample data (invitation, a project, the invite code sheets)
+        for (name, kind) in [("mesh-invitation", 8), ("mesh-project-feed", 9), ("mesh-invite-code", 10),
+                             ("mesh-project-invite-code", 11), ("mesh-invite-explain", 12)] {
+            shots.append((name, model(state()), kind))
+        }
         var index: [[String: Any]] = []
         for (name, m, kind) in shots {
             for dark in [false, true] {
@@ -269,6 +274,28 @@ enum Checks {
                                                     .background(Color(nsColor: .windowBackgroundColor)),
                                                   model: m, dark: dark)
                 case 6: shot = await Snapshot.png(PanelView().environment(\.inPanelWindow, true)
+                                                    .background(Color(nsColor: .windowBackgroundColor)),
+                                                  model: m, dark: dark)
+                case 8: shot = await Snapshot.png(InvitationView(inv: ProjectSamples.invitation).padding(20)
+                                                    .background(Color(nsColor: .windowBackgroundColor)),
+                                                  model: m, dark: dark, size: CGSize(width: 580, height: 640))
+                case 9: shot = await Snapshot.png(ScrollView {
+                                                    ConvenerTextBox {
+                                                        Text("Shop").font(.headline)
+                                                        Text("A small shop app for the market stall.").font(.callout)
+                                                    }
+                                                    ProjectFeed(p: ProjectSamples.project, convener: true) { _, _ in }
+                                                  }.padding(20).background(Color(nsColor: .windowBackgroundColor)),
+                                                  model: m, dark: dark, size: CGSize(width: 680, height: 760))
+                case 10, 12:
+                    let mm = MeshModel()
+                    if kind == 10 { mm.lastCode = "turtle-mesh1-7C1E02AB-k3v9q2m8w4x7z1p5" }
+                    shot = await Snapshot.png(MeshInviteSheet(mm: mm, shown: .constant(true))
+                                                .background(Color(nsColor: .windowBackgroundColor)),
+                                              model: m, dark: dark)
+                case 11: shot = await Snapshot.png(ProjectInviteSheet(part: "web",
+                                                                     reply: ProjectSamples.jv(#"{"code": "turtle-proj-9f3a-k2m8-w4x7-z1p5"}"#),
+                                                                     folder: "/Users/me/Dropbox/Shop") {}
                                                     .background(Color(nsColor: .windowBackgroundColor)),
                                                   model: m, dark: dark)
                 default: shot = await Snapshot.png(PanelView().background(Color(nsColor: .windowBackgroundColor)),

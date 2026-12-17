@@ -137,6 +137,7 @@ struct PanelView: View {
         VStack(alignment: .leading, spacing: 12) {
             header
             if m.config.firstRunDone || m.preview {
+                meshBar
                 tabSwitch
                 switch m.tab {
                 case .now:
@@ -198,6 +199,9 @@ struct PanelView: View {
             MoodPill(mood: m.mood, paused: m.state?.paused == true)
         }
     }
+
+    /// the turtle's ID and the mesh menu, right under its name (owner 2026-12-17)
+    var meshBar: some View { MeshBar() }
 
     var taskBox: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -559,11 +563,11 @@ struct ResultRow: View {
     }
 }
 
-/// A small picture from a file (loaded once per version of the file; nothing shown if it cannot be read).
-struct Thumbnail: View {
-    let path: String
-    var size: CGFloat = 36
+/// Small pictures from files, made off the main thread (not part of the view, so not tied to the main thread).
+enum ThumbnailStore {
     static let cache = NSCache<NSString, NSImage>()
+    /// path -> last made image, read on the main thread without touching the disk
+    static let memo = NSCache<NSString, NSImage>()
     /// path + modification time: a picture Turtle changes in place gets a new thumbnail (review m11)
     static func key(_ path: String) -> NSString {
         let t = (try? FileManager.default.attributesOfItem(atPath: path)[.modificationDate] as? Date)?
@@ -582,14 +586,21 @@ struct Thumbnail: View {
               ] as CFDictionary) else { return nil }
         let t = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
         cache.setObject(t, forKey: k)
+        memo.setObject(t, forKey: path as NSString)
         return t
     }
+}
+
+/// A small picture from a file (loaded once per version of the file; a soft square until it is ready). Made in the
+/// background only when the row is shown (owner 2026-12-17: hundreds of screenshots made the Files tab slow).
+struct Thumbnail: View {
+    let path: String
+    var size: CGFloat = 36
     @State private var img: NSImage?
-    /// Decoded off the main thread, only when the row is shown (owner 2026-12-17: hundreds of screenshots made the
-    /// Files tab slow); a cached one shows at once.
+
     var body: some View {
         Group {
-            if let img = img ?? Thumbnail.memo.object(forKey: Thumbnail.memoKey(path)) {
+            if let img = img ?? ThumbnailStore.memo.object(forKey: path as NSString) {
                 Image(nsImage: img).resizable().aspectRatio(contentMode: .fill)
                     .clipShape(RoundedRectangle(cornerRadius: 5))
             } else {
@@ -599,16 +610,11 @@ struct Thumbnail: View {
         .frame(width: size, height: size)
         .task(id: path) {
             let p = path
-            let loaded = await withCheckedContinuation { (c: CheckedContinuation<NSImage?, Never>) in
-                DispatchQueue.global(qos: .userInitiated).async { c.resume(returning: Thumbnail.load(p)) }
+            img = await withCheckedContinuation { (c: CheckedContinuation<NSImage?, Never>) in
+                DispatchQueue.global(qos: .userInitiated).async { c.resume(returning: ThumbnailStore.load(p)) }
             }
-            img = loaded
-            if let l = loaded { Thumbnail.memo.setObject(l, forKey: p as NSString) }
         }
     }
-    /// path -> last decoded image, read on the main thread without touching the disk
-    static let memo = NSCache<NSString, NSImage>()
-    static func memoKey(_ path: String) -> NSString { path as NSString }
 }
 
 struct DecisionCard: View {

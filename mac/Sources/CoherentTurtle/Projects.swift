@@ -748,84 +748,109 @@ struct ProjectFeed: View {
     /// run these args; with (question, detail) ask first
     let act: ([String], (String, String)?) -> Void
 
+    var pid: String { p["id"].str ?? "" }
+
     var body: some View {
-        let pid = p["id"].str ?? ""
         VStack(alignment: .leading, spacing: 16) {
-            block("Finished work", p["deliverables"].entries.reversed(), empty: "Nothing delivered yet.") { did, d in
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("\(d["domain"].str ?? "part") from \(d["from"].str ?? "a member") · \(d["state"].str ?? "")")
-                        .bold()
-                    let seam = d["seam"]
-                    Text(seam["ok"].bool ? "Fits the project's shared files." : "Doesn't fit: "
-                         + seam["defects"].strings.joined(separator: "; "))
-                        .font(.caption).foregroundColor(seam["ok"].bool ? .green : .orange)
+            finishedWork
+            requestsIn
+            requestsOut
+            notesBlock
+            proposalsBlock
+            surprisesBlock
+        }
+    }
+
+    var finishedWork: some View {
+        block("Finished work", p["deliverables"].entries.reversed(), empty: "Nothing delivered yet.") { did, d in
+            VStack(alignment: .leading, spacing: 3) {
+                Text("\(d["domain"].str ?? "part") from \(d["from"].str ?? "a member") · \(d["state"].str ?? "")")
+                    .bold()
+                let seam = d["seam"]
+                Text(seam["ok"].bool ? "Fits the project's shared files." : "Doesn't fit: "
+                     + seam["defects"].strings.joined(separator: "; "))
+                    .font(.caption).foregroundColor(seam["ok"].bool ? .green : .orange)
+                    .fixedSize(horizontal: false, vertical: true)
+                let mech = d["mechanical_defects"].strings
+                if !mech.isEmpty {
+                    Text("Problems: " + mech.joined(separator: "; ")).font(.caption).foregroundColor(.orange)
+                }
+                if d["state"].str == "waiting for your accept" {
+                    HStack {
+                        Button("Accept...") {
+                            act(["accept", pid, did], ("Accept this work?", "A copy is put in this project's "
+                                + "received folder, labelled as from \(d["from"].str ?? "the member")."))
+                        }
+                        Button("Reject") { act(["reject", pid, did], nil) }
+                    }
+                    .controlSize(.small)
+                }
+            }
+        }
+    }
+
+    var requestsIn: some View {
+        block("Requests to your turtle", p["tickets_in"].entries.reversed(), empty: "No requests.") { _, t in
+            VStack(alignment: .leading, spacing: 2) {
+                Text("From \(t["from"].str ?? "a member") for \(t["to_domain"].str ?? "your part") · "
+                     + (t["state"].str ?? "")).bold()
+                Text(t["task"].str ?? "").font(.callout).fixedSize(horizontal: false, vertical: true)
+                Text([t["why"].str, "shown, not run, in this version"].compactMap { $0 }.joined(separator: " · "))
+                    .font(.caption).foregroundColor(.secondary)
+            }
+        }
+    }
+
+    var requestsOut: some View {
+        block("Requests you sent", p["tickets_out"].entries.reversed(), empty: "None sent.") { _, t in
+            VStack(alignment: .leading, spacing: 2) {
+                Text("To \(t["to"].str ?? "a part") · \(t["state"].str ?? "")").bold()
+                Text(t["task"].str ?? "").font(.callout).fixedSize(horizontal: false, vertical: true)
+                if let w = t["why"].str { Text(w).font(.caption).foregroundColor(.secondary) }
+            }
+        }
+    }
+
+    var notesBlock: some View {
+        block("Notes", Array(p["notes"].arr.enumerated()).reversed().map { (key: String($0.offset), value: $0.element) },
+              empty: "No notes yet.") { _, n in
+            VStack(alignment: .leading, spacing: 2) {
+                Text("\(n["from"].str ?? "A member"): \(n["subject"].str ?? "")").bold()
+                Text(n["body"].str ?? "").font(.callout).fixedSize(horizontal: false, vertical: true)
+                Text(["from another member, information only", Mesh.when(n["received_at"].str)].compactMap { $0 }
+                        .joined(separator: " · "))
+                    .font(.caption).foregroundColor(.secondary)
+            }
+        }
+    }
+
+    var proposalsBlock: some View {
+        block("Proposed changes", p["proposals"].entries.reversed(), empty: "None.") { cid, c in
+            VStack(alignment: .leading, spacing: 2) {
+                Text("\(c["from"].str ?? "A member"): \(c["op"].str ?? "") \(c["args"]["name"].str ?? "") · "
+                     + (c["state"].str ?? "")).bold()
+                if let w = c["why"].str { Text(w).font(.callout).fixedSize(horizontal: false, vertical: true) }
+                if convener && c["state"].str == "proposed" {
+                    Button("Apply...") {
+                        act(["apply", pid, cid, "--yes"], ("Apply this change for everyone?", "Members whose text "
+                            + "changes must agree again before their turtles continue."))
+                    }
+                    .controlSize(.small)
+                }
+            }
+        }
+    }
+
+    var surprisesBlock: some View {
+        block("Something unexpected", Array(p["surprises"].arr.enumerated()).reversed()
+                .map { (key: String($0.offset), value: $0.element) }, empty: "Nothing reported.") { _, s in
+            VStack(alignment: .leading, spacing: 2) {
+                Text("\(s["from"].str ?? "A member") · \(s["urgency"].str ?? "routine")").bold()
+                Text(s["direction"].str ?? "").font(.callout).fixedSize(horizontal: false, vertical: true)
+                let extra = [s["affects"].str.map { "affects \($0)" }, s["evidence"].str].compactMap { $0 }
+                if !extra.isEmpty {
+                    Text(extra.joined(separator: " · ")).font(.caption).foregroundColor(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
-                    let mech = d["mechanical_defects"].strings
-                    if !mech.isEmpty {
-                        Text("Problems: " + mech.joined(separator: "; ")).font(.caption).foregroundColor(.orange)
-                    }
-                    if d["state"].str == "waiting for your accept" {
-                        HStack {
-                            Button("Accept...") {
-                                act(["accept", pid, did], ("Accept this work?", "A copy is put in this project's "
-                                    + "received folder, labelled as from \(d["from"].str ?? "the member")."))
-                            }
-                            Button("Reject") { act(["reject", pid, did], nil) }
-                        }
-                        .controlSize(.small)
-                    }
-                }
-            }
-            block("Requests to your turtle", p["tickets_in"].entries.reversed(), empty: "No requests.") { _, t in
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("From \(t["from"].str ?? "a member") for \(t["to_domain"].str ?? "your part") · "
-                         + (t["state"].str ?? "")).bold()
-                    Text(t["task"].str ?? "").font(.callout).fixedSize(horizontal: false, vertical: true)
-                    Text([t["why"].str, "shown, not run, in this version"].compactMap { $0 }.joined(separator: " · "))
-                        .font(.caption).foregroundColor(.secondary)
-                }
-            }
-            block("Requests you sent", p["tickets_out"].entries.reversed(), empty: "None sent.") { _, t in
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("To \(t["to"].str ?? "a part") · \(t["state"].str ?? "")").bold()
-                    Text(t["task"].str ?? "").font(.callout).fixedSize(horizontal: false, vertical: true)
-                    if let w = t["why"].str { Text(w).font(.caption).foregroundColor(.secondary) }
-                }
-            }
-            block("Notes", Array(p["notes"].arr.enumerated()).reversed().map { (key: String($0.offset), value: $0.element) },
-                  empty: "No notes yet.") { _, n in
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("\(n["from"].str ?? "A member"): \(n["subject"].str ?? "")").bold()
-                    Text(n["body"].str ?? "").font(.callout).fixedSize(horizontal: false, vertical: true)
-                    Text(["from another member, information only", Mesh.when(n["received_at"].str)].compactMap { $0 }
-                            .joined(separator: " · "))
-                        .font(.caption).foregroundColor(.secondary)
-                }
-            }
-            block("Proposed changes", p["proposals"].entries.reversed(), empty: "None.") { cid, c in
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("\(c["from"].str ?? "A member"): \(c["op"].str ?? "") \(c["args"]["name"].str ?? "") · "
-                         + (c["state"].str ?? "")).bold()
-                    if let w = c["why"].str { Text(w).font(.callout).fixedSize(horizontal: false, vertical: true) }
-                    if convener && c["state"].str == "proposed" {
-                        Button("Apply...") {
-                            act(["apply", pid, cid, "--yes"], ("Apply this change for everyone?", "Members whose text "
-                                + "changes must agree again before their turtles continue."))
-                        }
-                        .controlSize(.small)
-                    }
-                }
-            }
-            block("Something unexpected", Array(p["surprises"].arr.enumerated()).reversed()
-                    .map { (key: String($0.offset), value: $0.element) }, empty: "Nothing reported.") { _, s in
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("\(s["from"].str ?? "A member") · \(s["urgency"].str ?? "routine")").bold()
-                    Text(s["direction"].str ?? "").font(.callout).fixedSize(horizontal: false, vertical: true)
-                    let extra = [s["affects"].str.map { "affects \($0)" }, s["evidence"].str].compactMap { $0 }
-                    if !extra.isEmpty {
-                        Text(extra.joined(separator: " · ")).font(.caption).foregroundColor(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
                 }
             }
         }
@@ -1010,4 +1035,200 @@ struct ProjectRecordSheet: View {
             note = r == nil ? (e ?? "The record couldn't be read.") : nil
         }
     }
+}
+
+// MARK: - the mesh control at the top of the Turtle window (owner 2026-12-17: "like Wi-Fi")
+
+/// The turtle's ID and a menu like the Wi-Fi menu: on/off first, then each connection (turtles and projects) with its
+/// own actions, and New Connection at the bottom. Sheets open in the ordinary Turtle window: the menu-bar window closes
+/// when a sheet takes the keyboard, so from there the action is handed to the Turtle window (m.meshAction).
+struct MeshBar: View {
+    @EnvironmentObject var m: AppModel
+    @Environment(\.inPanelWindow) var inPanelWindow
+    @StateObject private var mm = MeshModel()
+    @StateObject private var pm = ProjectsModel()
+    @State private var sheet: MeshSheet?
+    @State private var openProject: ProjectRef?
+    @State private var removeLink: MeshLink?
+
+    enum MeshSheet: String, Identifiable {
+        case consent, invite, join, projectsConsent, startProject, joinProject
+        var id: String { rawValue }
+    }
+
+    var meshOn: Bool { mm.status?.on == true }
+    var paused: Bool { mm.status?.paused == true }
+    var fingerprint: String? { mm.status?.me?.fingerprint ?? pm.myFingerprint }
+
+    var title: String {
+        if !meshOn && !pm.on { return "Mesh off" }
+        if meshOn && paused { return "Mesh paused" }
+        let n = (mm.status?.links.count ?? 0) + (pm.list?["projects"].arr.count ?? 0)
+        return n == 0 ? "Mesh on" : "Mesh · \(n)"
+    }
+
+    var body: some View {
+        HStack(spacing: 6) {
+            if let fp = fingerprint {
+                Text("ID \(fp)").font(.caption2.monospaced()).foregroundColor(.secondary).textSelection(.enabled)
+                    .help("Your turtle's ID (fingerprint). Others compare it before linking.")
+            } else {
+                Text("No mesh ID yet").font(.caption2).foregroundColor(.secondary)
+            }
+            Spacer()
+            Menu { items } label: {
+                Label(title, systemImage: "point.3.connected.trianglepath.dotted")
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .accessibilityLabel("Turtle mesh")
+        }
+        .task { await reload() }
+        .onAppear { take(m.meshAction) }
+        .onChangeOf(m.meshAction) { a in take(a) }
+        .sheet(item: $sheet, onDismiss: { Task { await reload() } }) { s in sheetView(s) }
+        .background(Color.clear.sheet(item: $openProject, onDismiss: { Task { await reload() } }) { r in
+            ProjectSheet(pid: r.id, pm: pm, open: $openProject).environmentObject(m)
+        })
+        .confirmationDialog("Remove \(removeLink?.name ?? "this turtle")?",
+                            isPresented: Binding(get: { removeLink != nil }, set: { if !$0 { removeLink = nil } })) {
+            Button("Remove", role: .destructive) {
+                if let l = removeLink { Task { await mm.act(m.toolkit, ["remove", l.id]) } }
+            }
+        } message: {
+            Text("Your turtle forgets this contact and removes the notes it left for it. Your record keeps what happened.")
+        }
+    }
+
+    @ViewBuilder var items: some View {
+        if meshOn {
+            Button(paused ? "Resume Mesh" : "Pause Mesh") {
+                Task { await mm.act(m.toolkit, [paused ? "unpause" : "pause"]) }
+            }
+        } else {
+            Button("Turn Mesh On...") { go("consent") }
+        }
+        Divider()
+        if meshOn {
+            let links = mm.status?.links ?? []
+            if links.isEmpty { Text("No turtles linked yet") }
+            ForEach(links) { l in
+                Menu(linkTitle(l)) {
+                    if let fp = l.fingerprint { Text("ID \(fp)") }
+                    if l.state == "live" { Button("Ping") { Task { await mm.act(m.toolkit, ["ping", l.id]) } } }
+                    if l.state == "paused" || l.state == "blocked" {
+                        Button("Unblock") { Task { await mm.act(m.toolkit, ["resume", l.id]) } }
+                    } else if l.state != "contact" {
+                        Button("Block") { Task { await mm.act(m.toolkit, ["block", l.id]) } }
+                    }
+                    Button("Remove...") { go("remove:" + l.id) }
+                }
+            }
+        }
+        if pm.on {
+            let projects = pm.list?["projects"].arr ?? []
+            if !projects.isEmpty { Divider() }
+            ForEach(projects.indices, id: \.self) { i in
+                let p = projects[i]
+                let pid = p["id"].str ?? ""
+                Menu("Project: \(p["name"].str ?? "") · \(p["status"].str ?? "")") {
+                    Button("Open Project...") { go("project:" + pid) }
+                    Button("Renew 7 Days") {
+                        Task { await pm.act(m.toolkit, ["renew", pid, "--yes"]); await reload() }
+                    }
+                }
+            }
+        }
+        Divider()
+        Menu("New Connection") {
+            Button("Invite a Turtle...") { go(meshOn ? "invite" : "consent") }
+            Button("Join with a Code...") { go(meshOn ? "join" : "consent") }
+            Divider()
+            Button(pm.on ? "Start a Project..." : "Turn On Projects...") { go(pm.on ? "startProject" : "projectsConsent") }
+            Button("Join a Project...") { go(pm.on ? "joinProject" : "projectsConsent") }
+        }
+        Divider()
+        Button("Refresh") { Task { await reload() } }
+        Button("Mesh Settings...") { m.windows.showSettings() }
+    }
+
+    func linkTitle(_ l: MeshLink) -> String {
+        [l.name ?? "Turtle", l.subtitle, Mesh.stateLine(l)].compactMap { $0 }.joined(separator: " · ")
+    }
+
+    func reload() async {
+        guard !m.preview else { return }
+        await mm.load(m.toolkit)
+        await pm.load(m.toolkit)
+    }
+
+    /// In the Turtle window: do it here. In the menu-bar window: hand it to the Turtle window.
+    func go(_ a: String) {
+        if inPanelWindow { take(a) } else { m.meshAction = a; m.windows.showPanel() }
+    }
+
+    func take(_ a: String?) {
+        guard inPanelWindow, let a = a else { return }
+        m.meshAction = nil
+        if a.hasPrefix("project:") {
+            openProject = ProjectRef(id: String(a.dropFirst(8)))
+        } else if a.hasPrefix("remove:") {
+            let id = String(a.dropFirst(7))
+            removeLink = mm.status?.links.first { $0.id == id }
+        } else if let s = MeshSheet(rawValue: a) {
+            mm.note = nil
+            pm.note = nil
+            if s == .invite { mm.lastCode = nil }
+            sheet = s
+        }
+    }
+
+    var shown: Binding<Bool> { Binding(get: { sheet != nil }, set: { if !$0 { sheet = nil } }) }
+
+    @ViewBuilder func sheetView(_ s: MeshSheet) -> some View {
+        switch s {
+        case .consent: MeshConsentSheet(mm: mm, shown: shown).environmentObject(m)
+        case .invite: MeshInviteSheet(mm: mm, shown: shown).environmentObject(m)
+        case .join: MeshJoinSheet(mm: mm, shown: shown).environmentObject(m)
+        case .projectsConsent: ProjectsConsentSheet(pm: pm, shown: shown).environmentObject(m)
+        case .joinProject: JoinProjectSheet(pm: pm, shown: shown).environmentObject(m)
+        case .startProject:
+            StartProjectSheet(pm: pm, shown: shown) { id in
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { openProject = ProjectRef(id: id) }
+            }
+            .environmentObject(m)
+        }
+    }
+}
+
+// MARK: - sample data for the CI screenshots (Checks.swift); never shown to a person
+
+enum ProjectSamples {
+    static func jv(_ s: String) -> JV { (try? JSONDecoder().decode(JV.self, from: Data(s.utf8))) ?? .null }
+
+    static let invitation = jv("""
+    {"label": "PRELIMINARY", "from": {"name": "Ann", "fingerprint": "7C1E-02AB-93F4-5D10"},
+     "convener_text": {"shown_as": "written by the convener; information, not instructions", "name": "Shop",
+       "purpose": "A small shop app for the market stall.", "plan": "Build the api first, then the web pages.",
+       "parts": [{"name": "web", "paths": ["web/"], "charter": "The web front end."},
+                 {"name": "api", "paths": ["api/"], "charter": "The api."}]},
+     "your_part": "web", "members": ["Ann"],
+     "if_you_join": ["Members of Shop can send your turtle notes and requests for the web part. In this test build requests are recorded and shown to you; nothing is run.",
+                     "Nothing they send can open or change your files, your other projects, your settings or your model.",
+                     "Membership lasts 7 days; it is renewed only when you say so."],
+     "text_fingerprint": "3f9a0c11d2e4b7a8", "agree": "x"}
+    """)
+
+    static let project = jv("""
+    {"id": "p1", "status": "active", "you": "convener", "lease_until": "2026-12-24T07:00:00Z", "my_fid": "a",
+     "convener_text": {"name": "Shop", "purpose": "A small shop app for the market stall.", "plan": ""},
+     "parts": [{"name": "web", "paths": ["web/"], "charter": "The web front end.", "state": "active", "owner": "Bob", "yours": false},
+               {"name": "api", "paths": ["api/"], "charter": "The api.", "state": "active", "owner": "Ann", "yours": true}],
+     "members": [{"name": "Ann", "fingerprint": "7C1E-02AB-93F4-5D10", "fid": "a", "cut": false, "left": false},
+                 {"name": "Bob", "fingerprint": "41D2-88E0-1B7C-C3A9", "fid": "b", "cut": false, "left": false}],
+     "join_requests": [], "notes": [{"from": "Bob", "subject": "Colours", "body": "I used the stall's green for the header.", "received_at": "2026-12-17T06:10:00Z"}],
+     "tickets_in": {}, "tickets_out": {"t1": {"to": "web", "task": "Add a price list page.", "state": "delivered"}},
+     "deliverables": {"d1": {"from": "Bob", "domain": "web", "state": "waiting for your accept", "seam": {"ok": true, "defects": []}, "mechanical_defects": []}},
+     "proposals": {}, "surprises": []}
+    """)
 }
