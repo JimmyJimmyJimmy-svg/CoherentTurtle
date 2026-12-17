@@ -1590,6 +1590,8 @@ def cmd_accept(h: Home, pid, did, reject=False):
 def cmd_apply(h: Home, pid, cid, yes):
     p = Project(h, pid)
     need_active(p)
+    if not p.is_convener():
+        raise Refused("only the convener applies changes; your change was sent to the convener")
     pr = p.s.get("proposals", {}).get(cid or "")
     if not pr or pr["state"] != "proposed":
         raise Refused("no open proposal with that id")

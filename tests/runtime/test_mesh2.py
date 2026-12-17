@@ -221,7 +221,10 @@ class Projects(unittest.TestCase):
                         "The web front end and its docs.", "--why", "docs belong here")["cid"]
         self.run_("a", "sync")
         self.assertEqual(self.run_("a", "show", self.pid)["proposals"][cid]["state"], "proposed")
-        self.run_("b", "apply", self.pid, cid, "--yes", ok=False)
+        err = self.run_("b", "apply", self.pid, cid, "--yes", ok=False)
+        self.assertIn("only the convener applies changes", err)
+        err = self.run_("a", "apply", self.pid, "no-such-id", "--yes", ok=False)
+        self.assertIn("no open proposal with that id", err)
         self.run_("a", "apply", self.pid, cid, "--yes")
         # G1: the text changed, so Bob's project pauses until Bob agrees again
         self.run_("b", "sync")
@@ -254,8 +257,16 @@ class Projects(unittest.TestCase):
         (src / "web" / "order.html").write_text("<p>order</p>")
         (src / "api").mkdir()
         (src / "api" / "evil.py").write_text("x")
-        self.run_("b", "deliver", self.pid, "--ticket", tid, "--dir", str(src), "--files", "api/evil.py", ok=False)
-        self.run_("b", "deliver", self.pid, "--ticket", tid, "--dir", str(src), "--files", "../x", ok=False)
+        # step 13: the ticket is still held here, so these refusals come from the path check itself
+        err = self.run_("b", "deliver", self.pid, "--ticket", tid, "--dir", str(src), "--files", "api/evil.py",
+                        ok=False)
+        self.assertIn("outside your part's folders", err)
+        err = self.run_("b", "deliver", self.pid, "--ticket", tid, "--dir", str(src), "--files", "../x", ok=False)
+        self.assertIn("outside your part's folders", err)
+        err = self.run_("b", "deliver", self.pid, "--ticket", tid, "--dir", str(src), "--files",
+                        "web/order.html,api/evil.py", ok=False)            # one bad path refuses the whole set
+        self.assertIn("outside your part's folders", err)
+        self.assertEqual(self.run_("b", "show", self.pid)["tickets_in"][tid]["state"], "held")
         did = self.run_("b", "deliver", self.pid, "--ticket", tid, "--dir", str(src), "--files", "web/order.html",
                         "--conforms", "order-schema")["did"]
         self.run_("a", "sync")
@@ -366,8 +377,14 @@ class Projects(unittest.TestCase):
         self.run_("a", "sync")
         self.assertTrue([m for m in self.run_("a", "show", self.pid)["members"] if m["name"] == "Bob"][0]["left"])
         self.run_("a", "remove", self.pid, self.fb, "--yes")
-        web = [p for p in self.run_("a", "show", self.pid)["parts"] if p["name"] == "web"][0]
+        # step 18: `show` lists parts under "parts" (the manifest calls them domains)
+        sa = self.run_("a", "show", self.pid)
+        self.assertNotIn("domains", sa)
+        web = [p for p in sa["parts"] if p["name"] == "web"][0]
         self.assertEqual(web["state"], "orphaned")
+        api = [p for p in sa["parts"] if p["name"] == "api"][0]
+        self.assertNotEqual(api["state"], "orphaned")
+        self.assertNotIn("Bob", [m["name"] for m in sa["members"]])
         # the record is keyed: rewriting a row without the key is detected
         led = self.w / "a" / "projects" / self.pid / "ledger.jsonl"
         lines = led.read_text().splitlines()
