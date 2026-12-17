@@ -1125,7 +1125,8 @@ def check_folder(folder: str, h: Home) -> str:
     f = Path(folder).expanduser().resolve()
     if not f.is_dir():
         raise Refused("that shared folder does not exist")
-    if f == h.root or h.root in f.parents or f in h.root.parents:
+    root = h.root.expanduser().resolve()  # same form as f: on a Mac /var is /private/var, a raw path misses
+    if f == root or root in f.parents or f in root.parents:
         raise Refused("pick a shared folder outside your turtle's private files")
     return str(f)
 

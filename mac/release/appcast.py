@@ -142,9 +142,12 @@ def update(a: dict) -> None:
     if not verify(pub, sig, a["file"]):
         sys.exit("appcast.py: the signature did not verify; nothing written")
     build, version = str(a["build"]), str(a["version"])
-    if not re.fullmatch(r"\d+", build) or not re.fullmatch(r"\d+(\.\d+){1,3}", version):
-        sys.exit("appcast.py: --build must be a number and --version like 0.1.1")
-    if not a["url"].startswith(("https://", "http://127.0.0.1", "http://localhost")):
+    local = a["url"].startswith(("http://127.0.0.1", "http://localhost"))
+    # a test build's version (0.1.5-test) is accepted only for a local test feed, never for the real appcast
+    vpat = r"\d+(\.\d+){1,3}(-test)?" if local else r"\d+(\.\d+){1,3}"
+    if not re.fullmatch(r"\d+", build) or not re.fullmatch(vpat, version):
+        sys.exit("appcast.py: --build must be a number and --version like 0.1.1 (a -test version only with a local test URL)")
+    if not (local or a["url"].startswith("https://")):
         sys.exit("appcast.py: the download URL must be https (http only for a local test server)")
     ap = Path(a["appcast"])
     if ap.exists():
