@@ -107,7 +107,7 @@ and how much, not what; "relay only" hides the address; codes work once for 10 m
   traversal before the hook runs (iroh's own note). Relay-only mode avoids the second.
 - **Timing and sizes** are visible to the relay and to peers; file sizes are padded to buckets by the protocol.
 - **Rendezvous limits are per endpoint id**, which costs nothing to make. On the turtle relay the host caps each
-  address at 16 connections (so at most 48 waiting codes per address out of 900); someone with many addresses can
+  address at 16 connections and a waiting code ends when its opener disconnects (so about 48 waiting codes per address out of 900); someone with many addresses can
   still use up waiting codes (denial of pairing), not guess them.
 - **Bindings are not yet rotated** by members themselves; the convener's next manifest carries what it has. Expiry
   is a year. Rotation by a member is N3/N5 work.

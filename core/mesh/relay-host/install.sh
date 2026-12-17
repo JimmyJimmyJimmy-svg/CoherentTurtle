@@ -18,9 +18,11 @@ install -m 644 "$HERE/turtle-relay.service" "$HERE/turtle-relay-budget.service" 
 apt-get update -qq
 DEBIAN_FRONTEND=noninteractive apt-get install -y -qq nginx certbot python3-certbot-nginx ufw unattended-upgrades ssl-cert >/dev/null
 printf 'APT::Periodic::Update-Package-Lists "1";\nAPT::Periodic::Unattended-Upgrade "1";\n' > /etc/apt/apt.conf.d/20auto-upgrades
+printf 'Unattended-Upgrade::Automatic-Reboot "true";\nUnattended-Upgrade::Automatic-Reboot-Time "04:30";\n' > /etc/apt/apt.conf.d/52turtle-relay-reboot
 
 # firewall first (certbot needs port 80)
-ufw allow 22/tcp >/dev/null; ufw allow 80/tcp >/dev/null; ufw allow 443/tcp >/dev/null; ufw logging off >/dev/null
+SSH_PORTS=$(sshd -T 2>/dev/null | sed -n 's/^port //p'); for p in ${SSH_PORTS:-22}; do ufw allow "$p/tcp" >/dev/null; done
+ufw allow 80/tcp >/dev/null; ufw allow 443/tcp >/dev/null; ufw logging off >/dev/null
 ufw --force enable >/dev/null
 
 # no logs on disk: journal in memory, no syslog daemon, fail2ban (if used) with its state in memory
@@ -28,6 +30,9 @@ install -d /etc/systemd/journald.conf.d
 printf '[Journal]\nStorage=volatile\nRuntimeMaxUse=64M\nMaxRetentionSec=2day\nForwardToSyslog=no\n' > /etc/systemd/journald.conf.d/10-turtle-relay.conf
 systemctl restart systemd-journald; rm -rf /var/log/journal/*
 systemctl disable --now rsyslog.service syslog.socket 2>/dev/null || true
+# login records (wtmp, btmp with scanners' addresses, lastlog) go nowhere
+printf 'L+ /var/log/wtmp - - - - /dev/null\nL+ /var/log/btmp - - - - /dev/null\nL+ /var/log/lastlog - - - - /dev/null\n' > /etc/tmpfiles.d/turtle-relay-nologs.conf
+systemd-tmpfiles --create /etc/tmpfiles.d/turtle-relay-nologs.conf
 if [ -d /etc/fail2ban ]; then
   printf '[DEFAULT]\nlogtarget = SYSTEMD-JOURNAL\ndbfile = :memory:\n' > /etc/fail2ban/fail2ban.d/10-turtle-relay.local
   printf '[sshd]\nenabled = true\nbackend = systemd\n' > /etc/fail2ban/jail.d/10-turtle-relay.conf
@@ -54,5 +59,9 @@ systemctl daemon-reload
 systemctl enable turtle-relay-budget.timer turtle-relay.service
 systemctl restart turtle-relay-budget.timer turtle-relay.service
 sleep 2
-RV=$(journalctl -u turtle-relay -o cat -n 50 --no-pager | grep -o '"rendezvous": *"[0-9a-f]*"' | tail -1 | grep -o '[0-9a-f]\{64\}')
-echo "relay setting for turtles: https://$HOST/#$RV"
+RV=$(journalctl -u turtle-relay -o cat -n 50 --no-pager | grep -o '"rendezvous": *"[0-9a-f]*"' | tail -1 | grep -o '[0-9a-f]\{64\}' || true)
+if systemctl is-active --quiet turtle-relay && [ -n "$RV" ]; then
+  echo "relay setting for turtles: https://$HOST/#$RV"
+else
+  echo "the relay is not running (see /var/lib/turtle-relay-budget/status.json and journalctl -u turtle-relay)" >&2; exit 1
+fi

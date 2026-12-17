@@ -23,12 +23,14 @@ fail() {   # cannot measure: stop relaying and say so
   mv "$D/status.json.tmp" "$D/status.json"; chmod 644 "$D/status.json"; exit 1
 }
 case "$CAP_GB" in ''|*[!0-9]*) fail "TURTLE_RELAY_CAP_GB is not a whole number";; esac
+CAP_GB=$(printf '%s' "$CAP_GB" | sed 's/^0*//'); CAP_GB=${CAP_GB:-0}     # 08 is not octal here
 [ -n "$IF" ] && [ -r "/sys/class/net/$IF/statistics/rx_bytes" ] || fail "no network interface to count"
 cap=$((CAP_GB * 1000 * 1000 * 1000))
 now=$(( $(cat "/sys/class/net/$IF/statistics/rx_bytes") + $(cat "/sys/class/net/$IF/statistics/tx_bytes") ))
 boot=$(cat /proc/sys/kernel/random/boot_id)
 month=$M; used=0; last=0; lastboot=none
 [ -s "$D/state" ] && read -r month used last lastboot < "$D/state"
+case "$used$last" in ''|*[!0-9]*) fail "budget state file is damaged ($D/state)";; esac
 if [ "$month" != "$M" ]; then month=$M; used=0; fi
 if [ "$lastboot" = "$boot" ] && [ "$now" -ge "$last" ]; then used=$((used + now - last)); elif [ "$lastboot" != "none" ]; then used=$((used + now)); fi
 printf '%s %s %s %s\n' "$month" "$used" "$now" "$boot" > "$D/state.tmp" && mv "$D/state.tmp" "$D/state"

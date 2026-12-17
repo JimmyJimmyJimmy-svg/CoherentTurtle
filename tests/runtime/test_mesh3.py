@@ -374,6 +374,8 @@ class Internet(unittest.TestCase):
     def mesh_(self, who, *args, ok=True, **extra):
         r = subprocess.run([sys.executable, "-B", str(KIT / "core" / "mesh" / "mesh.py"), *args, "--json"],
                            capture_output=True, text=True, env=self.env(who, **extra), cwd=str(self.w), timeout=180)
+        if ok is None:
+            return r
         if ok and r.returncode != 0:
             self.fail(f"{who} mesh {args}: {r.stderr}")
         if not ok:
@@ -503,6 +505,15 @@ class Internet(unittest.TestCase):
         codes = [self.mesh_("a", "connect", "invite")["code"] for _ in range(3)]
         self.assertEqual(len(set(codes)), 3)
         self.assertIn("already waiting", self.mesh_("a", "connect", "invite", ok=False))
+        # a disconnect frees the opener's codes (reconnecting cannot pile them up)
+        self.run_("a", "net", "stop")
+        deadline = time.time() + 90
+        while True:
+            r = self.mesh_("a", "connect", "invite", ok=None)
+            if r.returncode == 0 or time.time() > deadline:
+                break
+            time.sleep(5)
+        self.assertEqual(r.returncode, 0, r.stderr)
 
     def test_settings_relay_spec_and_relay_only(self):
         self.agree_all("a", "Ann")

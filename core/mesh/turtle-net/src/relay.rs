@@ -132,8 +132,17 @@ async fn handle(st: Arc<Mutex<State>>, conn: Connection) -> Result<(), String> {
                 Err(why) => return say_and_close(&mut send, json!({"error": why})).await,
             };
             write_line(&mut send, &json!({"nameplate": np})).await?;
-            let Ok(Ok((mut j_send, j_recv, j_conn))) = tokio::time::timeout(slot_life(), rx).await else {
-                st.lock().unwrap().slots.remove(&np);
+            // the code lives while its opener stays connected (at most the slot life): a disconnect frees it at once,
+            // so reconnecting with fresh ids cannot pile up waiting codes
+            let got = tokio::select! {
+                r = tokio::time::timeout(slot_life(), rx) => r.ok().and_then(|r| r.ok()),
+                _ = conn.closed() => None,
+            };
+            let Some((mut j_send, j_recv, j_conn)) = got else {
+                let mut s = st.lock().unwrap();
+                if s.slots.get(&np).is_some_and(|x| x.owner == who) {
+                    s.slots.remove(&np);
+                }
                 return Ok(());
             };
             write_line(&mut send, &json!({"peer": "joined"})).await?;
