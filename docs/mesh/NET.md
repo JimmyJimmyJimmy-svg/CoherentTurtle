@@ -65,7 +65,7 @@ turtle that is already a member, cut, or the convener is ignored.
 ## 4. The relay and rendezvous (`turtle-net relay`, feature `relay`)
 
 An unmodified iroh-relay server (HTTP here; TLS on the real host) with a per-client receive limit of 256 KiB/s
-(2 MiB burst), plus the rendezvous as an iroh endpoint: at most 900 open slots, 10 opens and 30 claims per endpoint
+(2 MiB burst), plus the rendezvous as an iroh endpoint: at most 900 open slots, at most 3 waiting codes per endpoint, 10 opens and 30 claims per endpoint
 per minute, 256 KiB per direction per pairing. Nothing on disk except its own key; no addresses logged.
 
 **The turtle relay (N4)** is the bundled default: its address and rendezvous id are in
@@ -106,8 +106,9 @@ and how much, not what; "relay only" hides the address; codes work once for 10 m
   (noq) and rustls before it is refused; and iroh may tell a refused stranger our direct addresses during NAT
   traversal before the hook runs (iroh's own note). Relay-only mode avoids the second.
 - **Timing and sizes** are visible to the relay and to peers; file sizes are padded to buckets by the protocol.
-- **Rendezvous limits are per endpoint id**, which costs nothing to make; per-IP limits belong on the relay host
-  (N4). Someone can use up waiting codes (denial of pairing), not guess them.
+- **Rendezvous limits are per endpoint id**, which costs nothing to make. On the turtle relay the host caps each
+  address at 16 connections (so at most 48 waiting codes per address out of 900); someone with many addresses can
+  still use up waiting codes (denial of pairing), not guess them.
 - **Bindings are not yet rotated** by members themselves; the convener's next manifest carries what it has. Expiry
   is a year. Rotation by a member is N3/N5 work.
 - **Changing the relay** (Advanced) changes the relay named in new bindings only; turtles already linked keep the

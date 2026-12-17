@@ -28,6 +28,7 @@ use crate::{
 };
 
 const MAX_SLOTS: usize = 900;
+const OPEN_PER_ENDPOINT: usize = 3; // waiting codes one endpoint may hold at once (the host caps endpoints per address)
 const OPENS_PER_MIN: u32 = 10; // per endpoint id
 const CLAIMS_PER_MIN: u32 = 30; // per endpoint id
 const PIPE_MAX: u64 = 256 * 1024; // bytes per direction per pairing
@@ -44,6 +45,7 @@ fn slot_life() -> Duration {
 
 struct Slot {
     made: Instant,
+    owner: EndpointId,
     tx: tokio::sync::oneshot::Sender<Joiner>,
 }
 
@@ -106,10 +108,13 @@ async fn handle(st: Arc<Mutex<State>>, conn: Connection) -> Result<(), String> {
             let np = {
                 let mut s = st.lock().unwrap();
                 tick(&mut s);
+                let held = s.slots.values().filter(|x| x.owner == who).count();
                 let n = s.opens.entry(who).or_insert(0);
                 *n += 1;
-                if *n > OPENS_PER_MIN || s.slots.len() >= MAX_SLOTS {
-                    None
+                if held >= OPEN_PER_ENDPOINT {
+                    Err("3 codes are already waiting; use one of them, or wait up to 10 minutes for them to expire")
+                } else if *n > OPENS_PER_MIN || s.slots.len() >= MAX_SLOTS {
+                    Err("busy; try again in a minute")
                 } else {
                     let mut np;
                     loop {
@@ -118,12 +123,13 @@ async fn handle(st: Arc<Mutex<State>>, conn: Connection) -> Result<(), String> {
                             break;
                         }
                     }
-                    s.slots.insert(np, Slot { made: Instant::now(), tx });
-                    Some(np)
+                    s.slots.insert(np, Slot { made: Instant::now(), owner: who, tx });
+                    Ok(np)
                 }
             };
-            let Some(np) = np else {
-                return say_and_close(&mut send, json!({"error": "busy; try again in a minute"})).await;
+            let np = match np {
+                Ok(np) => np,
+                Err(why) => return say_and_close(&mut send, json!({"error": why})).await,
             };
             write_line(&mut send, &json!({"nameplate": np})).await?;
             let Ok(Ok((mut j_send, j_recv, j_conn))) = tokio::time::timeout(slot_life(), rx).await else {

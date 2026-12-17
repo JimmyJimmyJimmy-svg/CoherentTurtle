@@ -7,7 +7,8 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
-ExecStartPre=+/usr/local/lib/turtle-relay/budget.sh check
+# over the monthly byte budget: the start is skipped (not failed), so no restart loop until the next month
+ExecCondition=+/usr/local/lib/turtle-relay/budget.sh check
 ExecStart=/usr/local/bin/turtle-net relay --http 127.0.0.1:3340 --bind 127.0.0.1:0 --key /var/lib/turtle-relay
 Restart=on-failure
 RestartSec=5

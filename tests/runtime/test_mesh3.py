@@ -497,6 +497,13 @@ class Internet(unittest.TestCase):
         self.agree_all("a", "Ann")
         self.assertRegex(self.mesh_("a", "connect", "invite")["code"], r"-")
 
+    def test_one_turtle_holds_at_most_three_waiting_codes(self):
+        # the rendezvous keeps at most 3 open codes per endpoint, so one address cannot fill every waiting slot
+        self.agree_all("a", "Ann")
+        codes = [self.mesh_("a", "connect", "invite")["code"] for _ in range(3)]
+        self.assertEqual(len(set(codes)), 3)
+        self.assertIn("already waiting", self.mesh_("a", "connect", "invite", ok=False))
+
     def test_settings_relay_spec_and_relay_only(self):
         self.agree_all("a", "Ann")
         st = self.mesh_("a", "settings")
