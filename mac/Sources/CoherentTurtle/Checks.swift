@@ -254,6 +254,13 @@ enum Checks {
                              ("mesh-project-invite-code", 11), ("mesh-invite-explain", 12)] {
             shots.append((name, model(state()), kind))
         }
+        // 0.1.6 first-run flow (owner N3: off -> on -> invite code -> joined; count screens and words)
+        for (name, kind) in [("flow-1-mesh-menu-off", 13), ("flow-2-one-consent", 14), ("flow-3-new-connection", 15),
+                             ("flow-4-invite-code", 16), ("flow-4b-join-code", 17), ("flow-5-connected", 18),
+                             ("flow-6-mesh-menu-connected", 19), ("flow-reconsent-one-line", 20),
+                             ("flow-project-invitation-verified", 21), ("flow-project-invite-code", 22)] {
+            shots.append((name, model(state()), kind))
+        }
         var index: [[String: Any]] = []
         for (name, m, kind) in shots {
             for dark in [false, true] {
@@ -296,6 +303,34 @@ enum Checks {
                 case 11: shot = await Snapshot.png(ProjectInviteSheet(part: "web",
                                                                      reply: ProjectSamples.jv(#"{"code": "turtle-proj-9f3a-k2m8-w4x7-z1p5"}"#),
                                                                      folder: "/Users/me/Dropbox/Shop") {}
+                                                    .background(Color(nsColor: .windowBackgroundColor)),
+                                                  model: m, dark: dark)
+                case 13, 19:
+                    shot = await Snapshot.png(MeshMenuPicture(on: kind == 19,
+                                                              links: kind == 19 ? [("Bob", "green", true),
+                                                                                   ("Jimmy · Originator turtle", "gray", false)] : [])
+                                                .background(Color(nsColor: .underPageBackgroundColor)),
+                                              model: m, dark: dark)
+                case 14, 20:
+                    shot = await Snapshot.png(OneConsentSheet(mm: MeshModel(), shown: .constant(true), then: nil,
+                                                              sample: MeshSamples.consent, sampleOneLine: kind == 20)
+                                                .background(Color(nsColor: .windowBackgroundColor)),
+                                              model: m, dark: dark)
+                case 15, 16, 17, 18:
+                    let stage: NewConnectionSheet.Stage = kind == 15 ? .choose : kind == 16 ? .invite
+                        : kind == 17 ? .join : .done
+                    shot = await Snapshot.png(NewConnectionSheet(mm: MeshModel(), shown: .constant(true), stage: stage,
+                                                                 code: kind == 16 ? "472-amber-falcon" : nil,
+                                                                 entered: kind == 17 ? "472-amber-falcon" : "",
+                                                                 doneName: "Bob", doneVerified: true)
+                                                .background(Color(nsColor: .windowBackgroundColor)),
+                                              model: m, dark: dark)
+                case 21: shot = await Snapshot.png(InvitationView(inv: ProjectSamples.invitation, verified: true).padding(20)
+                                                    .background(Color(nsColor: .windowBackgroundColor)),
+                                                  model: m, dark: dark, size: CGSize(width: 580, height: 520))
+                case 22: shot = await Snapshot.png(ProjectInviteSheet(part: "web",
+                                                                     reply: ProjectSamples.jv(#"{"code": "472-amber-falcon"}"#),
+                                                                     folder: nil, internet: true) {}
                                                     .background(Color(nsColor: .windowBackgroundColor)),
                                                   model: m, dark: dark)
                 default: shot = await Snapshot.png(PanelView().background(Color(nsColor: .windowBackgroundColor)),

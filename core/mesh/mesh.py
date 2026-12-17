@@ -10,11 +10,14 @@ message is written) and on CONTROL (an incoming message is parsed as data and re
 touch files outside the mesh folders, or change a setting); a turtle can always cut a link, locally, with the other
 side unreachable.
 
-Carrier: a folder both people can see (shared iCloud Drive / Dropbox / Syncthing folder, a USB stick, or two turtles
-on one Mac). No listener, no network code, no server of ours. Messages are sealed with keys derived from the one-use
-invite code (HMAC-SHA256 keystream + HMAC-SHA256 tag, encrypt-then-MAC), so the folder service sees opaque bytes.
+Carriers: a folder both people can see (shared iCloud Drive / Dropbox / Syncthing folder, a USB stick, or two turtles
+on one Mac), or (0.1.6) the internet: two turtles pair with a short code (472-amber-falcon) and turtle-net copies the
+sealed notes between their private net folders. Messages are sealed with keys derived from the link secret
+(HMAC-SHA256 keystream + HMAC-SHA256 tag, encrypt-then-MAC), so the folder service or relay sees opaque bytes.
 
-This module deliberately imports nothing that starts programs (tests check it).
+This module deliberately imports nothing that starts programs or opens sockets (tests check it); core/mesh/net.py does
+that for internet links. One consent (0.1.6): `mesh consent` shows three short lines with the full texts of pings,
+projects and internet connections behind them; `mesh on --agree-all V` agrees to all three at once.
 """
 import base64
 import fcntl
@@ -58,10 +61,11 @@ EXPLAIN = [
      "other turtle recognise yours next time, a random number, and the time. Never your files, folders, prompts, "
      "chats, results, models, keys or anything your turtle is working on."],
     ["How messages travel",
-     "There is no Turtle server. You and the other person choose a folder you can both see, for example a shared "
-     "iCloud Drive or Dropbox folder, and your turtles leave small locked notes there for each other. Only the two "
-     "turtles that share the invite code can read them; the folder service sees only scrambled notes (it can see that "
-     "notes exist, how big they are and when they were written). Your turtle never opens a network port. It checks for notes while Turtle is running."],
+     "Turtles linked with a code connect over the internet, directly or through a relay (see Internet connections "
+     "below). Turtles linked through a shared folder, for example a shared iCloud Drive or Dropbox folder, leave small "
+     "locked notes there for each other. Either way only the two linked turtles can read the messages; the relay or "
+     "the folder service sees only scrambled notes (that they exist, how big they are and when they were sent). Your "
+     "turtle checks for messages while Turtle is running."],
     ["What an incoming ping can do",
      "Nothing except be recorded. A note from another turtle cannot run anything, open or change your files, change "
      "your settings or reach your turtle's model. Notes that are too big, come too often or don't check out are "
@@ -80,11 +84,25 @@ EXPLAIN = [
      "Leaving deletes your mesh keys, contacts and record from this Mac and removes the notes your turtle left in "
      "shared folders. What the other person's turtle already received stays in their own record."],
     ["Invite codes",
-     "An invite code links your turtle with one other turtle. Send it only to someone you know, in a way you trust. "
-     "The first turtle that answers a code is the one that is linked; if a different turtle later shows up on that "
-     "link, Turtle pauses it and tells you."],
+     "A code links your turtle with one other turtle. Send it only to someone you know, in a way you trust. A code "
+     "like 472-amber-falcon works once, for 10 minutes; a wrong code uses it up. The first turtle that answers a code "
+     "is the one that is linked; if a different turtle later shows up on that link, Turtle pauses it and tells you."],
 ]
 EXPLAIN_VERSION = hashlib.sha256(json.dumps(EXPLAIN).encode()).hexdigest()[:12]
+# The 0.1.4-0.1.5 text. It described folder links only, so folder links keep working on an agreement to it; internet
+# links need the current text (a new surface needs a yes, the same surface does not: protocol review of 0.1.6, Q8).
+EXPLAIN_PRIOR = ("5186cabc09b7",)
+
+# One consent, once (owner 2026-12-17: "the additional details need to be optional"). The three lines are what a
+# person reads before agreeing; everything else (pings, projects, internet connections: the full texts above and in
+# project.py) is behind "Learn more". Agreeing records each part's own version, so nothing already agreed changes.
+CONSENT_LINES = [
+    "Link your turtle with people you choose.",
+    "Your Mac connects directly to people you link with; they can see your internet address.",
+    "It accepts connections only from them, while needed.",
+]
+NET_KEEP_PEER = 40        # the other turtle's notes kept in our private net folder (it keeps its newest 20)
+CARD_CTX = b"turtle-mesh-1|card|"
 
 
 class Refused(Exception):
@@ -337,14 +355,26 @@ def mailbox(link: dict, role: str) -> Path:
     return Path(link["folder"]) / "turtle-mesh" / link["tag"] / role
 
 
+def net_dir() -> Path:
+    """The private folder turtle-net mirrors (shared with projects: <mesh>/net, mode 0700)."""
+    d = home() / "net"
+    d.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(d, 0o700)
+    return d
+
+
 def plain_dir(link: dict, role: str, make=False) -> Path:
-    """The mailbox, every step of it a real directory (never a symlink); else Refused."""
-    p = Path(link["folder"])
-    for part in ("turtle-mesh", link["tag"], role):
+    """The mailbox, every step of it a real directory (never a symlink); else Refused. Internet links keep their
+    mailboxes in the private net folder (`turtle-project/<tag[:20]>/<role>`, the layout turtle-net serves)."""
+    if link.get("carrier") == "internet":
+        p, parts, mode = net_dir(), ("turtle-project", link["tag"][:20], role), 0o700
+    else:
+        p, parts, mode = Path(link["folder"]), ("turtle-mesh", link["tag"], role), 0o755
+    for part in parts:
         p = p / part
         if make:
             try:
-                os.mkdir(p, 0o755)
+                os.mkdir(p, mode)
             except FileExistsError:
                 pass
             except OSError:
@@ -453,7 +483,8 @@ def slip(st: Store, lid: str, name: str, why: str):
 def receive(st: Store, lid: str) -> int:
     """Read the other turtle's new notes. Returns the number accepted. Data only: nothing here runs anything."""
     link = st.links[lid]
-    if link["state"] in ("blocked", "paused", "contact") or not link.get("folder"):
+    if link["state"] in ("blocked", "paused", "contact", "pairing") or \
+            not (link.get("folder") or link.get("carrier") == "internet"):
         return 0
     peer = "b" if link["role"] == "a" else "a"
     try:
@@ -504,6 +535,8 @@ def receive(st: Store, lid: str) -> int:
             slip(st, lid, n, str(e))
             continue
         accepted += 1
+    if link.get("carrier") == "internet":
+        own_files(box, keep=NET_KEEP_PEER)    # our private copies of its notes; it serves only its newest 20
     return accepted
 
 
@@ -565,11 +598,15 @@ def need_on(st: Store):
         raise Refused("turtle mesh is off; read `organism mesh explain` and turn it on first")
 
 
-def need_current(st: Store):
-    """Anything that reads or sends needs the owner's agreement to the CURRENT explanation and the mesh not paused.
-    Cutting (block, remove, pause, leave) never needs it."""
+def agreed_ok(st: Store, internet=False) -> bool:
+    return st.consent.get("agreed") in ((EXPLAIN_VERSION,) if internet else (EXPLAIN_VERSION, *EXPLAIN_PRIOR))
+
+
+def need_current(st: Store, internet=False):
+    """Anything that reads or sends needs the owner's agreement to the CURRENT explanation and the mesh not paused
+    (folder links: the 0.1.4-0.1.5 text is enough). Cutting (block, remove, pause, leave) never needs it."""
     need_on(st)
-    if st.consent.get("agreed") != EXPLAIN_VERSION:
+    if not agreed_ok(st, internet):
         raise Refused("the explanation changed; read it again and agree before your turtle reads or sends anything")
     if st.consent.get("paused"):
         raise Refused("turtle mesh is paused")
@@ -684,6 +721,7 @@ def cmd_join(st: Store, code: str, folder: str, label: str):
 def cmd_ping(st: Store, lid: str):
     need_current(st)
     link = need_link(st, lid)
+    need_current(st, internet=link.get("carrier") == "internet")
     if link["state"] != "live":
         raise Refused({"contact": "this is a contact card only; there is no link to ping",
                        "waiting": "the other turtle hasn't said hello yet",
@@ -697,7 +735,7 @@ def cmd_ping(st: Store, lid: str):
 
 
 def cmd_sync(st: Store):
-    if not st.consent.get("on") or st.consent.get("paused") or st.consent.get("agreed") != EXPLAIN_VERSION:
+    if not st.consent.get("on") or st.consent.get("paused") or not agreed_ok(st):
         return {"accepted": 0}
     n = 0
     for lid in list(st.links):
@@ -713,13 +751,18 @@ def cmd_sync(st: Store):
 
 def remove_own_notes(link: dict):
     """Our notes and then the empty folders (ours, the link's, turtle-mesh) in the shared folder; never follows links."""
-    if not (link.get("folder") and link.get("tag") and link.get("role")):
+    if not ((link.get("folder") or link.get("carrier") == "internet") and link.get("tag") and link.get("role")):
         return
     try:
         box = plain_dir(link, link["role"])
     except Refused:
         return
     own_files(box, keep=0)
+    if link.get("carrier") == "internet":       # our private copies of the other turtle's notes go too
+        try:
+            own_files(plain_dir(link, "b" if link["role"] == "a" else "a"), keep=0)
+        except Refused:
+            pass
     try:
         for n in os.listdir(box):
             if n.startswith(".") and n.endswith(".tmp") and stat.S_ISREG(os.lstat(box / n).st_mode):
@@ -784,6 +827,11 @@ def public_link(link: dict) -> dict:
     keep = ("id", "name", "subtitle", "state", "fingerprint", "version", "last_seen", "last_ping", "last_pong",
             "note", "created_at")
     out = {k: link.get(k) for k in keep if link.get(k) is not None}
+    out["carrier"] = link.get("carrier", "folder") if link["state"] != "contact" else None
+    # verified: the other turtle's key came inside the code-locked pairing card and its hello matched it, so the
+    # fingerprint compare already happened (the code is the shared secret); folder links compare by hand
+    out["verified"] = bool(link.get("verified") and link.get("peer_pub") and link["state"] == "live")
+    out["dot"] = {"live": "green", "waiting": "yellow"}.get(link["state"], "gray")
     out["contact_only"] = link["state"] == "contact"
     out["folder_name"] = Path(link["folder"]).name if link.get("folder") else None
     out["waiting_reply"] = bool(link.get("pending"))
@@ -801,10 +849,17 @@ def cmd_status(st: Store) -> dict:
     me = None
     if ident and st.consent.get("on"):
         me = {"name": st.consent.get("name"), "fingerprint": fingerprint(ident["pub"])}
+    cur = consent_current(st)
     return {"on": bool(st.consent.get("on")), "paused": bool(st.consent.get("paused")),
             "explain_version": EXPLAIN_VERSION, "agreed_version": st.consent.get("agreed"),
-            "needs_new_agreement": bool(st.consent.get("on") and st.consent.get("agreed") != EXPLAIN_VERSION),
-            "me": me, "links": [public_link(l) for l in st.links.values()],
+            "needs_new_agreement": bool(st.consent.get("on") and not agreed_ok(st)),
+            # one consent: current = everything (pings, projects, internet) agreed in its current version; when the
+            # mesh is on but this is false, the app asks once more with one line + Agree (only before a new surface)
+            "consent": {"version": consent_version(), "current": cur,
+                        "new_line": None if cur or not st.consent.get("on") else NEW_LINE},
+            "me": me, "links": [public_link(l) for l in st.links.values() if l["state"] != "pairing"],
+            "pairing": [{"id": l["id"], "code": l.get("pair_code"), "until": l.get("pair_until")}
+                        for l in st.links.values() if l["state"] == "pairing" and l.get("pair_until", 0) > now()],
             "limits": {"message_bytes": MAX_MSG, "in_per_day": IN_DAY, "out_per_day": OUT_DAY,
                        "bad_notes_before_pause": SLIP_DAY}}
 
@@ -816,10 +871,235 @@ def cmd_card(st: Store) -> dict:
             "fingerprint": fingerprint(ident["pub"])}
 
 
-USAGE = """usage: organism mesh <command>   (opt-in turtle-to-turtle pings; off until you agree)
+# ---------------------------------------------------------------- one consent (0.1.6)
+
+NEW_LINE = "New: your Mac connects directly to people you link with; they can see your internet address."
+
+
+def _project():
+    import project as P            # noqa: E402  (projects: their own store and consent; no sockets there either)
+    return P
+
+
+def consent_version() -> str:
+    P = _project()
+    return hashlib.sha256(json.dumps([CONSENT_LINES, EXPLAIN_VERSION, P.EXPLAIN_VERSION,
+                                      P.NET_EXPLAIN_VERSION]).encode()).hexdigest()[:12]
+
+
+def consent_text() -> dict:
+    P = _project()
+    return {"version": consent_version(), "title": "Turtle mesh", "lines": CONSENT_LINES, "new_line": NEW_LINE,
+            "details": [{"title": "Pings", "version": EXPLAIN_VERSION,
+                         "sections": [{"heading": h, "text": t} for h, t in EXPLAIN]},
+                        {"title": "Projects", "version": P.EXPLAIN_VERSION,
+                         "sections": [{"heading": h, "text": t} for h, t in P.EXPLAIN]},
+                        {"title": "Internet connections", "version": P.NET_EXPLAIN_VERSION,
+                         "sections": [{"heading": h, "text": t} for h, t in P.NET_EXPLAIN]}]}
+
+
+def project_consent(root: Path) -> dict:
+    return _read(root / "projects" / "consent.json", {})       # project.home() is <mesh home>/projects
+
+
+def consent_current(st: Store) -> bool:
+    P = _project()
+    pc = project_consent(st.root)
+    return bool(st.consent.get("on") and st.consent.get("agreed") == EXPLAIN_VERSION
+                and st.consent.get("all_agreed") == consent_version()
+                and pc.get("agreed") == P.EXPLAIN_VERSION and pc.get("net_agreed") == P.NET_EXPLAIN_VERSION)
+
+
+def cmd_on_all(st: Store, agree: str, name: str):
+    """The one consent: pings, projects and internet connections, each recording its own version."""
+    P = _project()
+    if agree != consent_version():
+        raise Refused(f"read `organism mesh consent` first; agree with --agree-all {consent_version()}")
+    name = clean_name(name or "") or st.consent.get("name") or project_consent(st.root).get("name") or ""
+    if not name:
+        raise Refused("give your turtle a name others will see (--name)")
+    if not (st.consent.get("on") and st.consent.get("agreed") == EXPLAIN_VERSION):
+        cmd_on(st, EXPLAIN_VERSION, name)
+    st.consent.update(paused=False, all_agreed=consent_version(), all_agreed_at=iso())
+    st.save()
+    with P.Home(st.root / "projects", create=True) as h:
+        if not (h.consent.get("on") and h.consent.get("agreed") == P.EXPLAIN_VERSION and h.identity()):
+            cap = (h.consent.get("outer") or {}).get("walls_out_day_all")
+            P.cmd_on(h, P.EXPLAIN_VERSION, h.consent.get("name") or name, cap)
+        P.cmd_net_on(h, P.NET_EXPLAIN_VERSION)
+    st.log(None, "local", "consent", "agreed", version=consent_version(), pings=EXPLAIN_VERSION,
+           projects=P.EXPLAIN_VERSION, internet=P.NET_EXPLAIN_VERSION)
+    return cmd_status(st)
+
+
+def cmd_switch(st: Store, on: bool):
+    """The on/off switch: off pauses pings and projects (nothing read or sent, turtle-net stopped); on resumes them
+    when everything is still agreed. Keys, links and records stay."""
+    P = _project()
+    need_on(st)
+    if on and not agreed_ok(st):
+        raise Refused("the explanation changed; agree again first")
+    st.consent["paused"] = not on
+    st.save()
+    if (st.root / "projects").is_dir():
+        with P.Home(st.root / "projects") as h:
+            if h.identity() and h.consent.get("agreed"):
+                h.consent["on"] = on and h.consent.get("agreed") == P.EXPLAIN_VERSION
+                h.save_consent()
+    st.log(None, "local", "on" if on else "off", "done")
+    return cmd_status(st)
+
+
+# ---------------------------------------------------------------- internet links (0.1.6; sockets live in net.py)
+
+def _canon(o) -> bytes:
+    return json.dumps(o, sort_keys=True, separators=(",", ":")).encode()
+
+
+def ping_card(st: Store, endpoint: str, relay, secret_hex=None) -> dict:
+    """What this turtle sends inside a pairing code: name, mesh key, a transport binding signed by the mesh key, and
+    (inviter only) the link secret. The pairing channel is locked by the code, so only the code holder reads it."""
+    P = _project()
+    ident = st.identity()
+    seed = bytes.fromhex(ident["seed"])
+    if not _hex(endpoint, 64):
+        raise Refused("turtle-net gave no endpoint")
+    b = {"endpoint": endpoint, "relay": relay or "", "not_after": int(now()) + P.BINDING_LIFE}
+    b["sig"] = ed25519.sign(seed, P.TRANSPORT_CTX + P.canon(b)).hex()
+    c = {"kind": "turtle-ping-card", "v": 1, "name": st.consent.get("name") or "Turtle", "pub": ident["pub"],
+         "net": b, "at": int(now())}
+    if secret_hex:
+        c["secret"] = secret_hex
+    c["sig"] = ed25519.sign(seed, CARD_CTX + _canon(c)).hex()
+    return c
+
+
+def check_ping_card(c, with_secret: bool) -> dict:
+    P = _project()
+    want = {"kind", "v", "name", "pub", "net", "at", "sig"} | ({"secret"} if with_secret else set())
+    if not isinstance(c, dict) or set(c) != want or c["kind"] != "turtle-ping-card" or c["v"] != 1 \
+            or not (isinstance(c["name"], str) and 0 < len(c["name"]) <= NAME_MAX) or not _hex(c["pub"], 64) \
+            or not isinstance(c["at"], int) or not _hex(c["sig"], 128) \
+            or (with_secret and not _hex(c["secret"], 64)):
+        raise Refused("the other turtle's card is not valid")
+    body = {k: c[k] for k in c if k != "sig"}
+    if not ed25519.verify(bytes.fromhex(c["pub"]), CARD_CTX + _canon(body), bytes.fromhex(c["sig"])):
+        raise Refused("the other turtle's card signature does not check out")
+    try:
+        P.check_binding(c["net"], c["pub"])
+    except P.Refused as e:
+        raise Refused(str(e))
+    c["name"] = clean_name(c["name"]) or "Turtle"
+    return c
+
+
+def start_pairing(st: Store, code: str, secret_hex: str) -> dict:
+    """Inviter: a link waiting for its code to be used (10 minutes)."""
+    lid = new_id(st)
+    st.links[lid] = {"id": lid, "role": "a", "secret": secret_hex, "tag": tag_of(bytes.fromhex(secret_hex)),
+                     "carrier": "internet", "state": "pairing", "pair_code": code, "pair_until": int(now()) + 600,
+                     "name": "Invited turtle", "created_at": iso()}
+    st.save()
+    st.log(lid, "local", "invite", "code made", carrier="internet")
+    return {"id": lid, "code": code, "expires_in_minutes": 10}
+
+
+def pairing_done(st: Store, lid: str, card) -> dict:
+    """Inviter: the code was used. The joiner's card (key + binding) arrived inside the code-locked channel."""
+    link = st.links[lid]
+    try:
+        c = check_ping_card(card, with_secret=False)
+    except Refused as e:
+        st.log(lid, "in", "pairing", "refused", why=str(e))
+        del st.links[lid]
+        st.save()
+        return {}
+    if any(l.get("peer_pub") == c["pub"] and l["state"] in ("live", "waiting") and l["id"] != lid
+           for l in st.links.values()):
+        st.log(lid, "in", "pairing", "ignored", why="already linked with this turtle", fingerprint=fingerprint(c["pub"]))
+        del st.links[lid]
+        st.save()
+        return {}
+    link.update(state="waiting", peer_pub=c["pub"], fingerprint=fingerprint(c["pub"]), name=c["name"],
+                net_peer=c["net"], verified=True)
+    for k in ("pair_code", "pair_until"):
+        link.pop(k, None)
+    st.save()
+    st.log(lid, "in", "pairing", "paired", name=c["name"], fingerprint=link["fingerprint"])
+    send_hello(st, lid)
+    return {"id": lid}
+
+
+def pairing_failed(st: Store, lid: str, why: str):
+    st.links.pop(lid, None)
+    st.save()
+    st.log(lid, "local", "pairing", "failed", why=str(why)[:200])
+
+
+def joined_by_code(st: Store, card) -> dict:
+    """Joiner: the inviter's card (with the link secret) arrived inside the code-locked channel."""
+    c = check_ping_card(card, with_secret=True)
+    secret = bytes.fromhex(c["secret"])
+    tag = tag_of(secret)
+    if any(l.get("tag") == tag for l in st.links.values()):
+        raise Refused("this code is already used on this turtle")
+    lid = new_id(st)
+    st.links[lid] = {"id": lid, "role": "b", "secret": c["secret"], "tag": tag, "carrier": "internet",
+                     "state": "waiting", "peer_pub": c["pub"], "fingerprint": fingerprint(c["pub"]),
+                     "name": c["name"], "net_peer": c["net"], "verified": True, "created_at": iso()}
+    st.save()
+    st.log(lid, "local", "join", "paired", carrier="internet", name=c["name"], fingerprint=fingerprint(c["pub"]))
+    send_hello(st, lid)
+    return {"kind": "turtle", "id": lid, "name": c["name"], "fingerprint": fingerprint(c["pub"]), "verified": True}
+
+
+def net_links(root: Path = None):
+    """(tags, waiting): turtle-net config for internet links, read from disk without the lock (net.py merges it with
+    the projects' config). A blocked, paused or removed link, or one whose binding expired, is simply absent."""
+    P = _project()
+    root = root or home()
+    consent = _read(root / "consent.json", {"on": False})
+    links = _read(root / "links.json", {})
+    if not consent.get("on") or consent.get("paused") or consent.get("agreed") != EXPLAIN_VERSION:
+        return {}, False
+    tags, waiting = {}, False
+    for link in links.values():
+        if link.get("carrier") != "internet":
+            continue
+        if link.get("state") == "pairing":
+            waiting = waiting or link.get("pair_until", 0) > now() - 60
+            continue
+        if link.get("state") not in ("live", "waiting"):
+            continue
+        try:
+            b = P.check_binding(link.get("net_peer"), link.get("peer_pub", ""))
+        except (Refused, P.Refused, ValueError, TypeError):
+            continue
+        peer = "b" if link["role"] == "a" else "a"
+        tags[link["tag"][:20]] = {"serve": [f"{link['role']}/"],
+                                  "peers": {b["endpoint"]: {"accept": [f"{peer}/"], "relay": b["relay"] or None}}}
+    return tags, waiting
+
+
+def _net():
+    import net                     # noqa: E402  (the only module that starts turtle-net or opens its socket)
+    return net
+
+
+def wants_net(st: Store) -> bool:
+    return any(l.get("carrier") == "internet" for l in st.links.values())
+
+
+USAGE = """usage: organism mesh <command>   (opt-in turtle-to-turtle pings and projects; off until you agree)
   project ...                       turtle projects; see `organism mesh project help`
-  explain [--json]                      what the mesh is, what is shared and what never is
-  on --agree VERSION --name NAME        turn it on (VERSION is printed by explain)
+  consent [--json]                      the one consent: three lines, full texts behind them (0.1.6)
+  on --agree-all V [--name NAME]        agree to pings, projects and internet connections at once
+  on | off                              the switch: resume or pause everything (keys and record stay)
+  connect invite                        a code like 472-amber-falcon for one person (works once, 10 minutes)
+  connect join --code CODE              link by a code; a project code returns the invitation to read first
+  settings [--relay URL[#RENDEZVOUS]] [--relay-only on|off]   internet connection settings (optional)
+  explain [--json]                      what pings are, what is shared and what never is
+  on --agree VERSION --name NAME        turn pings on (VERSION is printed by explain)
   status [--json]                       on/off, your turtle, your links
   invite --folder DIR [--label L]       make a one-use invite code for a folder you share with someone
   join --code CODE --folder DIR [--label L]
@@ -852,6 +1132,14 @@ def main(argv):
         return net.main(args)
     as_json = "--json" in args
     try:
+        if cmd == "consent":
+            out = consent_text()
+            if as_json:
+                print(json.dumps(out))
+            else:
+                print("\n".join(out["lines"]) + f"\n\nFull text: organism mesh consent --json\n"
+                      f"To agree: organism mesh on --agree-all {out['version']} --name \"<your turtle's name>\"")
+            return 0
         if cmd == "explain":
             out = {"version": EXPLAIN_VERSION, "title": "Turtle mesh",
                    "sections": [{"heading": h, "text": t} for h, t in EXPLAIN]}
@@ -864,9 +1152,26 @@ def main(argv):
                 print(f"To turn it on: organism mesh on --agree {EXPLAIN_VERSION} --name \"<your turtle's name>\"")
             return 0
         with Store(home(), create=cmd == "on") as st:
-            if cmd == "on":
+            if cmd == "on" and "--agree-all" in args:
+                out = cmd_on_all(st, arg(args, "--agree-all", ""), arg(args, "--name", ""))
+            elif cmd == "on" and "--agree" not in args:
+                out = cmd_switch(st, True)
+            elif cmd == "on":
                 cmd_on(st, arg(args, "--agree", ""), arg(args, "--name", ""))
                 out = cmd_status(st)
+            elif cmd == "off":
+                out = cmd_switch(st, False)
+                _net().settle()
+            elif cmd == "connect":
+                sub = args[0] if args else ""
+                if sub == "invite":
+                    out = _net().ping_invite(st)
+                elif sub == "join":
+                    out = _net().connect_join(st, arg(args, "--code", ""))
+                else:
+                    raise Refused("connect invite | connect join --code CODE")
+            elif cmd == "settings":
+                out = _net().cmd_settings(args)
             elif cmd == "status":
                 out = cmd_status(st)
             elif cmd == "invite":
@@ -876,11 +1181,15 @@ def main(argv):
             elif cmd == "ping":
                 out = cmd_ping(st, args[0] if args else "")
             elif cmd == "sync":
+                pulled = _net().ping_upkeep(st, pull=True) if wants_net(st) else {}
                 out = cmd_sync(st)
+                if pulled:
+                    out["internet"] = _net().summary(pulled)
             elif cmd in ("block", "resume", "remove"):
                 need_on(st)
                 {"block": cmd_block, "resume": cmd_resume, "remove": cmd_remove}[cmd](st, args[0] if args else "")
                 out = cmd_status(st)
+                _net().settle()            # a cut or removed internet link is dropped from turtle-net at once
             elif cmd == "ledger":
                 rows, ok = ledger_rows(st.root)
                 lim = int(arg(args, "--limit", "200"))
@@ -888,19 +1197,25 @@ def main(argv):
             elif cmd == "card":
                 out = cmd_card(st)
             elif cmd in ("pause", "unpause"):
-                need_current(st) if cmd == "unpause" and st.consent.get("agreed") != EXPLAIN_VERSION else need_on(st)
+                need_current(st) if cmd == "unpause" and not agreed_ok(st) else need_on(st)
                 st.consent["paused"] = cmd == "pause"
                 st.save()
                 st.log(None, "local", cmd, "done")
                 out = cmd_status(st)
+                _net().settle()
             elif cmd == "leave":
                 if "--delete" not in args:
                     raise Refused("leaving deletes your mesh keys, links and record; add --delete to confirm")
                 cmd_leave(st)
                 out = {"on": False, "deleted": True}
+                _net().settle()
             else:
                 raise Refused(f"unknown command {cmd}")
     except Exception as e:  # noqa: BLE001  (a refusal is one sentence; anything else too, never a traceback)
+        if os.environ.get("MESH_DEBUG") == "1":
+            raise
+        if type(e).__name__ == "Refused" and e.args:      # also project.py's Refused (one sentence, no traceback)
+            e = Refused(e.args[0] if isinstance(e.args[0], str) else str(e))
         if not isinstance(e, Refused):
             e = Refused(f"something went wrong ({type(e).__name__}); nothing was sent")
         msg = e.args[0] if isinstance(e.args[0], str) else str(e)

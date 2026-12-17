@@ -1,7 +1,8 @@
 # turtle-mesh-2 over the internet: turtle-net and pairing codes
 
-Status: **Turtle 0.1.6 milestones N1 + N2, PRELIMINARY.** Built and tested on one Linux machine on loopback only.
-Not in the app yet (N3), no public relay yet (N4), no hives yet (N5). Written by one session of one model; the
+Status: **Turtle 0.1.6 milestones N1 + N2 + N3, PRELIMINARY.** Built and tested on one Linux machine on loopback
+only; N3 adds pings over turtle-net, one consent, code-first connect and the app screens (section 8). No public
+relay yet (N4), no hives yet (N5). Written by one session of one model; the
 independent check is the 0.1.6 release gate (N6). Implementation: `core/mesh/turtle-net/` (Rust), `core/mesh/net.py`,
 the internet-carrier section of `core/mesh/project.py`. Tests: `tests/runtime/test_mesh3.py`.
 
@@ -86,9 +87,13 @@ and how much, not what; "relay only" hides the address; codes work once for 10 m
   (N4). Someone can use up waiting codes (denial of pairing), not guess them.
 - **Bindings are not yet rotated** by members themselves; the convener's next manifest carries what it has. Expiry
   is a year. Rotation by a member is N3/N5 work.
-- **Pings (turtle-mesh-1) do not use turtle-net yet**; they stay on folders (N3).
-- **Not in the app.** turtle-net is built and signed in Mac CI from N3; no Swift compiles it yet.
-- `cargo deny`/`cargo audit` are not run on this box; they run in Mac CI from N3. Dependency licences were listed
+- **Changing the relay** (Advanced) changes the relay named in new bindings only; turtles already linked keep the
+  relay they were given until bindings are renewed (member rotation is N5 work). Direct connections are unaffected.
+- **Mac build.** turtle-net is built from the lock (`--locked`) in Mac CI by `mac/build/build_app.sh`, placed in
+  `toolkit/bin/turtle-net` and signed with the rest of the toolkit (ad-hoc until Developer ID). The first compile and
+  the first macOS run of it are the first Mac CI run after a push (no Swift or macOS on the box).
+- `cargo deny` (`core/mesh/turtle-net/deny.toml`) and `cargo audit` run in Mac CI (informational steps); not on
+  this box. Dependency licences were listed
   by hand for N1/N2 (`cargo metadata`): MIT, Apache-2.0, BSD-2/3, ISC, Zlib, CC0, Unlicense, Unicode-3.0,
   CDLA-Permissive-2.0; copyleft appears only as one choice inside an OR.
 
@@ -101,3 +106,37 @@ and how much, not what; "relay only" hides the address; codes work once for 10 m
 | NB-8 key is continuity | Binding gives continuity only; admission is still the owner's yes after a fingerprint compare | `test_cards_and_bindings_are_checked`, `test_replayed_card_after_admission_is_ignored` |
 | NB-7 outflow allow-list | turtle-net serves only this turtle's own outbox (and the convener's manifest) to listed peers | `test_transport_refuses_forged_paths_and_unknown_peers` |
 | NB-14 intake within capacity | Per-peer daily byte/file caps and request rate in turtle-net, on top of the project read caps | caps in `turtle-net/src/main.rs` |
+
+## 8. N3: pings over turtle-net, one consent, code-first connect
+
+**One consent.** `organism mesh consent --json` returns three short lines (what a person reads before agreeing; the
+two disclosures the protocol review required up front: peers see the Mac's internet address, and the Mac accepts connections
+only from them while needed) and, behind them, the full texts of pings (EXPLAIN), projects (project.py EXPLAIN) and
+internet connections (NET_EXPLAIN). `organism mesh on --agree-all V --name N` (V = hash of the lines and the three
+versions) agrees to all three: each part records its own version, so project consent values do not change. A turtle
+that agreed to the 0.1.4-0.1.5 ping text keeps its folder links (`EXPLAIN_PRIOR`); internet links need the current
+text, asked once as one line + Agree (`status.consent.new_line`). `mesh off` / `mesh on` is the switch (pings paused,
+projects off, turtle-net stopped; keys and records stay).
+
+**Code-first connect.** `organism mesh connect invite` opens a code (same rendezvous and SPAKE2 as projects) whose card
+is a **ping card**: name, mesh-1 key, a transport binding signed by that key, and the link secret. `connect join
+--code C` sends one **join card** holding both the joiner's ping card and its project card (it cannot know which kind
+of code it typed); the inviter keeps the part it asked for (`net.unwrap`). A ping code makes a link at once; a
+project code returns the invitation to read (then `project join --code C --agree H`). The other turtle's key came
+inside the code-locked channel, and its first hello must carry the same key (else the link pauses): that is the
+fingerprint compare, done automatically, shown as **Verified**. Project join requests from a code-paired turtle are
+marked `verified` the same way; the convener's yes is still needed.
+
+**Pings over turtle-net.** An internet link keeps its mailboxes in the private net folder
+(`net/turtle-project/<tag[:20]>/<a|b>/`, the layout turtle-net serves) and is listed in turtle-net's allow-list
+(`mesh.net_links`, merged with the projects' list in `net.config`). Messages, sealing, caps and checks are those of
+turtle-mesh-1, unchanged. A blocked, paused or removed link, or an expired binding, leaves the list at once
+(`net.settle` after every such command); when nothing needs turtle-net it stops.
+
+**Settings (optional).** `organism mesh settings [--relay URL#RENDEZVOUS] [--relay-only on|off]`. Default: direct with
+relay fallback, relay from `core/mesh/relay_default.json` (empty until N4). The app shows these under Advanced.
+
+**App.** Settings > Turtle mesh: a switch, connections with a status dot and a Verified badge, New Connection; Details
+(ID, record, full text, leave) and Advanced (relay, Relay only, limits, shared-folder links). The Wi-Fi-style menu:
+switch, connections, New Connection, Start a Project, Details. Projects start over the internet by default (shared
+folder under More options). Tests: `tests/runtime/test_mesh3.py` (N3 section).

@@ -356,5 +356,148 @@ class Internet(unittest.TestCase):
         self.assertEqual(env["h"]["p"], "turtle-mesh-2")
 
 
+    # ------------------------------------------------------------------ N3: one consent, code-first connect, pings
+
+    def mesh_(self, who, *args, ok=True, **extra):
+        r = subprocess.run([sys.executable, "-B", str(KIT / "core" / "mesh" / "mesh.py"), *args, "--json"],
+                           capture_output=True, text=True, env=self.env(who, **extra), cwd=str(self.w), timeout=180)
+        if ok and r.returncode != 0:
+            self.fail(f"{who} mesh {args}: {r.stderr}")
+        if not ok:
+            self.assertNotEqual(r.returncode, 0, f"{who} mesh {args} should be refused: {r.stdout}")
+            return r.stderr
+        return json.loads(r.stdout)
+
+    def agree_all(self, who, name):
+        c = self.mesh_(who, "consent")
+        self.assertEqual(len(c["lines"]), 3)
+        st = self.mesh_(who, "on", "--agree-all", c["version"], "--name", name)
+        self.assertTrue(st["consent"]["current"], st)
+        return st
+
+    def link_by_code(self):
+        self.agree_all("a", "Ann")
+        self.agree_all("b", "Bob")
+        inv = self.mesh_("a", "connect", "invite")
+        self.assertRegex(inv["code"], r"^[0-9]{1,3}-[a-z]+-[a-z]+$")
+        self.assertEqual([p["code"] for p in self.mesh_("a", "status")["pairing"]], [inv["code"]])
+        got = self.mesh_("b", "connect", "join", "--code", inv["code"])
+        self.assertEqual((got["kind"], got["name"], got["verified"]), ("turtle", "Ann", True))
+        for who in ("a", "b", "a"):
+            self.mesh_(who, "sync")
+        la = self.mesh_("a", "status")["links"]
+        lb = self.mesh_("b", "status")["links"]
+        la = [l for l in la if not l.get("is_jimmy")]
+        lb = [l for l in lb if not l.get("is_jimmy")]
+        return la, lb
+
+    def test_one_consent_covers_pings_projects_and_internet(self):
+        c = self.mesh_("a", "consent")
+        text = " ".join(c["lines"])
+        # the disclosures the protocol review asked for, up front, everything else behind Learn more
+        self.assertIn("they can see your internet address", text)
+        self.assertIn("accepts connections only from them", text)
+        self.assertLess(len(text.split()), 45)
+        self.assertEqual([d["title"] for d in c["details"]], ["Pings", "Projects", "Internet connections"])
+        self.assertEqual([d["version"] for d in c["details"]][1:], [P.EXPLAIN_VERSION, P.NET_EXPLAIN_VERSION])
+        self.mesh_("a", "on", "--agree-all", "000000000000", "--name", "Ann", ok=False)
+        st = self.agree_all("a", "Ann")
+        self.assertTrue(st["on"])
+        pc = json.loads((self.w / "a" / "projects" / "consent.json").read_text())
+        self.assertEqual((pc["agreed"], pc["net_agreed"], pc["on"]), (P.EXPLAIN_VERSION, P.NET_EXPLAIN_VERSION, True))
+        # the switch: off pauses everything, on resumes without a new yes
+        st = self.mesh_("a", "off")
+        self.assertTrue(st["paused"])
+        self.assertFalse(json.loads((self.w / "a" / "projects" / "consent.json").read_text())["on"])
+        st = self.mesh_("a", "on")
+        self.assertFalse(st["paused"])
+        self.assertTrue(st["consent"]["current"])
+
+    def test_code_links_two_turtles_verified_and_pings_over_turtle_net(self):
+        la, lb = self.link_by_code()
+        self.assertEqual([(l["name"], l["state"], l["verified"], l["carrier"], l["dot"]) for l in la],
+                         [("Bob", "live", True, "internet", "green")])
+        self.assertEqual([(l["name"], l["state"], l["verified"]) for l in lb], [("Ann", "live", True)])
+        self.assertEqual(self.mesh_("a", "status")["pairing"], [])
+        # the mailboxes live in the private net folder, never a shared one
+        self.assertTrue(list((self.w / "a" / "net" / "turtle-project").glob("*/a/0000000001.msg")))
+        self.mesh_("a", "ping", la[0]["id"])
+        self.mesh_("b", "sync")               # pulls the ping, writes the pong
+        self.mesh_("a", "sync")               # pulls the pong
+        l = [x for x in self.mesh_("a", "status")["links"] if x["id"] == la[0]["id"]][0]
+        self.assertTrue(l.get("last_pong"), l)
+        self.assertFalse(l["waiting_reply"])
+        rows = self.mesh_("b", "ledger")["rows"]
+        self.assertIn(("in", "ping", "accepted"), [(r["dir"], r["kind"], r["result"]) for r in rows])
+        # C1: everything stayed on loopback
+        pids = [self.net_pid("a"), self.net_pid("b"), self.relay.pid]
+        if Path("/proc/net/udp").exists():
+            loop = {"0100007F", "00000000000000000000000001000000"}
+            for proto, ip, port, state in udp_tcp_binds(pids):
+                if proto.startswith("udp") or state == "0A":
+                    self.assertIn(ip, loop)
+
+    def test_block_drops_the_peer_and_off_stops_turtle_net(self):
+        la, lb = self.link_by_code()
+        self.assertEqual(self.ctl("a", {"op": "status"}).get("allowed"), 1)
+        self.mesh_("a", "block", la[0]["id"])
+        self.assertIsNone(self.net_pid("a"))      # nothing needs it any more: stopped, no socket
+        self.mesh_("a", "resume", la[0]["id"])
+        self.mesh_("a", "sync")
+        self.assertEqual(self.ctl("a", {"op": "status"}).get("allowed"), 1)
+        self.mesh_("a", "off")
+        self.assertIsNone(self.net_pid("a"))
+        self.assertFalse((self.w / "a" / "net" / "ctl.sock").exists())
+        self.mesh_("a", "ping", la[0]["id"], ok=False)
+
+    def test_one_join_box_takes_project_codes_too(self):
+        self.agree_all("a", "Ann")
+        self.agree_all("b", "Bob")
+        pid = self.run_("a", "new", "--internet", "--name", "Shop", "--binder", "A small shop app.")["id"]
+        self.run_("a", "domain", pid, "--add", "web", "--paths", "web/", "--charter", "The web front end.")
+        code = self.run_("a", "invite", pid, "--domain", "web")["code"]
+        got = self.mesh_("b", "connect", "join", "--code", code)
+        self.assertEqual(got["kind"], "project")
+        self.assertEqual(got["invitation"]["convener_text"]["name"], "Shop")
+        self.run_("b", "join", "--code", code, "--agree", got["invitation"]["agree"])
+        self.run_("a", "sync")
+        req = self.run_("a", "show", pid)["join_requests"]
+        self.assertEqual([(r["name"], r["verified"]) for r in req], [("Bob", True)])
+        self.run_("a", "admit", pid, req[0]["fingerprint"], "--yes")
+        self.assertEqual(self.run_("b", "sync")["synced"]["Shop"]["status"], "active")
+        # a turtle code was not opened by this: no ping link appeared
+        self.assertEqual([l for l in self.mesh_("b", "status")["links"] if not l.get("is_jimmy")], [])
+
+    def test_old_ping_consent_keeps_folder_links_internet_needs_one_more_yes(self):
+        import mesh as M
+        self.agree_all("a", "Ann")
+        cons = self.w / "a" / "consent.json"
+        c = json.loads(cons.read_text())
+        c["agreed"] = M.EXPLAIN_PRIOR[0]            # a 0.1.5 turtle after the update
+        c.pop("all_agreed", None)
+        cons.write_text(json.dumps(c))
+        st = self.mesh_("a", "status")
+        self.assertFalse(st["needs_new_agreement"])         # folder links keep working (Q8)
+        self.assertFalse(st["consent"]["current"])
+        self.assertIn("internet address", st["consent"]["new_line"])
+        self.assertIn("agree", self.mesh_("a", "connect", "invite", ok=False))
+        self.agree_all("a", "Ann")
+        self.assertRegex(self.mesh_("a", "connect", "invite")["code"], r"-")
+
+    def test_settings_relay_spec_and_relay_only(self):
+        self.agree_all("a", "Ann")
+        st = self.mesh_("a", "settings")
+        self.assertEqual(st["relay"], self.relay_url)       # from the environment here
+        self.mesh_("a", "settings", "--relay", "ftp://x", ok=False)
+        self.mesh_("a", "settings", "--relay", "https://relay.example/#" + "ab" * 31, ok=False)
+        st = self.mesh_("a", "settings", "--relay", "https://relay.example/#" + "ab" * 32, "--relay-only", "on")
+        self.assertTrue(st["relay_only"])
+        own = json.loads((self.w / "a" / "net" / "settings.json").read_text())
+        self.assertEqual((own["relay"], own["rendezvous"], own["relay_only"]),
+                         ("https://relay.example/", "ab" * 32, True))
+        st = self.mesh_("a", "settings", "--relay", "", "--relay-only", "off")
+        self.assertEqual(json.loads((self.w / "a" / "net" / "settings.json").read_text())["relay"], "")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -25,7 +25,7 @@ on:
         type: choice
         options: [macos-15, macos-26, macos-14]
   push:
-    branches: [coherent-turtle]
+    branches: [coherent-turtle, p2p-016]   # p2p-016: owner test builds of 0.1.6 (DMG artifact only, never released)
 # one run per branch or tag: a newer push cancels the older run of the same branch, so a burst of pushes asks for one
 # Mac, not several. GitHub also replaces any run still WAITING in the same group by a newer one, whoever started it
 # (so a run started by hand on a branch waits for no later push); runs release.yml starts are on the tag, their own group.
@@ -40,6 +40,7 @@ jobs:
     env:
       BASE_PATH: /usr/bin:/bin:/usr/sbin:/sbin
       FETCH_CACHE: ${{ github.workspace }}/../fetch-cache
+      TURTLE_NET_TARGET: ${{ github.workspace }}/../turtle-net-target
     steps:
       - uses: actions/checkout@v4
 
@@ -55,7 +56,18 @@ jobs:
           path: |
             ${{ env.FETCH_CACHE }}
             mac/.build
-          key: mac-app-${{ env.XCODE_ID }}-${{ hashFiles('lib/install/tools.lock', 'lib/install/engines.lock', 'lib/install/opencode.lock', 'mac/Package.swift') }}
+            ~/.cargo/registry
+            ~/.cargo/git
+            ${{ env.TURTLE_NET_TARGET }}
+          key: mac-app-${{ env.XCODE_ID }}-${{ hashFiles('lib/install/tools.lock', 'lib/install/engines.lock', 'lib/install/opencode.lock', 'mac/Package.swift', 'core/mesh/turtle-net/Cargo.lock') }}
+
+      - name: Rust for turtle-net (the mesh's network helper)
+        run: |
+          command -v rustup >/dev/null || { curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal; }
+          source "$HOME/.cargo/env" 2>/dev/null || true
+          rustup toolchain install stable --profile minimal >/dev/null && rustup default stable >/dev/null
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          rustc --version; cargo --version
 
       - name: App tests (informational; also a first compile of every target)
         continue-on-error: true
@@ -67,6 +79,28 @@ jobs:
         run: |
           rc=0; BUILD_NUMBER="${{ github.run_number }}" /bin/bash mac/build/build_app.sh "$RUNNER_TEMP/out" > "$RUNNER_TEMP/out/build.log" 2>&1 || rc=$?
           tail -60 "$RUNNER_TEMP/out/build.log"; exit $rc
+
+      - name: turtle-net supply chain - cargo deny (licences, bans, sources, advisories) and cargo audit (informational)
+        continue-on-error: true
+        run: |
+          cargo install --locked cargo-deny cargo-audit > "$RUNNER_TEMP/checks/cargo-install.log" 2>&1 || tail -20 "$RUNNER_TEMP/checks/cargo-install.log"
+          cd core/mesh/turtle-net
+          rc=0
+          cargo deny --locked check licenses bans sources advisories > "$RUNNER_TEMP/checks/cargo-deny.log" 2>&1 || rc=1
+          tail -25 "$RUNNER_TEMP/checks/cargo-deny.log"
+          cargo audit --deny warnings > "$RUNNER_TEMP/checks/cargo-audit.log" 2>&1 || rc=1
+          tail -25 "$RUNNER_TEMP/checks/cargo-audit.log"
+          exit $rc
+
+      - name: turtle-net on macOS - internet projects and pings over a local relay, loopback only (informational)
+        continue-on-error: true
+        run: |
+          CARGO_TARGET_DIR="$TURTLE_NET_TARGET-relay" cargo build --locked --features relay --manifest-path core/mesh/turtle-net/Cargo.toml > "$RUNNER_TEMP/checks/turtle-net-relay-build.log" 2>&1
+          T="$RUNNER_TEMP/out/Coherent Turtle.app/Contents/Resources/toolkit"
+          codesign -dv "$T/bin/turtle-net" 2>&1 | head -3
+          rc=0; env TURTLE_NET_BIN="$TURTLE_NET_TARGET-relay/debug/turtle-net" PYTHONDONTWRITEBYTECODE=1 \
+            "$T/.tools/bin/python3" -B tests/runtime/test_mesh3.py > "$RUNNER_TEMP/checks/test_mesh3.log" 2>&1 || rc=$?
+          tail -8 "$RUNNER_TEMP/checks/test_mesh3.log"; exit $rc
 
       - name: Disk image (from the freshly built app)
         run: |

@@ -10,9 +10,14 @@ turtle-net (the network helper) and talks to it over its private control socket:
 - it runs pairing codes: `invite` opens a code (472-amber-falcon) carrying the signed invitation, `look`/`join` with
   such a code pair with the inviter and keep the invitation, `sync` collects finished pairings.
 
-Settings (file <net folder>/settings.json, environment overrides): relay URL, rendezvous id, relay_only, bind.
-Until the turtle relay is live (milestone N4) there is no default relay: internet projects need one set.
-Spec: docs/mesh/NET.md.
+Since 0.1.6 N3 it also carries pings (turtle-mesh-1) for links made with a code (`organism mesh connect`): the
+mesh store keeps the links and every check (mesh.py), this module only pairs, hands turtle-net the merged allow-list
+and pulls. One code entry joins either kind: the joiner sends one card holding both its ping card and its project
+card, and keeps whichever invitation comes back.
+
+Settings (file <net folder>/settings.json over the bundled relay_default.json; environment overrides): relay URL,
+rendezvous id, relay_only, bind. Until the turtle relay is live (milestone N4) the bundled default is empty and a
+relay must be set (`organism mesh settings --relay URL#RENDEZVOUS`). Spec: docs/mesh/NET.md.
 """
 import json
 import os
@@ -26,10 +31,17 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import project as P  # noqa: E402
 
 SOCK_TIMEOUT = 90
+DEFAULT = Path(__file__).resolve().parent / "relay_default.json"     # filled when the turtle relay is live (N4)
+RV_HEX = 64
 
 
 def settings() -> dict:
-    s = P.read_json(P.net_folder() / "settings.json", {})
+    d = P.read_json(DEFAULT, {})
+    s = {"relay": d.get("relay", ""), "rendezvous": d.get("rendezvous", ""), "relay_only": False, "default": True}
+    own = P.read_json(P.net_folder() / "settings.json", {})
+    if own.get("relay"):
+        s.update(relay=own["relay"], rendezvous=own.get("rendezvous", ""), default=False)
+    s["relay_only"] = bool(own.get("relay_only", False))
     env = os.environ
     if env.get("TURTLE_NET_RELAY"):
         s["relay"] = env["TURTLE_NET_RELAY"]
@@ -40,6 +52,42 @@ def settings() -> dict:
     if env.get("TURTLE_NET_BIND"):                    # tests on one box: loopback only, never a public listener
         s["bind"] = env["TURTLE_NET_BIND"].split(",")
     return s
+
+
+def parse_relay(spec: str):
+    """'https://relay.example/#<rendezvous id>' -> (url, rendezvous); '' = back to the default."""
+    spec = "".join((spec or "").split())
+    if not spec:
+        return "", ""
+    url, _, rv = spec.partition("#")
+    if not P.RELAY_RE.fullmatch(url) or (rv and not P._hex(rv.lower(), RV_HEX)):
+        raise P.Refused("a relay looks like https://relay.example/#<64-character pairing id>")
+    return url, rv.lower()
+
+
+def cmd_settings(args) -> dict:
+    """Optional settings (Advanced in the app): the relay, and relay only (hide my address). A change restarts
+    turtle-net on next use. Peers already linked keep the relay they were given until bindings are renewed (N5)."""
+    path = P.net_folder() / "settings.json"
+    own = P.read_json(path, {})
+    changed = False
+    if "--relay" in args:
+        url, rv = parse_relay(P.arg(args, "--relay", ""))
+        own.update(relay=url, rendezvous=rv)
+        changed = True
+    if "--relay-only" in args:
+        v = P.arg(args, "--relay-only", "")
+        if v not in ("on", "off"):
+            raise P.Refused("--relay-only on|off")
+        own["relay_only"] = v == "on"
+        changed = True
+    if changed:
+        P.write_json(path, own)
+        stop()                          # next use starts it with the new settings
+    s = settings()
+    return {"relay": s.get("relay", ""), "rendezvous": s.get("rendezvous", ""), "default": s.get("default", True),
+            "relay_spec": (s.get("relay", "") + ("#" + s["rendezvous"] if s.get("rendezvous") else "")),
+            "relay_only": bool(s.get("relay_only")), "running": running()}
 
 
 def binary() -> Path:
@@ -93,7 +141,7 @@ def running() -> bool:
 def start() -> dict:
     st = settings()
     if not st.get("relay"):
-        raise P.Refused("no turtle relay is set yet (Settings > Turtle mesh > Relay); internet projects need one")
+        raise P.Refused("no relay is set yet: add one under Turtle mesh > Advanced")
     cmd = [str(binary()), "run", "--dir", str(P.net_folder()), "--relay", st["relay"]]
     if st.get("rendezvous"):
         cmd += ["--rendezvous", st["rendezvous"]]
@@ -150,28 +198,140 @@ def me(h) -> dict:
     return {"endpoint": st["endpoint"], "relay": settings().get("relay")}
 
 
+def _mesh():
+    import mesh as M               # noqa: E402  (pings: links and checks live there; read here without its lock)
+    return M
+
+
+def unwrap(card, part):
+    """A joiner sends one card holding both its ping card and its project card (it can't know which kind of code it
+    typed); the inviter keeps the part it asked for."""
+    if isinstance(card, dict) and card.get("kind") == "turtle-join-card" and card.get("v") == 1:
+        return card.get(part)
+    return card
+
+
+def needed(h) -> bool:
+    if P.net_needed(h):
+        return True
+    if h.consent.get("net_agreed") != P.NET_EXPLAIN_VERSION:
+        return False
+    tags, waiting = _mesh().net_links()
+    return bool(tags) or waiting
+
+
+def config(h) -> dict:
+    cfg = P.net_config(h)
+    if h.consent.get("net_agreed") == P.NET_EXPLAIN_VERSION:
+        cfg["tags"].update(_mesh().net_links()[0])
+    return cfg
+
+
 def upkeep(h, pull=False, tags=None) -> dict:
-    """Collect finished pairings, hand turtle-net the current allow-list, optionally pull now; stop it if nothing
-    needs it. Returns what the pull reported (or {})."""
-    if not P.net_needed(h):
+    """Collect finished project pairings, hand turtle-net the current allow-list (projects + ping links), optionally
+    pull now; stop it if nothing needs it. Returns what the pull reported (or {})."""
+    if not needed(h):
         stop()
         return {}
     status()
     for pid, iid, code in P.waiting_pairings(h):
         r = ask({"op": "pair_result", "code": code})
         if r.get("state") == "done":
-            P.take_join_card(h, pid, iid, r.get("peer_card"))
+            P.take_join_card(h, pid, iid, unwrap(r.get("peer_card"), "project"))
         elif r.get("state") in ("failed", "unknown"):
             P.pair_failed(h, pid, iid, r.get("why", "the code was not used"))
-    r = ask({"op": "config", **P.net_config(h)})
+    r = ask({"op": "config", **config(h)})
     if not r.get("ok"):
         raise P.Refused(f"turtle-net refused the list of peers ({r.get('error')})")
-    if not P.net_needed(h):
+    if not needed(h):
         stop()
         return {}
     if pull:
         return ask({"op": "sync", **({"tags": tags} if tags else {})})
     return {}
+
+
+def settle():
+    """After a cut, block, remove, pause, off or leave: turtle-net gets the new allow-list at once (a dropped peer is
+    closed) or stops. Cheap when nothing internet is in use."""
+    if not P.home().is_dir():
+        return
+    with P.Home(P.home()) as h:
+        if running() or needed(h):
+            upkeep(h)
+
+
+def ping_upkeep(st, pull=False) -> dict:
+    """Pings (caller holds the mesh lock): collect finished ping pairings, then the shared upkeep (and pull)."""
+    M = _mesh()
+    if not P.home().is_dir():
+        return {}
+    alive = running()
+    for lid, link in list(st.links.items()):
+        if link.get("state") != "pairing":
+            continue
+        r = ask({"op": "pair_result", "code": link.get("pair_code", "")}) if alive else {"state": "unknown"}
+        if r.get("state") == "done":
+            M.pairing_done(st, lid, unwrap(r.get("peer_card"), "ping"))
+        elif r.get("state") == "failed" or link.get("pair_until", 0) < time.time() - 60 \
+                or (r.get("state") == "unknown" and link.get("pair_until", 0) < time.time() + 590):
+            M.pairing_failed(st, lid, r.get("why", "the code was not used"))
+    st.save()
+    with P.Home(P.home()) as h:
+        return upkeep(h, pull=pull)
+
+
+def need_ready(st):
+    M = _mesh()
+    M.need_current(st, internet=True)
+    if not M.consent_current(st):
+        raise P.Refused("turn the mesh on first (one Agree covers it)")
+
+
+def ping_invite(st) -> dict:
+    """A code for one person: when they use it, both turtles are linked and their keys checked by the code."""
+    M = _mesh()
+    need_ready(st)
+    with P.Home(P.home()) as h:
+        P.need_net_consent(h)
+        me_ = status()
+        secret = os.urandom(32).hex()
+        card = M.ping_card(st, me_["endpoint"], settings().get("relay"), secret_hex=secret)
+        r = ask({"op": "pair_open", "card": card})
+        if not r.get("ok"):
+            raise P.Refused(r.get("error", "could not make a code"))
+        out = M.start_pairing(st, r["code"], secret)
+        upkeep(h)
+    return out
+
+
+def connect_join(st, code) -> dict:
+    """One Join for every code: a turtle code links at once; a project code returns the invitation to read."""
+    M = _mesh()
+    need_ready(st)
+    code = "".join((code or "").split()).lower()
+    if not P.pair_code(code):
+        raise P.Refused("that is not a code (it looks like 472-amber-falcon)")
+    with P.Home(P.home()) as h:
+        P.need_net_consent(h)
+        me_ = status()
+        relay = settings().get("relay")
+        card = {"kind": "turtle-join-card", "v": 1, "ping": M.ping_card(st, me_["endpoint"], relay),
+                "project": P.join_card(h, me_["endpoint"], relay)}
+        r = ask({"op": "pair_join", "code": code, "card": card})
+        if not r.get("ok"):
+            raise P.Refused(r.get("error", "that code did not work; ask for a new one"))
+        peer = r.get("peer_card")
+        kind = peer.get("kind") if isinstance(peer, dict) else None
+        if kind == "turtle-ping-card":
+            out = M.joined_by_code(st, peer)
+        elif kind == "turtle-project-invite":
+            P.take_invite_card(h, code, peer)
+            out = {"kind": "project", "code": code, "invitation": P.look_data(h, "", code)}
+        else:
+            raise P.Refused("the other turtle sent something that is not an invitation")
+        upkeep(h)
+    return out
 
 
 def summary(pulled: dict) -> dict:

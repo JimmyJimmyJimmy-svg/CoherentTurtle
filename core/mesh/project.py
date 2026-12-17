@@ -1779,7 +1779,10 @@ def cmd_show(h: Home, pid):
         "shared_core": {"version": m["shared_core"]["version"],
                         "objects": [{"name": o["name"], "sha256": o["sha256"][:16]} for o in m["shared_core"]["objects"]]},
         "limits": p.s["limits"],
-        "join_requests": list(p.s.get("requests", {}).values()),
+        # verified: the request's key equals the one that came inside the code-locked pairing card (internet
+        # projects), so the fingerprint compare already happened; the convener's yes is still needed
+        "join_requests": [{**r, "verified": (p.s.get("pending_peers", {}).get(r.get("fid")) or {}).get("pub") == r.get("pub")}
+                          for r in p.s.get("requests", {}).values()],
         "proposals": p.s.get("proposals", {}),
         "notes": p.s.get("inbox", [])[-20:],
         "surprises": p.s.get("surprises", [])[-20:],

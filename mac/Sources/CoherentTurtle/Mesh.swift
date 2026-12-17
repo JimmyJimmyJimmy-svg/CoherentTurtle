@@ -30,7 +30,12 @@ struct MeshLink: Decodable, Identifiable {
     let waiting_reply: Bool?
     let is_jimmy: Bool?
     let contact_only: Bool?
+    let carrier: String?          // 0.1.6: "internet" (linked by code) or "folder"
+    let verified: Bool?           // the key came inside the code-locked pairing (no manual compare needed)
+    let dot: String?              // green / yellow / gray
 }
+
+struct MeshLimits: Decodable { let message_bytes: Int?; let in_per_day: Int?; let out_per_day: Int? }
 
 struct MeshStatus: Decodable {
     let on: Bool
@@ -39,6 +44,9 @@ struct MeshStatus: Decodable {
     let needs_new_agreement: Bool?
     let me: MeshMe?
     let links: [MeshLink]
+    let consent: MeshConsentState?
+    let pairing: [MeshPairing]?
+    let limits: MeshLimits?
 }
 
 struct MeshInvite: Decodable { let id: String; let code: String }
@@ -95,6 +103,8 @@ final class MeshModel: ObservableObject {
     @Published var note: String?
     @Published var busy = false
     @Published var lastCode: String?
+    @Published var consentText: MeshConsentText?
+    @Published var settings: MeshSettingsReply?
 
     func load(_ t: Toolkit) async {
         let (s, e) = await Mesh.call(t, ["status"], as: MeshStatus.self)
@@ -125,67 +135,84 @@ final class MeshModel: ObservableObject {
     }
 }
 
+/// Settings > Turtle mesh (0.1.6): the switch, the connections, New Connection; everything else behind Details and
+/// Advanced.
 struct MeshSection: View {
     @EnvironmentObject var m: AppModel
     @StateObject private var mm = MeshModel()
     @State private var showConsent = false
+    @State private var showConnect = false
     @State private var showLedger = false
-    @State private var showJoin = false
-    @State private var showInvite = false
     @State private var confirmLeave = false
+    @State private var consentThen: (() -> Void)?
+
+    var on: Bool { mm.status?.on == true && mm.status?.paused != true }
 
     var body: some View {
         Section("Turtle mesh") {
-            if let s = mm.status, s.on {
-                if let me = s.me {
-                    LabeledContent("Your turtle") {
-                        Text("\(me.name ?? "-")  ·  \(me.fingerprint ?? "")").textSelection(.enabled)
+            Toggle("Turtle mesh", isOn: Binding(get: { on }, set: { v in switchTo(v) }))
+                .disabled(mm.busy || m.preview)
+            if on {
+                let links = mm.status?.links ?? []
+                ForEach(links) { l in MeshLinkRow(l: l, mm: mm, mine: mm.status?.me?.fingerprint) }
+                Button("New Connection...") { connect() }.disabled(mm.busy)
+            }
+            if mm.status?.on == true {
+                DisclosureGroup("Details") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        if let me = mm.status?.me {
+                            Text("\(me.name ?? "-")  ·  ID \(me.fingerprint ?? "")").font(.callout).textSelection(.enabled)
+                        }
+                        HStack {
+                            Button("Your Record...") { showLedger = true }
+                            Button("Learn More...") { consentThen = nil; showConsent = true }
+                            Spacer()
+                            Button("Leave...", role: .destructive) { confirmLeave = true }
+                        }
+                        .controlSize(.small)
                     }
+                    .padding(.top, 4)
                 }
-                if s.paused {
-                    Text("Paused: your turtle isn't reading or sending anything. Your contacts and record are kept.")
-                        .font(.caption).foregroundColor(.orange).fixedSize(horizontal: false, vertical: true)
-                }
-                if s.needs_new_agreement == true {
-                    Button("The explanation changed. Read it again...") { showConsent = true }
-                }
-                ForEach(s.links) { l in MeshLinkRow(l: l, mm: mm) }
-                HStack {
-                    Button("Invite a Turtle...") { mm.lastCode = nil; mm.note = nil; showInvite = true }
-                    Button("Join with a Code...") { showJoin = true }
-                }
-                .disabled(mm.busy || s.paused)
-                HStack {
-                    Button("Your Record...") { showLedger = true }
-                    Button(s.paused ? "Resume Mesh" : "Pause Mesh") {
-                        Task { await mm.act(m.toolkit, [s.paused ? "unpause" : "pause"]) }
-                    }
-                    Spacer()
-                    Button("Leave...", role: .destructive) { confirmLeave = true }
-                }
-                .disabled(mm.busy)
-            } else {
-                Text("Off. Turtle mesh lets your turtle ping turtles run by people you know: \"are you there?\" and "
-                     + "\"yes, I'm here\". Nothing is shared unless you turn it on.")
-                    .font(.callout).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
-                Button("Learn More...") { showConsent = true }.disabled(m.preview)
+                MeshAdvanced(mm: mm)
             }
             if let n = mm.note {
                 Text(n).font(.caption).foregroundColor(.red).fixedSize(horizontal: false, vertical: true)
             }
         }
         .task { if !m.preview { await mm.load(m.toolkit) } }
-        .sheet(isPresented: $showConsent) { MeshConsentSheet(mm: mm, shown: $showConsent).environmentObject(m) }
+        .sheet(isPresented: $showConsent, onDismiss: { Task { await mm.load(m.toolkit) } }) {
+            OneConsentSheet(mm: mm, shown: $showConsent, then: consentThen).environmentObject(m)
+        }
+        .sheet(isPresented: $showConnect, onDismiss: { Task { await mm.load(m.toolkit) } }) {
+            NewConnectionSheet(mm: mm, shown: $showConnect).environmentObject(m)
+        }
         .sheet(isPresented: $showLedger) { MeshLedgerSheet(shown: $showLedger).environmentObject(m) }
-        .sheet(isPresented: $showJoin) { MeshJoinSheet(mm: mm, shown: $showJoin).environmentObject(m) }
-        .sheet(isPresented: $showInvite) { MeshInviteSheet(mm: mm, shown: $showInvite).environmentObject(m) }
         .confirmationDialog("Leave turtle mesh?", isPresented: $confirmLeave) {
             Button("Leave and Delete My Record", role: .destructive) {
                 Task { await mm.act(m.toolkit, ["leave", "--delete"]); mm.lastCode = nil }
             }
         } message: {
-            Text("Deletes your mesh keys, contacts and record from this Mac and removes the notes your turtle left in "
-                 + "shared folders. What other turtles already received stays in their own record.")
+            Text("Deletes your mesh keys, contacts and record from this Mac. What other turtles already received stays "
+                 + "in their own record.")
+        }
+    }
+
+    /// On: the one consent if it was never given (or is out of date), else just resume. Off: pause everything.
+    func switchTo(_ v: Bool) {
+        if v && (mm.status?.on != true || mm.status?.needs_new_agreement == true) {
+            consentThen = nil
+            showConsent = true
+        } else {
+            Task { await mm.act(m.toolkit, [v ? "on" : "off"]) }
+        }
+    }
+
+    func connect() {
+        if mm.consentCurrent {
+            showConnect = true
+        } else {
+            consentThen = { showConnect = true }
+            showConsent = true
         }
     }
 }
@@ -194,96 +221,42 @@ struct MeshLinkRow: View {
     @EnvironmentObject var m: AppModel
     let l: MeshLink
     @ObservedObject var mm: MeshModel
+    var mine: String?
     @State private var confirmRemove = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
-            HStack {
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(l.name ?? "Turtle").font(.body)
-                    Text([l.subtitle, Mesh.stateLine(l)].compactMap { $0 }.joined(separator: " · "))
-                        .font(.caption).foregroundColor(.secondary)
-                }
+            HStack(spacing: 8) {
+                StatusDot(dot: l.dot ?? (l.state == "live" ? "green" : l.state == "waiting" ? "yellow" : "gray"))
+                Text(l.name ?? "Turtle")
+                if let s = l.subtitle { Text(s).font(.caption).foregroundColor(.secondary) }
+                if l.verified == true { VerifiedBadge(theirs: l.fingerprint, mine: mine) }
                 Spacer()
                 if l.state == "live" {
                     Button("Ping") { Task { await mm.act(m.toolkit, ["ping", l.id]) } }.controlSize(.small)
                 }
-                if l.state == "paused" || l.state == "blocked" {
-                    Button("Unblock") { Task { await mm.act(m.toolkit, ["resume", l.id]) } }.controlSize(.small)
-                } else if l.state != "contact" {
-                    Button("Block") { Task { await mm.act(m.toolkit, ["block", l.id]) } }.controlSize(.small)
-                }
-                Button("Remove") { confirmRemove = true }.controlSize(.small)
+                Menu {
+                    if l.state == "paused" || l.state == "blocked" {
+                        Button("Unblock") { Task { await mm.act(m.toolkit, ["resume", l.id]) } }
+                    } else if l.state != "contact" {
+                        Button("Block") { Task { await mm.act(m.toolkit, ["block", l.id]) } }
+                    }
+                    Button("Remove...") { confirmRemove = true }
+                    if let fp = l.fingerprint { Divider(); Text("ID \(fp)") }
+                    if let w = Mesh.when(l.last_pong) { Text("Last answered \(w)") }
+                } label: { Image(systemName: "ellipsis.circle") }
+                .menuStyle(.borderlessButton).fixedSize()
             }
             .disabled(mm.busy)
-            if let fp = l.fingerprint {
-                Text("Fingerprint \(fp)").font(.system(.caption2, design: .monospaced)).foregroundColor(.secondary)
-                    .textSelection(.enabled)
-            }
-            let seen = [Mesh.when(l.last_pong).map { "last answered \($0)" },
-                        l.waiting_reply == true ? "ping waiting for an answer" : nil,
-                        Mesh.when(l.last_seen).map { "last heard \($0)" },
-                        l.folder_name.map { "folder \($0)" }].compactMap { $0 }
-            if !seen.isEmpty { Text(seen.joined(separator: " · ")).font(.caption2).foregroundColor(.secondary) }
-            if let n = l.note {
-                Text(n).font(.caption).foregroundColor(l.state == "paused" ? .orange : .secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+            if let n = l.note, l.state == "paused" || l.state == "blocked" {
+                Text(n).font(.caption).foregroundColor(.orange).fixedSize(horizontal: false, vertical: true)
             }
         }
+        .help(l.fingerprint.map { "ID \($0)" } ?? "")
         .confirmationDialog("Remove \(l.name ?? "this turtle")?", isPresented: $confirmRemove) {
             Button("Remove", role: .destructive) { Task { await mm.act(m.toolkit, ["remove", l.id]) } }
         } message: {
-            Text("Your turtle forgets this contact and removes the notes it left for it. Your record keeps what "
-                 + "happened.")
-        }
-    }
-}
-
-/// The full explanation, the name others will see, and the choice. Turning on records the version of this text.
-struct MeshConsentSheet: View {
-    @EnvironmentObject var m: AppModel
-    @ObservedObject var mm: MeshModel
-    @Binding var shown: Bool
-    @State private var name = ""
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(mm.explain?.title ?? "Turtle mesh").font(.title2).bold()
-            ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    if let x = mm.explain {
-                        ForEach(x.sections, id: \.heading) { p in
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(p.heading).font(.headline)
-                                Text(p.text).font(.callout).fixedSize(horizontal: false, vertical: true)
-                            }
-                        }
-                    } else {
-                        ProgressView().controlSize(.small)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            TextField("The name other turtles will see", text: $name)
-            if let n = mm.note { Text(n).font(.caption).foregroundColor(.red) }
-            HStack {
-                Spacer()
-                Button("Not Now") { shown = false }.keyboardShortcut(.cancelAction)
-                Button(mm.status?.on == true ? "I Agree" : "Turn On") {
-                    guard let v = mm.explain?.version else { return }
-                    Task {
-                        if await mm.act(m.toolkit, ["on", "--agree", v, "--name", name]) { shown = false }
-                    }
-                }
-                .keyboardShortcut(.defaultAction)
-                .disabled(mm.explain == nil || mm.busy || name.trimmingCharacters(in: .whitespaces).isEmpty)
-            }
-        }
-        .padding(20)
-        .frame(width: 520, height: 600)
-        .task {
-            name = mm.status?.me?.name ?? m.turtleName
-            await mm.loadExplain(m.toolkit)
+            Text("Your turtle forgets this contact. Your record keeps what happened.")
         }
     }
 }
@@ -349,7 +322,7 @@ struct MeshInviteSheet: View {
                 Text("Send this to the other person, in a way you trust (a message or email you already use).")
                     .font(.callout).fixedSize(horizontal: false, vertical: true)
                 InviteCodeBox(code: c, message: "I'd like to link our turtles. Install Coherent Turtle, open Settings > "
-                              + "Turtle mesh > Join with a Code, choose the same shared folder"
+                              + "Turtle mesh > Advanced > Join Through a Shared Folder, choose the same shared folder"
                               + (folder.map { " (\($0))" } ?? "") + ", and paste this code: \(c)")
                 Text("What happens next: when they join, they show in your list as waiting, then as linked once both "
                      + "turtles have said hello. The code works for one turtle.")
