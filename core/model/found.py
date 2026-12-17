@@ -310,8 +310,11 @@ MIN_CTX = 8192                 # the smallest context a turn can work with
 LAUNCH_CTX = 32768             # the context a model is started with when it does not say (and nothing smaller fits)
 SERVER_MB = 900                # the engine's own buffers (compute, logits, server). Measured 2026-12-17 (4B at 16k,
                                # llama.cpp b13171, CPU box, N=1): ~830 MB with the small-Mac arguments (-np 1 -ub 256),
-                               # ~1,300 MB with the defaults bigger machines keep. Replaced by what
-                               # tests/mac/mem_small_mac.py measures on the 7 GB macOS runner
+                               # ~1,300 MB with the defaults bigger machines keep. GitHub's 7 GB macOS
+                               # runner (run 50128745713, a VM with NO Metal GPU, CPU backend, N=1 per row): engine
+                               # RSS exceeded this estimate by 350-460 MB at 8k/16k, while the machine's used-memory
+                               # rise matched it within 70 MB; no swap even at 32k. Kept until a Metal Mac is measured:
+                               # 1,360 MB here would leave 8 GB Macs no model at all (need 4B at 8k > 4,096 MB budget)
 SMALL_MAC_MB = 9000            # machines up to this much memory are "small" (8 GB Macs report 8192)
 SMALL_CTX = 16384              # small machines: the context is at most this (owner 2026-12-17: an 8 GB Mac swapped
                                # and froze with the 4B model at 32k; a user uninstalled)

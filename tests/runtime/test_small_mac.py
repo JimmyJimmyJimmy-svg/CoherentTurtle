@@ -250,5 +250,63 @@ M.choice_path(org).write_text(json.dumps(dict(ch, engine="llama.cpp")))
 check("... and does for the turtle's own engine", TT._own_engine_port(org) == 18999)
 check("small Mac: a lamq model starts at most at 16k", M.fitted_context(str(q), "lamq", 32768, 8192) == 16384)
 
+# ---- lamq install (small-mac run 50128745713): the pinned lookatmyquant archive has one link that climbs with '..'
+# to a plain file inside it (runtime_mlx/inkling/_format_metadata.py -> ../../runtime_cuda/format_metadata.py)
+import tarfile  # noqa: E402
+
+
+def _tgz(name: str, links: list[tuple[str, str]], files=("top/a/real.py", "top/d/x.txt")) -> Path:
+    tgz = W / f"{name}.tgz"
+    pay = W / "pay.txt"
+    pay.write_text("print('real')\n")
+    with tarfile.open(tgz, "w:gz") as t:
+        for f in files:
+            t.add(pay, arcname=f)
+        for nm, ln in links:
+            ti = tarfile.TarInfo(nm)
+            ti.type = tarfile.SYMTYPE
+            ti.linkname = ln
+            t.addfile(ti)
+    return tgz
+
+
+def _try(tgz: Path) -> tuple[str, Path]:
+    out = W / ("x-" + tgz.stem)
+    out.mkdir()
+    try:
+        M._untar(tgz, out)
+        return "extracted", out
+    except SystemExit as e:
+        return str(e), out
+
+
+res, out = _try(_tgz("inlink", [("top/b/c/mirror.py", "../../a/real.py")]))
+mir = out / "b" / "c" / "mirror.py"
+check("lamq install: a link that climbs to a file inside the archive is written as a copy of it",
+      res == "extracted" and mir.is_file() and not mir.is_symlink() and mir.read_text() == "print('real')\n", res)
+res, out = _try(_tgz("missing_target", [("top/b/mirror.py", "../a/real.py")], files=()))
+check("... a link to a file that is not in the archive is refused, nothing copied",
+      "REFUSED" in res and not (out / "b" / "mirror.py").exists(), res)
+res, out = _try(_tgz("outlink", [("top/b/out.py", "../../escape.txt")]))
+check("... a link that climbs out of the folder is still refused", "REFUSED" in res and "out of its folder" in res, res)
+res, out = _try(_tgz("dirlink", [("top/b/dir", "../d")]))
+check("... a climbing link to a folder is refused", "REFUSED" in res, res)
+res, out = _try(_tgz("linklink", [("top/q", "a/real.py"), ("top/b/m.py", "../q")]))
+check("... a climbing link to another link is refused", "REFUSED" in res, res)
+res, out = _try(_tgz("abs", [("top/b/m.py", "/etc/passwd")]))
+check("... an absolute link is refused", "REFUSED" in res and "out of its folder" in res, res)
+res, out = _try(_tgz("plainlink", [("top/a/alias.py", "real.py")]))
+check("... a plain in-folder link (llama.cpp dylibs) is kept as a link, as before",
+      res == "extracted" and (out / "a" / "alias.py").is_symlink(), res)
+res, out = _try(_tgz("dstlink", [("top/b/m.py", "../a/real.py"), ("top/b", "a")], files=("top/a/real.py",)))
+check("... a copy is never written through a link at its destination", "REFUSED" in res, res)
+_lq = os.environ.get("LAMQ_ARCHIVE")      # optional: the real pinned archive (sha256 from engines.lock)
+if _lq:
+    res, out = _try(Path(_lq))
+    f = out / "runtime_mlx" / "inkling" / "_format_metadata.py"
+    check("the pinned lookatmyquant archive unpacks; its one link becomes a copy",
+          res == "extracted" and f.is_file() and not f.is_symlink() and (out / "runtime_mlx" / "cli.py").is_file()
+          and not any(p.is_symlink() for p in out.rglob("*")), res)
+
 print(f"\n{N - len(FAILS)}/{N} passed")
 sys.exit(1 if FAILS else 0)

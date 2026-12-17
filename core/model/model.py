@@ -285,9 +285,13 @@ def engine_ok(engine: str) -> bool:
 
 def _untar(tgz: Path, into: Path, strip: int = 1) -> None:
     """Unpack below `into` only: no absolute or '..' names, no links pointing out, no devices or hard links (checked
-    here too, since Pythons without tarfile's data filter, e.g. 3.9-3.11, would follow them: P1 review m1)."""
+    here too, since Pythons without tarfile's data filter, e.g. 3.9-3.11, would follow them: P1 review m1).
+    A link that climbs with '..' but lands on a plain file inside the archive (lookatmyquant has one) is written as a
+    copy of that file, never as a link; one that lands outside, on a folder, on another link or on nothing is refused."""
+    import posixpath
     top = into.resolve()
     links: list[str] = []
+    copies: list[tuple[str, str]] = []
     with tarfile.open(tgz) as t:
         members = []
         for m in t.getmembers():
@@ -300,12 +304,36 @@ def _untar(tgz: Path, into: Path, strip: int = 1) -> None:
             if any(m.name == ln or m.name.startswith(ln + "/") for ln in links):
                 raise SystemExit(f"REFUSED: the archive writes through a link ({m.name}); nothing installed")
             if m.issym():
-                if os.path.isabs(m.linkname) or ".." in Path(m.linkname).parts:
+                target = posixpath.normpath(posixpath.join(posixpath.dirname(m.name), m.linkname))
+                if (os.path.isabs(m.linkname) or "\\" in m.linkname or target == ".."
+                        or target.startswith("../") or target == "."):
                     raise SystemExit(f"REFUSED: the archive links out of its folder ({m.name}); nothing installed")
                 links.append(m.name)
+                if ".." in Path(m.linkname).parts:
+                    copies.append((m.name, target))      # written as a copy after the plain files are out
+                    continue
             members.append(m)
+        kinds = {m.name: m for m in members}
+        for name, target in copies:
+            tm = kinds.get(target)
+            if tm is None or not tm.isfile():
+                raise SystemExit(f"REFUSED: the archive links to something that is not a file in it ({name}); "
+                                 "nothing installed")
         kw = {"filter": "data"} if hasattr(tarfile, "data_filter") else {}
         t.extractall(into, members=members, **kw)
+    for name, target in copies:
+        src, dst = into / target, into / name
+        dparent = dst.parent.resolve()
+        if (src.is_symlink() or not src.is_file() or top not in src.resolve().parents
+                or dparent != top.joinpath(*Path(name).parts[:-1])     # no link anywhere on the way to the copy
+                or dst.exists() or dst.is_symlink()):
+            raise SystemExit(f"REFUSED: the archive links out of its folder ({name}); nothing installed")
+        try:
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(src, dst)
+            os.chmod(dst, 0o644)
+        except OSError as e:
+            raise SystemExit(f"REFUSED: the archive's link {name} could not be copied ({e}); nothing installed")
 
 
 def _unzip(zp: Path, into: Path) -> None:
