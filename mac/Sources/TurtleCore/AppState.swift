@@ -253,9 +253,16 @@ public struct ModelRow: Decodable, Equatable, Identifiable {
     public var kind: String?
     public var runsHere: Bool?
     public var why: String?
+    /// LookAtMyQuant builds (format lamq): a plain note when it reads part of the model from the disk, the memory it
+    /// needs, the free disk, and that it is a test model (never recommended until measured on small Macs)
+    public var note: String?
+    public var memoryGb: Double?
+    public var diskFreeGb: Double?
+    public var experimental: Bool?
     enum CodingKeys: String, CodingKey {
-        case id, name, format, here, recommended, imported, path, kind, why
+        case id, name, format, here, recommended, imported, path, kind, why, note, experimental
         case sizeGb = "size_gb", inUse = "in_use", forWhat = "for", runsHere = "runs_here"
+        case memoryGb = "memory_gb", diskFreeGb = "disk_free_gb"
     }
     public init(id: String, name: String?, format: String? = "gguf", sizeGb: Double? = nil, here: Bool? = false,
                 recommended: Bool? = false) {
@@ -266,6 +273,28 @@ public struct ModelRow: Decodable, Equatable, Identifiable {
     public var isChat: Bool { kind == nil || kind == "chat" }
     /// A model on this Mac that can be added for Main or Coding (a chat model that runs here).
     public var offerable: Bool { here == true && isChat && runsHere != false }
+
+    /// Settings > Models: LookAtMyQuant builds that fit this Mac's memory and are not downloaded yet (memory tiers).
+    public static func memoryTierOffers(_ rows: [ModelRow]) -> [ModelRow] {
+        rows.filter { $0.format == "lamq" && $0.runsHere == true && $0.here != true }
+    }
+
+    /// Whether the download fits the free disk (2 GB kept spare, as the toolkit checks before it starts).
+    public var diskEnough: Bool {
+        guard let free = diskFreeGb, let size = sizeGb else { return true }
+        return free >= size + 2
+    }
+
+    /// One line: memory, download size, and the disk note when it streams; free disk when it is short.
+    public var tierLine: String {
+        var parts: [String] = []
+        if let mem = memoryGb { parts.append(String(format: "about %.1f GB of memory", mem)) }
+        if let size = sizeGb { parts.append(String(format: "%.1f GB download", size)) }
+        var s = parts.joined(separator: ", ")
+        if let n = note, !n.isEmpty { s += (s.isEmpty ? "" : "; ") + n }
+        if !diskEnough, let free = diskFreeGb { s += String(format: ". Not enough free disk (%.0f GB free)", free) }
+        return s
+    }
 }
 
 public struct Recommendation: Decodable, Equatable {

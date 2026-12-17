@@ -305,10 +305,71 @@ GGML_BLOCK = {0: (4, 1), 1: (2, 1), 30: (2, 1), 2: (18, 32), 3: (20, 32), 6: (22
               22: (82, 256), 23: (136, 256), 29: (56, 256), 34: (54, 256), 35: (66, 256), 39: (17, 32)}
 EXPERT_TENSOR = re.compile(r"\.ffn_(gate|up|down|gate_up)_exps\.")
 OS_RESERVE_MB = 4096           # macOS + the owner's apps (at least; 15% of memory on bigger machines)
-KV_MB_PER_1K = 40              # the KV cache (q8_0) per 1024 tokens of context: a starting value (as mem_need_mb)
+KV_MB_PER_1K = 40              # the KV cache (q8_0) per 1024 tokens when the model's header cannot tell (cautious)
 MIN_CTX = 8192                 # the smallest context a turn can work with
-LAUNCH_CTX = 32768             # the context the engine is started with (model.py use: -c default); --fit does not
-                               # shrink a context set on the command line, so the fit rule budgets this (check m4)
+LAUNCH_CTX = 32768             # the context a model is started with when it does not say (and nothing smaller fits)
+SERVER_MB = 900                # the engine's own buffers (compute, logits, server). Measured 2026-12-17 (4B at 16k,
+                               # llama.cpp b13171, CPU box, N=1): ~830 MB with the small-Mac arguments (-np 1 -ub 256),
+                               # ~1,300 MB with the defaults bigger machines keep. Replaced by what
+                               # tests/mac/mem_small_mac.py measures on the 7 GB macOS runner
+SMALL_MAC_MB = 9000            # machines up to this much memory are "small" (8 GB Macs report 8192)
+SMALL_CTX = 16384              # small machines: the context is at most this (owner 2026-12-17: an 8 GB Mac swapped
+                               # and froze with the 4B model at 32k; a user uninstalled)
+CTX_STEPS = (262144, 131072, 65536, 49152, 32768, 24576, 16384, 12288, 8192)
+
+
+def model_budget_mb(ram_mb: int) -> int:
+    """Memory a model (weights + KV cache + engine buffers) may use on a machine with ram_mb: what is left after macOS
+    and the owner's apps, and on 8-16 GB machines at most 55% / 60% of memory (owner 2026-12-17: never swap)."""
+    b = ram_mb - max(OS_RESERVE_MB, ram_mb * 0.15)
+    if ram_mb <= SMALL_MAC_MB:
+        b = min(b, ram_mb * 0.55)
+    elif ram_mb <= 17000:
+        b = min(b, ram_mb * 0.60)
+    return int(b)
+
+
+def kv_mb_per_1k(p: Path | None) -> float | None:
+    """The KV cache (q8_0, 34 bytes per 32 values) per 1024 tokens of context, from a GGUF header: attention layers x
+    (K heads x key length + V heads x value length). Hybrid models (Qwen3.5: full_attention_interval 4) keep a cache
+    for their attention layers only. None when the header does not tell."""
+    i = gguf_info(p) if p and Path(p).is_file() else None
+    if not i:
+        return None
+    kv, a = i.get("kv") or {}, i.get("arch") or ""
+    n, h = kv.get(f"{a}.block_count"), kv.get(f"{a}.attention.head_count_kv")
+    if isinstance(h, list):
+        h = max([x for x in h if isinstance(x, int)] or [0])
+    if not (isinstance(n, int) and isinstance(h, int) and n > 0 and h > 0):
+        return None
+    emb, heads = kv.get(f"{a}.embedding_length"), kv.get(f"{a}.attention.head_count")
+    dflt = emb // heads if isinstance(emb, int) and isinstance(heads, int) and heads else None
+    kl, vl = kv.get(f"{a}.attention.key_length") or dflt, kv.get(f"{a}.attention.value_length") or dflt
+    if not (isinstance(kl, int) and isinstance(vl, int)):
+        return None
+    every = kv.get(f"{a}.full_attention_interval")
+    layers = n // every if isinstance(every, int) and every > 1 else n
+    return layers * h * (kl + vl) * 34 / 32 * 1024 / (1 << 20)
+
+
+def need_mb(weights_mb: float, kv1k: float | None, ctx: int) -> int:
+    """Memory a text model needs loaded at a context: weights (the file size: mmap), KV cache, engine buffers."""
+    return int(weights_mb + (kv1k if kv1k is not None else KV_MB_PER_1K) * ctx / 1024 + SERVER_MB)
+
+
+def fit_context(weights_mb: float, kv1k: float | None, ram_mb: int, want: int | None = None) -> int | None:
+    """The largest context (<= want, the model's own default; at most SMALL_CTX on small machines) at which the model
+    fits this machine's model budget; None when it does not fit even at MIN_CTX. ram_mb 0 (unknown) = want."""
+    want = int(want or LAUNCH_CTX)
+    if not ram_mb:
+        return want
+    if ram_mb <= SMALL_MAC_MB:
+        want = min(want, SMALL_CTX)
+    budget = model_budget_mb(ram_mb)
+    for c in [want] + [s for s in CTX_STEPS if s < want]:
+        if c >= MIN_CTX and need_mb(weights_mb, kv1k, c) <= budget:
+            return c
+    return None
 
 
 def tensor_bytes(dims: tuple, t: int) -> int | None:
@@ -350,23 +411,29 @@ def moe_split(p: Path) -> dict | None:
             "active_bytes": tot - exp + exp * used // n}
 
 
-def gguf_fit(p: Path, size: int, ram_mb: int) -> dict:
-    """{ok, how: 'fits'|'moe'|'too_big'|'unknown', why, need_mb, budget_mb} for a GGUF on a machine with ram_mb of
-    memory, as llama.cpp loads it (mmap + --fit; MoE active experts). ram_mb 0 = unknown machine: ok."""
+def gguf_fit(p: Path, size: int, ram_mb: int, want: int | None = None) -> dict:
+    """{ok, how: 'fits'|'moe'|'too_big'|'unknown', why, need_mb, budget_mb, context} for a GGUF on a machine with ram_mb
+    of memory, as llama.cpp loads it (mmap + --fit; MoE active experts) at the context fit_context picks (want: the
+    model's own context; LAUNCH_CTX when not given). ram_mb 0 = unknown machine: ok."""
     if not ram_mb:
-        return {"ok": True, "how": "unknown", "why": "", "need_mb": None, "budget_mb": None}
-    budget = int(ram_mb - max(OS_RESERVE_MB, ram_mb * 0.15))
-    w = size // (1 << 20)
-    kv = LAUNCH_CTX // 1024 * KV_MB_PER_1K + 600
-    need = w + kv
-    if need <= budget:
-        return {"ok": True, "how": "fits", "why": "", "need_mb": need, "budget_mb": budget}
+        return {"ok": True, "how": "unknown", "why": "", "need_mb": None, "budget_mb": None, "context": None}
+    budget = model_budget_mb(ram_mb)
+    w = size / (1 << 20)
+    kv1k = kv_mb_per_1k(p)
+    ctx = fit_context(w, kv1k, ram_mb, want)
+    if ctx:
+        return {"ok": True, "how": "fits", "why": "", "need_mb": need_mb(w, kv1k, ctx), "budget_mb": budget,
+                "context": ctx}
+    need = need_mb(w, kv1k, MIN_CTX)
     m = moe_split(p) if p.is_file() else None
-    if m and w <= ram_mb * 0.95 and m["active_bytes"] // (1 << 20) + kv <= budget:
-        return {"ok": True, "how": "moe", "need_mb": need, "budget_mb": budget,
-                "why": (f"runs: a mixture-of-experts model ({m['used']} of {m['experts']} experts per word); the parts "
-                        "it is not using are read from disk when needed, so it is slower than a model that fits")}
-    return {"ok": False, "how": "too_big", "need_mb": need, "budget_mb": budget,
+    if m and w <= ram_mb * 0.95:
+        actx = fit_context(m["active_bytes"] / (1 << 20), kv1k, ram_mb, want)
+        if actx:
+            return {"ok": True, "how": "moe", "need_mb": need, "budget_mb": budget, "context": actx,
+                    "why": (f"runs: a mixture-of-experts model ({m['used']} of {m['experts']} experts per word); the "
+                            "parts it is not using are read from disk when needed, so it is slower than a model that "
+                            "fits")}
+    return {"ok": False, "how": "too_big", "need_mb": need, "budget_mb": budget, "context": None,
             "why": f"needs about {need // 1024 + 1} GB of memory and this machine has about {budget // 1024} GB for "
                    "models; too big for this machine"}
 
@@ -481,7 +548,21 @@ def st_use(d: Path, cfg: dict | None = None, name: str | None = None) -> str:
     return "chat"
 
 
+def _lamq_entry(d: Path, label: str) -> dict | None:
+    """A LookAtMyQuant packed model folder (lamq.info): runs with the lamq engine, Apple silicon only."""
+    import lamq
+    li = lamq.info(d)
+    if not li:
+        return None
+    size = sum(_size(f) for f in d.rglob("*") if f.is_file())
+    return {"path": str(d), "format": "lamq", "source": label, "name": _hf_name(d) or d.name, "size_bytes": size,
+            "kind": "chat", "resident_mb": li["resident_mb"], "streams": li["streams"], "lamq_format": li["format"]}
+
+
 def _st_entry(d: Path, label: str) -> dict | None:
+    e = _lamq_entry(d, label)
+    if e:
+        return e
     st = list(d.glob("*.safetensors"))
     if not st or not (d / "config.json").is_file() or (d / "model_index.json").is_file():
         return None
@@ -621,6 +702,12 @@ def found(extra: list[str] | None = None, ram_mb: int = 0, apple_silicon: bool =
                 e["runs_here"], e["why"] = False, e.pop("blocked_why")
             elif e["format"] == "gguf" and engine_cannot_run and (ecr := engine_cannot_run(Path(e["path"]))):
                 e["runs_here"], e["why"] = False, ecr
+            elif e["format"] == "lamq":
+                import lamq
+                f = lamq.fit(e["resident_mb"], ram_mb, apple_silicon, e.get("streams", False))
+                e["runs_here"], e["why"] = f["ok"], f["why"]
+                if f["note"]:
+                    e["note"] = f["note"]
             elif e["format"] == "safetensors" and not apple_silicon:
                 e["runs_here"], e["why"] = False, "this format runs on Apple silicon Macs only"
             elif e["format"] == "safetensors" and mlx_cannot_run and (mcr := mlx_cannot_run(Path(e["path"]))):

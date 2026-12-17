@@ -7,12 +7,21 @@
 # stable-diffusion.cpp (MIT, https://github.com/leejet/stable-diffusion.cpp): sd-cli for image models (Qwen-Image
 #   GGUF and others), run once per image; the macOS build is Metal (SD_METAL=ON in its release workflow) and needs
 #   macOS 26 or later (its minimum OS); downloaded on first use of an image model, not shipped in the app.
+# lamq = lookatmyquant (MIT, https://github.com/ShinMegamiBoson/lookatmyquant): `lamq serve` for LookAtMyQuant packed
+#   models on Apple silicon (owner 2026-12-17: large models on 8 GB Macs). Its source archive at a pinned commit, run by
+#   the same pinned Python + MLX packages as mlx-lm plus lib/install/lamq.lock; no build step. Without a C compiler on
+#   the Mac it uses its pure-Python expert cache (slower disk streaming), with one it builds a small C helper into
+#   ~/.cache/lookatmyquant/native from that pinned source. The archive is GitHub's source archive of the commit: if
+#   GitHub ever serves different bytes for it, the sha256 check refuses it (nothing installed) and the pin moves to a
+#   copy the project hosts.
 # Columns: engine  platform  sha256  url
 version llama.cpp b13171
 version mlx-lm 0.32.2
+version lamq 0.8.7-1b114ad
 version stable-diffusion.cpp master-1243-999f489
 llama.cpp darwin-arm64 2aabc6be47f7287c30c734c6af2118a765b8e1db17bde84af3a34c134561d84b https://github.com/ggml-org/llama.cpp/releases/download/b13171/llama-b13171-bin-macos-arm64.tar.gz
 llama.cpp darwin-x64 bae9cd399cb4d676a85c736edbc7c0ef4e186a5be615efd0b8d17bdaaff04b86 https://github.com/ggml-org/llama.cpp/releases/download/b13171/llama-b13171-bin-macos-x64.tar.gz
 llama.cpp linux-x64 9dfd06783e12d2d03db426fa77497f380acea847b8b3ce1c24b9d6b11b401e9b https://github.com/ggml-org/llama.cpp/releases/download/b13171/llama-b13171-bin-ubuntu-x64.tar.gz
 stable-diffusion.cpp darwin-arm64 b7fc35a8f982e9a34b16bc98053c65d44fb197d0ceccdf48c0e893107abfb862 https://github.com/leejet/stable-diffusion.cpp/releases/download/master-1243-999f489/sd-master-999f489-bin-Darwin-macOS-26.7.3-arm64.zip
 stable-diffusion.cpp linux-x64 27d6ff792ad61b13464c14b7a174f0b4b7816c54864856a975f538d1a909c58a https://github.com/leejet/stable-diffusion.cpp/releases/download/master-1243-999f489/sd-master-999f489-bin-Linux-Ubuntu-24.04-x86_64.zip
+lamq darwin-arm64 7ca4c1f395f037107179a779a4aa87fb4fd2f3abe97b185bc9909527d0790465 https://github.com/ShinMegamiBoson/lookatmyquant/archive/1b114adb6c3d6b04d7356fb02a86dea097866f2c.tar.gz
