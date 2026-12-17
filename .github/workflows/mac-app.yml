@@ -112,6 +112,26 @@ jobs:
             "$T/.tools/bin/python3" -B tests/runtime/test_mesh3.py > "$RUNNER_TEMP/checks/test_mesh3.log" 2>&1 || rc=$?
           tail -8 "$RUNNER_TEMP/checks/test_mesh3.log"; exit $rc
 
+      # Cross-network: the signed app's turtle-net on this runner pairs and syncs through the real turtle relay (the
+      # bundled default in core/mesh/relay_default.json, or the repository variable TURTLE_NET_TEST_RELAY =
+      # "https://host/#<rendezvous id>"), every turtle relay-only so all bytes cross the internet. Skipped while the
+      # relay's name does not resolve.
+      - name: turtle-net across the internet - pairing and sync through the turtle relay (informational)
+        continue-on-error: true
+        env:
+          RELAY_SPEC: ${{ vars.TURTLE_NET_TEST_RELAY }}
+        run: |
+          T="$RUNNER_TEMP/out/Coherent Turtle.app/Contents/Resources/toolkit"
+          [ -n "$RELAY_SPEC" ] || RELAY_SPEC="$(/usr/bin/python3 -c 'import json; d = json.load(open("core/mesh/relay_default.json")); print(d["relay"] + ("#" + d["rendezvous"] if d.get("rendezvous") else ""))')"
+          HOST="$(printf '%s' "$RELAY_SPEC" | sed -n 's|^https://\([^/:#]*\).*|\1|p')"
+          if [ -z "$HOST" ] || ! /usr/bin/dscacheutil -q host -a name "$HOST" | grep -q ip_address; then
+            echo "no relay to test (spec '$RELAY_SPEC'; host '$HOST' does not resolve yet): skipped"; exit 0
+          fi
+          curl -sS -o /dev/null -w "relay $HOST /ping: %{http_code}\n" --max-time 15 "https://$HOST/ping"
+          rc=0; env TURTLE_NET_BIN="$T/bin/turtle-net" TURTLE_NET_TEST_RELAY="$RELAY_SPEC" PYTHONDONTWRITEBYTECODE=1 \
+            "$T/.tools/bin/python3" -B tests/runtime/test_mesh3.py -v > "$RUNNER_TEMP/checks/test_mesh3_internet.log" 2>&1 || rc=$?
+          grep -E " \.\.\. |^Ran |^OK|^FAILED" "$RUNNER_TEMP/checks/test_mesh3_internet.log" | tail -25; exit $rc
+
       - name: Disk image (from the freshly built app)
         run: |
           V="$(sed -n 's/^APP_VERSION="\(.*\)"/\1/p' mac/brand.env)"

@@ -1,0 +1,49 @@
+# Turtle relay: an unmodified iroh-relay server plus the pairing rendezvous (`turtle-net relay`), plain HTTP on
+# loopback only; nginx in front does TLS, per-address limits and keeps no logs. The only thing on disk is the
+# rendezvous key in /var/lib/turtle-relay (its id is the "#..." part of the relay setting, so it must survive restarts).
+[Unit]
+Description=Turtle relay (iroh-relay + pairing rendezvous) on loopback
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStartPre=+/usr/local/lib/turtle-relay/budget.sh check
+ExecStart=/usr/local/bin/turtle-net relay --http 127.0.0.1:3340 --bind 127.0.0.1:0 --key /var/lib/turtle-relay
+Restart=on-failure
+RestartSec=5
+DynamicUser=yes
+StateDirectory=turtle-relay
+StateDirectoryMode=0700
+# the start line (relay URL + rendezvous id, no addresses) goes to the journal, which this host keeps in RAM only
+StandardOutput=journal
+StandardError=journal
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+UMask=0077
+LimitNOFILE=65536
+MemoryMax=1G
+TasksMax=512
+
+[Install]
+WantedBy=multi-user.target

@@ -23,7 +23,12 @@ sys.path.insert(0, str(KIT / "core" / "mesh"))
 import project as P  # noqa: E402
 
 BIN = Path(os.environ.get("TURTLE_NET_BIN") or KIT / "core" / "mesh" / "turtle-net" / "target" / "debug" / "turtle-net")
-HAVE = BIN.is_file() and subprocess.run([str(BIN), "relay"], capture_output=True, text=True).stderr.find("--http") >= 0
+# TURTLE_NET_TEST_RELAY="https://host/#<rendezvous id>": use that real relay instead of one on loopback, and run every
+# turtle relay-only, so pairing and sync cross the internet (cross-network test; no relay feature needed then)
+REMOTE = os.environ.get("TURTLE_NET_TEST_RELAY", "").strip()
+HAVE = BIN.is_file() and (bool(REMOTE) or
+                          subprocess.run([str(BIN), "relay"], capture_output=True, text=True).stderr.find("--http") >= 0)
+LOCAL_ONLY = unittest.skipIf(bool(REMOTE), "needs a relay process on this machine")
 
 
 def udp_tcp_binds(pids):
@@ -56,7 +61,10 @@ class Internet(unittest.TestCase):
     def setUp(self):
         self.w = Path(tempfile.mkdtemp(prefix="test-mesh3-"))
         self.relay = None
-        self.start_relay()
+        if REMOTE:
+            self.relay_url, _, self.rv = REMOTE.partition("#")
+        else:
+            self.start_relay()
 
     def start_relay(self, *extra):
         self.tap = self.w / "rendezvous.tap"
@@ -78,7 +86,10 @@ class Internet(unittest.TestCase):
     def env(self, who, **extra):
         env = {k: v for k, v in os.environ.items() if k not in ("ORGANISM_ROOT",)}
         env.update(MESH_HOME=str(self.w / who), TURTLE_NET_BIN=str(BIN), TURTLE_NET_RELAY=self.relay_url,
-                   TURTLE_NET_RENDEZVOUS=self.rv, TURTLE_NET_BIND="127.0.0.1:0", **extra)
+                   TURTLE_NET_RENDEZVOUS=self.rv, TURTLE_NET_BIND="127.0.0.1:0")
+        if REMOTE:
+            env["TURTLE_NET_RELAY_ONLY"] = "1"
+        env.update(extra)
         return env
 
     def run_(self, who, *args, ok=True, **extra):
@@ -161,7 +172,7 @@ class Internet(unittest.TestCase):
                     self.assertNotIn(sec.encode(), data, f)
                     self.assertNotIn(bytes.fromhex(sec), data, f)
         # C1: nothing of ours listens on a public interface
-        pids = [self.net_pid("a"), self.net_pid("b"), self.relay.pid]
+        pids = [self.net_pid("a"), self.net_pid("b")] + ([self.relay.pid] if self.relay else [])
         binds = udp_tcp_binds(pids)
         if Path("/proc/net/udp").exists():
             self.assertTrue(binds)
@@ -269,6 +280,7 @@ class Internet(unittest.TestCase):
 
     # ------------------------------------------------------------------ N2: pairing by code
 
+    @LOCAL_ONLY
     def test_wrong_code_burns_the_nameplate_and_rendezvous_sees_only_ciphertext(self):
         self.on("a", "Ann")
         self.on("b", "Bob-unique-marker")
@@ -292,6 +304,7 @@ class Internet(unittest.TestCase):
         for marker in (b"Bob-unique-marker", b"Secret-binder-marker", b"turtle-pair-card", b"turtle-project-invite"):
             self.assertNotIn(marker, tapped)
 
+    @LOCAL_ONLY
     def test_code_expires(self):
         self.relay.send_signal(signal.SIGTERM)
         self.relay.wait(timeout=10)
@@ -430,7 +443,7 @@ class Internet(unittest.TestCase):
         rows = self.mesh_("b", "ledger")["rows"]
         self.assertIn(("in", "ping", "accepted"), [(r["dir"], r["kind"], r["result"]) for r in rows])
         # C1: everything stayed on loopback
-        pids = [self.net_pid("a"), self.net_pid("b"), self.relay.pid]
+        pids = [self.net_pid("a"), self.net_pid("b")] + ([self.relay.pid] if self.relay else [])
         if Path("/proc/net/udp").exists():
             loop = {"0100007F", "00000000000000000000000001000000"}
             for proto, ip, port, state in udp_tcp_binds(pids):

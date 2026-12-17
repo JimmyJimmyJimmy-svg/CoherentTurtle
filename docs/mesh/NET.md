@@ -2,7 +2,7 @@
 
 Status: **Turtle 0.1.6 milestones N1 + N2 + N3, PRELIMINARY.** Built and tested on one Linux machine on loopback
 only; N3 adds pings over turtle-net, one consent, code-first connect and the app screens (section 8). No public
-relay yet (N4), no hives yet (N5). Written by one session of one model; the
+hives yet (N5). The turtle relay (N4) is section 4. Written by one session of one model; the
 independent check is the 0.1.6 release gate (N6). Implementation: `core/mesh/turtle-net/` (Rust), `core/mesh/net.py`,
 the internet-carrier section of `core/mesh/project.py`. Tests: `tests/runtime/test_mesh3.py`.
 
@@ -66,8 +66,31 @@ turtle that is already a member, cut, or the convener is ignored.
 
 An unmodified iroh-relay server (HTTP here; TLS on the real host) with a per-client receive limit of 256 KiB/s
 (2 MiB burst), plus the rendezvous as an iroh endpoint: at most 900 open slots, 10 opens and 30 claims per endpoint
-per minute, 256 KiB per direction per pairing. Nothing on disk except its own key; no addresses logged. Used here
-for tests on loopback only; the real relay host and its limits are milestone N4 (owner go).
+per minute, 256 KiB per direction per pairing. Nothing on disk except its own key; no addresses logged.
+
+**The turtle relay (N4)** is the bundled default: its address and rendezvous id are in
+`core/mesh/relay_default.json`. It runs on a machine of its own that holds nothing else, built from
+`core/mesh/relay-host/` (the same files anyone can use to run their own, below):
+
+- `turtle-net relay` on loopback only (`127.0.0.1:3340`), as a systemd service with a throwaway user and a sandbox;
+  its only file is the rendezvous key, so the id survives restarts.
+- nginx in front: TLS from Let's Encrypt (certbot), at most 16 connections and 30 requests a minute per address
+  (`429` above that), no access log, errors to the journal only. Any other host name, or the bare address, gets nothing.
+- Open ports: 443/tcp (the relay), 80/tcp (ACME challenge and a redirect only), SSH. No UDP: this relay offers no
+  QUIC address discovery, so turtles learn their public address from the peers they reach directly.
+- Logs: the journal is kept in memory only (2 days at most), no syslog files, fail2ban keeps its state in memory.
+  The relay itself logs nothing about connections; nginx passes it no client addresses.
+- Monthly byte budget (`budget.sh`, every 5 minutes): interface totals only. Above the cap (default 1,000 GB) the
+  relay stops until the next month; direct connections between turtles keep working.
+
+**Run your own.** On Debian 12 with a DNS name pointing at the machine: build turtle-net with
+`cargo build --release --locked --features relay`, copy `core/mesh/relay-host/` and the binary over, and run
+`install.sh <host name> <binary>` as root. It prints the setting for turtles: `https://<host>/#<rendezvous id>`
+(Settings > Turtle mesh > Advanced > Relay). Everyone in a project should use the same relay.
+
+**Cross-network test.** `TURTLE_NET_TEST_RELAY=https://<host>/#<id> python3 tests/runtime/test_mesh3.py` runs the
+suite through that relay with every turtle relay-only (the two tests that need a local relay process are skipped).
+Mac CI runs it against the bundled default once its name resolves.
 
 ## 5. Consent
 
@@ -134,7 +157,7 @@ turtle-mesh-1, unchanged. A blocked, paused or removed link, or an expired bindi
 (`net.settle` after every such command); when nothing needs turtle-net it stops.
 
 **Settings (optional).** `organism mesh settings [--relay URL#RENDEZVOUS] [--relay-only on|off]`. Default: direct with
-relay fallback, relay from `core/mesh/relay_default.json` (empty until N4). The app shows these under Advanced.
+relay fallback, relay from `core/mesh/relay_default.json` (the turtle relay, section 4). The app shows these under Advanced.
 
 **App.** Settings > Turtle mesh: a switch, connections with a status dot and a Verified badge, New Connection; Details
 (ID, record, full text, leave) and Advanced (relay, Relay only, limits, shared-folder links). The Wi-Fi-style menu:

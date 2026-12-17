@@ -16,8 +16,8 @@ and pulls. One code entry joins either kind: the joiner sends one card holding b
 card, and keeps whichever invitation comes back.
 
 Settings (file <net folder>/settings.json over the bundled relay_default.json; environment overrides): relay URL,
-rendezvous id, relay_only, bind. Until the turtle relay is live (milestone N4) the bundled default is empty and a
-relay must be set (`organism mesh settings --relay URL#RENDEZVOUS`). Spec: docs/mesh/NET.md.
+rendezvous id, relay_only, bind. The bundled default is the turtle relay (milestone N4); anyone can set their own
+(`organism mesh settings --relay URL#RENDEZVOUS`). Spec: docs/mesh/NET.md.
 """
 import json
 import os
@@ -31,7 +31,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import project as P  # noqa: E402
 
 SOCK_TIMEOUT = 90
-DEFAULT = Path(__file__).resolve().parent / "relay_default.json"     # filled when the turtle relay is live (N4)
+DEFAULT = Path(__file__).resolve().parent / "relay_default.json"     # the turtle relay (N4)
 RV_HEX = 64
 
 
