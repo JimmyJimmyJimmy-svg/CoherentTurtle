@@ -472,6 +472,30 @@ same way with Turtle on or off:
   the Turtle loop starts the apps' server (a process a task started would stay inside the task's sandbox and end with
   it); with Turtle off, `app add` starts it.
 
+## Turtle mesh (opt-in pings between turtles)
+
+Off until you turn it on in Settings > Turtle mesh (or `organism mesh explain`, then `organism mesh on --agree
+<version> --name <name>`; the version is that of the explanation you read). In this version turtles can only ping:
+a hello (name, Turtle version, public key, fingerprint), "are you there" and "yes, I'm here".
+
+- **Carrier**: a folder both people can see (shared iCloud Drive / Dropbox / Syncthing folder, a USB stick, or two
+  turtles on one Mac). No listener, no network code, no server. `organism mesh invite --folder DIR` prints a one-use
+  code; the other side runs `organism mesh join --code CODE --folder DIR` on the same shared folder. Notes are sealed
+  with keys from the code (HMAC-SHA256 keystream, encrypt-then-MAC); hellos are signed with the turtle's own Ed25519
+  key, which proves only that the same turtle answers again.
+- **Inbound is data only**: exactly the declared fields, at most 2 KB per note, 64 notes read per link per pass, 200 a
+  day; notes that do not check out are recorded and ignored, 20 in a day pause the link. A different key on a link
+  pauses it (a changed fingerprint can only lower standing). The mesh code starts no programs, opens no sockets and
+  writes only in the mesh folders.
+- **What it sends**: only the ping fields; 100 notes per link per day, counted before a note is written; each turtle keeps
+  only its newest 20 notes in a shared folder.
+- **Your record**: `.organism/mesh/ledger.jsonl`, append-only, each row chained to the one before (`organism mesh
+  ledger` says whether it is intact). Each turtle records its own side only; there is no score.
+- **Control**: `block`, `resume`, `remove` (Jimmy too), `pause`/`unpause`, `leave --delete` (deletes keys, links,
+  record and your notes in shared folders). The app reads new notes about once a minute while it runs.
+- **Jimmy**, the Originator turtle, is pre-listed as a contact when you turn the mesh on: nothing is sent, no special
+  powers, removable. `organism mesh card` prints a turtle's public contact card (public key + fingerprint only).
+
 ## Turning it off
 
 `organism turtle uninstall` stops the service; `organism turtle off` returns the organism to normal (several sessions

@@ -33,7 +33,7 @@ sys.path[:0] = [str(KIT / "lib"), str(KIT / "core" / "hooks")]
 import organism_common as oc  # noqa: E402
 
 EXCLUDE_DIRS = {"logs", ".git"}
-SECRETS = {".env", ".organism/urgent_hmac.key"}
+SECRETS = {".env", ".organism/urgent_hmac.key", ".organism/mesh/identity.json", ".organism/mesh/links.json"}  # mesh: keys + link codes
 
 
 def _sha(p: Path) -> str:

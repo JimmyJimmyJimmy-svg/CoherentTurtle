@@ -1154,6 +1154,7 @@ struct SettingsView: View {
             FoldersSection()
             CapabilitiesSection()
             AppsSection()
+            MeshSection()
             Section("Models \(m.turtleName) uses") {
                 if let issue = Presenter.engineIssue(m.state) {
                     // the chosen model could not run: the engine's own words, and the fixes besides choosing below

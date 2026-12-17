@@ -175,6 +175,7 @@ final class AppModel: ObservableObject {
     lazy var windows = Windows(model: self)
     private var timer: Timer?
     private var polling = false
+    private var meshTick = 0
     var console: Process?      // (Updater stops it before an update)
     let preview: Bool
 
@@ -352,6 +353,9 @@ final class AppModel: ObservableObject {
         }
         stateError = err ?? adoptProblem
         error = stateError
+        // turtle mesh (opt-in): read new notes and answer pings about once a minute; a no-op while it is off
+        meshTick += 1
+        if meshTick % 12 == 1 { Task { _ = await Mesh.call(toolkit, ["sync"], as: MeshOK.self) } }
         // an engine problem: look once per problem for Unsloth Studio's server (offered as a fix)
         if let i = Presenter.engineIssue(s) {
             if i.line != unslothCheckedFor {

@@ -44,6 +44,8 @@ usage: organism <command> [args]   (every command takes --help)
   image models|get|ask|jobs|make    pictures from open image models (stable-diffusion.cpp), one step of the work
   app add|list|open|calls|set|revoke|remove
                                     apps Turtle builds, served on this machine, using its model, pictures and browser
+  mesh explain|on|status|invite|join|ping|sync|block|remove|ledger|card|pause|leave
+                                    opt-in turtle-to-turtle pings (off until you agree; see explain)
   sensors drift|host                discipline-drift sensor / host watchdog (file surprises)
   cron print|install [--yes]        the generic crontab for this organism
   backup|restore                    archive the organism / restore it into an empty directory
@@ -124,6 +126,7 @@ case "$cmd" in
   model)     exec $PY "$KIT/core/model/model.py" "$@" ;;
   image)     exec $PY "$KIT/core/model/image.py" "$@" ;;
   app)       exec $PY "$KIT/core/runtime/runtime.py" "$@" ;;
+  mesh)      exec $PY "$KIT/core/mesh/mesh.py" "$@" ;;
   context)   exec $PY "$KIT/lib/context_budget.py" "$@" ;;
   sensors)
     sub="${1:-}"; [[ $# -gt 0 ]] && shift

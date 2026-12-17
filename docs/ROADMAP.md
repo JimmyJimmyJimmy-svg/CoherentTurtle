@@ -5,6 +5,9 @@ we have the best possible local model agent app").
 
 ## Networked turtles (one turtle per device, swarming across devices)
 
+First step shipped in 0.1.4: opt-in pings between turtles over a shared folder (`organism mesh`, docs/TURTLE.md
+"Turtle mesh"). Sharing walls or tasks is not in it yet.
+
 The idea, in the owner's words: *"Turtles can be networked incredibly easily by just using our wall framework -- have a
 shared subdir for walls that each networked device keeps a copy of, and then turtles can be swarmed across multiple
 devices."*

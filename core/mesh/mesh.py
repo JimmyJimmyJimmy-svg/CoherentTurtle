@@ -1,0 +1,896 @@
+#!/usr/bin/env python3
+"""organism mesh: opt-in turtle-to-turtle pings (Turtle 0.1.4).
+
+Off until the owner agrees to the explanation (`mesh explain`, `mesh on --agree <version>`). Ping only: a hello
+(name, Turtle version, public key, fingerprint), "are you there" and "yes, I'm here". Rules (the project's network
+boundary rules for links between agent teams): each turtle records its own side only; no trust or reputation
+score; keys prove continuity of one turtle only and a changed key or fingerprint can only lower standing (the link
+pauses); harm is bounded on what goes OUT (only the declared ping fields, per-link daily caps reserved before a
+message is written) and on CONTROL (an incoming message is parsed as data and recorded; it can never run anything,
+touch files outside the mesh folders, or change a setting); a turtle can always cut a link, locally, with the other
+side unreachable.
+
+Carrier: a folder both people can see (shared iCloud Drive / Dropbox / Syncthing folder, a USB stick, or two turtles
+on one Mac). No listener, no network code, no server of ours. Messages are sealed with keys derived from the one-use
+invite code (HMAC-SHA256 keystream + HMAC-SHA256 tag, encrypt-then-MAC), so the folder service sees opaque bytes.
+
+This module deliberately imports nothing that starts programs (tests check it).
+"""
+import base64
+import fcntl
+import hashlib
+import hmac
+import json
+import os
+import re
+import secrets
+import shutil
+import stat
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import ed25519  # noqa: E402
+
+PROTOCOL = "turtle-mesh-1"
+MAGIC = b"TMESH1"
+CODE_PREFIX = "turtle-mesh1-"
+MAX_MSG = 2048            # bytes of one sealed message on disk
+MAX_SCAN = 64             # message files read per link per pass
+MAX_LIST = 4096           # directory entries looked at per link per pass
+IN_DAY = 200              # accepted messages per link per day
+OUT_DAY = 100             # messages we write per link per day (reserved before writing)
+SLIP_DAY = 20             # refused files per link per day before the link pauses itself
+KEEP_OWN = 20             # our own newest files kept in a shared folder (older ones removed)
+MAX_REFUSED = 512
+NAME_MAX = 40
+KINDS = {"hello": {"name", "version", "pub", "sig"}, "ping": {"nonce"}, "pong": {"reply_to"}}
+JIMMY = Path(__file__).resolve().parent / "jimmy.json"
+
+EXPLAIN = [
+    ["What turtle mesh is",
+     "Turtle mesh lets your turtle say hello to turtles run by people you know. In this version turtles can only "
+     "ping each other: \"are you there?\" and \"yes, I'm here\", with each turtle's name and Turtle version. "
+     "Nothing else. It is off unless you turn it on."],
+    ["What is shared",
+     "Each message carries only: the name you give your turtle, the Turtle version, a public code that lets the "
+     "other turtle recognise yours next time, a random number, and the time. Never your files, folders, prompts, "
+     "chats, results, models, keys or anything your turtle is working on."],
+    ["How messages travel",
+     "There is no Turtle server. You and the other person choose a folder you can both see, for example a shared "
+     "iCloud Drive or Dropbox folder, and your turtles leave small locked notes there for each other. Only the two "
+     "turtles that share the invite code can read them; the folder service sees only scrambled notes (it can see that "
+     "notes exist, how big they are and when they were written). Your turtle never opens a network port. It checks for notes while Turtle is running."],
+    ["What an incoming ping can do",
+     "Nothing except be recorded. A note from another turtle cannot run anything, open or change your files, change "
+     "your settings or reach your turtle's model. Notes that are too big, come too often or don't check out are "
+     "ignored and counted; if too many bad notes arrive on one link, Turtle pauses that link and shows it in "
+     "Settings."],
+    ["Your own record",
+     "Your turtle keeps its own record of every hello, ping and reply it sent and received, on this Mac, in order. The other "
+     "turtle keeps its own. Nobody keeps a central copy and nobody scores anyone. You can read your record any time "
+     "in Settings."],
+    ["Jimmy",
+     "When you turn the mesh on, Jimmy, the Originator turtle run by Turtle's creator, is added to your contacts. "
+     "Nothing is sent to Jimmy and Jimmy is not told; it has no special powers and never sees your files, prompts or "
+     "work. You can remove Jimmy like any other contact."],
+    ["You stay in control",
+     "You can block or remove any turtle, pause the mesh, or leave it and delete your record whenever you like. "
+     "Leaving deletes your mesh keys, contacts and record from this Mac and removes the notes your turtle left in "
+     "shared folders. What the other person's turtle already received stays in their own record."],
+    ["Invite codes",
+     "An invite code links your turtle with one other turtle. Send it only to someone you know, in a way you trust. "
+     "The first turtle that answers a code is the one that is linked; if a different turtle later shows up on that "
+     "link, Turtle pauses it and tells you."],
+]
+EXPLAIN_VERSION = hashlib.sha256(json.dumps(EXPLAIN).encode()).hexdigest()[:12]
+
+
+class Refused(Exception):
+    pass
+
+
+# ---------------------------------------------------------------- store
+
+def home() -> Path:
+    env = os.environ.get("MESH_HOME")
+    if env:
+        return Path(env)
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "lib"))
+    from organism_common import org_root
+    return org_root() / ".organism" / "mesh"
+
+
+def now() -> float:
+    return time.time()
+
+
+def iso(t=None) -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now() if t is None else t))
+
+
+def today() -> str:
+    return time.strftime("%Y-%m-%d", time.gmtime(now()))
+
+
+def _write(path: Path, data: dict, private=False):
+    tmp = path.with_name(path.name + ".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600 if private else 0o644)
+    with os.fdopen(fd, "w") as f:
+        json.dump(data, f, indent=1, sort_keys=True)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+
+
+def _read(path: Path, default):
+    try:
+        return json.loads(path.read_text())
+    except FileNotFoundError:
+        return default
+
+
+class Store:
+    def __init__(self, root: Path, create=False):
+        self.root = root
+        self.create = create
+
+    def __enter__(self):
+        self.lockf = None
+        if not self.root.is_dir():
+            if not self.create:          # nothing is written anywhere before the owner turns the mesh on
+                self.consent, self.links = {"on": False}, {}
+                return self
+            self.root.mkdir(parents=True, exist_ok=True)
+        os.chmod(self.root, 0o700)
+        self.lockf = open(self.root / ".lock", "a")
+        fcntl.flock(self.lockf, fcntl.LOCK_EX)
+        self.consent = _read(self.root / "consent.json", {"on": False})
+        self.links = _read(self.root / "links.json", {})
+        return self
+
+    def __exit__(self, *a):
+        if self.lockf:
+            fcntl.flock(self.lockf, fcntl.LOCK_UN)
+            self.lockf.close()
+
+    def save(self):
+        _write(self.root / "consent.json", self.consent)
+        _write(self.root / "links.json", self.links, private=True)
+
+    def identity(self):
+        return _read(self.root / "identity.json", None)
+
+    # the ledger: our side only, append-only, each row chained to the one before
+    def log(self, link, direction, kind, result, **fields):
+        path = self.root / "ledger.jsonl"
+        prev, gap = "0" * 64, False
+        if path.exists():
+            with open(path, "rb") as f:
+                try:
+                    f.seek(-65536, os.SEEK_END)
+                except OSError:
+                    f.seek(0)
+                for line in reversed(f.read().splitlines()):
+                    try:
+                        prev = json.loads(line)["h"]
+                        break
+                    except (ValueError, KeyError, TypeError):
+                        gap = True       # a torn or damaged line: chain from the last good one and say so
+        if gap:
+            fields["after_damaged_entry"] = True
+        row = {"at": iso(), "link": link, "dir": direction, "kind": kind, "result": result, **fields, "prev": prev}
+        row["h"] = hashlib.sha256((prev + json.dumps(row, sort_keys=True)).encode()).hexdigest()
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        with os.fdopen(fd, "a") as f:
+            f.write(json.dumps(row, sort_keys=True) + "\n")
+            f.flush()
+            os.fsync(f.fileno())
+
+
+def ledger_rows(root: Path):
+    path = root / "ledger.jsonl"
+    if not path.exists():
+        return [], True
+    rows, ok, prev = [], True, "0" * 64
+    for line in path.read_text(errors="replace").splitlines():
+        try:
+            r = json.loads(line)
+            h = r.pop("h")
+        except (ValueError, KeyError, TypeError, AttributeError):
+            ok = False
+            continue
+        if r.get("prev") != prev or hashlib.sha256((prev + json.dumps(r, sort_keys=True)).encode()).hexdigest() != h:
+            ok = False
+        r["h"] = h
+        prev = h
+        rows.append(r)
+    return rows, ok
+
+
+# ---------------------------------------------------------------- crypto and wire
+
+def _k(secret: bytes, label: str) -> bytes:
+    return hmac.new(secret, label.encode(), hashlib.sha256).digest()
+
+
+def tag_of(secret: bytes) -> str:
+    return _k(secret, "tag").hex()[:24]
+
+
+def fingerprint(pub_hex: str) -> str:
+    h = hashlib.sha256(bytes.fromhex(pub_hex)).hexdigest()[:16].upper()
+    return "-".join(h[i:i + 4] for i in range(0, 16, 4))
+
+
+def _stream(key: bytes, nonce: bytes, n: int) -> bytes:
+    out, i = b"", 0
+    while len(out) < n:
+        out += hmac.new(key, nonce + i.to_bytes(4, "big"), hashlib.sha256).digest()
+        i += 1
+    return out[:n]
+
+
+def seal(secret: bytes, role: str, seq: int, body: dict) -> bytes:
+    plain = json.dumps(body, sort_keys=True, separators=(",", ":")).encode()
+    header = MAGIC + role.encode() + seq.to_bytes(8, "big")
+    nonce = secrets.token_bytes(16)
+    ct = bytes(a ^ b for a, b in zip(plain, _stream(_k(secret, "enc" + role), nonce, len(plain))))
+    mac = hmac.new(_k(secret, "mac" + role), header + nonce + ct, hashlib.sha256).digest()
+    return header + nonce + ct + mac
+
+
+def unseal(secret: bytes, role: str, seq: int, blob: bytes) -> dict:
+    if len(blob) > MAX_MSG:
+        raise Refused("too big")
+    if len(blob) < 15 + 16 + 32 + 2:
+        raise Refused("too small")
+    header, nonce, ct, mac = blob[:15], blob[15:31], blob[31:-32], blob[-32:]
+    if header != MAGIC + role.encode() + seq.to_bytes(8, "big"):
+        raise Refused("wrong header")
+    want = hmac.new(_k(secret, "mac" + role), header + nonce + ct, hashlib.sha256).digest()
+    if not hmac.compare_digest(want, mac):
+        raise Refused("does not check out")
+    plain = bytes(a ^ b for a, b in zip(ct, _stream(_k(secret, "enc" + role), nonce, len(ct))))
+    try:
+        body = json.loads(plain.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        raise Refused("not readable")
+    return typed(body)
+
+
+def _hex(v, n):
+    return isinstance(v, str) and len(v) == n and re.fullmatch(r"[0-9a-f]+", v) is not None
+
+
+def typed(body) -> dict:
+    """Exactly the declared fields, each of the declared type and size; anything else is refused."""
+    if not isinstance(body, dict) or body.get("kind") not in KINDS:
+        raise Refused("unknown kind")
+    want = KINDS[body["kind"]] | {"kind", "at"}
+    if set(body) != want:
+        raise Refused("unexpected fields")
+    if not isinstance(body["at"], int) or isinstance(body["at"], bool):
+        raise Refused("bad time")
+    k = body["kind"]
+    if k == "hello":
+        if not (isinstance(body["name"], str) and 0 < len(body["name"]) <= NAME_MAX):
+            raise Refused("bad name")
+        if not (isinstance(body["version"], str) and re.fullmatch(r"[0-9A-Za-z.\-]{1,20}", body["version"])):
+            raise Refused("bad version")
+        if not (_hex(body["pub"], 64) and _hex(body["sig"], 128)):
+            raise Refused("bad key")
+        body["name"] = clean_name(body["name"])
+        if not body["name"]:
+            raise Refused("bad name")
+    elif k == "ping" and not _hex(body["nonce"], 32):
+        raise Refused("bad ping")
+    elif k == "pong" and not _hex(body["reply_to"], 32):
+        raise Refused("bad reply")
+    return body
+
+
+def clean_name(s: str) -> str:
+    s = "".join(c for c in s if c.isprintable() and c not in "‪‫‬‭‮⁦⁧⁨⁩")
+    return " ".join(s.split())[:NAME_MAX]
+
+
+def hello_bytes(tag: str, role: str, pub: str) -> bytes:
+    return f"{PROTOCOL}|hello|{tag}|{role}|{pub}".encode()
+
+
+def encode_code(secret: bytes) -> str:
+    return CODE_PREFIX + base64.b32encode(secret).decode().rstrip("=").lower()
+
+
+def decode_code(code: str) -> bytes:
+    code = "".join(code.split()).lower()
+    if not code.startswith(CODE_PREFIX):
+        raise Refused("that is not a turtle mesh invite code")
+    raw = code[len(CODE_PREFIX):].upper()
+    try:
+        secret = base64.b32decode(raw + "=" * (-len(raw) % 8))
+    except ValueError:
+        raise Refused("that invite code is damaged")
+    if len(secret) != 32:
+        raise Refused("that invite code is damaged")
+    return secret
+
+
+# ---------------------------------------------------------------- links
+
+def app_version() -> str:
+    env = os.environ.get("TURTLE_APP_VERSION")
+    if env and re.fullmatch(r"[0-9A-Za-z.\-]{1,20}", env):
+        return env
+    brand = Path(__file__).resolve().parents[2] / "mac" / "brand.env"
+    try:
+        m = re.search(r'^APP_VERSION="([0-9A-Za-z.\-]{1,20})"', brand.read_text(), re.M)
+        return m.group(1) if m else "0"
+    except OSError:
+        return "0"
+
+
+def mailbox(link: dict, role: str) -> Path:
+    return Path(link["folder"]) / "turtle-mesh" / link["tag"] / role
+
+
+def plain_dir(link: dict, role: str, make=False) -> Path:
+    """The mailbox, every step of it a real directory (never a symlink); else Refused."""
+    p = Path(link["folder"])
+    for part in ("turtle-mesh", link["tag"], role):
+        p = p / part
+        if make:
+            try:
+                os.mkdir(p, 0o755)
+            except FileExistsError:
+                pass
+            except OSError:
+                raise Refused("the shared folder can't be written")
+        try:
+            st_ = os.lstat(p)
+        except OSError:
+            raise Refused("the shared folder isn't there")
+        if not stat.S_ISDIR(st_.st_mode):
+            raise Refused("the shared folder has something unexpected in it")
+    return p
+
+
+def day_count(link: dict, key: str) -> int:
+    c = link.setdefault("counts", {})
+    if c.get("day") != today():
+        c.clear()
+        c["day"] = today()
+    return c.get(key, 0)
+
+
+def bump(link: dict, key: str):
+    day_count(link, key)
+    link["counts"][key] = link["counts"].get(key, 0) + 1
+
+
+def send(st: Store, lid: str, kind: str, **fields):
+    """Write one message to the shared folder. The day's allowance is reserved (counted and saved) before writing."""
+    link = st.links[lid]
+    if day_count(link, "out") >= OUT_DAY:
+        st.log(lid, "out", kind, "refused", note="daily limit for this link reached")
+        raise Refused("daily message limit for this turtle reached; try tomorrow")
+    secret = bytes.fromhex(link["secret"])
+    seq = link.get("out_seq", 0) + 1
+    link["out_seq"] = seq
+    bump(link, "out")
+    st.save()
+    body = {"kind": kind, "at": int(now()), **fields}
+    blob = seal(secret, link["role"], seq, body)
+    try:
+        box = plain_dir(link, link["role"], make=True)
+        tmp = box / f".{seq:010d}.{secrets.token_hex(6)}.tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+        with os.fdopen(fd, "wb") as f:
+            f.write(blob)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, box / f"{seq:010d}.msg")
+    except Refused as e:
+        st.log(lid, "out", kind, "not written", note=str(e))
+        raise
+    except OSError:
+        st.log(lid, "out", kind, "not written", note="the shared folder can't be written")
+        raise Refused("the shared folder can't be written")
+    st.log(lid, "out", kind, "sent", seq=seq, bytes=len(blob), sha256=hashlib.sha256(blob).hexdigest())
+    own_files(box, keep=KEEP_OWN)
+    return seq
+
+
+def own_files(box: Path, keep: int):
+    """Remove our older notes (plain files with our name pattern only; never follows a link)."""
+    try:
+        own = sorted(n for n in os.listdir(box) if re.fullmatch(r"[0-9]{10}\.msg", n))
+    except OSError:
+        return
+    for n in (own[:-keep] if keep else own):
+        try:
+            if stat.S_ISREG(os.lstat(box / n).st_mode):
+                os.unlink(box / n)
+        except OSError:
+            pass
+
+
+def send_hello(st: Store, lid: str):
+    ident = st.identity()
+    link = st.links[lid]
+    sig = ed25519.sign(bytes.fromhex(ident["seed"]), hello_bytes(link["tag"], link["role"], ident["pub"])).hex()
+    send(st, lid, "hello", name=st.consent["name"], version=app_version(), pub=ident["pub"], sig=sig)
+
+
+def pause(st: Store, lid: str, why: str, identity=False):
+    link = st.links[lid]
+    if identity:
+        link["identity_changed"] = True     # kept for good: this link can't be resumed, only removed
+    if link["state"] not in ("blocked",):
+        link["state"] = "paused"
+        link["note"] = why
+        st.save()
+        st.log(lid, "local", "pause", "done", note=why)
+
+
+def slip(st: Store, lid: str, name: str, why: str):
+    link = st.links[lid]
+    refused = link.setdefault("refused", [])
+    if name in refused:
+        return
+    refused.append(name)
+    del refused[:-MAX_REFUSED]
+    bump(link, "slip")
+    st.save()
+    st.log(lid, "in", "unknown", "refused", file=name[:40], note=why)
+    if day_count(link, "slip") >= SLIP_DAY and link["state"] == "live":
+        pause(st, lid, "This turtle sent too many notes that didn't check out, so Turtle paused the link.")
+
+
+def receive(st: Store, lid: str) -> int:
+    """Read the other turtle's new notes. Returns the number accepted. Data only: nothing here runs anything."""
+    link = st.links[lid]
+    if link["state"] in ("blocked", "paused", "contact") or not link.get("folder"):
+        return 0
+    peer = "b" if link["role"] == "a" else "a"
+    try:
+        box = plain_dir(link, peer)
+    except Refused:
+        return 0
+    todo = []
+    try:
+        with os.scandir(box) as it:
+            for i, e in enumerate(it):
+                if i >= MAX_LIST:
+                    break
+                n = e.name     # only our exact name pattern counts; sync-tool files (.icloud, conflict copies) are ignored
+                if re.fullmatch(r"[0-9]{10}\.msg", n) and int(n[:10]) > link.get("in_seq", 0) \
+                        and n not in link.get("refused", []):
+                    todo.append(n)
+    except OSError:
+        return 0
+    accepted = 0
+    secret = bytes.fromhex(link["secret"])
+    for n in sorted(todo)[:MAX_SCAN]:
+        if link["state"] != "live" and link["state"] != "waiting":
+            break
+        if day_count(link, "in") >= IN_DAY:
+            st.log(lid, "in", "unknown", "deferred", note="daily limit reached; the rest is read tomorrow")
+            break
+        seq = int(n[:10])
+        if seq <= link.get("in_seq", 0):
+            continue
+        try:
+            fd = os.open(box / n, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0))
+        except OSError:
+            slip(st, lid, n, "could not be opened as a plain file")
+            continue
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                slip(st, lid, n, "not a plain file")
+                continue
+            blob = os.read(fd, MAX_MSG + 1)
+        finally:
+            os.close(fd)
+        try:
+            body = unseal(secret, peer, seq, blob)
+            if link["state"] == "waiting" and body["kind"] != "hello":
+                raise Refused("a hello must come first")
+            handle(st, lid, seq, body, blob)
+        except Refused as e:
+            slip(st, lid, n, str(e))
+            continue
+        accepted += 1
+    return accepted
+
+
+def handle(st: Store, lid: str, seq: int, body: dict, blob: bytes):
+    link = st.links[lid]
+    if seq > link.get("in_seq", 0) + 1 and link.get("in_seq", 0) > 0:
+        st.log(lid, "in", "gap", "not received", note=f"{seq - link['in_seq'] - 1} earlier notes were not there")
+    link["in_seq"] = seq
+    link["last_seen"] = iso()
+    bump(link, "in")
+    meta = {"seq": seq, "bytes": len(blob), "sha256": hashlib.sha256(blob).hexdigest()}
+    k = body["kind"]
+    if k == "hello":
+        peer = "b" if link["role"] == "a" else "a"
+        if not ed25519.verify(bytes.fromhex(body["pub"]), hello_bytes(link["tag"], peer, body["pub"]),
+                              bytes.fromhex(body["sig"])):
+            link["in_seq"] = seq
+            st.save()
+            raise Refused("hello signature does not check out")
+        fp = fingerprint(body["pub"])
+        if link.get("peer_pub") and link["peer_pub"] != body["pub"]:
+            st.save()
+            st.log(lid, "in", "hello", "identity changed", **meta, fingerprint=fp, was=link.get("fingerprint"))
+            pause(st, lid, "A different turtle answered on this link (its fingerprint changed), so Turtle paused it. "
+                           "If you expected this, remove the link and send a new invite.", identity=True)
+            return
+        link.update(peer_pub=body["pub"], fingerprint=fp, version=body["version"])
+        if link.get("name") != body["name"]:
+            link["name"] = body["name"]
+        if link["state"] == "waiting":
+            link["state"] = "live"
+        st.save()
+        st.log(lid, "in", "hello", "accepted", **meta, name=body["name"], fingerprint=fp, version=body["version"])
+        return
+    if k == "ping":
+        st.save()
+        st.log(lid, "in", "ping", "accepted", **meta)
+        try:
+            send(st, lid, "pong", reply_to=body["nonce"])
+        except Refused:
+            pass
+        return
+    if k == "pong":
+        pending = link.get("pending", [])
+        hit = next((p for p in pending if p["nonce"] == body["reply_to"]), None)
+        if not hit:
+            st.save()
+            raise Refused("a reply to a ping we did not send")
+        link["pending"] = [p for p in pending if p is not hit]
+        link["last_pong"] = iso()
+        st.save()
+        st.log(lid, "in", "pong", "accepted", **meta, round_trip_s=round(now() - hit["t"], 1))
+
+
+# ---------------------------------------------------------------- commands
+
+def need_on(st: Store):
+    if not st.consent.get("on"):
+        raise Refused("turtle mesh is off; read `organism mesh explain` and turn it on first")
+
+
+def need_current(st: Store):
+    """Anything that reads or sends needs the owner's agreement to the CURRENT explanation and the mesh not paused.
+    Cutting (block, remove, pause, leave) never needs it."""
+    need_on(st)
+    if st.consent.get("agreed") != EXPLAIN_VERSION:
+        raise Refused("the explanation changed; read it again and agree before your turtle reads or sends anything")
+    if st.consent.get("paused"):
+        raise Refused("turtle mesh is paused")
+
+
+def need_link(st: Store, lid: str) -> dict:
+    if lid not in st.links:
+        raise Refused(f"no turtle with id {lid}")
+    return st.links[lid]
+
+
+def new_id(st: Store) -> str:
+    while True:
+        i = "t" + secrets.token_hex(4)
+        if i not in st.links:
+            return i
+
+
+def check_folder(folder: str, root: Path) -> str:
+    f = Path(folder).expanduser()
+    if not f.is_dir():
+        raise Refused("that folder doesn't exist")
+    f, r = f.resolve(), root.resolve()
+    if f == r or r in f.parents:
+        raise Refused("choose a shared folder outside Turtle's own mesh folder")
+    return str(f)
+
+
+def jimmy_card():
+    try:
+        c = json.loads(JIMMY.read_text())
+    except (OSError, ValueError):
+        return None
+    pub = c.get("public_key")
+    return {"name": "Jimmy", "subtitle": "Originator turtle",
+            "pub": pub if _hex(pub, 64) else None,
+            "fingerprint": fingerprint(pub) if _hex(pub, 64) else None}
+
+
+def cmd_on(st: Store, agree: str, name: str):
+    if agree != EXPLAIN_VERSION:
+        raise Refused("please read the current explanation first (`organism mesh explain`); "
+                      f"agree with --agree {EXPLAIN_VERSION}")
+    name = clean_name(name or "")
+    if not name:
+        raise Refused("give your turtle a name others will see")
+    if not st.identity():
+        seed = secrets.token_bytes(32)
+        _write(st.root / "identity.json", {"seed": seed.hex(), "pub": ed25519.public_key(seed).hex(),
+                                           "created_at": iso()}, private=True)
+    first = not st.consent.get("agreed_at")
+    st.consent.update(on=True, paused=False, name=name, agreed=EXPLAIN_VERSION, agreed_at=iso())
+    if first and not st.consent.get("jimmy_removed") and "jimmy" not in st.links:
+        j = jimmy_card()
+        if j:
+            st.links["jimmy"] = {"id": "jimmy", "state": "contact", "name": j["name"], "subtitle": j["subtitle"],
+                                 "peer_pub": j["pub"], "fingerprint": j["fingerprint"], "created_at": iso(),
+                                 "note": None if j["pub"] else "Jimmy's contact card arrives with a later update."}
+    st.save()
+    st.log(None, "local", "on", "done", explain=EXPLAIN_VERSION, name=name)
+    if "jimmy" in st.links and first:
+        st.log("jimmy", "local", "contact", "added", name="Jimmy", fingerprint=st.links["jimmy"].get("fingerprint"),
+               note="pre-listed Originator turtle; nothing sent")
+
+
+def cmd_invite(st: Store, folder: str, label: str):
+    need_current(st)
+    secret = secrets.token_bytes(32)
+    lid = new_id(st)
+    st.links[lid] = {"id": lid, "role": "a", "secret": secret.hex(), "tag": tag_of(secret),
+                     "folder": check_folder(folder, st.root), "state": "waiting", "name": clean_name(label or "") or
+                     "Invited turtle", "created_at": iso()}
+    st.save()
+    st.log(lid, "local", "invite", "made", folder_name=Path(folder).name[:60])
+    send_hello(st, lid)
+    return {"id": lid, "code": encode_code(secret)}
+
+
+def cmd_join(st: Store, code: str, folder: str, label: str):
+    need_current(st)
+    secret = decode_code(code)
+    tag = tag_of(secret)
+    if any(l.get("tag") == tag for l in st.links.values()):
+        raise Refused("this invite code is already used on this turtle")
+    lid = new_id(st)
+    st.links[lid] = {"id": lid, "role": "b", "secret": secret.hex(), "tag": tag,
+                     "folder": check_folder(folder, st.root), "state": "waiting",
+                     "name": clean_name(label or "") or "New turtle", "created_at": iso()}
+    st.save()
+    st.log(lid, "local", "join", "made", folder_name=Path(folder).name[:60])
+    send_hello(st, lid)
+    receive(st, lid)
+    return {"id": lid}
+
+
+def cmd_ping(st: Store, lid: str):
+    need_current(st)
+    link = need_link(st, lid)
+    if link["state"] != "live":
+        raise Refused({"contact": "this is a contact card only; there is no link to ping",
+                       "waiting": "the other turtle hasn't said hello yet",
+                       "paused": "this link is paused", "blocked": "this turtle is blocked"}.get(link["state"], "no"))
+    nonce = secrets.token_hex(16)
+    link.setdefault("pending", []).append({"nonce": nonce, "t": now()})
+    link["pending"] = link["pending"][-20:]
+    link["last_ping"] = iso()
+    st.save()
+    return {"seq": send(st, lid, "ping", nonce=nonce)}
+
+
+def cmd_sync(st: Store):
+    if not st.consent.get("on") or st.consent.get("paused") or st.consent.get("agreed") != EXPLAIN_VERSION:
+        return {"accepted": 0}
+    n = 0
+    for lid in list(st.links):
+        try:                       # one link's trouble never stops the others
+            n += receive(st, lid)
+        except Exception as e:     # noqa: BLE001
+            try:
+                st.log(lid, "in", "unknown", "error", note=type(e).__name__)
+            except Exception:      # noqa: BLE001
+                pass
+    return {"accepted": n}
+
+
+def remove_own_notes(link: dict):
+    """Our notes and then the empty folders (ours, the link's, turtle-mesh) in the shared folder; never follows links."""
+    if not (link.get("folder") and link.get("tag") and link.get("role")):
+        return
+    try:
+        box = plain_dir(link, link["role"])
+    except Refused:
+        return
+    own_files(box, keep=0)
+    try:
+        for n in os.listdir(box):
+            if n.startswith(".") and n.endswith(".tmp") and stat.S_ISREG(os.lstat(box / n).st_mode):
+                os.unlink(box / n)
+    except OSError:
+        pass
+    for d in (box, box.parent, box.parent.parent):
+        try:
+            os.rmdir(d)          # only if empty
+        except OSError:
+            break
+
+
+def cmd_block(st: Store, lid: str):
+    link = need_link(st, lid)
+    link["state"] = "blocked"
+    link["note"] = "Blocked by you. Nothing from this turtle is read and nothing is sent to it."
+    link.pop("pending", None)
+    st.save()
+    remove_own_notes(link)
+    st.log(lid, "local", "block", "done")
+
+
+def cmd_resume(st: Store, lid: str):
+    link = need_link(st, lid)
+    if link["state"] not in ("paused", "blocked"):
+        raise Refused("this link isn't paused or blocked")
+    if link.get("identity_changed"):
+        raise Refused("a different turtle answered on this link; remove it and send a new invite instead")
+    link["state"] = "live" if link.get("peer_pub") and link.get("secret") else "waiting"
+    if not link.get("secret"):
+        link["state"] = "contact"
+    link["note"] = None
+    link.get("counts", {}).pop("slip", None)
+    st.save()
+    st.log(lid, "local", "resume", "done")
+
+
+def cmd_remove(st: Store, lid: str):
+    link = need_link(st, lid)
+    remove_own_notes(link)
+    del st.links[lid]
+    if lid == "jimmy":
+        st.consent["jimmy_removed"] = True
+    st.save()
+    st.log(lid, "local", "remove", "done")
+
+
+def cmd_leave(st: Store):
+    for link in st.links.values():
+        remove_own_notes(link)
+    for n in ("links.json", "identity.json", "ledger.jsonl", "consent.json", "links.json.tmp", "consent.json.tmp",
+              "identity.json.tmp", ".lock"):
+        try:
+            (st.root / n).unlink()
+        except FileNotFoundError:
+            pass
+    st.links, st.consent = {}, {"on": False}
+
+
+def public_link(link: dict) -> dict:
+    keep = ("id", "name", "subtitle", "state", "fingerprint", "version", "last_seen", "last_ping", "last_pong",
+            "note", "created_at")
+    out = {k: link.get(k) for k in keep if link.get(k) is not None}
+    out["contact_only"] = link["state"] == "contact"
+    out["folder_name"] = Path(link["folder"]).name if link.get("folder") else None
+    out["waiting_reply"] = bool(link.get("pending"))
+    j = jimmy_card()
+    out["is_jimmy"] = link["id"] == "jimmy" or bool(j and j["pub"] and link.get("peer_pub") == j["pub"])
+    if out["is_jimmy"]:
+        out["subtitle"] = "Originator turtle"
+    elif "jimmy" in (link.get("name") or "").lower() or "originator" in (link.get("name") or "").lower():
+        out["subtitle"] = "Not the Originator turtle"
+    return out
+
+
+def cmd_status(st: Store) -> dict:
+    ident = st.identity()
+    me = None
+    if ident and st.consent.get("on"):
+        me = {"name": st.consent.get("name"), "fingerprint": fingerprint(ident["pub"])}
+    return {"on": bool(st.consent.get("on")), "paused": bool(st.consent.get("paused")),
+            "explain_version": EXPLAIN_VERSION, "agreed_version": st.consent.get("agreed"),
+            "needs_new_agreement": bool(st.consent.get("on") and st.consent.get("agreed") != EXPLAIN_VERSION),
+            "me": me, "links": [public_link(l) for l in st.links.values()],
+            "limits": {"message_bytes": MAX_MSG, "in_per_day": IN_DAY, "out_per_day": OUT_DAY,
+                       "bad_notes_before_pause": SLIP_DAY}}
+
+
+def cmd_card(st: Store) -> dict:
+    need_on(st)
+    ident = st.identity()
+    return {"protocol": PROTOCOL, "name": st.consent.get("name"), "public_key": ident["pub"],
+            "fingerprint": fingerprint(ident["pub"])}
+
+
+USAGE = """usage: organism mesh <command>   (opt-in turtle-to-turtle pings; off until you agree)
+  explain [--json]                      what the mesh is, what is shared and what never is
+  on --agree VERSION --name NAME        turn it on (VERSION is printed by explain)
+  status [--json]                       on/off, your turtle, your links
+  invite --folder DIR [--label L]       make a one-use invite code for a folder you share with someone
+  join --code CODE --folder DIR [--label L]
+  ping ID                               are you there?
+  sync [--json]                         read new notes and answer pings (the app runs this while open)
+  block ID | resume ID | remove ID      cut, restore or forget one turtle (Jimmy too)
+  ledger [--json] [--limit N]           your own record of everything sent and received
+  card [--json]                         your public contact card (public key + fingerprint only)
+  pause | unpause                       stop / restart all mesh reading and writing, keeping your record
+  leave --delete                        turn it off and delete keys, links, record and your notes in shared folders
+"""
+
+
+def arg(args, flag, default=None):
+    if flag in args:
+        i = args.index(flag)
+        if i + 1 < len(args):
+            return args[i + 1]
+        raise Refused(f"{flag} needs a value")
+    return default
+
+
+def main(argv):
+    if not argv or argv[0] in ("-h", "--help", "help"):
+        print(USAGE)
+        return 0
+    cmd, args = argv[0], argv[1:]
+    as_json = "--json" in args
+    try:
+        if cmd == "explain":
+            out = {"version": EXPLAIN_VERSION, "title": "Turtle mesh",
+                   "sections": [{"heading": h, "text": t} for h, t in EXPLAIN]}
+            if as_json:
+                print(json.dumps(out))
+            else:
+                print("Turtle mesh\n")
+                for h, t in EXPLAIN:
+                    print(f"{h}\n  {t}\n")
+                print(f"To turn it on: organism mesh on --agree {EXPLAIN_VERSION} --name \"<your turtle's name>\"")
+            return 0
+        with Store(home(), create=cmd == "on") as st:
+            if cmd == "on":
+                cmd_on(st, arg(args, "--agree", ""), arg(args, "--name", ""))
+                out = cmd_status(st)
+            elif cmd == "status":
+                out = cmd_status(st)
+            elif cmd == "invite":
+                out = cmd_invite(st, arg(args, "--folder", ""), arg(args, "--label", ""))
+            elif cmd == "join":
+                out = cmd_join(st, arg(args, "--code", ""), arg(args, "--folder", ""), arg(args, "--label", ""))
+            elif cmd == "ping":
+                out = cmd_ping(st, args[0] if args else "")
+            elif cmd == "sync":
+                out = cmd_sync(st)
+            elif cmd in ("block", "resume", "remove"):
+                need_on(st)
+                {"block": cmd_block, "resume": cmd_resume, "remove": cmd_remove}[cmd](st, args[0] if args else "")
+                out = cmd_status(st)
+            elif cmd == "ledger":
+                rows, ok = ledger_rows(st.root)
+                lim = int(arg(args, "--limit", "200"))
+                out = {"intact": ok, "count": len(rows), "rows": rows[-lim:] if lim > 0 else []}
+            elif cmd == "card":
+                out = cmd_card(st)
+            elif cmd in ("pause", "unpause"):
+                need_current(st) if cmd == "unpause" and st.consent.get("agreed") != EXPLAIN_VERSION else need_on(st)
+                st.consent["paused"] = cmd == "pause"
+                st.save()
+                st.log(None, "local", cmd, "done")
+                out = cmd_status(st)
+            elif cmd == "leave":
+                if "--delete" not in args:
+                    raise Refused("leaving deletes your mesh keys, links and record; add --delete to confirm")
+                cmd_leave(st)
+                out = {"on": False, "deleted": True}
+            else:
+                raise Refused(f"unknown command {cmd}")
+    except Exception as e:  # noqa: BLE001  (a refusal is one sentence; anything else too, never a traceback)
+        if not isinstance(e, Refused):
+            e = Refused(f"something went wrong ({type(e).__name__}); nothing was sent")
+        msg = e.args[0] if isinstance(e.args[0], str) else str(e)
+        print(f"mesh: {msg}", file=sys.stderr)
+        return 2
+    if as_json:
+        print(json.dumps(out))
+    else:
+        print(json.dumps(out, indent=1))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
