@@ -3,6 +3,16 @@
   <channel>
     <title>Coherent Turtle</title>
     <item>
+      <title>Version 0.1.6.1</title>
+      <pubDate>Fri, 18 Dec 2026 00:37:59 GMT</pubDate>
+      <sparkle:version>48</sparkle:version>
+      <sparkle:shortVersionString>0.1.6.1</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <description>&lt;p&gt;Fixes for internet connections, found in our own review of 0.1.6.&lt;/p&gt;
+&lt;ul&gt;&lt;li&gt;&lt;b&gt;Relay only now always hides your address.&lt;/b&gt; In 0.1.6, Relay only could still connect through a relay chosen by the other turtle, which could then see your address. Now Relay only always goes through your own relay setting (Turtle's relay unless you chose another), and Turtle never connects through a relay another turtle names unless it is Turtle's relay or yours.&lt;/li&gt;&lt;li&gt;&lt;b&gt;Your own relay must be a public https address.&lt;/b&gt; Under Advanced, a relay is now an https address with a public name (no IP address, no local-network name). A relay set in 0.1.6 that isn't one is no longer used; Turtle's relay is used instead. If you use your own relay, turtles that use Turtle's relay may not be able to reach you, and you may not reach them.&lt;/li&gt;&lt;li&gt;&lt;b&gt;One slow turtle no longer holds up the others.&lt;/b&gt; Receiving from a turtle that answers slowly now gives up after 40 seconds and tries again later; messages and files that already arrived are still shown.&lt;/li&gt;&lt;li&gt;&lt;b&gt;Turtle's internet helper stops when you quit.&lt;/b&gt; It also stops by itself if Turtle is deleted, and a stuck copy is replaced the next time it is needed.&lt;/li&gt;&lt;li&gt;&lt;b&gt;"Paired by code" instead of "Verified".&lt;/b&gt; The badge now says what the code proves: whoever answered had your code. Compare fingerprints with the person to be sure it reached them.&lt;/li&gt;&lt;li&gt;&lt;b&gt;Clearer consent.&lt;/b&gt; The internet explanation now says that turtles linked by code also need the helper running. Because the text changed, Turtle asks for your yes once more.&lt;/li&gt;&lt;li&gt;&lt;b&gt;Model picker.&lt;/b&gt; If no model fits your Mac's memory, the smallest one is no longer labelled "Recommended".&lt;/li&gt;&lt;/ul&gt;</description>
+      <enclosure url="https://github.com/JimmyJimmyJimmy-svg/CoherentTurtle/releases/download/v0.1.6.1/Coherent-Turtle-0.1.6.1.dmg" length="117994602" type="application/octet-stream" sparkle:edSignature="XFWEFFI57J90xm6a3JwrKu88Qb6Wg/ZE/cwIh9Vf0O+0Vtvj/vpdCNpm8wL73fh7ZHHV9njthGyW8CUs76lCAw==" />
+    </item>
+    <item>
       <title>Version 0.1.6</title>
       <pubDate>Thu, 17 Dec 2026 23:43:56 GMT</pubDate>
       <sparkle:version>47</sparkle:version>
