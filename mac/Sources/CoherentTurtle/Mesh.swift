@@ -35,6 +35,8 @@ struct MeshLink: Decodable, Identifiable {
     let dot: String?              // green / yellow / gray
     let unread: Int?              // 0.1.7: messages not yet opened
     let reads_messages: Bool?     // 0.1.7: the other turtle's Turtle reads messages and invitations
+    let card: AbilityFacts?       // 0.1.7 M4: what that turtle shares about itself (a claim, not a trust mark)
+    let card_shared: Bool?        // we sent ours to it
 }
 
 struct MeshLimits: Decodable { let message_bytes: Int?; let in_per_day: Int?; let out_per_day: Int? }
@@ -180,6 +182,7 @@ struct MeshSection: View {
                     }
                     .padding(.top, 4)
                 }
+                AbilityCardBox()
                 MeshAdvanced(mm: mm)
             }
             if let n = mm.note {
@@ -270,6 +273,10 @@ struct MeshLinkRow: View {
                 .help("Actions for \(l.name ?? "this turtle")")
             }
             .disabled(mm.busy)
+            if let c = l.card {
+                Text(c.contactWords).font(.caption).foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if let n = l.note, l.state == "paused" || l.state == "blocked" {
                 Text(n).font(.caption).foregroundColor(.orange).fixedSize(horizontal: false, vertical: true)
             }

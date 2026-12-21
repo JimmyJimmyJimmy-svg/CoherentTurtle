@@ -269,6 +269,11 @@ enum Checks {
                              ("mesh-contact-menu", 31)] {
             shots.append((name, model(state()), kind))
         }
+        // 0.1.7 M4: Start a project = describe, Turtle plans, you confirm; the ability card in Settings > Turtle mesh
+        for (name, kind) in [("project-describe", 32), ("project-planning", 33), ("project-plan-ready", 34),
+                             ("project-plan-needs-fix", 35), ("settings-ability-card", 36)] {
+            shots.append((name, model(state()), kind))
+        }
         var index: [[String: Any]] = []
         for (name, m, kind) in shots {
             for dark in [false, true] {
@@ -381,6 +386,20 @@ enum Checks {
                                                                                                       readsMessages: true))
                                                     .background(Color(nsColor: .underPageBackgroundColor)),
                                                   model: m, dark: dark)
+                case 32, 33, 34, 35:
+                    let d: ProjectDraft? = kind == 33 ? PlanSamples.planning : kind == 34 ? PlanSamples.ready
+                        : kind == 35 ? PlanSamples.needsFix : nil
+                    shot = await Snapshot.png(PlanProjectSheet(pm: ProjectsModel(), shown: .constant(true), sample: d,
+                                                               sampleText: "A browser snake game with high scores, "
+                                                                   + "playable on a phone.") { _ in }
+                                                .background(Color(nsColor: .windowBackgroundColor)),
+                                              model: m, dark: dark,
+                                              size: kind == 34 ? CGSize(width: 620, height: 760) : nil)
+                case 36:
+                    shot = await Snapshot.png(Form {
+                                                Section("Turtle mesh") { AbilityCardBox(sample: PlanSamples.card) }
+                                              }.formStyle(.grouped).background(Color(nsColor: .windowBackgroundColor)),
+                                              model: m, dark: dark, size: CGSize(width: 480, height: 360))
                 default: shot = await Snapshot.png(PanelView().background(Color(nsColor: .windowBackgroundColor)),
                                                               model: m, dark: dark)
                 }

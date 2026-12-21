@@ -1068,8 +1068,30 @@ def take_deliverable(p: Project, f: str, body: dict, stamp: dict, cc=()):
         "state": "waiting for your accept" if not defects else "refused",
         "origin": {"author": f, "mv": p.m["v"], "did": body["did"]}}
     mine["state"] = "delivered"
+    if defects and dom and dom.get("owner") == f and mine.get("to") == body["domain"] and mine.get("to_fid") == f:
+        part_outcome(p.h, p.pid, body["domain"], False, f)  # only the part's owner answering our ticket counts (C1)
     p.log("in", "deliverable", "refused" if defects else "waiting", sender=stamp["from"], did=body["did"],
           bytes=size, defects=defects + seam)
+
+
+def part_owner(h: Home, pid: str, part: str, fid: str):
+    """Who took a part when the convener admitted them (the first owner after an invitation; see part_outcome)."""
+    _outcome_row(h, {"at": iso(), "pid": pid, "part": part, "owner": fid})
+
+
+def _outcome_row(h: Home, row: dict):
+    try:
+        fd = os.open(h.root / "part_outcomes.jsonl", os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        with os.fdopen(fd, "a") as f:
+            f.write(json.dumps(row) + "\n")
+    except OSError:
+        pass
+
+
+def part_outcome(h: Home, pid: str, part: str, ok: bool, fid: str):
+    """0.1.7 M4 (privacy review C1): what happened to a part's delivery, kept on this Mac only. The turtle
+    recommendation (core/mesh/ability.py) stops suggesting a linked turtle whose parts keep failing; nothing is sent."""
+    _outcome_row(h, {"at": iso(), "pid": pid, "part": part, "ok": bool(ok), "fid": fid})
 
 
 # ---------------------------------------------------------------- commands
@@ -1456,6 +1478,7 @@ def cmd_admit(h: Home, pid, who, yes):
             del reqs[o["fid"]]
     p.save()
     p.log("local", "admit", "done", name=r["name"], fingerprint=r["fingerprint"], domain=inv["domain"])
+    part_owner(h, pid, inv["domain"], r["fid"])
     return cmd_show(h, pid)
 
 
@@ -1641,6 +1664,7 @@ def cmd_accept(h: Home, pid, did, reject=False):
         d["state"] = "rejected"
         p.save()
         p.log("local", "deliverable", "rejected", did=did)
+        part_outcome(h, p.pid, d["domain"], False, d.get("from_fid"))
         return {"did": did, "state": "rejected"}
     dom = p.domain(d["domain"])
     if not dom or dom["owner"] != d["from_fid"]:
@@ -1659,6 +1683,7 @@ def cmd_accept(h: Home, pid, did, reject=False):
     d.pop("files")                                     # the files now live in the local copy
     p.save()
     p.log("local", "deliverable", "accepted", did=did, domain=d["domain"], where=str(root))
+    part_outcome(h, p.pid, d["domain"], True, d["from_fid"])
     return {"did": did, "state": "accepted", "copy": str(root), "label": LABEL, "seam": d["seam"]}
 
 

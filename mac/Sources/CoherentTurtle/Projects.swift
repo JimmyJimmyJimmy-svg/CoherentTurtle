@@ -136,7 +136,7 @@ struct ProjectsSection: View {
         }
         .task { if !m.preview { await pm.load(m.toolkit, sync: true) } }
         .sheet(isPresented: $showStart) {
-            StartProjectSheet(pm: pm, shown: $showStart) { id in open = ProjectRef(id: id) }.environmentObject(m)
+            PlanProjectSheet(pm: pm, shown: $showStart) { id in open = ProjectRef(id: id) }.environmentObject(m)
         }
         .sheet(isPresented: $showJoin) { JoinProjectSheet(pm: pm, shown: $showJoin).environmentObject(m) }
         .sheet(item: $open, onDismiss: { Task { await pm.load(m.toolkit) } }) { r in
@@ -185,6 +185,16 @@ struct StartProjectSheet: View {
     @State private var plan = ""
     @State private var useFolder = false
     @State private var folder: URL?
+
+    /// 0.1.7 M4: opened from the plan screen ("Edit Details...", "Fill In Myself..."), with its name and purpose.
+    init(pm: ProjectsModel, shown: Binding<Bool>, name: String = "", purpose: String = "",
+         started: @escaping (String) -> Void) {
+        self.pm = pm
+        self._shown = shown
+        self.started = started
+        _name = State(initialValue: name)
+        _purpose = State(initialValue: purpose)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -1089,6 +1099,7 @@ struct MeshBar: View {
             if links.isEmpty && projects.isEmpty { Text("No connections yet") }
             ForEach(links) { l in
                 Menu {
+                    if let c = l.card { Text(c.contactWords) }
                     if l.verified == true { Text("Paired by code · ID \(l.fingerprint ?? "")") }
                     else if let fp = l.fingerprint { Text("ID \(fp)") }
                     if l.state == "live" {
@@ -1171,7 +1182,7 @@ struct MeshBar: View {
             OneConsentSheet(mm: mm, shown: shown, then: thenAfter).environmentObject(m)
         case .connect: NewConnectionSheet(mm: mm, shown: shown).environmentObject(m)
         case .startProject:
-            StartProjectSheet(pm: pm, shown: shown) { id in
+            PlanProjectSheet(pm: pm, shown: shown) { id in
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { openProject = ProjectRef(id: id) }
             }
             .environmentObject(m)

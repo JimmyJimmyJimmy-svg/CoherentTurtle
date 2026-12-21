@@ -80,6 +80,19 @@ integer of Unix seconds (not a boolean). Any missing or extra field refuses the 
 | `hello` | `name`, `version`, `pub`, `sig` | `name`: string, 1-40 characters after cleaning (below). `version`: `^[0-9A-Za-z.\-]{1,20}$`. `pub`: 64 lower-case hex (Ed25519 public key). `sig`: 128 lower-case hex. |
 | `ping` | `nonce` | 32 lower-case hex (16 random bytes) |
 | `pong` | `reply_to` | 32 lower-case hex: the `nonce` of a ping this side sent |
+| `msg` (0.1.7) | `text` | at most 500 bytes UTF-8, shown as plain text; needs the current consent text |
+| `invite` (0.1.7) | `project`, `part`, `code`, `expires` | a one-time project code, opened only through `project look` |
+| `card` (0.1.7) | `model`, `ctx`, `tools`, `avail`, `until`, `sig` | the opt-in ability card. `model`: `small`, `medium`, `large` or `unknown`. `ctx`: one of 0, 4096, 8192, 16384, 32768, 65536, 131072, 262144 (0 = not known). `tools`: a list without repeats drawn from `browser`, `image`, `video`. `avail`: `""`, `free` or `busy` (only when the sender agreed to show it, separately). `until`: Unix seconds, in the future and at most 3 days + 1 hour ahead. `sig`: 128 lower-case hex. |
+| `uncard` (0.1.7) | (none) | withdraws the card; the receiver drops it |
+
+**Card signature.** `sig` is the Ed25519 signature by the sender's hello key over
+`"turtle-mesh-1|ability|" + tag + canonical-JSON({model, ctx, tools, avail, until})` (sorted keys, no spaces), so a
+card is bound to one link and cannot be replayed on another. A receiver checks it against the key it already holds
+for the link; a card is a claim about the other turtle, used only to suggest who could take a project part. It never
+raises trust: a receiver whose owner rejected, or whose turtle refused, parts given to that turtle stops suggesting it
+(on its own side). A sender sends the card only after the owner agreed to its own consent text, only to live links
+whose turtle is 0.1.7 or later (not the 0.1.7 test builds 1 to 3, which do not read cards), again when it changes and once a day, and sends `uncard` to every link that had it when sharing is
+turned off. A card past `until` is not shown.
 
 **Hello signature.** `sig` is the Ed25519 signature by `pub` over the ASCII bytes
 `"turtle-mesh-1|hello|" + tag + "|" + role + "|" + pub`, where `role` is the sender's role. This binds the key to

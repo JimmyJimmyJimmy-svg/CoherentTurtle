@@ -202,6 +202,9 @@ final class AppModel: ObservableObject {
     private var timer: Timer?
     private var polling = false
     private var meshTick = 0
+    /// 0.1.7 M4: the ability card is on (nil = not read yet); while on, this Mac's model and tools are re-read before
+    /// each mesh sync so the card other turtles get is current
+    var abilityOn: Bool?
     var console: Process?      // (Updater stops it before an update)
     let preview: Bool
 
@@ -381,7 +384,18 @@ final class AppModel: ObservableObject {
         error = stateError
         // turtle mesh (opt-in): read new notes and answer pings about once a minute; a no-op while it is off
         meshTick += 1
-        if meshTick % 12 == 1 { Task { _ = await Mesh.call(toolkit, ["sync"], as: MeshOK.self) } }
+        if meshTick % 12 == 1 {
+            Task {
+                if abilityOn == nil {
+                    let (c, _) = await PlanCall.run(toolkit, AbilityCommands.show, as: AbilityCard.self, timeout: 60)
+                    abilityOn = c?.on ?? false
+                }
+                if abilityOn == true {
+                    _ = await PlanCall.run(toolkit, AbilityCommands.refresh, as: AbilityCard.self, timeout: 60)
+                }
+                _ = await Mesh.call(toolkit, ["sync"], as: MeshOK.self)
+            }
+        }
         // internet projects (0.1.6): fetch from the other members too (a no-op refusal while projects are off)
         if meshTick % 12 == 7 { Task { _ = await ProjectsModel.call(toolkit, ["sync"], timeout: 120) } }
         // an engine problem: look once per problem for Unsloth Studio's server (offered as a fix)

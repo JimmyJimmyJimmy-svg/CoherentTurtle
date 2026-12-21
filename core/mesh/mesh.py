@@ -50,11 +50,36 @@ MAX_REFUSED = 512
 NAME_MAX = 40
 KINDS = {"hello": {"name", "version", "pub", "sig"}, "ping": {"nonce"}, "pong": {"reply_to"},
          # 0.1.7: a short message the person typed, and a project invitation (its code) sent to a linked turtle
-         "msg": {"text"}, "invite": {"project", "part", "code", "expires"}}
+         "msg": {"text"}, "invite": {"project", "part", "code", "expires"},
+         # 0.1.7 M4: the opt-in ability card (what this turtle can do, signed) and its withdrawal
+         "card": {"model", "ctx", "tools", "avail", "until", "sig"}, "uncard": set()}
 TEXT_MAX = 500            # bytes (UTF-8) of one typed message
 KEEP_MESSAGES = 50        # messages (both ways) kept per link for the app
 MESSAGES_FROM = (0, 1, 7)  # Turtle version that reads msg/invite (older ones refuse unknown kinds and count them)
 JIMMY = Path(__file__).resolve().parent / "jimmy.json"
+
+# The ability card (0.1.7 M4; privacy review conditions C1-C3). Off by default, its own consent line, sent only to
+# linked turtles, signed with this turtle's key and bound to the link, expires by itself, withdrawn on Off. It can only
+# route a suggestion (which turtle could take a part); it never raises trust (C1). Free/busy only on a second,
+# separate yes (C3), and only as "free" or "busy".
+CARDS_FROM = (0, 1, 7)
+ABILITY_CTX = b"turtle-mesh-1|ability|"
+CARD_MODELS = ("small", "medium", "large", "unknown")
+CARD_WINDOWS = (0, 4096, 8192, 16384, 32768, 65536, 131072, 262144)       # 0 = not known
+CARD_TOOLS = ("browser", "image", "video")
+CARD_LIFE = 3 * 86400       # a card not renewed is dropped by the other turtle after this long (reaches offline peers)
+CARD_RESEND = 86400         # renewed once a day while sharing is on, or at once when it changes
+PRESENCE_EVERY = 900        # a change of free/busy alone is sent at most every 15 minutes (no minute-by-minute trail)
+CARDS_TEST_FROM = 4         # 0.1.7 test builds before test.4 do not read cards (they count them as bad notes)
+ABILITY_LINES = [
+    "Share what your turtle can do with turtles you link with: its model size (small, medium or large), how much it "
+    "can read at once, and whether it can use a browser or make pictures.",
+    "They use it only to suggest which part of a project your turtle could take. Never your files, your Mac's name "
+    "or anything about your work.",
+    "Turn it off any time; they drop it at once, or within 3 days if they are offline.",
+]
+PRESENCE_LINE = "Also show them whether your turtle is free or busy right now (only \"free\" or \"busy\")."
+ABILITY_VERSION = hashlib.sha256(json.dumps([ABILITY_LINES, PRESENCE_LINE]).encode()).hexdigest()[:12]
 
 EXPLAIN = [
     ["What turtle mesh is",
@@ -335,6 +360,13 @@ def typed(body) -> dict:
                     code="".join(body["code"].split()).lower())
         if not body["project"] or not body["part"]:
             raise Refused("bad invitation")
+    elif k == "card":
+        t = body["tools"]
+        if not (body["model"] in CARD_MODELS and type(body["ctx"]) is int and body["ctx"] in CARD_WINDOWS
+                and isinstance(t, list) and len(t) <= len(CARD_TOOLS) and all(x in CARD_TOOLS for x in t)
+                and len(set(t)) == len(t) and body["avail"] in ("", "free", "busy")
+                and type(body["until"]) is int and _hex(body["sig"], 128)):
+            raise Refused("bad card")
     return body
 
 
@@ -628,6 +660,25 @@ def handle(st: Store, lid: str, seq: int, body: dict, blob: bytes):
         st.save()
         st.log(lid, "in", k, "held until you agree to the new mesh text" if held else "accepted", **meta)
         return
+    if k == "card":
+        pub = link.get("peer_pub")
+        fields = {f: body[f] for f in ("model", "ctx", "tools", "avail", "until")}
+        if not pub or not ed25519.verify(bytes.fromhex(pub), card_bytes(link["tag"], fields),
+                                         bytes.fromhex(body["sig"])):
+            st.save()
+            raise Refused("ability card signature does not check out")
+        if not now() < body["until"] <= now() + CARD_LIFE + 3600:
+            st.save()
+            raise Refused("ability card out of date")
+        link["card"] = {**fields, "at": iso()}
+        st.save()
+        st.log(lid, "in", "card", "accepted", **meta)
+        return
+    if k == "uncard":
+        link.pop("card", None)
+        st.save()
+        st.log(lid, "in", "uncard", "accepted", **meta)
+        return
     if k == "pong":
         pending = link.get("pending", [])
         hit = next((p for p in pending if p["nonce"] == body["reply_to"]), None)
@@ -901,6 +952,127 @@ def cmd_shared(st: Store, lid: str):
             "never": "files, folders, prompts, chats, results, models or keys"}
 
 
+# ---------------------------------------------------------------- the ability card (0.1.7 M4)
+
+def card_bytes(tag: str, fields: dict) -> bytes:
+    """What the card's signature covers: the card fields bound to this one link (a card cannot be replayed on another
+    link, and the other turtle checks it against the key it already knows for this link)."""
+    return ABILITY_CTX + tag.encode() + _canon(fields)
+
+
+def reads_cards(version) -> bool:
+    """0.1.7 and later, except the 0.1.7 test builds made before cards existed (0.1.7-test.1 to test.3)."""
+    if version_tuple(version) < CARDS_FROM:
+        return False
+    m = re.match(r"0\.1\.7-test\.([0-9]+)$", version or "")
+    return not m or int(m.group(1)) >= CARDS_TEST_FROM
+
+
+def ability_on(st: Store) -> bool:
+    a = st.consent.get("ability") or {}
+    return bool(a.get("on") and a.get("agreed") == ABILITY_VERSION and st.consent.get("on")
+                and not st.consent.get("paused") and agreed_ok(st))
+
+
+def own_card(st: Store):
+    """The card this turtle would send now (None when sharing is off or nothing is known yet). The facts are written by
+    `mesh ability refresh` (core/mesh/ability.py); this module only reads them."""
+    if not ability_on(st):
+        return None
+    f = _read(st.root / "ability.json", None)
+    try:
+        tools = sorted(t for t in f["tools"] if t in CARD_TOOLS)
+        card = {"model": f["model"] if f["model"] in CARD_MODELS else "unknown",
+                "ctx": f["ctx"] if f["ctx"] in CARD_WINDOWS else 0, "tools": tools, "avail": ""}
+    except (KeyError, TypeError):
+        return None
+    if (st.consent.get("ability") or {}).get("presence"):
+        card["avail"] = "busy" if f.get("busy") else "free"
+    return card
+
+
+def card_upkeep(st: Store, lid: str):
+    """While sharing is on: send the card to a live link whose turtle reads cards when it changed or once a day.
+    When it is off: withdraw it from every link that got one (retried on every sync until it is sent)."""
+    link = st.links[lid]
+    if link["state"] != "live" or not reads_cards(link.get("version")) or not st.consent.get("on") \
+            or st.consent.get("paused"):
+        return                       # a paused mesh sends nothing; a withdrawal waits for the next sync
+    card = own_card(st)
+    if card is None:
+        if link.get("card_sent"):
+            send(st, lid, "uncard")
+            link.pop("card_sent", None)
+            st.save()
+        return
+    digest = hashlib.sha256(_canon(card)).hexdigest()[:16]
+    base = hashlib.sha256(_canon(dict(card, avail="shown" if card["avail"] else ""))).hexdigest()[:16]
+    sent = link.get("card_sent") or {}
+    age = now() - sent.get("t", 0)
+    if sent.get("digest") == digest and age < CARD_RESEND:
+        return
+    if sent.get("base") == base and age < PRESENCE_EVERY:
+        return                       # only free/busy changed, and it was sent less than 15 minutes ago
+    fields = {**card, "until": int(now()) + CARD_LIFE}
+    ident = st.identity()
+    sig = ed25519.sign(bytes.fromhex(ident["seed"]), card_bytes(link["tag"], fields)).hex()
+    send(st, lid, "card", **fields, sig=sig)
+    link["card_sent"] = {"digest": digest, "base": base, "t": int(now())}
+    st.save()
+
+
+def cmd_ability_set(st: Store, on: bool, agree: str = "", presence=None):
+    if on or presence:
+        need_current(st)             # turning it off (or free/busy off) never needs anything: cutting is always allowed
+    a = dict(st.consent.get("ability") or {})
+    if on:
+        if agree != ABILITY_VERSION:
+            raise Refused("read the ability-card text (`organism mesh ability show`) and agree to its current "
+                          f"version ({ABILITY_VERSION})")
+        a.update(on=True, agreed=ABILITY_VERSION, since=iso())
+        if presence is not None:
+            a["presence"] = bool(presence)
+    elif presence is not None:
+        a["presence"] = bool(presence)
+    else:
+        a.update(on=False, presence=False)
+    st.consent["ability"] = a
+    st.save()
+    st.log(None, "local", "ability", "on" if a.get("on") else "off", presence=bool(a.get("presence")))
+    for lid in list(st.links):          # withdraw (or send the changed card) now; sync retries what fails
+        try:
+            card_upkeep(st, lid)
+        except Exception:  # noqa: BLE001  (one link's trouble never stops the others)
+            pass
+    return cmd_ability_show(st)
+
+
+def cmd_ability_show(st: Store) -> dict:
+    a = st.consent.get("ability") or {}
+    return {"on": ability_on(st), "presence": bool(a.get("presence")), "version": ABILITY_VERSION,
+            "lines": ABILITY_LINES, "presence_line": PRESENCE_LINE,
+            "card": own_card(st) if ability_on(st) else None,
+            "would_send": own_card(st) if ability_on(st) else _preview(st),
+            "shared_with": sorted(l.get("name") or l["id"] for l in st.links.values() if l.get("card_sent"))}
+
+
+def _preview(st: Store):
+    """What would be sent if sharing were on (the 'see exactly what is shared' preview), without the free/busy field
+    unless that is on too."""
+    f = _read(st.root / "ability.json", None)
+    if not isinstance(f, dict):
+        return None
+    try:
+        c = {"model": f["model"] if f["model"] in CARD_MODELS else "unknown",
+             "ctx": f["ctx"] if f["ctx"] in CARD_WINDOWS else 0,
+             "tools": sorted(t for t in f["tools"] if t in CARD_TOOLS), "avail": ""}
+    except (KeyError, TypeError):
+        return None
+    if (st.consent.get("ability") or {}).get("presence"):
+        c["avail"] = "busy" if f.get("busy") else "free"
+    return c
+
+
 def cmd_sync(st: Store):
     if not st.consent.get("on") or st.consent.get("paused") or not agreed_ok(st):
         return {"accepted": 0}
@@ -914,6 +1086,7 @@ def cmd_sync(st: Store):
             if link["state"] == "live" and link.get("hello_v") != app_version() \
                     and agreed_ok(st, internet=link.get("carrier") == "internet"):
                 send_hello(st, lid)
+            card_upkeep(st, lid)
         except Exception as e:     # noqa: BLE001
             try:
                 st.log(lid, "in", "unknown", "error", note=type(e).__name__)
@@ -1012,6 +1185,10 @@ def public_link(link: dict) -> dict:
     if out.get("note", "").startswith("Blocked by you."):         # links paused before 0.1.7 said "Blocked"
         out["note"] = "Paused by you." + out["note"][len("Blocked by you."):]
     out["reads_messages"] = version_tuple(link.get("version")) >= MESSAGES_FROM
+    c = link.get("card")
+    if c and c.get("until", 0) > now():          # what that turtle shares about itself (a claim, not a trust mark)
+        out["card"] = {f: c[f] for f in ("model", "ctx", "tools", "avail")}
+    out["card_shared"] = bool(link.get("card_sent"))
     j = jimmy_card()
     out["is_jimmy"] = link["id"] == "jimmy" or bool(j and j["pub"] and link.get("peer_pub") == j["pub"])
     if out["is_jimmy"]:
@@ -1294,6 +1471,10 @@ USAGE = """usage: organism mesh <command>   (opt-in turtle-to-turtle pings and p
   messages ID [--peek]                  the messages with one turtle (marks them read unless --peek)
   invite-to ID --project P --part NAME  send a linked turtle a one-time code for a part of your internet project
   shared ID                             what this link carries and which of your projects that turtle is in
+  ability show|on --agree V [--presence]|off|presence on|off|refresh   the opt-in ability card (what your
+                                        turtle can do, shared only with turtles you link with, off by default)
+  plan new --describe TEXT [--internet|--folder DIR] | show ID | list | retry ID | confirm ID [--edits F] | drop ID
+                                        describe a project; Turtle plans it and suggests turtles; you confirm
   sync [--json]                         read new notes and answer pings (the app runs this while open)
   block ID | resume ID | remove ID      cut, restore or forget one turtle (Jimmy too)
   ledger [--json] [--limit N]           your own record of everything sent and received
@@ -1320,6 +1501,12 @@ def main(argv):
     if cmd == "project":         # turtle-mesh-2 projects: their own module, store and consent
         import net                 # 0.1.6: routes internet-carrier commands, then project.main
         return net.main(args)
+    if cmd == "ability":         # 0.1.7 M4: the opt-in ability card (facts are read in their own module)
+        import ability
+        return ability.main(args)
+    if cmd == "plan":            # 0.1.7 M4: describe a project, Turtle plans it, you confirm
+        import draft
+        return draft.main(args)
     as_json = "--json" in args
     try:
         if cmd == "consent":
