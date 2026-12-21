@@ -112,9 +112,10 @@ def context_lines(root: Path, mid: str, pipe: str | None, lean: bool = False) ->
             + "Keep HANDOFF.md current as you go (`organism context` shows the budget).")
     plan = [f"- PLAN (the harness holds it; 0.1.7): the first thing you write, in {HANDOFF_REL} under a heading `## Plan`. "
             f"Either `One session: <why>` when the job fits this session (about ~{kb} KB of reading and writing), or "
-            "2-5 parts, one line each: `- <name>: owns <files or folder/**>; check <command that proves it works>; "
-            "<what to build>`, with a line `Shared core: <files>` above them (data shapes, function names; you write "
-            "these files yourself now). Each file belongs to one part. The harness measures each part against this "
+            "2-5 parts, one line each: `- <name>: owns <files or folder/**>; <what to build>; check <command that "
+            "proves it works>` (paths from the organism folder; the check last), with a line `Shared core: <files>` "
+            "above them (data shapes, function names; you write these files yourself now). Each file belongs to one "
+            "part. The harness measures each part against this "
             "model's room, makes one member per part and runs each in its own fresh session, runs each check, and "
             "gives you the join at the end. So: write the plan and the shared core, then end; do not build the parts "
             "yourself. A plan it refuses comes back with the reason."]

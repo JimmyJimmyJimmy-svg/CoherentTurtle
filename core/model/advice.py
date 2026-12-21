@@ -88,7 +88,7 @@ def advise(current: dict | None, opts: list[dict], room: int | None = None, job_
         if r.get("kind", "code") != kind or not _gain(r):
             continue
         fr, to = r.get("from") or {}, r.get("to") or {}
-        if fr.get("model") != cur_id or int(fr.get("context") or 0) < cur_ctx:
+        if fr.get("model") != cur_id or int(fr.get("context") or 0) != cur_ctx:
             continue                     # the row is about another starting setup
         o = next((x for x in fits if x["id"] == to.get("model") and x["context"] >= int(to.get("context") or 0)), None)
         if not o:
@@ -108,19 +108,20 @@ def advise(current: dict | None, opts: list[dict], room: int | None = None, job_
     return out
 
 
-def for_root(root: Path, job_tokens: int | None = None, kind: str = "code", ram_mb: int | None = None) -> dict:
-    """advise() for this organism's engine and this machine (used by the CLI and the plan gate)."""
+def for_root(root: Path, job_tokens: int | None = None, kind: str = "code", ram_mb: int | None = None,
+             room: int | None = None) -> dict:
+    """advise() for this organism's engine and this machine (used by the CLI and the plan gate). room: the working
+    room of one session (the plan gate passes its own number, so both compare the same way)."""
     import model as mm
     import organism_proc as proc
     ram = ram_mb if ram_mb is not None else int(proc.memory().get("total_mb") or 0)
     ch = mm.choice(root) or {}
-    room = None
-    try:
-        import context_budget as cb
-        b = cb.budget(root, "open:engine")
-        room = max(0, int(b["budget"]) - int(cb.measured_start(root, "open:engine") or 2700))
-    except Exception:      # noqa: BLE001
-        pass
+    if room is None:
+        try:
+            import plan_gate
+            room = plan_gate.room(root, "open:engine")["part_max"]
+        except Exception:      # noqa: BLE001
+            room = None
     return advise({"model": ch.get("model"), "context": ch.get("context")}, options(mm.catalog(), mm.present(), ram),
                   room, job_tokens, kind)
 
@@ -128,8 +129,11 @@ def for_root(root: Path, job_tokens: int | None = None, kind: str = "code", ram_
 def cli(root: Path | None, a: list[str], as_json: bool) -> int:
     if root is None:
         raise SystemExit("not inside an organism (cd into it, or --org DIR)")
-    jt = int(a[a.index("--job-tokens") + 1]) if "--job-tokens" in a else None
-    kind = a[a.index("--kind") + 1] if "--kind" in a else "code"
+    try:
+        jt = int(a[a.index("--job-tokens") + 1]) if "--job-tokens" in a else None
+        kind = a[a.index("--kind") + 1] if "--kind" in a else "code"
+    except (IndexError, ValueError):
+        raise SystemExit("usage: organism model advise [--job-tokens N] [--kind code|write] [--json]")
     r = for_root(root, jt, kind)
     if as_json:
         print(json.dumps(r, indent=1))

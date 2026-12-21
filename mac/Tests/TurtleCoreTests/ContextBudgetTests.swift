@@ -32,4 +32,15 @@ final class ContextBudgetTests: XCTestCase {
                       Presenter.requestMeta(s.requests![0], waitingOn: nil))
         XCTAssertTrue(Presenter.requestMeta(s.requests![1], waitingOn: nil).contains("length limit"))
     }
+
+    func testPlanGateKindsText() {        // 0.1.7 A2: a job split into parts, or a plan sent back, is not "cut off"
+        let s = try! JSONDecoder().decode(AppState.self, from: Data("""
+        {"requests": [{"id": "a", "asked": "snake", "state": "waiting", "waiting_on": "continue", "continue_kind": "parts"},
+                      {"id": "b", "asked": "snake", "state": "waiting", "waiting_on": "continue", "continue_kind": "plan"}]}
+        """.utf8))
+        let a = Presenter.requestMeta(s.requests![0], waitingOn: nil)
+        let b = Presenter.requestMeta(s.requests![1], waitingOn: nil)
+        XCTAssertTrue(a.contains("in parts") && !a.contains("length limit"), a)
+        XCTAssertTrue(b.contains("clearer plan") && !b.contains("length limit"), b)
+    }
 }

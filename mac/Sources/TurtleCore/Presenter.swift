@@ -128,9 +128,12 @@ public enum Presenter {
         case "failed": parts.append("Did not finish")           // the reason is shown on its own line
         default:
             if r.waitingOn == "continue" {        // it goes on in the next session (Snake; context budget)
-                parts.append(r.continueKind == "context"
-                             ? "Continuing: the session used its context budget"
-                             : "Continuing: the answer reached the model's length limit")
+                switch r.continueKind {
+                case "context": parts.append("Continuing: the session used its context budget")
+                case "parts": parts.append("Working in parts: each part runs in its own session")   // 0.1.7 plan gate
+                case "plan": parts.append("Continuing: making a clearer plan first")
+                default: parts.append("Continuing: the answer reached the model's length limit")
+                }
                 break
             }
             let onEngine = r.waitingOn == "model" || (r.reasonKind ?? waitingOn?.kind) == "model"

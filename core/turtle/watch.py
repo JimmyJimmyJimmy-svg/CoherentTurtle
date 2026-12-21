@@ -17,6 +17,7 @@ working directory, environment); elsewhere `ps` (weaker: no environment, no cwd)
 """
 from __future__ import annotations
 
+import json
 import os
 import signal
 import sys
@@ -92,8 +93,15 @@ def _belongs_any(pid: int) -> bool:
     names an organism (ORGANISM_ROOT / ORGANISM_TURN, set for every organism session), or it runs inside a folder
     that holds an organism (an interactive session the owner opened there). Unrelated AI sessions do not count."""
     env = proc.environ(pid) or b""
+    turn = next((kv for kv in env.split(b"\0") if kv.startswith(b"ORGANISM_TURN=")), None)
+    if turn is not None:
+        # a turn of an organism that shares this machine's slot (pinned in the same machine dir). An organism with
+        # its own machine dir (a test, the benchmark) has its own slot: its turns are not ours to end (0.1.7: the
+        # suites' stub turns SIGTERMed benchmark sessions on the same box, 2026-12-21).
+        oid = turn.split(b"=", 1)[1].split(b"/", 1)[0].decode("utf-8", "replace")
+        return oid in _family()
     for kv in env.split(b"\0"):
-        if kv.startswith(b"ORGANISM_TURN=") or kv.startswith(b"ORGANISM_ROOT="):
+        if kv.startswith(b"ORGANISM_ROOT="):
             return True
     c = proc.cwd(pid)
     if c is None:
@@ -103,6 +111,16 @@ def _belongs_any(pid: int) -> bool:
         if (cand / ".organism" / "organism.json").is_file():
             return True
     return False
+
+
+def _family() -> set[str]:
+    """Ids of the organisms that share this machine dir (slot.PINS): the ones a per-machine slot holds together."""
+    try:
+        import slot
+        pins = json.loads((slot.machine_dir() / slot.PINS).read_text())
+        return {v for v in pins.values() if isinstance(v, str)} if isinstance(pins, dict) else set()
+    except (OSError, ValueError, ImportError):
+        return set()
 
 
 def _marker(pid: int) -> str | None:

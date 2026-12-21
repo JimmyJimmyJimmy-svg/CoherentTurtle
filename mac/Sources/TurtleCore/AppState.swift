@@ -69,7 +69,7 @@ public struct AppState: Decodable, Equatable {
         public var loopId: String?         // asked by a loop (not typed by the person)
         public var loopName: String?
         public var waitingOn: String?      // "model": waiting because the model engine could not run (reason = its line)
-        public var continueKind: String?   // waitingOn "continue": "length" (answer cut) or "context" (budget full)
+        public var continueKind: String?   // waitingOn "continue": "length" (answer cut), "context" (budget full), "parts" / "plan" (0.1.7 plan gate)
         public var fix: String?            // choose_model | use_unsloth | free_memory
         enum CodingKeys: String, CodingKey {
             case id, asked, at, state, outcome, image, detail, reason, fix

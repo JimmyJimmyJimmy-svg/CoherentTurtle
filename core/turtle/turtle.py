@@ -865,7 +865,7 @@ def engine_failure(root: Path, cur: dict, outcome: str, log: str | None, t0: flo
     return None
 
 
-CONTEXT_SPLIT = "The job did not fit one session: if more than one independent part is left (e.g. pages, game logic, tests), do not go on alone part by part; write a ## Plan with parts in .swarms/HANDOFF.md now (one line each: - <name>: owns <files>; check <command>; <what>), write the shared core, and end: the harness makes one member per part, runs each in its own session and gives you the join (canon SA-2 (ii), SA-1, SA-4). "      # same text as core/water/run_session.py SPLIT (both modes)
+CONTEXT_SPLIT = "The job did not fit one session: if more than one independent part is left (e.g. pages, game logic, tests), do not go on alone part by part; write a ## Plan with parts in .swarms/HANDOFF.md now (one line each: - <name>: owns <files>; <what>; check <command>), write the shared core, and end: the harness makes one member per part, runs each in its own session and gives you the join (canon SA-2 (ii), SA-1, SA-4). "      # same text as core/water/run_session.py SPLIT (both modes)
 CUT_MAX = 8          # continuations of one request after cut-off answers, then it ends with a plain reason
 
 
@@ -919,6 +919,13 @@ def _plan_mod():
     return plan_gate
 
 
+def _plan_pending(root: Path, mid: str | None) -> str | None:
+    try:
+        return _plan_mod().take_pending(root, mid) if mid else None
+    except Exception:      # noqa: BLE001
+        return None
+
+
 def _plan_waits(root: Path, mid: str | None) -> bool:
     try:
         return bool(mid) and _plan_mod().waiting(root, mid)
@@ -942,6 +949,14 @@ def ended_why(root: Path, cur: dict, outcome: str, rc, log: str | None, t0: floa
     nf = refused_folder(root, log)
     if nf:
         out["needs_folder"] = nf
+    pend = _plan_pending(root, cur.get("member")) if not stop else None
+    if pend:
+        # 0.1.7 A2: the plan gate refused the session's plan (one retry with its words) or fell back to one session;
+        # the work is not done: the owner's request stays open and that next session is queued as the continuation
+        out.update(cut_off=True, context_full=False, plan_next=pend, waiting_on="continue", cap=None,
+                   reason=f"{turtle_name(root)} asked for a clearer plan before going on" if "did not accept" in pend
+                   else f"{turtle_name(root)} goes on with this job step by step in one session at a time")
+        return out
     if outcome in ("ok", "context_budget") and not stop and _plan_waits(root, cur.get("member")):
         # 0.1.7 A2: the session's plan was accepted and its parts run in their own sessions (lib/plan_gate.py); the
         # owner's request stays open and the planner's join is held until every part has ended
@@ -2606,7 +2621,8 @@ class Loop:
                 if n <= CUT_MAX:
                     q.update(waiting_on="continue", reason=rec.get("reason"), continuations=n,
                              turn_id=cur.get("turn_id"),
-                             continue_kind="parts" if rec.get("plan_wait") else
+                             continue_kind="plan" if rec.get("plan_next") else
+                             "parts" if rec.get("plan_wait") else
                              "context" if rec.get("context_full") else "length")
                     wj(src, q)
                     left.append(r)
@@ -2638,7 +2654,8 @@ class Loop:
                     int(ms.get("cut_streak", 0)) < CUT_MAX:
                 cap = rec.get("cap")
                 c = rec.get("context") or {}
-                why = ("the parts of your plan have ended (the harness ran each part's check; the results are in "
+                why = (rec["plan_next"] if rec.get("plan_next") else
+                       "the parts of your plan have ended (the harness ran each part's check; the results are in "
                        "your prompt). Join them now: run the check of the whole job, fix small seams, then mark the "
                        "plan done in HANDOFF.md ('Plan: done')." if rec.get("plan_wait") else
                        "your previous session used its context budget (about "

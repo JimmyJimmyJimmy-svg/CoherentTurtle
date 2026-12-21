@@ -47,7 +47,7 @@ def _wrap_message(b: dict, used: int, end_at: int) -> str:
             f"handoff. At {end_at:,} tokens this session is ended between two steps.")
 
 
-SPLIT = "The job did not fit one session: if more than one independent part is left (e.g. pages, game logic, tests), do not go on alone part by part; write a ## Plan with parts in .swarms/HANDOFF.md now (one line each: - <name>: owns <files>; check <command>; <what>), write the shared core, and end: the harness makes one member per part, runs each in its own session and gives you the join (canon SA-2 (ii), SA-1, SA-4). "
+SPLIT = "The job did not fit one session: if more than one independent part is left (e.g. pages, game logic, tests), do not go on alone part by part; write a ## Plan with parts in .swarms/HANDOFF.md now (one line each: - <name>: owns <files>; <what>; check <command>), write the shared core, and end: the harness makes one member per part, runs each in its own session and gives you the join (canon SA-2 (ii), SA-1, SA-4). "
 
 
 def _continue_task(b: dict, peak: int, ended: bool, n: int, member: str = "<you>") -> str:
@@ -456,7 +456,8 @@ def main(argv: list[str]) -> int:
             ho = reg.member_dir(root, m) / ".swarms" / "HANDOFF.md" if m else None
             rm = plan_gate.room(root, pipe, b=b) if b else None
             pg = plan_gate.at_session_end(root, member, ho.read_text(encoding="utf-8", errors="replace")
-                                          if ho and ho.is_file() else None, outcome["kind"], rm, me, plan_before)
+                                          if ho and ho.is_file() else None, outcome["kind"], rm, me, plan_before,
+                                          final=not (outcome["kind"] == "context_budget" and chain < CHAIN_MAX))
         except Exception as e:     # noqa: BLE001
             pg = {"action": "error", "error": str(e)[:200]}
         if pg.get("action") not in (None, "none"):
