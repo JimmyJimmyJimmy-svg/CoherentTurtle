@@ -3,9 +3,11 @@
 //! It keeps nothing on disk except its own rendezvous key and logs no addresses or endpoint ids.
 //!
 //! Rendezvous protocol (ALPN turtle-net/pair/1, one bi stream, JSON lines then raw bytes):
-//!   inviter: {"op":"open"}                -> {"nameplate": n}, later {"peer":"joined"}, then a byte pipe
+//!   inviter: {"op":"open","v":2}          -> {"nameplate": n}, later {"peer":"joined"}, then a byte pipe
 //!   joiner:  {"op":"claim","nameplate":n} -> {"ok":true} then the byte pipe, or {"error":...}
 //! A claim removes the slot whatever happens next (single use). Slots live 10 minutes.
+//! Nameplates: 1..=9999 for "v":2 openers (0.1.7+); a plain {"op":"open"} (0.1.6.x turtles, which check for 3 digits)
+//! keeps getting 1..=999.
 use std::{
     collections::HashMap,
     net::SocketAddr,
@@ -30,7 +32,16 @@ use crate::{
 const MAX_SLOTS: usize = 900;
 const OPEN_PER_ENDPOINT: usize = 3; // waiting codes one endpoint may hold at once (the host caps endpoints per address)
 const OPENS_PER_MIN: u32 = 10; // per endpoint id
-const CLAIMS_PER_MIN: u32 = 30; // per endpoint id
+// F3 (0.1.7): claims are charged per endpoint id per hour, and a claim on an empty nameplate (a guess) costs 10 times
+// a hit. An honest joiner hits at once or after a typo or two; a scanner mostly misses, so it gets 3 guesses per id
+// per hour. Ids are free, but each one needs its own relay connection, which nginx limits per address (/relay in
+// turtle-relay.nginx.conf); the rendezvous only sees ids, never addresses, so the per-address part lives there.
+const CLAIM_BUDGET: u32 = 30;
+const CLAIM_HIT: u32 = 1;
+const CLAIM_MISS: u32 = 10;
+// F12 (0.1.7): a connection must send its request line within this time, or it is closed (keep-alives would hold
+// a silent one open forever)
+const HELLO_WAIT: Duration = Duration::from_secs(10);
 const PIPE_MAX: u64 = 256 * 1024; // bytes per direction per pairing
 
 type Joiner = (SendStream, RecvStream, Connection);
@@ -54,7 +65,8 @@ struct State {
     slots: HashMap<u16, Slot>,
     minute: u64,
     opens: HashMap<EndpointId, u32>,
-    claims: HashMap<EndpointId, u32>,
+    hour: u64,
+    claims: HashMap<EndpointId, u32>, // claim units spent this hour (CLAIM_HIT / CLAIM_MISS)
 }
 
 fn arg(args: &[String], flag: &str) -> Option<String> {
@@ -66,6 +78,9 @@ fn tick(st: &mut State) {
     if st.minute != minute {
         st.minute = minute;
         st.opens.clear();
+    }
+    if st.hour != minute / 60 {
+        st.hour = minute / 60;
         st.claims.clear();
     }
     st.slots.retain(|_, s| s.made.elapsed() < slot_life());
@@ -100,8 +115,19 @@ async fn say_and_close(send: &mut SendStream, v: serde_json::Value) -> Result<()
 
 async fn handle(st: Arc<Mutex<State>>, conn: Connection) -> Result<(), String> {
     let who = conn.remote_id();
-    let (mut send, mut recv) = conn.accept_bi().await.map_err(|e| e.to_string())?;
-    let v = read_line(&mut recv, 256).await?;
+    let hello = tokio::time::timeout(HELLO_WAIT, async {
+        let (send, mut recv) = conn.accept_bi().await.map_err(|e| e.to_string())?;
+        let v = read_line(&mut recv, 256).await?;
+        Ok::<_, String>((send, recv, v))
+    })
+    .await;
+    let (mut send, recv, v) = match hello {
+        Ok(r) => r?,
+        Err(_) => {
+            conn.close(408u32.into(), b"too slow");
+            return Err("no request in time".into());
+        }
+    };
     match v.get("op").and_then(|o| o.as_str()) {
         Some("open") => {
             let (tx, rx) = tokio::sync::oneshot::channel();
@@ -116,9 +142,11 @@ async fn handle(st: Arc<Mutex<State>>, conn: Connection) -> Result<(), String> {
                 } else if *n > OPENS_PER_MIN || s.slots.len() >= MAX_SLOTS {
                     Err("busy; try again in a minute")
                 } else {
+                    // 0.1.6.x turtles send no "v" and accept 3 digits only (MAX_SLOTS < 999 keeps this loop finite)
+                    let space: u16 = if v.get("v").and_then(|x| x.as_u64()) == Some(2) { 9999 } else { 999 };
                     let mut np;
                     loop {
-                        np = 1 + (rand::random::<u16>() % 999);
+                        np = 1 + (rand::random::<u16>() % space);
                         if !s.slots.contains_key(&np) {
                             break;
                         }
@@ -158,25 +186,28 @@ async fn handle(st: Arc<Mutex<State>>, conn: Connection) -> Result<(), String> {
             Ok(())
         }
         Some("claim") => {
-            let np = v.get("nameplate").and_then(|n| n.as_u64()).unwrap_or(0) as u16;
+            let np = v.get("nameplate").and_then(|n| n.as_u64()).unwrap_or(0).min(u16::MAX as u64) as u16;
             let slot = {
                 let mut s = st.lock().unwrap();
                 tick(&mut s);
-                let n = s.claims.entry(who).or_insert(0);
-                *n += 1;
-                if *n > CLAIMS_PER_MIN {
-                    None
+                let spent = s.claims.get(&who).copied().unwrap_or(0);
+                if spent >= CLAIM_BUDGET {
+                    Err("too many tries; wait an hour or ask for a new code")
                 } else {
-                    s.slots.remove(&np) // single use: gone whatever happens next
+                    let slot = s.slots.remove(&np); // single use: gone whatever happens next
+                    let cost = if slot.is_some() { CLAIM_HIT } else { CLAIM_MISS };
+                    s.claims.insert(who, spent + cost);
+                    slot.ok_or("no such code")
                 }
             };
             match slot {
-                Some(slot) => {
+                Ok(slot) => {
                     let _ = slot.tx.send((send, recv, conn.clone()));
-                    conn.closed().await;
+                    // the opener's side ends the pipe after at most the slot life; never hold a joiner longer (F12)
+                    let _ = tokio::time::timeout(slot_life() + HELLO_WAIT, conn.closed()).await;
                     Ok(())
                 }
-                None => say_and_close(&mut send, json!({"error": "no such code"})).await,
+                Err(why) => say_and_close(&mut send, json!({"error": why})).await,
             }
         }
         _ => say_and_close(&mut send, json!({"error": "unknown op"})).await,

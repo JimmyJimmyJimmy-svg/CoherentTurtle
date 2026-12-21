@@ -1145,7 +1145,8 @@ def cmd_new(h: Home, folder, name, binder, plan, net=None):
     name, binder, plan = clean_name(name), clean(binder, 600), clean(plan or "", PLAN_MAX)
     if not name or not binder:
         raise Refused("a project needs --name and --binder (one sentence: what the project is for)")
-    pid, tag = secrets.token_hex(16), secrets.token_hex(10)
+    pid = secrets.token_hex(16)
+    tag = derive_tag(pid)
     me = {"fid": h.fid(), "pub": h.pub(), "name": h.consent["name"], "joined_v": 1}
     m = {"project": pid, "v": 1, "prev": "0" * 64, "name": name, "binder": binder, "plan": plan,
          "convener": h.fid(), "members": [me], "domains": [], "shared_core": {"version": 1, "objects": []},
@@ -1261,6 +1262,34 @@ def cmd_invite(h: Home, pid, domain):
                    "they join after they agree and you then say yes to their name and fingerprint."}
 
 
+def derive_tag(pid: str) -> str:
+    """0.1.7 (F4): a project's transport tag follows from its id, which the convener signs in every invitation, so a
+    convener cannot give a new project another project's tag. Projects made before 0.1.7 keep their random tag."""
+    return hashlib.sha256(b"turtle-project-tag|" + pid.encode()).hexdigest()[:20]
+
+
+def tags_in_use(h: Home) -> set:
+    """Tags this turtle already serves or pulls: every project's, and every internet ping link's (turtle-net
+    uses their first 20 characters)."""
+    used = {p.s.get("tag") for p in _projects(h)}
+    try:
+        links = json.loads((h.root.parent / "links.json").read_text())   # the ping store (mesh.home())
+        used |= {str(l.get("tag", ""))[:20] for l in links.values() if isinstance(l, dict)}
+    except (OSError, ValueError, AttributeError):
+        pass
+    return {x for x in used if x}
+
+
+def check_tag(h: Home, tag: str, pid: str):
+    """F4: a reused tag would put a second project in the first one's place at turtle-net (its peers dropped from
+    the allow-list, its out-box served to the newcomer). A join is refused when the tag is not the one the signed
+    project id gives and is already in use here (pre-0.1.7 projects have random tags and still join if unused)."""
+    if tag in tags_in_use(h):
+        raise Refused("this invitation reuses the address of something you already have; ask for a new invitation")
+    if tag != derive_tag(pid) and not re.fullmatch(r"[0-9a-f]{20}", tag or ""):
+        raise Refused("the invitation is not valid")
+
+
 def read_invite(h: Home, folder, code):
     if pair_code(code):
         return read_paired_invite(h, code)
@@ -1366,6 +1395,7 @@ def cmd_join(h: Home, folder, code, agree):
         raise Refused("you already have this project")
     if m["convener"] == h.fid():
         raise Refused("that is your own project")
+    check_tag(h, tag, pid)
     p = Project.create(h, pid, {
         "pid": pid, "tag": tag, "folder": base, "manifest": m, "manifest_sha": body["manifest_sha"],
         "carrier": m.get("carrier", "folder"),
@@ -1896,7 +1926,9 @@ def net_folder() -> Path:
 
 
 def pair_code(code) -> bool:
-    return bool(re.fullmatch(r"[0-9]{1,3}-[a-z]{3,8}-[a-z]{3,8}", "".join((code or "").split()).lower()))
+    # 0.1.7 (F3): nameplates 1-9999 for turtles that ask the rendezvous for the larger space (open v2); 0.1.6 turtles
+    # still get 1-999. Keep in step with turtle-net pair.rs parse_code.
+    return bool(re.fullmatch(r"[0-9]{1,4}-[a-z]{3,8}-[a-z]{3,8}", "".join((code or "").split()).lower()))
 
 
 def make_binding(h: Home, endpoint: str, relay) -> dict:
@@ -2096,6 +2128,8 @@ def net_config(h: Home) -> dict:
         for f, pp in p.s.get("pending_peers", {}).items():
             if pp["until"] > now() and not p.member(f):
                 add(f, pp["pub"], pp["net"])
+        if p.s["tag"] in tags:              # F4: never let a second project take another's place at turtle-net
+            continue
         tags[p.s["tag"]] = {"serve": [f"out/{me}/"] + (["manifest/"] if conv == me else []), "peers": peers}
     return {"tags": tags}
 

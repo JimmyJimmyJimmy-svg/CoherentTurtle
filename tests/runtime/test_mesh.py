@@ -374,6 +374,103 @@ class Flow(Pair):
                          else live["fingerprint"])
 
 
+class Messages(Pair):
+    """0.1.7 M3: short typed messages and project invitations between linked turtles."""
+
+    def test_message_roundtrip_plain_text_unread_and_ledger(self):
+        la, lb = self.linked()
+        with self.st("b") as s:
+            mesh.cmd_message(s, lb, "hi \u202eevil\x07 there\nsecond line")
+        with self.st("a") as s:
+            self.assertEqual(mesh.cmd_sync(s)["accepted"], 1)
+            self.assertEqual(mesh.public_link(s.links[la])["unread"], 1)
+            got = mesh.cmd_messages(s, la, mark_read=False)
+            self.assertEqual(got["messages"][-1]["text"], "hi evil there\nsecond line")
+            self.assertEqual(got["messages"][-1]["dir"], "in")
+            self.assertTrue(got["can_send"])
+            mesh.cmd_messages(s, la)
+            self.assertEqual(s.links[la]["unread"], 0)
+        with self.st("b") as s:
+            self.assertEqual(mesh.cmd_messages(s, lb)["messages"][-1]["dir"], "out")
+        rows, ok = self.ledger("a")
+        self.assertTrue(ok)
+        self.assertIn("msg", [r["kind"] for r in rows])
+        self.assertFalse(any("evil" in json.dumps(r) for r in rows))      # the words stay out of the record
+
+    def test_size_empty_old_peer_and_state_refused(self):
+        la, lb = self.linked()
+        with self.st("b") as s:
+            self.assertRaises(mesh.Refused, mesh.cmd_message, s, lb, "x" * 501)
+            self.assertRaises(mesh.Refused, mesh.cmd_message, s, lb, " \n ")
+            s.links[lb]["version"] = "0.1.6.1"
+            with self.assertRaisesRegex(mesh.Refused, "older Turtle"):
+                mesh.cmd_message(s, lb, "hi")
+            got = mesh.cmd_messages(s, lb)
+            self.assertFalse(got["can_send"])
+            self.assertIn("older Turtle", got["why_not"])
+            s.links[lb]["version"] = "0.1.7-test.3"
+            mesh.cmd_block(s, lb)
+            self.assertRaises(mesh.Refused, mesh.cmd_message, s, lb, "hi")
+        with self.assertRaises(mesh.Refused):
+            mesh.typed({"kind": "msg", "at": 1, "text": "x" * 501})
+        with self.assertRaises(mesh.Refused):
+            mesh.typed({"kind": "invite", "at": 1, "project": "P", "part": "web", "code": "rm -rf", "expires": 1})
+        ok = mesh.typed({"kind": "invite", "at": 1, "project": "P", "part": "web", "code": "4721-amber-falcon",
+                         "expires": 1})
+        self.assertEqual(ok["code"], "4721-amber-falcon")
+
+    def test_pings_keep_working_on_016_agreement_messages_need_new_one(self):
+        la, lb = self.linked()
+        with self.st("a") as s:
+            s.consent["agreed"] = mesh.EXPLAIN_PINGS_ONLY[0]
+            s.save()
+            self.assertTrue(mesh.agreed_ok(s, internet=True))
+            self.assertRaisesRegex(mesh.Refused, "agree", mesh.cmd_message, s, la, "hi")
+        with self.st("b") as s:
+            mesh.cmd_ping(s, lb)
+            mesh.cmd_message(s, lb, "hello")
+        with self.st("a") as s:
+            mesh.cmd_sync(s)
+            self.assertEqual(s.links[la]["state"], "live")                  # not counted as bad notes
+            self.assertEqual(mesh.cmd_messages(s, la)["messages"], [])          # held until the yes
+            s.consent["agreed"] = mesh.EXPLAIN_VERSION
+            s.save()
+            self.assertEqual([x["text"] for x in mesh.cmd_messages(s, la)["messages"]], ["hello"])
+        rows, _ = self.ledger("a")
+        self.assertIn("msg", [r["kind"] for r in rows])
+
+    def test_update_reannounces_version(self):
+        la, lb = self.linked()
+        with self.st("a") as s:
+            s.links[la]["version"] = "0.1.6.1"          # what a learned before b updated
+            s.save()
+        with self.st("b") as s:
+            s.links[lb]["hello_v"] = "0.1.6.1"
+            s.save()
+            mesh.cmd_sync(s)
+            self.assertEqual(s.links[lb]["hello_v"], mesh.app_version())
+        with self.st("a") as s:
+            mesh.cmd_sync(s)
+            self.assertEqual(s.links[la]["version"], mesh.app_version())
+            self.assertTrue(mesh.public_link(s.links[la])["reads_messages"])
+
+    def test_shared_lists_what_travels(self):
+        la, _ = self.linked()
+        with self.st("a") as s:
+            sh = mesh.cmd_shared(s, la)
+        self.assertEqual(sh["name"], "Bob")
+        self.assertEqual(sh["projects"], [])
+        self.assertIn("files", sh["never"])
+        self.assertTrue(any("messages" in x for x in sh["what_travels"]))
+
+    def test_explanation_mentions_messages(self):
+        text = json.dumps(mesh.EXPLAIN)
+        self.assertIn("message", text)
+        self.assertIn("500 bytes", text)
+        self.assertTrue(any("messages" in x for x in mesh.CONSENT_LINES))
+        self.assertNotIn(mesh.EXPLAIN_VERSION, mesh.EXPLAIN_PINGS_ONLY)
+
+
 class CheckerFindings(Pair):
     """Independent checker, 2026-12-17: each case reproduced against the first build, fixed, kept here."""
 

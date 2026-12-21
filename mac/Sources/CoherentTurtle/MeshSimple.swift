@@ -25,6 +25,7 @@ struct MeshSettingsReply: Decodable {
     let relay_spec: String?
     let relay_only: Bool?
     let running: Bool?
+    let relay_ignored: String?    // an own relay set under 0.1.6 that fails the https + public-name rule (not used)
 }
 
 extension MeshModel {
@@ -383,25 +384,52 @@ struct NewConnectionSheet: View {
 struct MeshAdvanced: View {
     @EnvironmentObject var m: AppModel
     @ObservedObject var mm: MeshModel
-    @State private var relay = ""
-    @State private var showInviteFolder = false
-    @State private var showJoinFolder = false
+    var startOpen = false            // CI screenshots
+    @State var open = false
+    @State var ownRelay = false      // "Use my own relay server" shown
+    @State var relay = ""
+    @State var relayProblem: String?
+    @State var relaySaved = false
+    @State var showInviteFolder = false
+    @State var showJoinFolder = false
 
+    /// 0.1.7 M3 (owner: "the Advanced card is confusing"): one plain switch, one line under it; your own relay is
+    /// behind its own disclosure and is checked as you type (the toolkit's rule), applied with Return or Use.
     var body: some View {
-        DisclosureGroup("Advanced") {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    TextField("Relay (empty = Turtle's relay)", text: $relay)
-                        .font(.system(.callout, design: .monospaced))
-                    Button("Save") { Task { await mm.setSettings(m.toolkit, ["--relay", relay]) } }
-                        .disabled(mm.busy || relay == (mm.settings?.relay_spec ?? ""))
-                }
-                Toggle("Relay only (hide my address)", isOn: Binding(
+        DisclosureGroup("Advanced", isExpanded: $open) {
+            VStack(alignment: .leading, spacing: 10) {
+                Toggle("Hide my internet address from other turtles", isOn: Binding(
                     get: { mm.settings?.relay_only ?? false },
                     set: { v in Task { await mm.setSettings(m.toolkit, ["--relay-only", v ? "on" : "off"]) } }))
-                Text("Default: direct connection, relay when direct isn't possible. Relay only is slower; the other "
-                     + "turtles then never see your address.")
+                    .disabled(mm.busy)
+                Text("Connections go through a relay. A little slower; other turtles see the relay, not you.")
                     .font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+
+                DisclosureGroup("Use my own relay server (for experts)", isExpanded: $ownRelay) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            TextField("https://relay.example.com", text: $relay)
+                                .font(.system(.callout, design: .monospaced))
+                                .onSubmit { Task { await applyRelay() } }
+                            Button(relay.isEmpty ? "Use Turtle's Relay" : "Use") { Task { await applyRelay() } }
+                                .disabled(mm.busy || relayProblem != nil)
+                        }
+                        if let p = relayProblem {
+                            Text(p).font(.caption).foregroundColor(.red).fixedSize(horizontal: false, vertical: true)
+                        } else if relaySaved {
+                            Text(relay.isEmpty ? "Using Turtle's relay." : "Using your relay.")
+                                .font(.caption).foregroundColor(.green)
+                        }
+                        Text(currentRelayLine).font(.caption).foregroundColor(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Text("Turtles that use Turtle's relay may not reach you through yours. Leave it empty to use "
+                             + "Turtle's relay.")
+                            .font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(.top, 4)
+                }
+                .onChangeOf(relay) { v in relayProblem = RelayInput.problem(v); relaySaved = false }
+
                 if let l = mm.status?.limits {
                     Text("Limits per connection: \(l.in_per_day ?? 0) messages in and \(l.out_per_day ?? 0) out a day, "
                          + "\(l.message_bytes ?? 0) bytes each. Each project has its own limits (open the project).")
@@ -416,12 +444,30 @@ struct MeshAdvanced: View {
             .padding(.top, 4)
         }
         .task {
+            open = startOpen
             guard !m.preview else { return }
             await mm.loadSettings(m.toolkit)
             relay = mm.settings?.relay_spec ?? ""
+            ownRelay = !relay.isEmpty
         }
         .sheet(isPresented: $showInviteFolder) { MeshInviteSheet(mm: mm, shown: $showInviteFolder).environmentObject(m) }
         .sheet(isPresented: $showJoinFolder) { MeshJoinSheet(mm: mm, shown: $showJoinFolder).environmentObject(m) }
+    }
+
+    var currentRelayLine: String {
+        if let s = mm.settings?.relay_spec, !s.isEmpty, mm.settings?.relay_ignored == nil { return "Now: your relay." }
+        if let bad = mm.settings?.relay_ignored {
+            return "Your earlier relay (\(bad)) is not used: a relay needs https and a public name."
+        }
+        return "Now: Turtle's relay."
+    }
+
+    /// Applies only valid input (no greyed-out Save); the toolkit checks again and its reason is shown if it refuses.
+    func applyRelay() async {
+        relayProblem = RelayInput.problem(relay)
+        guard relayProblem == nil else { return }
+        await mm.setSettings(m.toolkit, ["--relay", relay.filter { !$0.isWhitespace }])
+        if mm.note == nil { relaySaved = true } else { relayProblem = mm.note; mm.note = nil }
     }
 }
 

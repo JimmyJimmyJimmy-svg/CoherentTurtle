@@ -342,6 +342,7 @@ def main(argv: list[str]) -> int:
         plan_gate, plan_before = None, None
     import organism_proc as _proc
     _proc.set_subreaper()            # Linux: tools started in their own session stay below this runner (review N1)
+    os.environ["ORGANISM_RUNNER_PID"] = str(os.getpid())    # the PATH shims let exactly this runner's child through
     child = subprocess.Popen(cmd)
 
     def fwd(sig, _frame):

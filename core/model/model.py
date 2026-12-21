@@ -1715,6 +1715,7 @@ def cmd_serve(root: Path) -> int:
     ch = _need_choice(root)
     if ch["port"] in proc.listening_ports():
         raise SystemExit(foreign_holder(root) or f"port {ch['port']} is already in use (organism model status)")
+    ch = metal_guard(root, ch)
     a = serve_argv(root, ch)
     env = dict(os.environ)
     if ch["engine"] in ("mlx-lm", "lamq"):
@@ -1722,6 +1723,61 @@ def cmd_serve(root: Path) -> int:
     sys.stdout.flush()
     os.execve(a[0], a, env)       # the turtle's start command becomes the engine itself (same pid: kept warm, stopped)
     return 1
+
+
+def metal_guard(root: Path, ch: dict, apple: bool | None = None, ram_mb: int | None = None) -> dict:
+    """Before an engine starts on Apple silicon (gate, not advice): a GGUF whose weights + cache + engine would pass
+    Metal's working-set limit is started at the largest context that stays under it, or not at all (engine problem
+    out_of_memory, choose a smaller model). The owner's 32 GB M1 Max went down loading a 21 GB model (2026-12-21)."""
+    apple = (sys.platform == "darwin" and platform.machine() == "arm64") if apple is None else apple
+    if not apple or ch.get("engine") == "unsloth":
+        return ch
+    p = Path(ch.get("path") or "")
+    if ch.get("format") in ("lamq", "safetensors") or ch.get("engine") in ("mlx-lm", "lamq"):
+        # MLX keeps its buffers wired too. A LookAtMyQuant build says what stays resident (streaming builds keep only
+        # part of the model in memory); other MLX folders count in full
+        li = lamq.info(p) if p.is_dir() else None
+        try:
+            size = (float(li["resident_mb"]) + lamq.PROC_MB if li and li.get("resident_mb")
+                    else (sum(f.stat().st_size for f in p.rglob("*") if f.is_file()) if p.is_dir()
+                          else p.stat().st_size) / (1 << 20) + fitmod.SERVER_MB)
+        except (OSError, TypeError, ValueError):
+            return ch
+        ram = ram_mb if ram_mb is not None else (proc.memory().get("total_mb") or 0)
+        if ram and size > fitmod.metal_limit_mb(ram):
+            line = (f"{ch.get('model')} needs about {int(size) // 1024 + 1} GB and this Mac can "
+                    f"safely give a model about {fitmod.metal_limit_mb(ram) // 1024} GB; starting it could stall or "
+                    "restart the Mac. Choose a smaller model")
+            set_engine_problem(root, model=ch.get("model"), engine=ch.get("engine"), kind="out_of_memory",
+                               fix="choose_model", line=line)
+            raise SystemExit(f"model: not started: {line}")
+        return ch
+    if ch.get("format", "gguf") != "gguf":
+        return ch
+    try:
+        w = sum(x.stat().st_size for x in fitmod.split_parts(p) if x.is_file()) / (1 << 20)
+    except OSError:
+        return ch
+    ram = ram_mb if ram_mb is not None else (proc.memory().get("total_mb") or 0)
+    if not w or not ram:
+        return ch
+    want = int(ch.get("context") or fitmod.LAUNCH_CTX)
+    kv1k = fitmod.kv_mb_per_1k(p)
+    c = fitmod.metal_context(w, kv1k, ram, want)
+    if c is None:
+        need = fitmod.need_mb(w, kv1k, fitmod.MIN_CTX)
+        line = (f"{ch.get('model')} needs about {need // 1024 + 1} GB and this Mac can safely give a model about "
+                f"{fitmod.metal_limit_mb(ram) // 1024} GB; starting it could stall or restart the Mac. Choose a smaller "
+                "model")
+        set_engine_problem(root, model=ch.get("model"), engine=ch.get("engine"), kind="out_of_memory",
+                           fix="choose_model", line=line)
+        raise SystemExit(f"model: not started: {line}")
+    if c < want:
+        ch = dict(ch, context=c, context_cap=c, context_by="metal limit")
+        _write_choice(root, ch)
+        print(f"model: {ch.get('model')} starts at {c // 1024}K of context so it stays inside this Mac's GPU memory",
+              file=sys.stderr)
+    return ch
 
 
 def _key(root: Path, ch: dict) -> str | None:

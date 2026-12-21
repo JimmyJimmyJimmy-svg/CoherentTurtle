@@ -263,6 +263,12 @@ enum Checks {
                              ("flow-project-invitation-verified", 21), ("flow-project-invite-code", 22)] {
             shots.append((name, model(state()), kind))
         }
+        // 0.1.7 M3: the contact menu's sheets, the menu itself drawn as a list, the plain Advanced card
+        for (name, kind) in [("mesh-contact-messages", 26), ("mesh-contact-invite-to-project", 27),
+                             ("mesh-contact-shared", 28), ("mesh-advanced", 29), ("mesh-advanced-own-relay-error", 30),
+                             ("mesh-contact-menu", 31)] {
+            shots.append((name, model(state()), kind))
+        }
         var index: [[String: Any]] = []
         for (name, m, kind) in shots {
             for dark in [false, true] {
@@ -346,6 +352,34 @@ enum Checks {
                 case 25: shot = await Snapshot.png(DeleteModelSheet(plan: m.previewDeletePlan
                                                                     ?? DeletePlan(ok: false, action: nil, id: "?")) {}
                                                     .background(Color(nsColor: .windowBackgroundColor)),
+                                                  model: m, dark: dark)
+                case 26: shot = await Snapshot.png(MeshMessagesSheet(link: MeshSamples.bob, mm: MeshModel(),
+                                                                    shown: .constant(true), sample: MeshSamples.messages)
+                                                    .background(Color(nsColor: .windowBackgroundColor)),
+                                                  model: m, dark: dark)
+                case 27: shot = await Snapshot.png(MeshInviteToSheet(link: MeshSamples.bob, shown: .constant(true),
+                                                                    sample: MeshSamples.projects)
+                                                    .background(Color(nsColor: .windowBackgroundColor)),
+                                                  model: m, dark: dark)
+                case 28: shot = await Snapshot.png(MeshSharedSheet(link: MeshSamples.bob, shown: .constant(true),
+                                                                  sample: MeshSamples.shared)
+                                                    .background(Color(nsColor: .windowBackgroundColor)),
+                                                  model: m, dark: dark)
+                case 29, 30:
+                    let mm = MeshModel()
+                    mm.status = MeshSamples.status
+                    mm.settings = MeshSamples.settings
+                    let bad = "https://" + ["192", "168", "1", "4"].joined(separator: ".")   // built here (leak gate)
+                    shot = await Snapshot.png(Form {
+                                                MeshAdvanced(mm: mm, startOpen: true, ownRelay: kind == 30,
+                                                             relay: kind == 30 ? bad : "",
+                                                             relayProblem: kind == 30 ? RelayInput.problem(bad) : nil)
+                                              }.formStyle(.grouped).background(Color(nsColor: .windowBackgroundColor)),
+                                              model: m, dark: dark, size: CGSize(width: 480, height: 420))
+                case 31: shot = await Snapshot.png(MeshContactMenuPicture(name: "Bob",
+                                                                         items: MeshContactMenu.items(state: "live",
+                                                                                                      readsMessages: true))
+                                                    .background(Color(nsColor: .underPageBackgroundColor)),
                                                   model: m, dark: dark)
                 default: shot = await Snapshot.png(PanelView().background(Color(nsColor: .windowBackgroundColor)),
                                                               model: m, dark: dark)

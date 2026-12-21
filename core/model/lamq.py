@@ -93,7 +93,7 @@ def fit(resident_mb: int, ram_mb: int, apple: bool, streams: bool = False) -> di
     note = STREAM_NOTE if streams else ""
     if not ram_mb:
         return {"ok": True, "why": "", "note": note}
-    budget = foundmod.model_budget_mb(ram_mb)
+    budget = min(foundmod.model_budget_mb(ram_mb), foundmod.metal_limit_mb(ram_mb))   # 0.1.7: the start gate's line
     need = int(resident_mb) + PROC_MB
     if need <= budget:
         return {"ok": True, "why": "", "note": note}
