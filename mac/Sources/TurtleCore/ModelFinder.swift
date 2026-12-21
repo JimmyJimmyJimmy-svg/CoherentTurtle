@@ -1,0 +1,244 @@
+import Foundation
+
+/// `organism model finder --json` (0.1.7 M2, core/model/finder.py): every model Turtle can get or has, with our own
+/// neutral family badge and whether it fits this Mac; the model in use; the advisor's words (A3); and a suggestion
+/// only when it makes the result better (no model, the model in use does not fit, or a measured gain).
+public struct ModelFinder: Decodable, Equatable {
+    public var machine: Machine?
+    public var current: Row?
+    public var rows: [Row]
+    public var advice: Advice?
+    public var suggestion: Suggestion?
+
+    public struct Machine: Decodable, Equatable {
+        public var totalMb: Int?
+        public var budgetMb: Int?
+        public var appleSilicon: Bool?
+        enum CodingKeys: String, CodingKey { case totalMb = "total_mb", budgetMb = "budget_mb", appleSilicon = "apple_silicon" }
+    }
+
+    /// A coloured tile with the family's initial plus its text name; `logo` names a bundled picture only once the
+    /// brand has allowed it (none yet). tone -1 = the neutral badge.
+    public struct Badge: Decodable, Equatable {
+        public var key: String
+        public var label: String
+        public var initial: String
+        public var tone: Int
+        public var logo: String?
+        public init(key: String, label: String, initial: String, tone: Int, logo: String? = nil) {
+            self.key = key; self.label = label; self.initial = initial; self.tone = tone; self.logo = logo
+        }
+        public static let neutral = Badge(key: "other", label: "Model", initial: "·", tone: -1)
+    }
+
+    public struct Fit: Decodable, Equatable {
+        /// fits | tight | wont_fit | unknown
+        public var state: String
+        public var context: Int?
+        public var why: String?
+        public init(state: String, context: Int? = nil, why: String? = nil) {
+            self.state = state; self.context = context; self.why = why
+        }
+        public var label: String {
+            switch state {
+            case "fits": return "Fits this Mac"
+            case "tight": return "Tight fit"
+            case "wont_fit": return "Won't fit"
+            default: return "Fit unknown"
+            }
+        }
+        public var runs: Bool { state != "wont_fit" }
+    }
+
+    public struct Row: Decodable, Equatable, Identifiable {
+        public var id: String
+        public var name: String
+        public var badge: Badge
+        public var format: String?
+        public var quant: String?
+        public var sizeGb: Double?
+        public var contextMax: Int?
+        public var fit: Fit
+        public var here: Bool
+        public var inUse: Bool
+        /// catalog | imported | server
+        public var source: String?
+        public var experimental: Bool?
+        /// false for models Turtle has not tested (imported, found elsewhere): shown as "not tested by Turtle"
+        public var tested: Bool?
+        public var licence: String?
+        public var forWhat: String?
+        public var tags: [String]?
+        /// the model in use only: the context it runs at, and whether its engine is loaded now
+        public var context: Int?
+        public var loaded: Bool?
+        enum CodingKeys: String, CodingKey {
+            case id, name, badge, format, quant, fit, here, source, experimental, tested, licence, tags, context, loaded
+            case sizeGb = "size_gb", contextMax = "context_max", inUse = "in_use", forWhat = "for"
+        }
+        public init(id: String, name: String, badge: Badge, format: String? = "gguf", quant: String? = nil,
+                    sizeGb: Double? = nil, contextMax: Int? = nil, fit: Fit, here: Bool = false, inUse: Bool = false,
+                    source: String? = "catalog", experimental: Bool? = false, tested: Bool? = true,
+                    tags: [String]? = [], context: Int? = nil, loaded: Bool? = nil) {
+            self.id = id; self.name = name; self.badge = badge; self.format = format; self.quant = quant
+            self.sizeGb = sizeGb; self.contextMax = contextMax; self.fit = fit; self.here = here; self.inUse = inUse
+            self.source = source; self.experimental = experimental; self.tested = tested; self.tags = tags
+            self.context = context; self.loaded = loaded
+        }
+
+        /// "2.6 GB · Q4_K_M · 16K": size, compression, and the context it runs at here (or its own maximum).
+        public var detail: String {
+            var p: [String] = []
+            if let s = sizeGb, s > 0 { p.append(String(format: "%.1f GB", s)) }
+            if let q = quant, !q.isEmpty { p.append(q) }
+            if let c = context ?? fit.context ?? contextMax, c > 0 { p.append("\(c / 1024)K") }
+            return p.joined(separator: " · ")
+        }
+        public var isTested: Bool { tested != false }
+        public var deletable: Bool { here && !inUse && source != "server" }
+        /// What the action button says (nil = no button).
+        public var actionLabel: String? {
+            if inUse { return nil }
+            if here { return "Use" }
+            return "Download and Use"
+        }
+    }
+
+    public struct Advice: Decodable, Equatable {
+        /// switch | small_steps | none
+        public var advice: String
+        public var text: String?
+        public var facts: [String]?
+        public var command: String?
+    }
+
+    public struct Suggestion: Decodable, Equatable {
+        /// advisor | no_model | does_not_fit
+        public var why: String
+        public var id: String?
+        public var name: String?
+        public var context: Int?
+        public var text: String?
+        public var command: String?
+        public var downloadGb: Double?
+        public var here: Bool?
+        enum CodingKeys: String, CodingKey {
+            case why, id, name, context, text, command, here
+            case downloadGb = "download_gb"
+        }
+        public init(why: String, id: String?, name: String? = nil, context: Int? = nil, text: String? = nil,
+                    command: String? = nil, downloadGb: Double? = nil, here: Bool? = nil) {
+            self.why = why; self.id = id; self.name = name; self.context = context; self.text = text
+            self.command = command; self.downloadGb = downloadGb; self.here = here
+        }
+        /// The context to start with: the suggestion's own, else the one in its command ("... --context 16384").
+        public var startContext: Int? {
+            if let c = context { return c }
+            guard let cmd = command else { return nil }
+            let w = cmd.split(separator: " ").map(String.init)
+            if let i = w.firstIndex(of: "--context"), i + 1 < w.count { return Int(w[i + 1]) }
+            return nil
+        }
+        public var buttonLabel: String { here == true ? "Use It" : "Download and Use" }
+    }
+
+    public init(machine: Machine? = nil, current: Row? = nil, rows: [Row], advice: Advice? = nil,
+                suggestion: Suggestion? = nil) {
+        self.machine = machine; self.current = current; self.rows = rows; self.advice = advice
+        self.suggestion = suggestion
+    }
+
+    public static func decode(_ data: Data) throws -> ModelFinder { try JSONDecoder().decode(ModelFinder.self, from: data) }
+
+    /// Models on this Mac (Settings > Downloaded models), the one in use first.
+    public var downloaded: [Row] { rows.filter { $0.here && $0.source != "server" } }
+
+    /// The finder's list after the search box and the filters (done here, so typing needs no toolkit call).
+    public static func filter(_ rows: [Row], search: String, fitsOnly: Bool, tag: String?) -> [Row] {
+        let q = search.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return rows.filter { r in
+            if !q.isEmpty {
+                let hay = [r.name, r.id, r.badge.label, r.quant ?? "", r.forWhat ?? ""].joined(separator: " ").lowercased()
+                if !hay.contains(q) { return false }
+            }
+            if fitsOnly && !(r.fit.state == "fits" || r.fit.state == "tight") { return false }
+            if let t = tag, !(r.tags ?? []).contains(t) { return false }
+            return true
+        }
+    }
+
+    public struct Group: Identifiable, Equatable {
+        public var label: String
+        public var rows: [Row]
+        public var id: String { label }
+    }
+
+    /// Rows grouped by family, in the order they came (the toolkit sorts: in use, here, then by family).
+    public static func groups(_ rows: [Row]) -> [Group] {
+        var order: [String] = []
+        var by: [String: [Row]] = [:]
+        for r in rows {
+            if by[r.badge.label] == nil { order.append(r.badge.label) }
+            by[r.badge.label, default: []].append(r)
+        }
+        return order.map { Group(label: $0, rows: by[$0] ?? []) }
+    }
+}
+
+/// `organism model delete <id> [--yes] --json`: what deleting would free (or why not), and what it did.
+public struct DeletePlan: Decodable, Equatable {
+    public var ok: Bool
+    /// delete | forget | nil (refused)
+    public var action: String?
+    public var id: String
+    public var name: String?
+    public var path: String?
+    public var bytes: Int64?
+    public var why: String?
+    public var done: Bool?
+    public var freedBytes: Int64?
+    /// e.g. another Turtle setup on this Mac chose this model (it would download it again)
+    public var warning: String?
+    enum CodingKeys: String, CodingKey { case ok, action, id, name, path, bytes, why, done, warning; case freedBytes = "freed_bytes" }
+    public init(ok: Bool, action: String?, id: String, name: String? = nil, bytes: Int64? = 0, why: String? = nil) {
+        self.ok = ok; self.action = action; self.id = id; self.name = name; self.bytes = bytes; self.why = why
+    }
+    /// The confirm sheet's sentence.
+    public var sentence: String {
+        let n = name ?? id
+        if !ok { return "\(n) can't be deleted: \(why ?? "Turtle refused")." }
+        if action == "forget" { return "Turtle forgets \(n). Your file stays where it is." }
+        let s = String(format: "Delete %@ from this Mac? This frees %.1f GB. You can download it again later.", n,
+                       Double(bytes ?? 0) / 1_073_741_824)
+        if let w = warning, !w.isEmpty { return s + " Note: " + w + "." }
+        return s
+    }
+    public var confirmLabel: String { action == "forget" ? "Forget" : "Delete" }
+}
+
+/// `organism model unload --json`.
+public struct UnloadReply: Decodable, Equatable {
+    public var ok: Bool
+    public var stopped: [Int]?
+    public var freedMb: Int?
+    public var why: String?
+    enum CodingKeys: String, CodingKey { case ok, stopped, why; case freedMb = "freed_mb" }
+    public var sentence: String {
+        if !(stopped ?? []).isEmpty {
+            return "Unloaded. \(freedMb ?? 0) MB went back to your apps; the next task loads the model again."
+        }
+        return ok ? "No model is loaded right now." : "Not unloaded: \(why ?? "the model did not stop")."
+    }
+}
+
+/// Which toolkit verb each Settings > Model control runs (tested: one control, one verb).
+public enum ModelCommands {
+    public static let finder = ["model", "finder", "--json"]
+    public static let unload = ["model", "unload", "--json"]
+    public static func deletePlan(_ id: String) -> [String] { ["model", "delete", id, "--json"] }
+    public static func delete(_ id: String) -> [String] { ["model", "delete", id, "--yes", "--json"] }
+    /// Use (downloading first when needed). A context is passed only when the advisor or the fit rule named one.
+    public static func use(_ id: String, context: Int? = nil) -> [String] {
+        ["model", "use", id] + (context.map { ["--context", String($0)] } ?? [])
+    }
+}

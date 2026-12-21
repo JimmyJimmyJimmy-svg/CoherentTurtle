@@ -1157,32 +1157,6 @@ struct FoundModelsList: View {
     }
 }
 
-/// LookAtMyQuant builds that fit this Mac (test models, never recommended until measured): one line each.
-struct SmallMemoryModels: View {
-    @EnvironmentObject var m: AppModel
-
-    var body: some View {
-        let rows = ModelRow.memoryTierOffers(m.models)
-        if !rows.isEmpty {
-            VStack(alignment: .leading, spacing: 6) {
-                Text("More models that fit this Mac (test)").font(.caption).foregroundColor(.secondary)
-                ForEach(rows) { r in
-                    HStack(alignment: .top) {
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(r.name ?? r.id).font(.callout).lineLimit(1).truncationMode(.middle)
-                            Text(r.tierLine).font(.caption).foregroundColor(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        Spacer()
-                        Button("Download and Use") { Task { _ = await m.useModel(r.id) } }.controlSize(.small)
-                            .disabled(m.downloadCancel != nil || !r.diskEnough)
-                    }
-                }
-            }
-        }
-    }
-}
-
 // MARK: - settings
 
 struct SettingsView: View {
@@ -1190,6 +1164,8 @@ struct SettingsView: View {
     @State private var cap = ""
     @State private var confirmRemove = false
     @State private var confirmFresh = false
+    @State private var finderShown = false
+    @State private var deletePlan: DeletePlan?
 
     var body: some View {
         Form {
@@ -1212,24 +1188,10 @@ struct SettingsView: View {
             AppsSection()
             MeshSection()
             ProjectsSection()
-            Section("Models \(m.turtleName) uses") {
-                if let issue = Presenter.engineIssue(m.state) {
-                    // the chosen model could not run: the engine's own words, and the fixes besides choosing below
-                    Text("The model could not run. The model engine said: \(issue.line)")
-                        .font(.caption).foregroundColor(.orange).fixedSize(horizontal: false, vertical: true)
-                        .textSelection(.enabled)
-                    EngineFixButtons(issue: issue, compact: true, inSettings: true)
-                }
+            ModelSection(finderShown: $finderShown)
+            DownloadedModelsSection(finderShown: $finderShown, plan: $deletePlan)
+            Section("Models for each step") {
                 RosterList()
-                FoundModelsList(useLabel: "Use as Main") { f in Task { _ = await m.useFound(f) } }
-                SmallMemoryModels()
-                if let r = m.recommendation, r.model.id != m.state?.model?.model {
-                    Button("Download \(r.model.name ?? r.model.id)") { Task { _ = await m.useModel(r.model.id) } }
-                        .disabled(m.downloadCancel != nil)
-                }
-                if m.downloadFor == "model" { DownloadRow() }
-                if let n = m.modelsNote { Text(n).font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true) }
-                if let e = m.error { Text(e).font(.caption).foregroundColor(.red).fixedSize(horizontal: false, vertical: true) }
             }
             PicturesSection()
             Section("Background") {
@@ -1278,6 +1240,12 @@ struct SettingsView: View {
         .task { await m.loadName(reset: true); await m.loadAccess(); await m.loadModels() }
         .sheet(isPresented: $confirmFresh) {
             StartFreshSheet(shown: $confirmFresh).environmentObject(m)
+        }
+        .sheet(isPresented: $finderShown) {
+            ModelFinderSheet(shown: $finderShown).environmentObject(m)
+        }
+        .sheet(item: Binding(get: { deletePlan.map { PlanBox(plan: $0) } }, set: { deletePlan = $0?.plan })) { box in
+            DeleteModelSheet(plan: box.plan) { deletePlan = nil }.environmentObject(m)
         }
         .confirmationDialog("Remove Coherent Turtle?", isPresented: $confirmRemove) {
             Button("Remove App, Keep Models and Folder") { Task { await m.remove(deleteModels: false, deleteOrganism: false) } }

@@ -254,7 +254,7 @@ public final class Toolkit {
 
     /// Where the answer may be in stdout, most likely first: from each line starting with "{" to the end (also cut
     /// at the last "}", for a line printed after it), then the whole of stdout.
-    static func jsonCandidates(_ out: String) -> [String] {
+    public static func jsonCandidates(_ out: String) -> [String] {
         var c: [String] = []
         var start = out.startIndex
         while start < out.endIndex {

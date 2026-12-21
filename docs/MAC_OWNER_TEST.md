@@ -39,8 +39,8 @@ T() { (cd ~/Turtle && "/Applications/Coherent Turtle.app/Contents/Resources/tool
 - If it fails: screenshot of the step it stopped on and `T turtle loading --json`.
 
 **4. Model choice: Qwen4 IQ2_M from the Unsloth cache** (15 min)
-- Do: Settings > Models Turtle uses > **Found on this Mac**. Pick Unsloth's Qwen4-35B-A3B (IQ2_M GGUF) > **Use as
-  Main**. Send: *"Say hello and tell me which model you are."*
+- Do: Settings > Model > **Change...** (the model finder) > **Found on this Mac** at the bottom. Pick Unsloth's
+  Qwen4-35B-A3B (IQ2_M GGUF) > **Use**. Send: *"Say hello and tell me which model you are."*
 - Expect: listed once, with the size of both parts; it loads ("parts of the model are read from the disk, so it is
   slow"), and answers. In Terminal, `T context` prints "context budget ... (N the model holds, engine, minus 10%
   buffer)": N is the context your Mac actually loaded for this model.

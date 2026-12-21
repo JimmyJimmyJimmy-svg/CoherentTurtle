@@ -85,6 +85,10 @@ final class AppModel: ObservableObject {
     @Published var setupItems: [SetupItem] = []
     @Published var recommendation: Recommendation?
     @Published var models: [ModelRow] = []
+    /// Settings > Model (0.1.7 M2): `organism model finder --json` (badges, fit, the advisor, a suggestion only when
+    /// it helps)
+    @Published var finder: ModelFinder?
+    @Published var finderNote: String?
     @Published var foundModels: [FoundModel] = []
     @Published var roster: Roster?
     @Published var imageModels: [ImageModels.Row] = []
@@ -174,6 +178,8 @@ final class AppModel: ObservableObject {
     private var freshGeneration = 0
     /// render-states only: draw the found-models list expanded
     var previewFoundExpanded = false
+    /// screenshots: the delete confirm sheet's plan
+    var previewDeletePlan: DeletePlan?
 
     let places: Places
     let toolkit: Toolkit
@@ -1184,7 +1190,50 @@ final class AppModel: ObservableObject {
         if r.ok, let rows = try? JSONDecoder().decode([ModelRow].self, from: Data(r.out.utf8)) { models = rows }
         let rec = await toolkit.run(["model", "recommend", "--json"], timeout: 60)
         if rec.ok { recommendation = try? JSONDecoder().decode(Recommendation.self, from: Data(rec.out.utf8)) }
+        await loadFinder()
         await loadRoster()
+    }
+
+    // MARK: Settings > Model (0.1.7 M2: model finder, unload, delete; core/model/finder.py)
+
+    func loadFinder() async {
+        guard !preview else { return }
+        let (f, err) = await toolkit.json(ModelCommands.finder, as: ModelFinder.self, timeout: 120)
+        if let f { finder = f } else if let err { finderNote = "Models couldn't be listed: \(err)" }
+    }
+
+    /// Stop the model now; the next task loads it again.
+    func unloadModel() async {
+        guard !preview else { return }
+        let r = await toolkit.run(ModelCommands.unload, timeout: 120)
+        let u = Toolkit.jsonCandidates(r.out).lazy.compactMap { try? JSONDecoder().decode(UnloadReply.self, from: Data($0.utf8)) }.first
+        modelsNote = u?.sentence ?? (r.ok ? "Unloaded." : "Not unloaded: \(r.message)")
+        await loadFinder()
+    }
+
+    /// What deleting would do (size freed, or why not), for the confirm sheet. Nothing changes.
+    func deletePlan(_ id: String) async -> DeletePlan? {
+        guard !preview else { return previewDeletePlan }
+        let r = await toolkit.run(ModelCommands.deletePlan(id), timeout: 60)
+        if let p = Toolkit.jsonCandidates(r.out).lazy.compactMap({ try? JSONDecoder().decode(DeletePlan.self, from: Data($0.utf8)) }).first {
+            return p
+        }
+        error = "Turtle couldn't check that model: \(r.message)"
+        return nil
+    }
+
+    func deleteModel(_ id: String) async {
+        guard !preview else { return }
+        error = nil
+        let r = await toolkit.run(ModelCommands.delete(id), timeout: 300)
+        let p = Toolkit.jsonCandidates(r.out).lazy.compactMap { try? JSONDecoder().decode(DeletePlan.self, from: Data($0.utf8)) }.first
+        if let p, p.done == true {
+            modelsNote = p.action == "forget" ? "Forgotten. Your file was not touched."
+                : String(format: "Deleted. %.1f GB freed.", Double(p.freedBytes ?? p.bytes ?? 0) / 1_073_741_824)
+        } else {
+            error = p.map { $0.sentence } ?? "That model was not deleted: \(r.message)"
+        }
+        await loadModels()
     }
 
     // MARK: models Turtle can use (organism model roster / organism image models)
@@ -1246,10 +1295,10 @@ final class AppModel: ObservableObject {
     }
 
     /// Download (when needed) and use a model: `organism model use <id>`, progress read from its JSON lines.
-    func useModel(_ id: String) async -> Bool {
+    func useModel(_ id: String, context: Int? = nil) async -> Bool {
         guard !preview else { return false }
         modelsNote = nil
-        let (r, cancelled) = await runDownload(["model", "use", id])
+        let (r, cancelled) = await runDownload(ModelCommands.use(id, context: context))
         if cancelled { modelsNote = Self.stoppedWords } else if !r.ok { error = "The model could not be set up: \(r.message)" }
         await loadModels()
         return r.ok && !cancelled

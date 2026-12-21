@@ -9,6 +9,13 @@
   organism model get <id>                  download a model (checked against its sha256; an interrupted download resumes)
   organism model import <path> [--name N]  use a model you already have (GGUF file, or a safetensors folder); never copied
   organism model forget <id>               remove an imported model from the list (the file stays)
+  organism model finder [--search TEXT] [--fits] [--tag coding|small] [--json]
+                                           every model Turtle can get or has, with a family badge and whether it fits
+                                           this Mac (fits / tight / won't fit, why); a suggestion only when it helps
+  organism model unload [--json]           stop this turtle's model now (memory back to your apps; the next job loads it)
+  organism model delete <id> [--yes] [--json]
+                                           delete a model Turtle downloaded (size freed); an imported one is forgotten,
+                                           never deleted; refuses the model in use or one an engine has loaded
   organism model found [--in DIR] [--json] models already on this machine, from the places other model apps keep them
                                            (Hugging Face cache, LM Studio, Ollama, Jan, GPT4All, llama.cpp, ...); read-only
   organism model use <id> [--context N] [--port N]
@@ -2737,6 +2744,9 @@ def main(argv: list[str]) -> int:
         return advice.cli(root, rest, as_json)
     if cmd == "list":
         return cmd_list(root, as_json)
+    if cmd in ("finder", "unload", "delete"):     # 0.1.7 M2: Settings > Model (core/model/finder.py)
+        import finder
+        return finder.cli(sys.modules[__name__], cmd, root, rest, as_json)
     if cmd == "get" and len(rest) == 1:
         return cmd_get(rest[0])
     if cmd == "forget" and len(rest) == 1:

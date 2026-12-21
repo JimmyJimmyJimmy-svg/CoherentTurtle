@@ -108,6 +108,14 @@ def pinned(mid: str) -> dict | None:
         return None
 
 
+def file_sha256(p: Path) -> str:
+    h = hashlib.sha256()
+    with open(p, "rb") as f:
+        for b in iter(lambda: f.read(1 << 20), b""):
+            h.update(b)
+    return h.hexdigest()
+
+
 def git_blob_sha1(p: Path) -> str:
     h = hashlib.sha1(b"blob %d\0" % p.stat().st_size)
     with open(p, "rb") as f:
@@ -151,11 +159,16 @@ def get(c: dict, dest: Path, download, say=print) -> None:
             if git_blob_sha1(out) != val:
                 out.unlink()
                 raise SystemExit(f"REFUSED: {name} does not match its pinned git blob id (deleted; nothing used)")
+    fresh = {f[0] for f in todo}
     for name, size, h in pin["files"]:      # small files again (a run cut between rename and check left one unchecked)
         kind, val = h.split(":", 1)
         if kind == "git" and git_blob_sha1(dest / name) != val:
             (dest / name).unlink()
             raise SystemExit(f"REFUSED: {name} does not match its pinned git blob id (deleted; run again)")
+        # F11 (0.1.6 review): a file left from an earlier run was taken by its size alone; hash it before .complete
+        if kind == "sha256" and name not in fresh and file_sha256(dest / name) != val:
+            (dest / name).unlink()
+            raise SystemExit(f"REFUSED: {name} does not match its pinned sha256 (deleted; run again to download it)")
     (dest / ".complete").write_text(f"{pin['repo']} {pin['revision']}\n")
 
 

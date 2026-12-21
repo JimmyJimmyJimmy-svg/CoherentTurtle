@@ -91,6 +91,7 @@ enum Checks {
             FoundModel(path: "/lms/big.gguf", source: "LM Studio", name: "Llama-3.3-70B-Instruct-Q4_K_M", sizeGb: 39.6,
                        runsHere: false, why: "needs about 48 GB of memory; too big for this machine"),
         ]
+        m.finder = finderSample()            // Settings > Model in every settings screenshot (0.1.7 M2)
         return m
     }
 
@@ -249,6 +250,7 @@ enum Checks {
         shots.append(("settings-downloading", dm, 2))
         shots += p26States(picture: standIn)
         shots += engineFit2States()
+        shots += modelSettingsStates()
         // 0.1.5 mesh screens with sample data (invitation, a project, the invite code sheets)
         for (name, kind) in [("mesh-invitation", 8), ("mesh-project-feed", 9), ("mesh-invite-code", 10),
                              ("mesh-project-invite-code", 11), ("mesh-invite-explain", 12)] {
@@ -333,6 +335,18 @@ enum Checks {
                                                                      folder: nil, internet: true) {}
                                                     .background(Color(nsColor: .windowBackgroundColor)),
                                                   model: m, dark: dark)
+                case 23: shot = await Snapshot.png(Form {
+                                                    ModelSection(finderShown: .constant(false))
+                                                    DownloadedModelsSection(finderShown: .constant(false), plan: .constant(nil))
+                                                  }.formStyle(.grouped).background(Color(nsColor: .windowBackgroundColor)),
+                                                  model: m, dark: dark, size: CGSize(width: 480, height: 600))
+                case 24: shot = await Snapshot.png(ModelFinderSheet(shown: .constant(true))
+                                                    .background(Color(nsColor: .windowBackgroundColor)),
+                                                  model: m, dark: dark, size: CGSize(width: 560, height: 600))
+                case 25: shot = await Snapshot.png(DeleteModelSheet(plan: m.previewDeletePlan
+                                                                    ?? DeletePlan(ok: false, action: nil, id: "?")) {}
+                                                    .background(Color(nsColor: .windowBackgroundColor)),
+                                                  model: m, dark: dark)
                 default: shot = await Snapshot.png(PanelView().background(Color(nsColor: .windowBackgroundColor)),
                                                               model: m, dark: dark)
                 }
@@ -345,6 +359,86 @@ enum Checks {
         if let j = try? JSONSerialization.data(withJSONObject: index, options: [.prettyPrinted]) {
             try? j.write(to: dir.appendingPathComponent("index.json"))
         }
+    }
+
+    // MARK: 0.1.7 M2: Settings > Model, the model finder, the delete sheet (sample data from core/model/finder.py)
+
+    static func finderSample(current: String? = "qwen3.5-4b", loaded: Bool = true, suggestion: String = "null",
+                             advice: String = #"{"advice": "none", "text": null, "facts": []}"#,
+                             tight: Bool = false) -> ModelFinder {
+        func row(_ id: String, _ name: String, _ size: Double, _ ctx: Int, _ state: String, _ why: String,
+                 here: Bool, fam: (String, String, String, Int) = ("qwen", "Qwen", "Q", 0), source: String = "catalog",
+                 tags: String = "[]", exp: Bool = false) -> String {
+            let fit = state == "wont_fit" ? "null" : String(ctx)
+            return """
+            {"id": "\(id)", "name": "\(name)", "badge": {"key": "\(fam.0)", "label": "\(fam.1)", "initial": "\(fam.2)",
+             "tone": \(fam.3), "logo": null}, "format": "gguf", "quant": "Q4_K_M", "size_gb": \(size), "context_max": \(ctx),
+             "fit": {"state": "\(state)", "context": \(fit), "why": "\(why)"}, "here": \(here), "in_use": \(id == current),
+             "source": "\(source)", "experimental": \(exp), "tested": \(source == "catalog"), "tags": \(tags)}
+            """
+        }
+        let rows = [
+            row("qwen3.5-4b", "Qwen3.5 4B (Q4_K_M)", 2.6, tight ? 8192 : 32768, tight ? "tight" : "fits",
+                tight ? "fits only at 8K of context here: Turtle works in smaller steps (slower)"
+                      : "fits this Mac at 32K of context", here: true, tags: #"["small"]"#),
+            row("qwen3.5-9b", "Qwen3.5 9B (Q4_K_M)", 5.3, 65536, tight ? "wont_fit" : "fits",
+                tight ? "needs about 6.9 GB of memory and this Mac has about 4.0 GB for models"
+                      : "fits this Mac at 64K of context", here: !tight),
+            row("devstral", "Devstral-Small-2507-Q4_K_M", 13.3, 8192, tight ? "wont_fit" : "tight",
+                tight ? "needs about 15.1 GB of memory and this Mac has about 4.0 GB for models"
+                      : "fits only at 8K of context here: Turtle works in smaller steps (slower)",
+                here: !tight, fam: ("mistral", "Mistral", "M", 3), source: "imported", tags: #"["coding"]"#),
+            row("qwen3.5-35b-a3b", "Qwen3.5 35B-A3B (Q4_K_M)", 20.5, 65536, "wont_fit",
+                "needs about 22.5 GB of memory and this Mac has about 9.6 GB for models", here: false),
+            row("lamq-inkling-2-mini-3.9gb", "Inkling 2 Mini (LookAtMyQuant, 3.9 GB)", 4.2, 16384, tight ? "wont_fit" : "fits",
+                tight ? "needs about 4.6 GB of memory and this Mac has about 4.0 GB for models"
+                      : "fits this Mac at 16K of context", here: false, fam: ("inkling", "Inkling", "I", 5), exp: true),
+        ]
+        var cur = "null"
+        if let c = current, let r = rows.first(where: { $0.contains("\"id\": \"\(c)\"") }) {
+            cur = String(r.dropLast()) + #", "context": \#(tight ? 8192 : 16384), "loaded": \#(loaded)}"#
+        }
+        let json = #"{"machine": {"total_mb": \#(tight ? 8192 : 16384), "apple_silicon": true}, "current": \#(cur), "#
+            + #""rows": [\#(rows.joined(separator: ","))], "advice": \#(advice), "suggestion": \#(suggestion)}"#
+        return try! ModelFinder.decode(Data(json.utf8))
+    }
+
+    static func modelSettingsStates() -> [(String, AppModel, Int)] {
+        var out: [(String, AppModel, Int)] = []
+        let a = model(state())
+        a.finder = finderSample()
+        out.append(("settings-model-in-use", a, 23))
+        let n = model(state())
+        n.finder = finderSample(current: nil, suggestion: """
+        {"why": "no_model", "id": "qwen3.5-9b", "name": "Qwen3.5 9B (Q4_K_M)", "context": 65536,
+         "text": "Qwen3.5 9B (Q4_K_M) fits this Mac at 64K of context. Turtle has no model yet.",
+         "command": "organism model use qwen3.5-9b --context 65536", "download_gb": 5.3, "here": true}
+        """)
+        out.append(("settings-model-none", n, 23))
+        let v = model(state())
+        v.finder = finderSample(loaded: false, suggestion: """
+        {"why": "advisor", "id": "qwen3.5-9b",
+         "text": "This coding job will work better with Qwen3.5 9B (Q4_K_M) at 64K than with your current model at 16K on this Mac (measured: Turtle benchmark M1, 3 runs). Switch?",
+         "command": "organism model use qwen3.5-9b --context 65536", "here": true}
+        """)
+        out.append(("settings-model-advisor", v, 23))
+        let s = model(state())
+        s.finder = finderSample(advice: """
+        {"advice": "small_steps", "text": "This Mac can hold 8K of context. Turtle will do this in small steps; it will take longer and the result will be checked step by step.", "facts": []}
+        """, tight: true)
+        out.append(("settings-model-8gb-small-steps", s, 23))
+        let f = model(state())
+        f.finder = finderSample()
+        out.append(("sheet-model-finder", f, 24))
+        let d = model(state())
+        d.previewDeletePlan = DeletePlan(ok: true, action: "delete", id: "qwen3.5-9b", name: "Qwen3.5 9B (Q4_K_M)",
+                                         bytes: 5_680_522_464, why: "frees 5.3 GB")
+        out.append(("sheet-model-delete", d, 25))
+        let r = model(state())
+        r.previewDeletePlan = DeletePlan(ok: false, action: nil, id: "qwen3.5-4b", name: "Qwen3.5 4B (Q4_K_M)",
+                                         why: "this is the model your turtle uses: choose another model first")
+        out.append(("sheet-model-delete-refused", r, 25))
+        return out
     }
 
     // MARK: P2.6 states: Loops, Files, the Repeat menu's form, a task stopped by a folder, Settings' new sections
