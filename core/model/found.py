@@ -11,7 +11,9 @@ from __future__ import annotations
 
 import json
 import os
+import platform
 import re
+import sys
 from pathlib import Path
 
 GGUF_MAGIC = b"GGUF"
@@ -365,6 +367,25 @@ def need_mb(weights_mb: float, kv1k: float | None, ctx: int) -> int:
     return int(weights_mb + (kv1k if kv1k is not None else KV_MB_PER_1K) * ctx / 1024 + SERVER_MB + ENGINE_OVERHEAD_MB)
 
 
+APPLE_SILICON = sys.platform == "darwin" and platform.machine() == "arm64"
+
+
+def metal_limit_mb(ram_mb: int) -> int:
+    """0.1.7 (owner's 32 GB Mac crashed loading the 35B-A3B, 2026-12-21): on Apple silicon llama.cpp puts the whole
+    model file in GPU buffers macOS keeps wired; Metal's working-set limit is about 2/3 of memory up to 36 GB and about
+    3/4 above. Past it the Mac can stall or restart, so nothing is started past this line (mixture-of-experts models
+    count in full here: their idle experts are not paged out on Metal)."""
+    return int(ram_mb * (2 / 3 if ram_mb <= 36 * 1024 else 0.75)) - 512
+
+
+def metal_context(weights_mb: float, kv1k: float | None, ram_mb: int, want: int) -> int | None:
+    """The largest context step <= want whose need stays under metal_limit_mb; None when not even MIN_CTX does."""
+    for c in [want] + [s for s in sorted(CTX_STEPS, reverse=True) if MIN_CTX <= s < want]:
+        if need_mb(weights_mb, kv1k, c) <= metal_limit_mb(ram_mb):
+            return c
+    return None
+
+
 def fit_context(weights_mb: float, kv1k: float | None, ram_mb: int, want: int | None = None) -> int | None:
     """The largest context (<= want, the model's own default; at most SMALL_CTX on small machines) at which the model
     fits this machine's model budget; None when it does not fit even at MIN_CTX. ram_mb 0 (unknown) = want."""
@@ -374,6 +395,8 @@ def fit_context(weights_mb: float, kv1k: float | None, ram_mb: int, want: int | 
     if ram_mb <= SMALL_MAC_MB:
         want = min(want, SMALL_CTX)
     budget = model_budget_mb(ram_mb)
+    if APPLE_SILICON:                  # 0.1.7: advice, lists and the start gate say the same thing (metal_limit_mb)
+        budget = min(budget, metal_limit_mb(ram_mb))
     for c in [want] + [s for s in CTX_STEPS if s < want]:
         if c >= MIN_CTX and need_mb(weights_mb, kv1k, c) <= budget:
             return c
@@ -434,7 +457,7 @@ def gguf_fit(p: Path, size: int, ram_mb: int, want: int | None = None) -> dict:
                 "context": ctx}
     need = need_mb(w, kv1k, MIN_CTX)
     m = moe_split(p) if p.is_file() else None
-    if m and w <= ram_mb * 0.95:
+    if m and w <= ram_mb * 0.95 and not APPLE_SILICON:     # Metal keeps every expert in wired GPU memory
         actx = fit_context(m["active_bytes"] / (1 << 20), kv1k, ram_mb, want)
         if actx:
             return {"ok": True, "how": "moe", "need_mb": need, "budget_mb": budget, "context": actx,

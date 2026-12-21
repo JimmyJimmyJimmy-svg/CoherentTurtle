@@ -64,11 +64,20 @@ cfg = {"$schema": "https://opencode.ai/config.json", "autoupdate": False, "share
 # compaction (at compact_at, 95%) is only a fallback, and a longer answer never moves it earlier.
 cfg["compaction"] = {"reserved": max(1, bud["budget"] - bud["compact_at"])}
 # URGENT signals reach OpenCode sessions through a plugin that runs the same hook as the Claude pipe (both modes).
-cfg["plugin"] = ["file://" + str(Path(__file__).resolve().parent / "opencode" / "urgent.js")]
+# as_uri(): a toolkit path with a space ("Coherent Turtle.app") must be percent-encoded; a raw "file:///a b/x.js"
+# made OpenCode 1.19.6 hang before its first request (found by the 0.1.7 A1 review, 2026-12-21).
+cfg["plugin"] = [(Path(__file__).resolve().parent / "opencode" / "urgent.js").as_uri()]
+# A small window (32K or less, the prompt's small_context rule): OpenCode's own start does not fit next to the work
+# (measured 8,388 tokens on an 8K model before any work, 2026-12-21), so lean.js replaces its generic system prompt,
+# the inlined charter (a pointer instead) and the long tool descriptions. Keyed on the model's window, both run modes.
+if context_budget.lean_start(bud):
+    cfg["plugin"].append((Path(__file__).resolve().parent / "opencode" / "lean.js").as_uri())
 # Small local models: every tool definition costs prompt tokens (and minutes of prefill on a CPU). Members need read,
 # write, edit, bash, grep and glob; the rest is off (`question` would wait for a person who is not there).
+# Never list patch or multiedit here: OpenCode 1.19.6 maps them to the same "edit" permission as edit and write, so
+# switching them off removed edit and write from every session (found 2026-12-21; models wrote files through bash).
 cfg["tools"] = {t: False for t in ("todowrite", "todoread", "webfetch", "websearch", "codesearch", "task", "skill",
-                                   "question", "batch", "patch", "list", "multiedit")}
+                                   "question", "batch", "list")}
 # Web search and web pages are on unless the owner switched them off (ORGANISM_WEB_SEARCH/FETCH=0: the turtle passes
 # Settings > What Turtle can do); the same default whether the turtle or the organism runs the session (audit, owner
 # 2026-12-14). websearch is OpenCode's own tool on Exa's hosted search (no key; OPENCODE_ENABLE_EXA set by open.sh).
@@ -92,6 +101,16 @@ if allowed:
         ext[d] = "allow"
         ext[d + "/*"] = "allow"
     cfg["permission"] = {"external_directory": ext}
+# 0.1.7 A2: while a planner's parts are open, its own session may not write their files (lib/plan_gate.py; the
+# member comes from water.sh). Same rule in both run modes; writes by other means are found when the session ends.
+try:
+    import plan_gate
+    _pm = os.environ.get("ORGANISM_PLAN_MEMBER") or ""
+    _deny = plan_gate.opencode_deny(root, _pm) if _pm else {}
+except Exception:          # noqa: BLE001  never lose a session over the plan gate
+    _deny = {}
+if _deny:
+    cfg.setdefault("permission", {})["edit"] = {"*": "allow", **_deny}
 if bud["budget"] >= 58000 and (root / "CLAUDE.md").is_file():      # 64k model (minus the buffer) or more
     cfg["instructions"] = [str(root / "CLAUDE.md")]   # room for the root charter next to the member's AGENTS.md
 print(key_env)

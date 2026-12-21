@@ -166,6 +166,14 @@ def main() -> int:
     check("sandbox: Documents unreadable except the granted Taxes folder; Desktop unreadable",
           f'(require-all (subpath "{home / "Documents"}") (require-not (subpath "{taxes}")))' in prof
           and f'(subpath "{home / "Desktop"}")' in prof.split("deny file-read*")[1], prof)
+    xs = Path(env["XDG_STATE_HOME"])
+    check("sandbox: OpenCode's folders follow XDG_STATE_HOME (bench v2: EPERM on $XDG_STATE_HOME/opencode)",
+          f'(subpath "{xs / "opencode"}")' in prof and f'(subpath "{xs}")' not in prof, prof)
+    access.make_tool_dirs()
+    check("sandbox: the tool folders exist before a turn (the sandbox allows writing inside them, not making parents)",
+          all(d.is_dir() for d in (home / ".config" / "opencode", home / ".local" / "share" / "opencode",
+                                   xs / "opencode", home / ".npm"))
+          and not (home / ".bun").exists(), sorted(os.listdir(home)))
     check("sandbox: not used off macOS", access.sandbox_prefix(sd, root, KIT, True) == [] if sys.platform != "darwin"
           else True)
     check("refused path -> the folder to offer", access.which_folder(str(home / "Desktop" / "a.txt"), sd, root)

@@ -30,8 +30,11 @@ PRIVATE = ["Desktop", "Documents", "Downloads", "Movies", "Music", "Pictures", "
 PRIVATE_EXCEPT = [".config/opencode", "Library/Application Support/Coherent Turtle"]
 # folders the toolkit's own tools write their data, caches and logs to (never the person's). Not the toolkit's data
 # folder as a whole: it holds the model engines the turtle runs outside the sandbox (see sandbox_profile)
-TOOL_WRITABLE = [".local/share/opencode", ".local/state", ".cache", ".config/opencode", ".npm", "Library/Caches",
-                 "Library/Logs"]
+TOOL_WRITABLE = [".local/share/opencode", ".local/state", ".cache", ".config/opencode", ".npm", ".bun/install/cache",
+                 "Library/Caches", "Library/Logs"]
+# the same tools follow the XDG variables when they are set (OpenCode: $XDG_DATA_HOME/opencode, ...)
+XDG_TOOL = [("XDG_DATA_HOME", "opencode"), ("XDG_STATE_HOME", "opencode"), ("XDG_CONFIG_HOME", "opencode"),
+            ("XDG_CACHE_HOME", "opencode")]
 NEVER_GRANT = ["/", "/System", "/Library", "/Applications", "/usr", "/bin", "/sbin", "/etc", "/private", "/var",
                "/dev", "/opt", "/Volumes"]
 CAPS = ("files", "commands", "web_search", "web_fetch", "browser", "pictures", "own_browser", "notifications")
@@ -243,6 +246,29 @@ def which_folder(path: str, state_dir: Path, org_root: Path) -> str | None:
 
 
 # ------------------------------------------------------------------ macOS sandbox profile
+def tool_dirs() -> list[Path]:
+    """Folders the agent tools write their own data to: writable inside the sandbox."""
+    home = HOME.resolve()
+    out = [home / t for t in TOOL_WRITABLE]
+    for var, sub in XDG_TOOL:
+        v = os.environ.get(var, "")
+        if v and os.path.isabs(v):
+            out.append(Path(v).resolve() / sub)      # the sandbox checks real paths (/tmp is /private/tmp)
+    return out
+
+
+def make_tool_dirs() -> None:
+    """Create the tool folders before a sandboxed turn: the sandbox lets a tool write INSIDE them, not create their
+    parents (a home without ~/.config or ~/.local/share made OpenCode stop at start with EPERM; bench v2 2026-12-21)."""
+    for d in tool_dirs():
+        if any(str(d).endswith(x) for x in (".bun/install/cache", "Library/Caches", "Library/Logs")):
+            continue                     # writable if a tool makes them; never created in the person's home by us
+        try:
+            d.mkdir(mode=0o700, parents=True, exist_ok=True)
+        except OSError:
+            pass
+
+
 def _q(s: str) -> str:
     return '"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
@@ -252,7 +278,7 @@ def sandbox_profile(state_dir: Path, org_root: Path, kit: Path) -> str:
     tools' own data folders; reading private folders that were not granted."""
     home = HOME.resolve()
     granted = [Path(f["path"]) for f in folders(state_dir)]
-    writable = allowed_roots(state_dir, org_root) + [home / t for t in TOOL_WRITABLE] + [Path("/dev")]
+    writable = allowed_roots(state_dir, org_root) + tool_dirs() + [Path("/dev")]
     writable.append(Path("/private/var/folders"))      # per-user temp (TMPDIR lives here on macOS)
     w = " ".join(f"(subpath {_q(str(p))})" for p in writable)
     priv = []
@@ -297,6 +323,7 @@ def sandbox_prefix(state_dir: Path, org_root: Path, kit: Path, enabled: bool) ->
         return []
     p = state_dir / "sandbox.sb"
     state_dir.mkdir(parents=True, exist_ok=True)
+    make_tool_dirs()
     tmp = p.with_suffix(".tmp")
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w") as f:

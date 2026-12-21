@@ -53,6 +53,11 @@ const LIST_TIMEOUT: Duration = Duration::from_secs(15);
 const GET_TIMEOUT: Duration = Duration::from_secs(10);
 const WATCH_EVERY: Duration = Duration::from_secs(5);
 const MAX_MISSES: u32 = 3; // empty or failed answers in one pull before we give up on that peer until next time
+// F9 (0.1.7): anyone who knows our endpoint id can start a handshake, and the allow-list is checked only once it is
+// done. At most this many incoming handshakes run at once (more are refused at once), each for at most
+// HANDSHAKE_WAIT. Refusing never stops sync: we dial our peers ourselves and both sides serve on any connection.
+const HANDSHAKES_MAX: usize = 16;
+const HANDSHAKE_WAIT: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Debug)]
 struct Peer {
@@ -74,6 +79,7 @@ struct Counters {
     minute: u64,
     requests: HashMap<EndpointId, u32>,
     refused_unknown: u64,
+    refused_busy: u64, // incoming handshakes refused because HANDSHAKES_MAX were already running
 }
 
 pub struct Shared {
@@ -81,6 +87,9 @@ pub struct Shared {
     cfg: Mutex<HashMap<String, TagCfg>>,
     allowed: Arc<Mutex<HashSet<EndpointId>>>,
     conns: Mutex<HashMap<EndpointId, Connection>>,
+    /// C9 (0.1.7): one pull per peer at a time. The 30 s background pull and a `sync` from the app could both fetch
+    /// the same new file and charge it twice against the peer's daily caps; the second pull now waits for the first.
+    pulling: Mutex<HashMap<EndpointId, Arc<tokio::sync::Mutex<()>>>>,
     counters: Arc<Mutex<Counters>>,
     pub pairings: Mutex<HashMap<String, Value>>,
     pub relay: Option<RelayUrl>,
@@ -89,7 +98,8 @@ pub struct Shared {
     /// Relays a peer may name in its binding and we will dial through (0.1.6.1, F1): our own relay plus the
     /// `--peer-relay` list the toolkit hands over (the bundled turtle relay and the owner's own setting). Any other
     /// relay a peer names is ignored, so a linked peer cannot make this Mac contact a relay server it chose. (Outside
-    /// Relay only, iroh still sends hole-punching packets to direct addresses a peer reports: finding F9, deferred.)
+    /// Relay only, iroh still sends hole-punching packets to direct addresses a peer reports, and (F9, measured in
+    /// 0.1.7, tests/m3.rs f9_evidence_*) it can do so for a stranger too, before the allow-list check refuses it.)
     peer_relays: HashSet<RelayUrl>,
 }
 
@@ -412,6 +422,12 @@ async fn ask(conn: &Connection, req: Value, limit: usize, wait: Duration) -> Res
 /// Pull every new file the peer offers under the folders it may fill for us, within PULL_DEADLINE.
 async fn pull_peer(ep: &Endpoint, sh: &Arc<Shared>, tag: &str, id: EndpointId, peer: &Peer) -> Value {
     let start = tokio::time::Instant::now();
+    let lock = sh.pulling.lock().unwrap().entry(id).or_default().clone();
+    // waiting counts against our own deadline (the app's socket timeout is 90 s): after a long wait we only list
+    // and skip what the other pull already wrote
+    let Ok(_one) = tokio::time::timeout(PULL_DEADLINE, lock.lock()).await else {
+        return json!({"peer": id.to_string(), "got": 0, "refused": [], "partial": true});
+    };
     let mut got = 0u64;
     let mut misses = 0u32;
     let mut partial = false;
@@ -530,7 +546,8 @@ async fn control(ep: Endpoint, sh: Arc<Shared>, line: &str) -> Value {
             let c = sh.counters.lock().unwrap();
             json!({"ok": true, "endpoint": ep.id().to_string(), "relay": sh.relay.as_ref().map(|r| r.to_string()),
                    "relay_only": sh.relay_only, "bound": bound, "allowed": sh.allowed.lock().unwrap().len(),
-                   "refused_unknown": c.refused_unknown, "pid": std::process::id()})
+                   "refused_unknown": c.refused_unknown, "refused_busy": c.refused_busy,
+                   "handshakes_max": HANDSHAKES_MAX, "pid": std::process::id()})
         }
         "config" => match sh.set_config(&v) {
             Ok(n) => json!({"ok": true, "allowed": n}),
@@ -646,6 +663,7 @@ async fn run(args: Vec<String>) -> Result<(), String> {
         cfg: Mutex::new(HashMap::new()),
         allowed,
         conns: Mutex::new(HashMap::new()),
+        pulling: Mutex::new(HashMap::new()),
         counters,
         pairings: Mutex::new(HashMap::new()),
         relay,
@@ -683,12 +701,21 @@ async fn run(args: Vec<String>) -> Result<(), String> {
 
     {
         let (ep, sh) = (ep.clone(), sh.clone());
+        let handshakes = Arc::new(tokio::sync::Semaphore::new(HANDSHAKES_MAX));
         tokio::spawn(async move {
             while let Some(inc) = ep.accept().await {
+                let Ok(permit) = handshakes.clone().try_acquire_owned() else {
+                    sh.counters.lock().unwrap().refused_busy += 1;
+                    inc.refuse();
+                    continue;
+                };
                 let sh = sh.clone();
                 tokio::spawn(async move {
                     let Ok(acc) = inc.accept() else { return };
-                    if let Ok(conn) = acc.await {
+                    // the permit covers the handshake and the allow-list check, not the served connection
+                    let conn = tokio::time::timeout(HANDSHAKE_WAIT, acc).await;
+                    drop(permit);
+                    if let Ok(Ok(conn)) = conn {
                         serve_conn(sh, conn).await;
                     }
                 });
@@ -761,6 +788,7 @@ mod tests {
             cfg: Mutex::new(HashMap::new()),
             allowed: Arc::new(Mutex::new(HashSet::new())),
             conns: Mutex::new(HashMap::new()),
+            pulling: Mutex::new(HashMap::new()),
             counters: Arc::new(Mutex::new(Counters::default())),
             pairings: Mutex::new(HashMap::new()),
             relay,

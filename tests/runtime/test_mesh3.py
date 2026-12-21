@@ -150,7 +150,7 @@ class Internet(unittest.TestCase):
         self.run_("a", "domain", self.pid, "--add", "web", "--paths", "web/", "--charter", "The web front end.")
         self.run_("a", "domain", self.pid, "--add", "api", "--paths", "api/", "--charter", "The api.")
         code = self.run_("a", "invite", self.pid, "--domain", "web")["code"]
-        self.assertRegex(code, r"^[0-9]{1,3}-[a-z]+-[a-z]+$")
+        self.assertRegex(code, r"^[0-9]{1,4}-[a-z]+-[a-z]+$")
         look = self.run_("b", "look", "--code", code, **bob_env)
         self.assertIn("information and will never", look)
         self.assertNotIn("--folder", look)
@@ -544,7 +544,7 @@ class Internet(unittest.TestCase):
 
     def agree_all(self, who, name):
         c = self.mesh_(who, "consent")
-        self.assertEqual(len(c["lines"]), 3)
+        self.assertEqual(len(c["lines"]), 4)
         st = self.mesh_(who, "on", "--agree-all", c["version"], "--name", name)
         self.assertTrue(st["consent"]["current"], st)
         return st
@@ -553,7 +553,7 @@ class Internet(unittest.TestCase):
         self.agree_all("a", "Ann")
         self.agree_all("b", "Bob")
         inv = self.mesh_("a", "connect", "invite")
-        self.assertRegex(inv["code"], r"^[0-9]{1,3}-[a-z]+-[a-z]+$")
+        self.assertRegex(inv["code"], r"^[0-9]{1,4}-[a-z]+-[a-z]+$")
         self.assertEqual([p["code"] for p in self.mesh_("a", "status")["pairing"]], [inv["code"]])
         got = self.mesh_("b", "connect", "join", "--code", inv["code"])
         self.assertEqual((got["kind"], got["name"], got["verified"]), ("turtle", "Ann", True))
@@ -641,6 +641,40 @@ class Internet(unittest.TestCase):
         self.assertEqual(self.run_("b", "sync")["synced"]["Shop"]["status"], "active")
         # a turtle code was not opened by this: no ping link appeared
         self.assertEqual([l for l in self.mesh_("b", "status")["links"] if not l.get("is_jimmy")], [])
+
+    def test_messages_and_invite_to_project_over_a_link(self):
+        """0.1.7 M3: a short message, then Invite to Project from the contact menu: the project code travels inside
+        the link, the other turtle reads the invitation and joins; 'what we share' lists the project."""
+        la, lb = self.link_by_code()
+        a2b, b2a = la[0]["id"], lb[0]["id"]
+        self.assertTrue(la[0]["reads_messages"])
+        self.mesh_("a", "message", a2b, "--text", "Hi Bob")
+        self.mesh_("b", "sync")
+        self.assertEqual([l for l in self.mesh_("b", "status")["links"] if l["id"] == b2a][0]["unread"], 1)
+        self.assertEqual(self.mesh_("b", "messages", b2a)["messages"][-1]["text"], "Hi Bob")
+        pid = self.run_("a", "new", "--internet", "--name", "Shop", "--binder", "A small shop app.")["id"]
+        self.run_("a", "domain", pid, "--add", "web", "--paths", "web/", "--charter", "The web front end.")
+        sent = self.mesh_("a", "invite-to", a2b, "--project", pid, "--part", "web")
+        self.assertEqual((sent["project"], sent["part"]), ("Shop", "web"))
+        self.mesh_("b", "sync")
+        inv = self.mesh_("b", "messages", b2a)["messages"][-1]
+        self.assertEqual((inv["kind"], inv["project"], inv["part"], inv["code"], inv["expired"]),
+                         ("invite", "Shop", "web", sent["code"], False))
+        got = self.mesh_("b", "connect", "join", "--code", inv["code"])
+        self.assertEqual(got["kind"], "project")
+        self.run_("b", "join", "--code", inv["code"], "--agree", got["invitation"]["agree"])
+        self.run_("a", "sync")
+        req = self.run_("a", "show", pid)["join_requests"]
+        self.run_("a", "admit", pid, req[0]["fingerprint"], "--yes")
+        sh = self.mesh_("a", "shared", a2b)
+        self.assertEqual([(p["name"], p["their_part"], p["you_convene"]) for p in sh["projects"]],
+                         [("Shop", "web", True)])
+        # a folder project is invited from the project itself
+        fold = self.w / "share"
+        fold.mkdir(exist_ok=True)
+        fpid = self.run_("a", "new", "--folder", str(fold), "--name", "F", "--binder", "x.")["id"]
+        self.run_("a", "domain", fpid, "--add", "web", "--paths", "web/")
+        self.assertIn("shared folder", self.mesh_("a", "invite-to", a2b, "--project", fpid, "--part", "web", ok=False))
 
     def test_old_ping_consent_keeps_folder_links_internet_needs_one_more_yes(self):
         import mesh as M

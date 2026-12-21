@@ -2,10 +2,20 @@
 """model.py — the turtle's own model engines and models, so no model server app has to be installed.
 
   organism model recommend [--json]        the model that suits this machine (Apple silicon: by its whole memory)
+  organism model advise [--job-tokens N] [--kind code|write] [--json]
+                                           would another model or context on this machine give a better result for
+                                           a job of that size (switch advice only from measured benchmark rows)
   organism model list [--json]             models you can get, models on this machine, the one this organism uses
   organism model get <id>                  download a model (checked against its sha256; an interrupted download resumes)
   organism model import <path> [--name N]  use a model you already have (GGUF file, or a safetensors folder); never copied
   organism model forget <id>               remove an imported model from the list (the file stays)
+  organism model finder [--search TEXT] [--fits] [--tag coding|small] [--json]
+                                           every model Turtle can get or has, with a family badge and whether it fits
+                                           this Mac (fits / tight / won't fit, why); a suggestion only when it helps
+  organism model unload [--json]           stop this turtle's model now (memory back to your apps; the next job loads it)
+  organism model delete <id> [--yes] [--json]
+                                           delete a model Turtle downloaded (size freed); an imported one is forgotten,
+                                           never deleted; refuses the model in use or one an engine has loaded
   organism model found [--in DIR] [--json] models already on this machine, from the places other model apps keep them
                                            (Hugging Face cache, LM Studio, Ollama, Jan, GPT4All, llama.cpp, ...); read-only
   organism model use <id> [--context N] [--port N]
@@ -1705,6 +1715,7 @@ def cmd_serve(root: Path) -> int:
     ch = _need_choice(root)
     if ch["port"] in proc.listening_ports():
         raise SystemExit(foreign_holder(root) or f"port {ch['port']} is already in use (organism model status)")
+    ch = metal_guard(root, ch)
     a = serve_argv(root, ch)
     env = dict(os.environ)
     if ch["engine"] in ("mlx-lm", "lamq"):
@@ -1712,6 +1723,61 @@ def cmd_serve(root: Path) -> int:
     sys.stdout.flush()
     os.execve(a[0], a, env)       # the turtle's start command becomes the engine itself (same pid: kept warm, stopped)
     return 1
+
+
+def metal_guard(root: Path, ch: dict, apple: bool | None = None, ram_mb: int | None = None) -> dict:
+    """Before an engine starts on Apple silicon (gate, not advice): a GGUF whose weights + cache + engine would pass
+    Metal's working-set limit is started at the largest context that stays under it, or not at all (engine problem
+    out_of_memory, choose a smaller model). The owner's 32 GB M1 Max went down loading a 21 GB model (2026-12-21)."""
+    apple = (sys.platform == "darwin" and platform.machine() == "arm64") if apple is None else apple
+    if not apple or ch.get("engine") == "unsloth":
+        return ch
+    p = Path(ch.get("path") or "")
+    if ch.get("format") in ("lamq", "safetensors") or ch.get("engine") in ("mlx-lm", "lamq"):
+        # MLX keeps its buffers wired too. A LookAtMyQuant build says what stays resident (streaming builds keep only
+        # part of the model in memory); other MLX folders count in full
+        li = lamq.info(p) if p.is_dir() else None
+        try:
+            size = (float(li["resident_mb"]) + lamq.PROC_MB if li and li.get("resident_mb")
+                    else (sum(f.stat().st_size for f in p.rglob("*") if f.is_file()) if p.is_dir()
+                          else p.stat().st_size) / (1 << 20) + fitmod.SERVER_MB)
+        except (OSError, TypeError, ValueError):
+            return ch
+        ram = ram_mb if ram_mb is not None else (proc.memory().get("total_mb") or 0)
+        if ram and size > fitmod.metal_limit_mb(ram):
+            line = (f"{ch.get('model')} needs about {int(size) // 1024 + 1} GB and this Mac can "
+                    f"safely give a model about {fitmod.metal_limit_mb(ram) // 1024} GB; starting it could stall or "
+                    "restart the Mac. Choose a smaller model")
+            set_engine_problem(root, model=ch.get("model"), engine=ch.get("engine"), kind="out_of_memory",
+                               fix="choose_model", line=line)
+            raise SystemExit(f"model: not started: {line}")
+        return ch
+    if ch.get("format", "gguf") != "gguf":
+        return ch
+    try:
+        w = sum(x.stat().st_size for x in fitmod.split_parts(p) if x.is_file()) / (1 << 20)
+    except OSError:
+        return ch
+    ram = ram_mb if ram_mb is not None else (proc.memory().get("total_mb") or 0)
+    if not w or not ram:
+        return ch
+    want = int(ch.get("context") or fitmod.LAUNCH_CTX)
+    kv1k = fitmod.kv_mb_per_1k(p)
+    c = fitmod.metal_context(w, kv1k, ram, want)
+    if c is None:
+        need = fitmod.need_mb(w, kv1k, fitmod.MIN_CTX)
+        line = (f"{ch.get('model')} needs about {need // 1024 + 1} GB and this Mac can safely give a model about "
+                f"{fitmod.metal_limit_mb(ram) // 1024} GB; starting it could stall or restart the Mac. Choose a smaller "
+                "model")
+        set_engine_problem(root, model=ch.get("model"), engine=ch.get("engine"), kind="out_of_memory",
+                           fix="choose_model", line=line)
+        raise SystemExit(f"model: not started: {line}")
+    if c < want:
+        ch = dict(ch, context=c, context_cap=c, context_by="metal limit")
+        _write_choice(root, ch)
+        print(f"model: {ch.get('model')} starts at {c // 1024}K of context so it stays inside this Mac's GPU memory",
+              file=sys.stderr)
+    return ch
 
 
 def _key(root: Path, ch: dict) -> str | None:
@@ -2729,8 +2795,14 @@ def main(argv: list[str]) -> int:
         return cmd_found(look_in, as_json)
     if cmd == "recommend":
         return cmd_recommend(as_json)
+    if cmd == "advise":          # 0.1.7 A3: would another model/context here give a better result (core/model/advice.py)
+        import advice
+        return advice.cli(root, rest, as_json)
     if cmd == "list":
         return cmd_list(root, as_json)
+    if cmd in ("finder", "unload", "delete"):     # 0.1.7 M2: Settings > Model (core/model/finder.py)
+        import finder
+        return finder.cli(sys.modules[__name__], cmd, root, rest, as_json)
     if cmd == "get" and len(rest) == 1:
         return cmd_get(rest[0])
     if cmd == "forget" and len(rest) == 1:

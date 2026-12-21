@@ -1,0 +1,4 @@
+{
+ "_doc": "Setup advice backed by the 0.1.7 quality benchmark (oss-release bench, report.py). One row = a measured result: for a job kind, setup 'to' scored better than setup 'from' on the same machine class (gain.mechanical = share of hidden checks, gain.judge = blinded judge points; counted only above noise: 0.1 / 1.0). core/model/advice.py gives switch advice ONLY from these rows; empty = no switch advice (never guessed). Rows are added when scored benchmark results exist.",
+ "rows": []
+}

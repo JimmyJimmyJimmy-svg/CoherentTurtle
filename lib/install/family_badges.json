@@ -1,0 +1,19 @@
+{
+ "_doc": "Model family badges (0.1.7 M2): our own neutral badges, a coloured tile with the family's initial plus its text name. No brand logos: none of these families grants a logo licence for app use (plan 0.1.7 section 9b). A family's 'logo' may later name a bundled asset (owner-approved permission per family); the app shows it instead of the tile, with no code change. 'match' is a case-insensitive regex on the model's name, file or repo; the first match wins; 'tone' picks one of the app's eight badge colours.",
+ "families": [
+  {"key": "qwen", "label": "Qwen", "initial": "Q", "tone": 0, "match": "qwen|qwq", "logo": null},
+  {"key": "llama", "label": "Llama", "initial": "L", "tone": 1, "match": "llama", "logo": null},
+  {"key": "gemma", "label": "Gemma", "initial": "G", "tone": 2, "match": "gemma", "logo": null},
+  {"key": "mistral", "label": "Mistral", "initial": "M", "tone": 3, "match": "mistral|ministral|mixtral|devstral|codestral|magistral", "logo": null},
+  {"key": "deepseek", "label": "DeepSeek", "initial": "D", "tone": 4, "match": "deepseek", "logo": null},
+  {"key": "phi", "label": "Phi", "initial": "P", "tone": 5, "match": "(^|[^a-z])phi-?\\d", "logo": null},
+  {"key": "nemotron", "label": "Nemotron", "initial": "N", "tone": 6, "match": "nemotron", "logo": null},
+  {"key": "granite", "label": "Granite", "initial": "G", "tone": 7, "match": "granite", "logo": null},
+  {"key": "inkling", "label": "Inkling", "initial": "I", "tone": 5, "match": "inkling", "logo": null},
+  {"key": "gpt-oss", "label": "gpt-oss", "initial": "O", "tone": 4, "match": "gpt-oss", "logo": null},
+  {"key": "glm", "label": "GLM", "initial": "G", "tone": 6, "match": "(^|[^a-z])glm", "logo": null},
+  {"key": "smollm", "label": "SmolLM", "initial": "S", "tone": 1, "match": "smollm", "logo": null},
+  {"key": "olmo", "label": "OLMo", "initial": "O", "tone": 3, "match": "olmo", "logo": null}
+ ],
+ "other": {"key": "other", "label": "Model", "initial": "·", "tone": -1, "logo": null}
+}

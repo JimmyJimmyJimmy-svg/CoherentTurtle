@@ -58,7 +58,8 @@ off: no UPnP/NAT-PMP port mapping on the router and no public address lookup; it
 
 ## 3. Pairing by code
 
-A code looks like `472-amber-falcon`: a **nameplate** (1-999, handed out by the rendezvous, single use) and two words
+A code looks like `4721-amber-falcon`: a **nameplate** (handed out by the rendezvous, single use; 1-9999 for turtles
+that ask with `{"op":"open","v":2}` (0.1.7 and later), 1-999 for a plain `open`, which 0.1.6 turtles send) and two words
 from the BIP-39 English list (2,048 words; made on the inviter's machine; 22 bits). The full code is the **SPAKE2**
 password (RustCrypto `spake2`, symmetric, Ed25519 group). After SPAKE2 each side sends its card encrypted with
 ChaCha20-Poly1305 under a key derived (HKDF-SHA256) from the SPAKE2 result, one key per direction. A wrong code fails
@@ -81,8 +82,20 @@ turtle that is already a member, cut, or the convener is ignored.
 ## 4. The relay and rendezvous (`turtle-net relay`, feature `relay`)
 
 An unmodified iroh-relay server (HTTP here; TLS on the real host) with a per-client receive limit of 256 KiB/s
-(2 MiB burst), plus the rendezvous as an iroh endpoint: at most 900 open slots, at most 3 waiting codes per endpoint, 10 opens and 30 claims per endpoint
-per minute, 256 KiB per direction per pairing. Nothing on disk except its own key; no addresses logged.
+(2 MiB burst), plus the rendezvous as an iroh endpoint: at most 900 open slots, at most 3 waiting codes per endpoint,
+10 opens per endpoint per minute, and a claim budget of 30 per endpoint per hour where a hit costs 1 and a guess at an
+empty nameplate costs 10 (0.1.7, review F3: one id gets 3 wrong guesses an hour; an honest joiner can mistype twice).
+The request line must arrive within 10 s (F12). 256 KiB per direction per pairing. Nothing on disk except its own key;
+no addresses logged. The rendezvous sees endpoint ids only, so the per-address limit lives at nginx on the relay
+WebSocket (`location /relay`: 10 new connections a minute per address, burst 10); each endpoint id needs its own
+WebSocket. Many addresses together can still use up codes; nothing at this layer stops that.
+
+**A turtle's own listener (0.1.7, F9/C9).** At most 16 incoming handshakes run at once (more are refused at once and
+counted as `refused_busy` in `status`), each bounded by 10 s. iroh 1.7 starts QUIC NAT traversal before the allow-list
+check (iroh `endpoint/hooks.rs`), so a stranger who dials this Mac may learn its direct addresses and make it send
+probes to an address the stranger names before it is refused; iroh 1.7 has no switch to turn that off for incoming
+connections. **Hide my internet address** (relay only) opens no UDP socket, so nothing is probed. Only one pull per
+peer runs at a time (the background pull and the app's sync wait for each other).
 
 **The turtle relay (N4)** is the bundled default: its address and rendezvous id are in
 `core/mesh/relay_default.json`. It runs on a machine of its own that holds nothing else, built from

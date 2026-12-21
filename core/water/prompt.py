@@ -46,13 +46,18 @@ def small_context(root: Path, pipe: str | None) -> bool:
     organism runs it (owner 2026-12-14: the only difference is one session at a time; audit D1)."""
     if not pipe or not pipe.startswith("open"):
         return False
-    try:
-        sys.path.insert(0, str(KIT / "core" / "turtle"))
-        import cost
-        _n, ep = cost.endpoint(root, pipe, dict(os.environ))
-        return int(ep.get("context") or 0) <= 32768
-    except Exception:
-        return False
+    try:      # the same window as the OpenCode config's lean start (context_budget.lean_start), so prompt and harness
+        sys.path.insert(0, str(KIT / "lib"))     # never disagree (review 2026-12-21: endpoint 64K + engine at 8K)
+        import context_budget as cb
+        return cb.lean_start(cb.budget(root, pipe))
+    except Exception:          # noqa: BLE001  the budget reader failed: the endpoint's setting, as before
+        try:
+            sys.path.insert(0, str(KIT / "core" / "turtle"))
+            import cost
+            _n, ep = cost.endpoint(root, pipe, dict(os.environ))
+            return int(ep.get("context") or 0) <= 32768
+        except Exception:
+            return False
 
 
 def answer_cap(root: Path, pipe: str | None) -> int | None:
@@ -105,23 +110,31 @@ def context_lines(root: Path, mid: str, pipe: str | None, lean: bool = False) ->
                "and end; a little later the session is ended between two steps and the next session continues from "
                ".swarms/HANDOFF.md. " if b.get("metered", True) and not too_small else "")
             + "Keep HANDOFF.md current as you go (`organism context` shows the budget).")
-    plan = "- PLAN LINE: before you build, decide with the test above and say it in one plain line, the first thing you write, and put it in HANDOFF.md: \"Plan: one session - <why, e.g. small enough to fit the budget>\" or \"Plan: N parts -> members <names> - <why>\". \"There are no members yet\" is not a reason either way: members are made when the work has separate parts that each need a session of their own."
+    plan = [f"- PLAN (the harness holds it; 0.1.7): the first thing you write, in {HANDOFF_REL} under a heading `## Plan`. "
+            f"Either `One session: <why>` when the job fits this session (about ~{kb} KB of reading and writing), or "
+            "2-5 parts, one line each: `- <name>: owns <files or folder/**>; <what to build>; check <command that "
+            "proves it works>` (paths from the organism folder; the check last), with a line `Shared core: <files>` "
+            "above them (data shapes, function names; you write these files yourself now). Each file belongs to one "
+            "part. The harness measures each part against this "
+            "model's room, makes one member per part and runs each in its own fresh session, runs each check, and "
+            "gives you the join at the end. So: write the plan and the shared core, then end; do not build the parts "
+            "yourself. A plan it refuses comes back with the reason."]
+    try:
+        sys.path.insert(0, str(KIT / "lib"))
+        import plan_gate
+        plan += plan_gate.plan_lines(root, mid)
+    except Exception:          # noqa: BLE001
+        pass
     if lean:
-        return [head, plan, f"- Read files in parts; search before reading. A job that needs more than ~{kb} KB of reading "
-                      "and writing: split it by domain (e.g. logic / UI / tests), write the shared core first, then "
-                      f"one member per part: organism speciate subroot <name> --parent {mid} --binder \"...\" --owns "
-                      "\"<its files>\" --task \"...\" (at most 5 children), or a DIRECTIVE wall to a member."]
+        return [head, *plan, "- Read files in parts; search before reading. Keep HANDOFF.md short: the ## Plan, then "
+                             "three lines Done / Next / Open."]
     return [head,
             "- SIZE THE WORK TO THE BUDGET (canon SA-2 (ii) context trigger): read files in parts and search before "
             f"reading. If the job needs more than about half of the budget (more than ~{kb} KB of files to read and "
-            "write, or several parts of an app), do not do it all in one session. Plan it; write the shared core "
-            "yourself first (file layout, data shapes, interfaces between parts; SA-4) and record it in your "
-            "outputs; then split the rest by domain into units with disjoint files, each with its own check "
-            "(SA-1), e.g. game logic / user interface / tests. Give each unit to a member sized so its work fits one "
-            f"session of this budget: organism speciate subroot <name> --parent {mid} --binder \"one sentence\" "
-            "--owns \"<its folder>/**\" [--owns ...] --task \"what to build, the shared core's path, how to check it\" (at most 5 "
-            "children per member, depth 3, owns disjoint), or a DIRECTIVE wall to an existing member. Members "
-            "report back by wall; you join and check the result.", plan]
+            "write, or several parts of an app), do not do it all in one session: plan parts by domain (e.g. game "
+            "logic / user interface / tests) with disjoint files and their own check (SA-1), shared core first "
+            "(SA-4), at most 5 parts per member, depth 3. Parts report back by wall; you join and check the result.",
+            *plan]
 
 
 def picture_lines(root: Path) -> list[str]:
@@ -154,6 +167,8 @@ def build_lean(root: Path, mid: str, task: str, pipe: str | None = None) -> str:
     d = reg.member_dir(root, m)
     parent = m.get("parent") or "owner"
     ho = d / ".swarms" / "HANDOFF.md"
+    if tiny_context(root, pipe):
+        return build_tiny(root, mid, m, d, ho, task, pipe)
     lines = [
         f"You are '{mid}' in this organism. Purpose: {m['binder']}",
         "",
@@ -178,6 +193,54 @@ def build_lean(root: Path, mid: str, task: str, pipe: str | None = None) -> str:
         f"- URGENT signals for you arrive in {root}/walls/URGENT_{mid}.json; act on them first.",
     ] + parts_line(answer_cap(root, pipe)) + context_lines(root, mid, pipe, lean=True) + picture_lines(root) \
         + app_lines(root)
+    if name_turtle(root):
+        lines += ["", "You are the only session running: never wait or poll for replies. Write the wall and END the "
+                      "session. Another turn later: organism turtle again --why \"...\". `organism water` only queues. "
+                      "Never start another AI tool. Limits: " + os.environ.get("ORGANISM_TURTLE_LIMITS", "see task") + "."]
+    return "\n".join(lines) + "\n"
+
+
+HANDOFF_REL = ".swarms/HANDOFF.md"
+TINY_BUDGET = 12000      # tokens: an 8K window (budget 7,372) and anything up to ~13K
+
+
+def tiny_context(root: Path, pipe: str | None) -> bool:
+    """A budget this small cannot carry the full command list next to the work (owner 2026-12-21: an 8K model 'fails
+    over and over'; measured 0.1.6.1 start 8,388 tokens). Keyed on the model's budget, the same in both run modes."""
+    try:
+        sys.path.insert(0, str(KIT / "lib"))
+        import context_budget as cb
+        return 0 < cb.budget(root, pipe or "claude")["budget"] < TINY_BUDGET
+    except Exception:          # noqa: BLE001
+        return False
+
+
+def build_tiny(root: Path, mid: str, m: dict, d: Path, ho: Path, task: str, pipe: str | None) -> str:
+    """build_lean for the smallest windows: the same task, folder, handoff, URGENT, answer-size and budget lines; the
+    organism's other verbs and the app/design guides become one-line pointers the session reads only when the task
+    needs them (their full text is in the docs and in `organism <verb> --help`)."""
+    app = app_lines(root)
+    main_line = [x for x in app if x.startswith("- End your last message")]
+    guides = [g for g in (KIT / "docs" / "APP_RUNTIME.md", KIT / "docs" / "APP_DESIGN.md") if g.is_file()]
+    lines = [
+        f"You are '{mid}' in this organism. Purpose: {m['binder']}",
+        "",
+        "YOUR TASK (do it directly; read only the files it names):",
+        task.rstrip(),
+        "",
+        "HOW TO ACT (ORGANISM_ROOT is set):",
+        f"- Change files only under {', '.join(m.get('owns', []))}; your folder: {d}",
+        f"- Before you end: one short line in {ho} saying what is done and what is next"
+        + (" (it exists: read it first, it may hold work from an earlier session)" if ho.exists() else "") + ".",
+        f"- What this organism knows: {d}/CANON.md (grep it before a design or fix; add what you learned).",
+        f"- Walls (a wall sent to you: ack it when done; or send one), surprises, patches, owner decisions: only when "
+        "the task needs them; `organism wall --help`, `organism surprise --help`, `organism decide --help`.",
+        f"- URGENT signals for you arrive in {root}/walls/URGENT_{mid}.json; act on them first.",
+    ] + parts_line(answer_cap(root, pipe)) + context_lines(root, mid, pipe, lean=True) + picture_lines(root)
+    if guides:
+        lines.append("- Building an app or a page: read only the part you need of " + " and ".join(str(g) for g in guides)
+                     + " (grep first).")
+    lines += main_line
     if name_turtle(root):
         lines += ["", "You are the only session running: never wait or poll for replies. Write the wall and END the "
                       "session. Another turn later: organism turtle again --why \"...\". `organism water` only queues. "

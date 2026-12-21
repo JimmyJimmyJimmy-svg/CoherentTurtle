@@ -274,7 +274,8 @@ def needed(h) -> bool:
 def config(h) -> dict:
     cfg = P.net_config(h)
     if h.consent.get("net_agreed") == P.NET_EXPLAIN_VERSION:
-        cfg["tags"].update(_mesh().net_links()[0])
+        for tag, v in _mesh().net_links()[0].items():
+            cfg["tags"].setdefault(tag, v)     # F4: a ping link never takes a project's place (and vice versa)
     ok = {_norm(r): r for r in allowed_relays()}   # F1: a peer's relay is handed over only if we allow it anyway
     for t in cfg["tags"].values():
         for peer in t["peers"].values():
@@ -398,6 +399,32 @@ def connect_join(st, code) -> dict:
     return out
 
 
+def _invite_code(h, p, domain) -> dict:
+    P.need_net_consent(h)                         # F6: an internet invite needs the internet yes, like join
+    card = P.invite_card(h, p.pid, domain)
+    status()
+    r = ask({"op": "pair_open", "card": {k: card[k] for k in ("kind", "v", "tag", "inv")}})
+    if not r.get("ok"):
+        P.pair_failed(h, p.pid, card["iid"], r.get("error", "no code"))
+        raise P.Refused(r.get("error", "could not open a code"))
+    P.set_invite_code(h, p.pid, card["iid"], r["code"])
+    return {"code": r["code"], "domain": card["inv"]["body"]["domain"], "project": p.m.get("name"),
+            "expires_in_minutes": 10}
+
+
+def invite_code(pid, domain) -> dict:
+    """mesh invite-to: the project code for one part, made exactly as `project invite` makes it (folder projects
+    are invited from the project, with a folder code)."""
+    with P.Home(P.home()) as h:
+        P.need_on(h)
+        p = P.Project(h, P.find_pid(h, pid or ""))
+        if p.s.get("carrier") != "internet":
+            raise P.Refused("this project uses a shared folder; invite from the project with a folder code")
+        out = _invite_code(h, p, domain)
+        upkeep(h)
+    return out
+
+
 def summary(pulled: dict) -> dict:
     got = sum(x["result"].get("got", 0) for x in pulled.get("pulled", []))
     errs = [x["result"]["error"] for x in pulled.get("pulled", []) if x["result"].get("error")]
@@ -423,15 +450,8 @@ def run(cmd, args) -> object:
             p = P.Project(h, P.find_pid(h, pos[0] if pos else ""))
             if p.s.get("carrier") != "internet":
                 return None
-            P.need_net_consent(h)                     # F6: an internet invite needs the internet yes, like join
-            card = P.invite_card(h, p.pid, P.arg(args, "--domain", ""))
-            status()
-            r = ask({"op": "pair_open", "card": {k: card[k] for k in ("kind", "v", "tag", "inv")}})
-            if not r.get("ok"):
-                P.pair_failed(h, p.pid, card["iid"], r.get("error", "no code"))
-                raise P.Refused(r.get("error", "could not open a code"))
-            P.set_invite_code(h, p.pid, card["iid"], r["code"])
-            return {"code": r["code"], "domain": card["inv"]["body"]["domain"], "expires_in_minutes": 10,
+            out = _invite_code(h, p, P.arg(args, "--domain", ""))
+            return {"code": out["code"], "domain": out["domain"], "expires_in_minutes": 10,
                     "say": "Read this code to one person you know (or send it in a way you trust). It works once, "
                            "for 10 minutes. They see the invitation, and join after they agree and you then say yes "
                            "to their name and fingerprint. Compare fingerprints."}

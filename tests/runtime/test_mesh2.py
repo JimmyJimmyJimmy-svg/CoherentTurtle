@@ -182,6 +182,25 @@ class Projects(unittest.TestCase):
         self.run_("b", "sync")
         return code
 
+    def test_f4_reused_tag_refused_and_tag_derived(self):
+        """0.1.7 F4: a convener who gives a second project the tag of a project the joiner already has (here by
+        editing its own state) is refused at join; new projects' tags follow from their signed id."""
+        self.setup_project()
+        sa = self.w / "a" / "projects"
+        tag1 = json.loads((sa / self.pid / "state.json").read_text())["tag"]
+        self.assertEqual(tag1, P.derive_tag(self.pid))
+        pid2 = self.run_("a", "new", "--folder", str(self.share), "--name", "Two", "--binder", "x.")["id"]
+        self.run_("a", "domain", pid2, "--add", "web", "--paths", "web/")
+        st = json.loads((sa / pid2 / "state.json").read_text())
+        st["tag"] = tag1
+        (sa / pid2 / "state.json").write_text(json.dumps(st))
+        code = self.run_("a", "invite", pid2, "--domain", "web")["code"]
+        look = self.run_("b", "look", "--folder", str(self.share), "--code", code)
+        agree = look.strip().splitlines()[-1].split("--agree ")[1]
+        err = self.run_("b", "join", "--folder", str(self.share), "--code", code, "--agree", agree, ok=False)
+        self.assertIn("reuses the address", err)
+        self.assertFalse((self.w / "b" / "projects" / pid2).exists())
+
     def test_join_needs_both_yeses_and_consent_hash(self):
         self.fa, self.fb = self.on("a", "Ann"), self.on("b", "Bob")
         pid = self.run_("a", "new", "--folder", str(self.share), "--name", "S", "--binder", "x.")["id"]

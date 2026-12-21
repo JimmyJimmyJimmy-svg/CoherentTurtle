@@ -36,6 +36,11 @@ def is_alive(e: dict) -> bool:
     pid = int(e.get("pid", 0) or 0)
     if pid <= 0:
         return False
+    if proc.state(pid) == "Z":
+        # exited but not yet reaped (e.g. adopted by the turtle loop, a child subreaper): a zombie keeps its start
+        # token, so it used to count as live and the loop waited on it for ever ("a session of root is registered as
+        # live", seen 2026-12-21 after a killed turn). Live only if something of its group still runs.
+        return group_alive(pid)
     st = proc_start(pid)
     if st is None:
         return bool(e.get("proc_start")) and group_alive(pid)

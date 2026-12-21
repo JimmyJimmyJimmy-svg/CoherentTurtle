@@ -33,6 +33,10 @@ struct MeshLink: Decodable, Identifiable {
     let carrier: String?          // 0.1.6: "internet" (linked by code) or "folder"
     let verified: Bool?           // the key came inside the code-locked pairing (no manual compare needed)
     let dot: String?              // green / yellow / gray
+    let unread: Int?              // 0.1.7: messages not yet opened
+    let reads_messages: Bool?     // 0.1.7: the other turtle's Turtle reads messages and invitations
+    let card: AbilityFacts?       // 0.1.7 M4: what that turtle shares about itself (a claim, not a trust mark)
+    let card_shared: Bool?        // we sent ours to it
 }
 
 struct MeshLimits: Decodable { let message_bytes: Int?; let in_per_day: Int?; let out_per_day: Int? }
@@ -90,7 +94,7 @@ enum Mesh {
         case "waiting": return "Waiting for the other turtle to say hello"
         case "live": return "Linked"
         case "paused": return "Paused"
-        case "blocked": return "Blocked"
+        case "blocked": return "Paused by you"
         default: return l.state
         }
     }
@@ -154,7 +158,12 @@ struct MeshSection: View {
                 .disabled(mm.busy || m.preview)
             if on {
                 let links = mm.status?.links ?? []
-                ForEach(links) { l in MeshLinkRow(l: l, mm: mm, mine: mm.status?.me?.fingerprint) }
+                ForEach(links) { l in
+                    MeshLinkRow(l: l, mm: mm, mine: mm.status?.me?.fingerprint) { then in
+                        consentThen = then
+                        showConsent = true
+                    }
+                }
                 Button("New Connection...") { connect() }.disabled(mm.busy)
             }
             if mm.status?.on == true {
@@ -173,6 +182,7 @@ struct MeshSection: View {
                     }
                     .padding(.top, 4)
                 }
+                AbilityCardBox()
                 MeshAdvanced(mm: mm)
             }
             if let n = mm.note {
@@ -222,7 +232,12 @@ struct MeshLinkRow: View {
     let l: MeshLink
     @ObservedObject var mm: MeshModel
     var mine: String?
+    /// Messages and invitations are new in 0.1.7: when the one consent is out of date, ask it first, then go on.
+    var askConsent: (@escaping () -> Void) -> Void = { $0() }
     @State private var confirmRemove = false
+    @State private var sheet: MeshContactAction?
+
+    var items: [MeshContactAction] { MeshContactMenu.items(state: l.state, readsMessages: l.reads_messages == true) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
@@ -231,35 +246,77 @@ struct MeshLinkRow: View {
                 Text(l.name ?? "Turtle")
                 if let s = l.subtitle { Text(s).font(.caption).foregroundColor(.secondary) }
                 if l.verified == true { VerifiedBadge(theirs: l.fingerprint, mine: mine) }
+                if let n = l.unread, n > 0 {
+                    Button { open(.sendMessage) } label: {
+                        Text(n == 1 ? "1 new message" : "\(n) new messages").font(.caption).bold()
+                            .padding(.horizontal, 6).padding(.vertical, 1)
+                            .background(Capsule().fill(Color.accentColor.opacity(0.18)))
+                    }
+                    .buttonStyle(.plain)
+                }
                 Spacer()
                 if l.state == "live" {
                     Button("Ping") { Task { await mm.act(m.toolkit, ["ping", l.id]) } }.controlSize(.small)
                 }
                 Menu {
-                    if l.state == "paused" || l.state == "blocked" {
-                        Button("Unblock") { Task { await mm.act(m.toolkit, ["resume", l.id]) } }
-                    } else if l.state != "contact" {
-                        Button("Block") { Task { await mm.act(m.toolkit, ["block", l.id]) } }
+                    ForEach(items, id: \.self) { a in
+                        if (a == .pause || a == .resume) && items.first != a { Divider() }
+                        Button(a.title, role: a == .remove ? .destructive : nil) { open(a) }.help(a.explain)
                     }
-                    Button("Remove...") { confirmRemove = true }
+                    if l.state == "live" && l.reads_messages != true {
+                        Text("Messages need Turtle 0.1.7 on their Mac")
+                    }
                     if let fp = l.fingerprint { Divider(); Text("ID \(fp)") }
                     if let w = Mesh.when(l.last_pong) { Text("Last answered \(w)") }
                 } label: { Image(systemName: "ellipsis.circle") }
                 .menuStyle(.borderlessButton).fixedSize()
+                .help("Actions for \(l.name ?? "this turtle")")
             }
             .disabled(mm.busy)
+            if let c = l.card {
+                Text(c.contactWords).font(.caption).foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if let n = l.note, l.state == "paused" || l.state == "blocked" {
                 Text(n).font(.caption).foregroundColor(.orange).fixedSize(horizontal: false, vertical: true)
             }
         }
         .help(l.fingerprint.map { "ID \($0)" } ?? "")
         .confirmationDialog("Remove \(l.name ?? "this turtle")?", isPresented: $confirmRemove) {
-            Button("Remove", role: .destructive) { Task { await mm.act(m.toolkit, ["remove", l.id]) } }
+            Button("Remove", role: .destructive) {
+                Task { await mm.act(m.toolkit, MeshContactMenu.args(.remove, link: l.id)) }
+            }
         } message: {
             Text("Your turtle forgets this contact. Your record keeps what happened.")
         }
+        .sheet(item: $sheet, onDismiss: { Task { await mm.load(m.toolkit) } }) { a in
+            switch a {
+            case .inviteToProject:
+                MeshInviteToSheet(link: l, shown: shownBinding).environmentObject(m)
+            case .showShared:
+                MeshSharedSheet(link: l, shown: shownBinding).environmentObject(m)
+            default:
+                MeshMessagesSheet(link: l, mm: mm, shown: shownBinding).environmentObject(m)
+            }
+        }
+    }
+
+    var shownBinding: Binding<Bool> { Binding(get: { sheet != nil }, set: { if !$0 { sheet = nil } }) }
+
+    func open(_ a: MeshContactAction) {
+        switch a {
+        case .pause, .resume:
+            Task { await mm.act(m.toolkit, MeshContactMenu.args(a, link: l.id)) }
+        case .remove:
+            confirmRemove = true
+        case .showShared:
+            sheet = a
+        case .sendMessage, .inviteToProject:
+            if mm.consentCurrent { sheet = a } else { askConsent { sheet = a } }
+        }
     }
 }
+
 
 /// What a shared folder is, said before any file dialog opens (owner 2026-12-17: "Invite a Turtle opens Finder with
 /// an Allow button -- how is this inviting a turtle?"). Used by the ping invite/join and by projects.

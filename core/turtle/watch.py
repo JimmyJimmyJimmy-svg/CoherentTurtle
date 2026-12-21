@@ -17,6 +17,7 @@ working directory, environment); elsewhere `ps` (weaker: no environment, no cwd)
 """
 from __future__ import annotations
 
+import json
 import os
 import signal
 import sys
@@ -92,8 +93,13 @@ def _belongs_any(pid: int) -> bool:
     names an organism (ORGANISM_ROOT / ORGANISM_TURN, set for every organism session), or it runs inside a folder
     that holds an organism (an interactive session the owner opened there). Unrelated AI sessions do not count."""
     env = proc.environ(pid) or b""
+    if any(kv.startswith(b"ORGANISM_TURN=") for kv in env.split(b"\0")):
+        # a turn of an organism with its own machine dir (a test, the benchmark: their own HOME or
+        # ORGANISM_MACHINE_DIR) has its own slot: not ours to end (0.1.7: the suites' stub turns SIGTERMed benchmark
+        # sessions on the same box, 2026-12-21). Unreadable or unset: counted (fails closed).
+        return _same_machine_dir(env)
     for kv in env.split(b"\0"):
-        if kv.startswith(b"ORGANISM_TURN=") or kv.startswith(b"ORGANISM_ROOT="):
+        if kv.startswith(b"ORGANISM_ROOT="):
             return True
     c = proc.cwd(pid)
     if c is None:
@@ -103,6 +109,24 @@ def _belongs_any(pid: int) -> bool:
         if (cand / ".organism" / "organism.json").is_file():
             return True
     return False
+
+
+def _same_machine_dir(env: bytes) -> bool:
+    """Does this process's environment point at the same machine dir (slot.machine_dir: ORGANISM_MACHINE_DIR, else
+    HOME/.local/state/organism) as this turtle? True when it cannot tell."""
+    d = {}
+    for kv in env.split(b"\0"):
+        k, _, v = kv.partition(b"=")
+        if k in (b"ORGANISM_MACHINE_DIR", b"HOME") and v:
+            d[k] = v.decode("utf-8", "replace")
+    other = d.get(b"ORGANISM_MACHINE_DIR") or (d.get(b"HOME") and os.path.join(d[b"HOME"], ".local", "state", "organism"))
+    if not other:
+        return True
+    try:
+        import slot
+        return os.path.realpath(other) == os.path.realpath(str(slot.machine_dir()))
+    except Exception:      # noqa: BLE001
+        return True
 
 
 def _marker(pid: int) -> str | None:

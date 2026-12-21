@@ -1,4 +1,4 @@
-//! Pairing by code (the magic-wormhole design): `472-amber-falcon`.
+//! Pairing by code (the magic-wormhole design): `472-amber-falcon` (nameplates up to 4 digits since 0.1.7).
 //!
 //! The nameplate (472) is handed out by the rendezvous and locates a slot there; it is single use (a wrong guess
 //! burns it). The two words are made on the inviter's machine and never leave either machine: with the nameplate
@@ -39,7 +39,8 @@ pub fn parse_code(code: &str) -> Option<(u16, String)> {
         return None;
     }
     let np: u16 = parts[0].parse().ok()?;
-    if !(1..=999).contains(&np) || !words().contains(&parts[1]) || !words().contains(&parts[2]) {
+    // 1..=9999 since 0.1.7 (larger nameplate space, F3); codes from 0.1.6.x turtles have 1..=999
+    if !(1..=9999).contains(&np) || !words().contains(&parts[1]) || !words().contains(&parts[2]) {
         return None;
     }
     Some((np, format!("{np}-{}-{}", parts[1], parts[2])))
@@ -112,7 +113,8 @@ pub async fn open(ep: Endpoint, sh: Arc<Shared>, card: Value) -> Value {
     };
     let r: Result<(String, _, _), String> = async {
         let (mut send, mut recv) = conn.open_bi().await.map_err(|e| e.to_string())?;
-        write_line(&mut send, &json!({"op": "open"})).await?;
+        // "v":2 asks for a 1..=9999 nameplate (F3); old relays ignore it and hand out <=999
+        write_line(&mut send, &json!({"op": "open", "v": 2})).await?;
         let v = read_line(&mut recv, 512).await?;
         let np = v.get("nameplate").and_then(|n| n.as_u64()).ok_or_else(|| {
             v.get("error").and_then(|e| e.as_str()).unwrap_or("the pairing service refused").to_string()
@@ -173,5 +175,21 @@ pub async fn join(ep: Endpoint, sh: Arc<Shared>, code: &str, card: Value) -> Val
     match r {
         Ok(peer) => json!({"ok": true, "peer_card": peer}),
         Err(e) => json!({"error": e}),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn four_digit_nameplates_parse() {
+        // F3 (0.1.7): new relays hand out 1..=9999; 0.1.6.x codes (1..=999) still parse
+        assert_eq!(parse_code("4721-Abandon-ability").map(|c| c.0), Some(4721));
+        assert_eq!(parse_code("9999-abandon-ability").map(|c| c.0), Some(9999));
+        assert_eq!(parse_code("472-abandon-ability").map(|c| c.1), Some("472-abandon-ability".into()));
+        for bad in ["0-abandon-ability", "10000-abandon-ability", "472-abandon", "472-abandon-xyzzy"] {
+            assert_eq!(parse_code(bad), None, "{bad}");
+        }
     }
 }

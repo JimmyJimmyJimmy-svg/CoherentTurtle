@@ -135,6 +135,18 @@ def _loops_due(root: Path, m: dict, fired: dict) -> list[dict]:
     return out
 
 
+def _plan_waits(root: Path, mid: str | None) -> bool:
+    """lib/plan_gate.py: the member's plan has parts still open (its join is held)."""
+    try:
+        lib = str(Path(__file__).resolve().parents[2] / "lib")
+        if lib not in sys.path:
+            sys.path.insert(0, lib)
+        import plan_gate
+        return bool(mid) and plan_gate.waiting(root, mid)
+    except Exception:      # noqa: BLE001
+        return False
+
+
 def candidates(root: Path, cfg: dict, stats: dict) -> tuple[list[dict], list[str]]:
     r = reg.load(root)
     members = {m["id"]: m for m in r.get("members", []) if m.get("status", "ACTIVE") == "ACTIVE"}
@@ -202,6 +214,8 @@ def candidates(root: Path, cfg: dict, stats: dict) -> tuple[list[dict], list[str
             ids = {x for w in waiting[mid] for x in ((w.get("payload") or {}).get("blocked_requests") or [])}
             if not ids or f.stem in ids or rel in ids:
                 continue      # this branch waits for the owner; the member's other reasons still run
+        if kind == "again" and q.get("plan_join") and _plan_waits(root, mid):
+            continue      # 0.1.7 A2: the planner's join waits until every part of its plan has ended
         k = {"notice": "notice", "owner_input": "owner", "owner_loop": "scheduled"}.get(kind, "request")
         add(mid, k, _ts(q.get("created_at")), q.get("why") or ("asked to run" if kind == "water" else "asked for another turn"),
             q.get("urgency"), rel, pin=bool(q.get("pin")))

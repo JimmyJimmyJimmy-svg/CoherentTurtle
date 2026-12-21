@@ -3,8 +3,11 @@
 # second AI session may start. Outside a turn it runs the real program (the next one on PATH).
 me="$(basename "$0")"; here="$(cd "$(dirname "$0")" && pwd)"
 # the turn's own agent is started directly by the session runner (core/water/run_session.py): let that one through
-if [[ -r "/proc/$PPID/cmdline" ]]; then parent="$(tr '\0' ' ' < "/proc/$PPID/cmdline" 2>/dev/null)"
-else parent="$(ps -o command= -p "$PPID" 2>/dev/null)"; fi      # macOS: no /proc
+# 0.1.7: the runner exports its pid (ORGANISM_RUNNER_PID); macOS `ps` cut the command line at ~79 columns without
+# -ww, so the name check failed there and every turn that reached its agent through PATH was refused (owner's bench).
+if [[ -n "${ORGANISM_RUNNER_PID:-}" && "$PPID" == "$ORGANISM_RUNNER_PID" ]]; then parent="core/water/run_session.py"
+elif [[ -r "/proc/$PPID/cmdline" ]]; then parent="$(tr '\0' ' ' < "/proc/$PPID/cmdline" 2>/dev/null)"
+else parent="$(ps -ww -o command= -p "$PPID" 2>/dev/null)"; fi      # macOS: no /proc
 if [[ -n "${ORGANISM_TURN:-}" && "$parent" != *core/water/run_session.py* ]]; then
   echo "$me: you are inside a Coherent Turtle turn; only one AI session runs at a time. Write a wall to the member who" >&2
   echo "should do this, or 'organism turtle again --why ...', and end your session." >&2
