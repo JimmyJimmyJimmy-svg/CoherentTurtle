@@ -62,7 +62,7 @@ MAX_BRIEF = 32 * 1024          # bytes of brief
 MAX_OUTPUT = 16384             # reply tokens asked for (the reservation assumes all of them)
 SEND_TIMEOUT = 600
 # compared lowercased (macOS disks ignore case)
-NEVER_NAMES = [".env", ".env*", "*.env", ".envrc", "*.pem", "*.key", "*.p12", "*.pfx", "*.p8", "*.jks", "*.keystore",
+NEVER_NAMES = [".git", ".env", ".env*", "*.env", ".envrc", "*.pem", "*.key", "*.p12", "*.pfx", "*.p8", "*.jks", "*.keystore",
                "*.der", "*.crt", "*.cer", "*.csr", "*.ppk", "*.asc", "*.gpg", "*.pgp", "*.kdbx", "*.keychain",
                "*.keychain-db", "id_rsa*", "id_dsa*", "id_ecdsa*", "id_ed25519*", ".netrc", ".npmrc", ".pypirc",
                ".git-credentials", ".htpasswd", "credentials", "credentials.*", "*.tfstate", "*.tfstate.*",
@@ -76,11 +76,17 @@ SECRET_PATTERNS = [re.compile(p) for p in (
     r"\bglpat-[0-9A-Za-z_\-]{20,}", r"\bnpm_[A-Za-z0-9]{36}\b",
     r"\bsk-ant-[A-Za-z0-9_\-]{8,}", r"\b[sr]k_test_[0-9A-Za-z]{20,}", r"hooks\.slack\.com/services/[A-Za-z0-9/]+",
     r"\beyJ[A-Za-z0-9_\-]{10,}\.eyJ[A-Za-z0-9_\-]{10,}\.",                        # a JWT
-    r"\b[A-Za-z][A-Za-z0-9+.\-]*://[^/\s:@'\"]+:[^@\s/'\"]{3,}@",                     # user:password@ in a URL
+    r"\b[A-Za-z][A-Za-z0-9+.\-]*://[^/\s:@'\"<>\[\]]+:[^@\s/'\"<>\[\]]{3,}@",                     # user:password@ in a URL
+    r"\bhf_[A-Za-z0-9]{30,}", r"\bSG\.[A-Za-z0-9_\-]{16,}\.[A-Za-z0-9_\-]{16,}", r"\bGOCSPX-[A-Za-z0-9_\-]{20,}",
+    r"\b[0-9]{8,10}:AA[A-Za-z0-9_\-]{33}\b",                                            # a Telegram bot token
+    # a quoted literal assigned to a secret-named key (any case): not an env-var NAME in capitals, not a read of one
     r"(?i)\b[\w\-]*(?:password|passwd|passphrase|secret|api[_-]?key|apikey|access[_-]?token|auth[_-]?token|"
-    r"private[_-]?key|client[_-]?secret|role[_-]?key|service[_-]?key)[\w\-]*['\"]?\s*[:=]\s*['\"][^'\"\s]{8,}['\"]",
-    r"(?im)^\s*(?:export\s+)?[A-Z0-9_]*(?:PASSWORD|PASSWD|PASSPHRASE|SECRET|API_?KEY|_KEY|TOKEN|PRIVATE_?KEY)"
-    r"[A-Z0-9_]*\s*[:=]\s*['\"]?[^\s'\"#]{8,}")]
+    r"private[_-]?key|client[_-]?secret|role[_-]?key|service[_-]?key)[\w\-]*['\"]?\s*[:=]\s*"
+    r"['\"](?-i:(?![A-Z][A-Z0-9_]*['\"]))(?!\$\{|\{env:|\{\{)[^'\"\s]{8,}['\"]",
+    # env-style lines (capital names only): a literal value, never a call, an index or a ${...} / env read
+    # (a value with a digit in it: keys have them; attribute reads like token.ERRORTOKEN don't)
+    r"(?m)^[ \t]*(?:export[ \t]+)?[A-Z0-9_]*(?:PASSWORD|PASSWD|PASSPHRASE|SECRET|API_?KEY|_KEY|TOKEN|PRIVATE_?KEY)"
+    r"[A-Z0-9_]*[ \t]*[:=][ \t]*['\"]?(?=[A-Za-z0-9+/=_.\-]*[0-9])[A-Za-z0-9+/=_.\-]{12,}['\"]?[ \t]*(?:#.*)?$")]
 PROTECTED = {"handoff.md", "claude.md", "agents.md", "agents.override.md", "canon.md", "gemini.md", "opencode.json",
              "opencode.jsonc", "makefile", "package.json", ".cursorrules", ".windsurfrules", ".clinerules"}
 # reply paths never taken unless the part owns that exact path: agent config, CI, editor tasks, hooks (R3)
@@ -199,34 +205,55 @@ def secret_in(text: str, extra: list[str]) -> str | None:
     return None
 
 
-def _repo_of(root: Path, rel: str) -> Path | None:
-    """The nearest folder holding .git at or above this file (inside the project, then above it), or None."""
-    for d in (root / rel).parents:
-        if (d / ".git").exists():
-            return d
-    return None
+def _repos_of(root: Path, rel: str) -> list[Path]:
+    """Every folder holding .git at or above this file, nearest first."""
+    return [d for d in (root / rel).parents if (d / ".git").exists()]
+
+
+# git never runs a project's own hooks or fsmonitor command for us (a planted repository must not run code)
+GIT_SAFE = ["git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "core.untrackedCache=false"]
+
+
+def _check_ignore(repo: Path, rels: list[str]):
+    """(ignored set, ok). ok=False when git gave no usable answer."""
+    env = {**os.environ, "GIT_CONFIG_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0"}
+    try:
+        r = subprocess.run([*GIT_SAFE, "-C", str(repo), "check-ignore", "--stdin", "-z"], input="\0".join(rels) + "\0",
+                           capture_output=True, text=True, timeout=30, env=env)
+    except (OSError, subprocess.SubprocessError):
+        return set(), False
+    if r.returncode not in (0, 1) or (r.returncode == 1 and r.stderr.strip()):
+        return set(), False
+    return {x for x in r.stdout.split("\0") if x}, True
 
 
 def _git_ignored(root: Path, rels: list[str]) -> set[str]:
-    """Files git ignores, asking each repository about its own files (a repository may sit below the project folder).
-    Inside a repository, an answer we can't trust refuses the whole send."""
+    """Files git ignores. Every repository from the file up is asked (one inside another, or below the project
+    folder); a file any of them ignores is left out. The nearest repository must answer, or nothing is sent; an
+    outer repository that can't speak for a nested one's file (a submodule) is skipped for that file."""
     by_repo: dict[Path, list[str]] = {}
+    nearest: dict[str, Path] = {}
     for rel in rels:
-        repo = _repo_of(root, rel)
-        if repo is not None:
+        repos = _repos_of(root, rel)
+        if repos:
+            nearest[rel] = repos[0]
+        for repo in repos:
             by_repo.setdefault(repo, []).append(rel)
     out = set()
     for repo, group in by_repo.items():
-        sub = {str((root / rel).relative_to(repo)) if (root / rel).is_relative_to(repo) else rel: rel for rel in group}
-        try:
-            r = subprocess.run(["git", "-C", str(repo), "check-ignore", "--stdin", "-z"],
-                               input="\0".join(sub) + "\0", capture_output=True, text=True, timeout=30)
-        except (OSError, subprocess.SubprocessError):
-            r = None
-        if r is None or r.returncode not in (0, 1) or (r.returncode == 1 and r.stderr.strip()):
-            raise Refused("this folder holds a git repository, but git could not say which files it ignores (are the "
-                          "command line tools installed?): nothing is sent")
-        out |= {sub[x] for x in r.stdout.split("\0") if x in sub}
+        sub = {os.path.relpath(root / rel, repo): rel for rel in group}
+        got, ok = _check_ignore(repo, list(sub))
+        if ok:
+            out |= {sub[x] for x in got if x in sub}
+            continue
+        for rp, rel in sub.items():                  # one at a time, to tell who can't answer
+            got, ok = _check_ignore(repo, [rp])
+            if ok:
+                out |= {rel for x in got if x == rp}
+            elif nearest.get(rel) == repo:
+                shown = os.path.relpath(repo, root) if repo == root or root in repo.parents else str(repo)
+                raise Refused(f"git could not say which files it ignores in the repository at {shown} (is it "
+                              "damaged, or are the command line tools missing?): nothing is sent")
     return out
 
 
@@ -310,7 +337,7 @@ def build_list(root, wanted: list[str], add_ignored: list[str] = (), reserve_byt
         else:
             out.append({"path": w, "why": "not found"})
     cand = sorted(dict.fromkeys(cand))
-    ignored = _git_ignored(root, cand)
+    ignored = _git_ignored(root, [c for c in cand if not rule_out(c)])   # ruled-out names never reach git
     files, total = [], reserve_bytes          # the brief counts against MAX_TOTAL too
     for rel in cand:
         data, why = check_file(root, rel, ignored, add_ignored, extra)
@@ -615,6 +642,7 @@ def ask(job: str, provider: str, model: str, root, wanted, brief: str, owns: lis
          "files": lst["files"], "left_out": lst["left_out"], "root": lst["root"], "list_id": lst["list_id"],
          "brief": brief, "brief_sha": sha(brief.encode())[:16], "owns": owns, "estimate": est,
          "caps": caps(), "spent": spent(job), "add_ignored": sorted(add_ignored), "made": iso()}
+    a["ask_sha"] = _ask_sha(a)
     a["agreed"] = "standing" if _standing_match(a) else None
     with locked():
         old = rj(f"asks/{job}.json", None)
@@ -632,21 +660,26 @@ def _standing_key(a) -> str:
     return f"{a['root']}|{a['provider']}"
 
 
+def _ask_sha(a) -> str:
+    """One id for everything the owner is shown and agrees to: where, which model, which files (by content), the brief,
+    which files may come back, which ignored files were added. Any change = a different ask."""
+    return sha(json.dumps([a["root"], a["provider"], a["model"], a["list_id"], a["brief_sha"], a["owns"],
+                           sorted(a.get("add_ignored") or [])]).encode())[:24]
+
+
 def _standing_match(a) -> bool:
     s = rj("consent.json", {}).get("standing", {}).get(_standing_key(a))
-    return bool(s and s.get("list_id") == a["list_id"] and s.get("model") == a["model"]
-                and s.get("owns") == a["owns"] and s.get("brief_sha") == a["brief_sha"])
+    return bool(s and s.get("ask_sha") == _ask_sha(a))
 
 
-def agree(job: str, list_id: str, brief_sha: str, provider: str, model: str, remember_project: bool = False) -> dict:
-    """The owner's yes to the ask they saw (one send). list_id, brief_sha, provider and model come from the ask that
-    was shown; if the stored ask is any different now, the yes is refused (a rebuilt ask needs a new yes)."""
+def agree(job: str, ask_sha: str, remember_project: bool = False) -> dict:
+    """The owner's yes to the ask they saw (one send). ask_sha comes from the ask that was shown; if the stored ask is
+    any different now (files, brief, model, provider, owned files, added files), the yes is refused."""
     with locked():
         a = rj(f"asks/{_job_name(job)}.json", None)
         if not a:
             raise Refused("nothing to agree to: make the ask first")
-        if (a.get("list_id"), a.get("brief_sha"), a.get("provider"), a.get("model")) != (list_id, brief_sha,
-                                                                                          provider, model):
+        if not isinstance(ask_sha, str) or a.get("ask_sha") != ask_sha or _ask_sha(a) != ask_sha:
             raise Refused("the ask changed after it was shown to you: look at it again")
         if a.get("sent"):
             raise Refused("this ask was sent already: ask again")
@@ -655,7 +688,7 @@ def agree(job: str, list_id: str, brief_sha: str, provider: str, model: str, rem
         if remember_project:
             c = rj("consent.json", {"standing": {}})
             c.setdefault("standing", {})[_standing_key(a)] = {
-                "list_id": a["list_id"], "model": a["model"], "owns": a["owns"], "brief_sha": a["brief_sha"],
+                "ask_sha": a["ask_sha"], "list_id": a["list_id"], "model": a["model"], "owns": a["owns"],
                 "files": [f["path"] for f in a["files"]], "at": iso()}
             wj("consent.json", c)
     record("consent", job=job, provider=a["provider"], model=a["model"], list_id=a["list_id"], files=len(a["files"]),
@@ -745,6 +778,8 @@ def send(job: str, post=None) -> dict:
             raise Refused("no yes from you for this job")
         if a.get("sent"):
             raise Refused("this yes was used already: ask again")
+        if a.get("ask_sha") != _ask_sha(a):
+            raise Refused("the stored ask does not match what you agreed to: ask again")
         if a["agreed"] == "standing" and not _standing_match(a):
             raise Refused("the remembered project list changed: ask again")
         a["sent"] = iso()                       # one yes, one send, even if the send fails below

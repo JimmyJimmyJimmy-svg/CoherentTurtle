@@ -107,7 +107,7 @@ class Base(unittest.TestCase):
         return router.ask(job, "openrouter", "m1", self.proj, list(wanted), brief, list(owns), **kw)
 
     def yes(self, a, **kw):
-        return router.agree(a["job"], a["list_id"], a["brief_sha"], a["provider"], a["model"], **kw)
+        return router.agree(a["job"], a["ask_sha"], **kw)
 
     def agreed(self, job="j1", **kw):
         a = self.ask(job, **kw)
@@ -353,6 +353,56 @@ class Round2(Base):
     def test_f9_casefold_protected_names(self):
         got, _ = router.parse_reply("=== FILE: AGENT\u017f.md ===\nx\n=== FILE: HANDOFF.MD ===\nx\n", ["*"])
         self.assertEqual(got, {})
+
+
+class Round3(Base):
+    """Regression tests for the independent check round 3 (reports/CHECK_router_round3.md)."""
+
+    def test_n1_yes_binds_owned_files(self):
+        shown = self.ask(wanted=("src/a.py",), owns=("src/a.py",))
+        self.ask(wanted=("src/a.py",), owns=("src/a.py", ".github/workflows/ci.yml"))
+        with self.assertRaises(router.Refused):
+            self.yes(shown)
+        self.assertEqual(self.proxy.seen, [])
+
+    def test_n2_git_config_never_runs_code(self):
+        sub = self.proj / "src" / "sub"
+        sub.mkdir()
+        subprocess.run(["git", "init", "-q", str(sub)], check=True)
+        flag = self.proj.parent / "hook_ran"
+        hook = self.proj.parent / "hook.sh"
+        hook.write_text(f"#!/bin/sh\ntouch {flag}\n")
+        hook.chmod(0o755)
+        subprocess.run(["git", "-C", str(sub), "config", "core.fsmonitor", str(hook)], check=True)
+        (sub / "f.py").write_text("print(1)\n")
+        router.build_list(self.proj, ["src"])
+        self.assertFalse(flag.exists())
+
+    def test_n3_outer_repo_ignore_holds_for_nested_clone(self):
+        (self.proj / ".gitignore").write_text("build/\nvendor/\n")
+        x = self.proj / "vendor" / "x"
+        x.mkdir(parents=True)
+        subprocess.run(["git", "init", "-q", str(x)], check=True)
+        (x / "notes.txt").write_text("MARK_VENDOR\n")
+        lst = router.build_list(self.proj, ["vendor"])
+        self.assertEqual(lst["files"], [])
+
+    def test_n4_ordinary_code_is_not_a_secret(self):
+        for line in ["max_tokens = self.max_tokens", "token = self.tokens[self.pos]",
+                     "foreign_key=models.ForeignKey(User)", "cache_key = make_key(user_id)",
+                     'password = request.form["password"]', "SECRET_KEY = os.environ['SECRET_KEY']",
+                     "api_key = os.getenv('OPENAI_API_KEY')", "secret = secrets.token_bytes(32)",
+                     'UNSLOTH_KEY_ENV = "UNSLOTH_PREBUILT_KEY"', "MAX_TOKENS = 16384",
+                     'api_key = "${OPENAI_API_KEY}"', '"apiKey": "{env:OPENAI_API_KEY}",', "url = 'socks5h://<username>:<password>@host'", "    ERRORTOKEN = token.ERRORTOKEN", "TOKEN_PATTERN = re.compile(r'[a-z]+')"]:
+            self.assertIsNone(router.secret_in(line + "\n", []), line)
+        for line in ["OPENAI_API_KEY=" + "abcdefghijklmnop123", "export DB_PASSWORD=" + '"hunter2hunter2xx"',
+                     'password = "S3cretPassw0rd!"']:
+            self.assertIsNotNone(router.secret_in(line + "\n", []), line)
+
+    def test_n5_git_files_never_sent(self):
+        (self.proj / "src" / ".git").write_text("gitdir: /somewhere/private/.git/worktrees/x\n")
+        lst = router.build_list(self.proj, ["src/.git"])
+        self.assertEqual(lst["files"], [])
 
 
 class R2Caps(Base):
