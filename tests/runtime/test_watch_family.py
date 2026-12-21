@@ -47,24 +47,23 @@ def main() -> int:
     me = slot.org_id(root)
     other = W / "elsewhere"
     other.mkdir()
-    env = {k: v for k, v in os.environ.items() if not k.startswith(("ORGANISM_", "WATERING_"))}
-    env["ORGANISM_TURN"] = "bbbbbbbbbbbb/2026-12-21T00-00-00Z_root_x"
-    p = subprocess.Popen(["bash", "-c", "exec -a opencode sleep 60"], env=env, cwd=str(other))
-    try:
-        time.sleep(0.5)
-        found = {h["pid"] for h in watch.scan(root, me, box=True)}
-        check("box scope: a turn of an organism with its own machine dir is not ours (never ended)", p.pid not in found,
-              found)
-        pins_p = slot.machine_dir() / slot.PINS
-        pins = json.loads(pins_p.read_text())
-        pins[str(other)] = "bbbbbbbbbbbb"
-        pins_p.write_text(json.dumps(pins))
-        found = {h["pid"] for h in watch.scan(root, me, box=True)}
-        check("box scope: a turn of an organism sharing this machine dir still counts (one session per machine)",
-              p.pid in found, found)
-    finally:
-        p.kill()
-        p.wait()
+    os.environ.pop("HOME", None)
+    def run(machine_env: dict) -> bool:
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("ORGANISM_", "WATERING_"))}
+        env.update(machine_env, ORGANISM_TURN="bbbbbbbbbbbb/2026-12-21T00-00-00Z_root_x")
+        p = subprocess.Popen(["bash", "-c", "exec -a opencode sleep 60"], env=env, cwd=str(other))
+        try:
+            time.sleep(0.5)
+            return p.pid in {h["pid"] for h in watch.scan(root, me, box=True)}
+        finally:
+            p.kill()
+            p.wait()
+    check("box scope: a turn of an organism with its own machine dir (ORGANISM_MACHINE_DIR) is not ours",
+          not run({"ORGANISM_MACHINE_DIR": str(W / "other-machine")}))
+    check("box scope: a turn with its own HOME (the benchmark) is not ours", not run({"HOME": str(W / "bench-home")}))
+    check("box scope: a turn sharing this machine dir still counts (one session per machine)",
+          run({"ORGANISM_MACHINE_DIR": str(W / "machine")}))
+    check("box scope: a turn whose machine dir cannot be told still counts (fails closed)", run({}))
     print(f"{N - len(FAILS)}/{N} passed")
     return 1 if FAILS else 0
 

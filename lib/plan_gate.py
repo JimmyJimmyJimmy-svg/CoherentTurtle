@@ -31,8 +31,9 @@ At the end of every session (core/water/run_session.py, both run modes) the harn
   3. a valid plan: one member per part (`organism speciate subroot`; a part name the planner used before is reopened),
      each in its own fresh session; the Turtle runs them one at a time, the organism in parallel; nothing else differs;
   4. a part's session that ended: the harness runs the part's check (own process group, timeout): passed = done;
-     failed = the part runs again with the output (at most 2 more times), then failed; a part the owner stopped =
-     failed. A part that made its own plan is checked only after its own join. When every part ended, the planner gets
+     failed = the part runs again with the output (at most 2 more times), then failed. A stopped session is not
+     judged (run_session skips the gate: an app update or a service stop looks the same); open parts with no session
+     end for STALE_H hours end failed and the planner gets the join. A part that made its own plan is checked only after its own join. When every part ended, the planner gets
      the join (its prompt lists the results); after the join the parts are retired (their slots free again);
   5. while parts are open the planner may not write their files: OpenCode refuses edit/write there (open_config.py);
      in Turtle mode (one session at a time) writes by other means are found at the end of the session and recorded.
@@ -82,7 +83,7 @@ SKIP_DIRS = {".git", "node_modules", "__pycache__", ".swarms", ".organism", ".ve
 def section(text: str) -> str | None:
     """The `## Plan` (or `### Plan`) section of a HANDOFF.md, code fences removed, up to the next heading; or None."""
     t = re.sub(r"(?ms)^\s*(```|~~~).*?^\s*\1[^\n]*$", "", text or "")
-    m = re.search(r"(?im)^#{2,3}\s*plan\s*:?\s*$\n?(.*?)(?=^#{1,3}\s|\Z)", t, re.S)
+    m = re.search(r"(?im)^#{2,3}\s*plan\b[^\n]*$\n?(.*?)(?=^#{1,3}\s|\Z)", t, re.S)
     return m.group(1).strip() if m else None
 
 
@@ -319,14 +320,26 @@ def open_parts(root: Path, mid: str) -> list[dict]:
 
 
 def waiting(root: Path, mid: str) -> bool:
-    """The planner waits for its parts (the Turtle holds its join until then). A plan whose open parts have had no
-    session end for STALE_H hours no longer holds it (a part stuck on a provider, or never continued)."""
+    """The planner waits for its parts (the Turtle holds its join until then). Open parts with no session end for
+    STALE_H hours (stopped, stuck on a provider, never continued) are ended as failed and the planner gets the join:
+    its deny rules lift and its prompt lists them (re-check 8)."""
     op = open_parts(root, mid)
     if not op:
         return False
     rec = load(root, mid) or {}
     last = max([_ts(rec.get("applied_at"))] + [_ts(p.get("last_end")) for p in rec.get("parts", [])])
-    return not last or time.time() - last < STALE_H * 3600
+    if not last or time.time() - last < STALE_H * 3600:
+        return True
+    with locked(root):
+        rec = load(root, mid) or {}
+        if rec.get("status") == "parts":
+            for p in rec.get("parts", []):
+                if p.get("status") in ("open", "retry"):
+                    p.update(status="failed", last_check=f"no session ended for {STALE_H} h (stopped or stuck)")
+            rec["status"], rec["parts_ended_at"] = "join", oc.utc_now()
+            save(root, mid, rec)
+    _emit(root, "plan_parts_stale", member=mid)
+    return False
 
 
 def denied_globs(root: Path, mid: str) -> list[str]:
@@ -597,9 +610,21 @@ def apply(root: Path, mid: str, plan: dict, rm: dict | None = None) -> list[str]
     if probs:
         if made:
             _set_status(root, made, "RETIRED")       # never leave half a plan running from its seed walls
+            with locked(root):                       # ...but the planner may reuse those names on its retry
+                rec = load(root, mid) or {}
+                rec["members"] = sorted(set(rec.get("members") or []) | set(made))
+                save(root, mid, rec)
         return probs
     if reopened:
         _set_status(root, reopened, "ACTIVE")
+        with reg.locked(root):                       # a reopened part owns its NEW files (re-check 1)
+            r2 = reg.load(root)
+            for m in r2.get("members", []):
+                q = next((p for p in parts if p["member"] == m.get("id") and m.get("id") in reopened), None)
+                if q:
+                    own_dir = f"{m['dir'].rstrip('/')}/**"
+                    m["owns"] = list(dict.fromkeys(q["owns"] + [own_dir]))
+            reg.save(r2, root)
         for x in reopened:     # a reopened part has no new seed wall: its new task is queued (both run modes)
             q = next(p for p in parts if p["member"] == x)
             queue_turn(root, x, part_task(root, mid, plan, q))
@@ -742,10 +767,11 @@ def _own_plan(root: Path, mid: str, ho_text: str | None, outcome: str, rm: dict 
         _set_status(root, done, "RETIRED")       # their work is joined; their slots are free (review A2 #5)
         _emit(root, "plan_joined", member=mid)
         res["action"] = "joined"
-        return res                               # a new plan in the join session is read at its next session end
+        rec = load(root, mid) or {}              # a new plan written in the join session is read now (re-check A)
     plan = parse(ho_text or "")
     if not plan or outcome == "stopped" or rm is None:
         return res
+    joined = res["action"] == "joined"
     if plan["hash"] == rec.get("hash") and rec.get("status") in ("parts", "join", "joined", "one", "fallback"):
         res["takes_over"] = rec.get("status") == "parts"
         return res
@@ -757,14 +783,16 @@ def _own_plan(root: Path, mid: str, ho_text: str | None, outcome: str, rm: dict 
     if not errs and plan["kind"] == "one":
         with locked(root):
             rec = load(root, mid) or {}
-            rec.update(member=mid, status="one", hash=plan["hash"], why=plan["why"], at=oc.utc_now(), invalid=0)
+            rec.update(member=mid, status="one", hash=plan["hash"], why=plan["why"], at=oc.utc_now(), invalid=0,
+                       fallbacks=0)
             save(root, mid, rec)
         res["action"] = "one"
         return res
     if not errs:
         probs = apply(root, mid, plan, rm)
         if not probs:
-            return {"action": "applied", "takes_over": True, "parts": [p["member"] for p in plan["parts"]]}
+            return {"action": "applied", "takes_over": True, "parts": [p["member"] for p in plan["parts"]],
+                    **({"joined": True} if joined else {})}
         errs = probs
     with locked(root):
         rec = load(root, mid) or {}

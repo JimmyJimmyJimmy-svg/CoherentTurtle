@@ -347,6 +347,8 @@ Shared core: snake/logic.js
     res = pg.at_session_end(rt, "root", replan, "ok", rm8, 0)
     rr = {m["id"]: m for m in reg.load(rt)["members"]}
     rec = pg.load(rt, "root")
+    check("a reopened part owns its new files in the registry (re-check 1)",
+          "snake/index.html" in rr["page"]["owns"] and "snake/game.js" not in rr["page"]["owns"], rr["page"]["owns"])
     check("a re-plan that reuses a part's name reopens it (ACTIVE, open, queued with its new task) in both modes "
           "(review A2 #1)", res["action"] == "applied" and rr["page"]["status"] == "ACTIVE"
           and {p["member"]: p["status"] for p in rec["parts"]} == {"page": "open", "extra": "open"}
@@ -370,6 +372,16 @@ Shared core: snake/logic.js
     check("a speciation that fails half-way retires the parts already made (no orphan runs from seed walls)",
           res["action"] == "retry" and st_.get("logic") == "RETIRED" and st_.get("page") == "RETIRED"
           and "game" not in st_ and not any(m in ("logic", "page") for m, _ in queued), (res, st_, queued))
+    (rc_ / "sub-roots" / "game" / "junk").unlink()
+    (rc_ / "sub-roots" / "game").rmdir()
+    res = pg.at_session_end(rc_, "root", SNAKE8.replace("check test -s snake/game.js", "check test -s snake/game.js "),
+                            "ok", rm8, 0)
+    st_ = {m["id"]: m["status"] for m in reg.load(rc_)["members"]}
+    check("the retry may reuse the rolled-back names (reopened, ACTIVE)", res["action"] == "applied"
+          and st_.get("logic") == "ACTIVE" and st_.get("game") == "ACTIVE", (res, st_))
+    pg.at_session_end(rc_, "root", "## Plan\nOne session: the rest is small\n", "ok", rm8, 0)
+    check("an accepted plan resets the fallback count (re-check C)", (pg.load(rc_, "root") or {}).get("fallbacks") in (0, None)
+          or pg.load(rc_, "root").get("status") == "parts", pg.load(rc_, "root"))
     rd = org(env, "od", 16384)
     os.environ["ORGANISM_ROOT"] = str(rd)
     rm16 = pg.room(rd, "open:engine", env)
@@ -387,15 +399,28 @@ Shared core: snake/logic.js
           res.get("action") == "applied" and lp["status"] == "open" and not lp.get("last_check"), (res, lp))
     res = pg.at_session_end(rd, "ui", None, "stopped", None, 0)
     up = next(p for p in pg.load(rd, "root")["parts"] if p["member"] == "ui")
-    check("a part the owner stopped ends as failed (its planner's join is not held for ever; review A2 #8)",
+    check("plan_gate: a stopped part, if judged, ends failed (run_session does not judge stops; the 24 h release covers them)",
           res.get("action") == "part_failed" and up["status"] == "failed" and "stopped" in up.get("last_check", ""), (res, up))
     rec_d = pg.load(rd, "root")
     for x in rec_d["parts"]:
         x["last_end"] = "2026-01-01T00:00:00Z"
     rec_d["applied_at"] = "2026-01-01T00:00:00Z"
     pg.save(rd, "root", rec_d)
-    check("open parts with no session end for a day no longer hold the join", pg.open_parts(rd, "root")
-          and not pg.waiting(rd, "root"))
+    check("open parts with no session end for a day no longer hold the join: they end failed and the planner gets "
+          "the join (deny rules lift; re-check 8)", pg.open_parts(rd, "root") and not pg.waiting(rd, "root")
+          and pg.load(rd, "root")["status"] == "join" and pg.opencode_deny(rd, "root") == {}
+          and any("FAILED: no session ended" in x for x in pg.join_lines(rd, "root")), pg.load(rd, "root"))
+    queued.clear()
+    newplan = "## Plan: what is left (two parts)\n- left1: owns snake/l1.js; the first rest; check test -s snake/l1.js\n" \
+              "- left2: owns snake/l2.js; the second rest; check test -s snake/l2.js\n"
+    res = pg.at_session_end(rd, "root", newplan, "ok", rm8, 0)
+    check("a new plan written in the join session is applied when that session ends (re-check A), and a heading "
+          "with text after 'Plan' is read (re-check B)", res.get("action") == "applied" and res.get("joined")
+          and pg.load(rd, "root")["status"] == "parts", res)
+    check("'## Plan (v2)' and '## Plan: x' headings are read; '## Planning notes' is not",
+          (pg.parse("## Plan (v2)\nOne session: ok") or {}).get("kind") == "one"
+          and (pg.parse("## Plan: x\nOne session: ok") or {}).get("kind") == "one"
+          and pg.parse("## Planning notes\nOne session: ok") is None)
     pg.CHECK_TIMEOUT, old_t = 2, pg.CHECK_TIMEOUT
     t0 = time.time()
     ok, out = pg.run_check(rd, {"check": "sleep 47.25 & sleep 47.5"})
