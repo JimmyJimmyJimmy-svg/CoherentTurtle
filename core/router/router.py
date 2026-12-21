@@ -37,7 +37,9 @@ import signal
 import stat
 import subprocess
 import sys
+import uuid
 import time
+import unicodedata
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -56,6 +58,7 @@ NOT_OFFERED = {"claude subscription": "Anthropic does not allow other apps to us
                "gemini subscription": "Google does not allow other apps to use Gemini app sign-ins"}
 MAX_FILE = 256 * 1024          # bytes per file sent
 MAX_TOTAL = 1024 * 1024        # bytes per send (files + brief)
+MAX_BRIEF = 32 * 1024          # bytes of brief
 MAX_OUTPUT = 16384             # reply tokens asked for (the reservation assumes all of them)
 SEND_TIMEOUT = 600
 # compared lowercased (macOS disks ignore case)
@@ -71,14 +74,31 @@ SECRET_PATTERNS = [re.compile(p) for p in (
     r"\bAKIA[0-9A-Z]{16}\b", r"\bASIA[0-9A-Z]{16}\b", r"\bgh[pousr]_[A-Za-z0-9]{30,}", r"\bgithub_pat_[A-Za-z0-9_]{40,}",
     r"\bxox[abprs]-[A-Za-z0-9\-]{10,}", r"\bAIza[0-9A-Za-z_\-]{35}\b", r"\b[sr]k_live_[0-9A-Za-z]{20,}",
     r"\bglpat-[0-9A-Za-z_\-]{20,}", r"\bnpm_[A-Za-z0-9]{36}\b",
-    r"(?i)\b(?:password|passwd|secret|api[_-]?key|access[_-]?token)\s*[:=]\s*['\"][^'\"\s]{8,}['\"]",
-    r"(?im)^\s*(?:export\s+)?[A-Z0-9_]*(?:PASSWORD|PASSWD|SECRET|API_?KEY|ACCESS_?TOKEN|PRIVATE_?KEY)[A-Z0-9_]*"
-    r"\s*[:=]\s*[^\s'\"#]{8,}")]
-PROTECTED = {"handoff.md", "claude.md", "agents.md", "canon.md", "gemini.md"}
+    r"\bsk-ant-[A-Za-z0-9_\-]{8,}", r"\b[sr]k_test_[0-9A-Za-z]{20,}", r"hooks\.slack\.com/services/[A-Za-z0-9/]+",
+    r"\beyJ[A-Za-z0-9_\-]{10,}\.eyJ[A-Za-z0-9_\-]{10,}\.",                        # a JWT
+    r"\b[A-Za-z][A-Za-z0-9+.\-]*://[^/\s:@'\"]+:[^@\s/'\"]{3,}@",                     # user:password@ in a URL
+    r"(?i)\b[\w\-]*(?:password|passwd|passphrase|secret|api[_-]?key|apikey|access[_-]?token|auth[_-]?token|"
+    r"private[_-]?key|client[_-]?secret|role[_-]?key|service[_-]?key)[\w\-]*['\"]?\s*[:=]\s*['\"][^'\"\s]{8,}['\"]",
+    r"(?im)^\s*(?:export\s+)?[A-Z0-9_]*(?:PASSWORD|PASSWD|PASSPHRASE|SECRET|API_?KEY|_KEY|TOKEN|PRIVATE_?KEY)"
+    r"[A-Z0-9_]*\s*[:=]\s*['\"]?[^\s'\"#]{8,}")]
+PROTECTED = {"handoff.md", "claude.md", "agents.md", "agents.override.md", "canon.md", "gemini.md", "opencode.json",
+             "opencode.jsonc", "makefile", "package.json", ".cursorrules", ".windsurfrules", ".clinerules"}
+# reply paths never taken unless the part owns that exact path: agent config, CI, editor tasks, hooks (R3)
+PROTECTED_DIRS = {".git", ".github", ".gitlab", ".opencode", ".claude", ".cursor", ".vscode", ".idea", ".husky",
+                  ".circleci", ".devcontainer", ".organism", ".swarms"}
+
+
+def fold(s: str) -> str:
+    """Names compared the way a case-insensitive Mac disk might: NFC + casefold (so 'ſ' matches 's')."""
+    return unicodedata.normalize("NFC", s).casefold()
 WEEK = 7 * 86400
 
 
 class Refused(Exception):
+    pass
+
+
+class HardLink(OSError):
     pass
 
 
@@ -167,8 +187,11 @@ def _org_secret_values() -> list[str]:
 
 
 def secret_in(text: str, extra: list[str]) -> str | None:
+    """A pattern scan: it leaves out what it recognises (keys, passwords, tokens, credentials in URLs). It can't
+    recognise every secret, which is why the owner sees every file before anything leaves."""
+    joined = re.sub(r"""['"]\s*\+?\s*\n?\s*['"]""", "", text)   # a key split over two string literals
     for p in SECRET_PATTERNS:
-        if p.search(text):
+        if p.search(text) or p.search(joined):
             return "looks like a key or password"
     for v in extra:
         if v and v in text:
@@ -176,27 +199,39 @@ def secret_in(text: str, extra: list[str]) -> str | None:
     return None
 
 
-def _in_repo(root: Path) -> bool:
-    return any((d / ".git").exists() for d in (root, *root.parents))
+def _repo_of(root: Path, rel: str) -> Path | None:
+    """The nearest folder holding .git at or above this file (inside the project, then above it), or None."""
+    for d in (root / rel).parents:
+        if (d / ".git").exists():
+            return d
+    return None
 
 
 def _git_ignored(root: Path, rels: list[str]) -> set[str]:
-    """Files git ignores. Inside a repository, an answer we can't trust refuses the whole send."""
-    if not rels or not _in_repo(root):
-        return set()
-    try:
-        r = subprocess.run(["git", "-C", str(root), "check-ignore", "--stdin", "-z"], input="\0".join(rels) + "\0",
-                           capture_output=True, text=True, timeout=30)
-    except (OSError, subprocess.SubprocessError):
-        r = None
-    if r is None or r.returncode not in (0, 1) or (r.returncode == 1 and r.stderr.strip()):
-        raise Refused("this folder is a git repository, but git could not say which files it ignores (are the "
-                      "command line tools installed?): nothing is sent")
-    return {x for x in r.stdout.split("\0") if x}
+    """Files git ignores, asking each repository about its own files (a repository may sit below the project folder).
+    Inside a repository, an answer we can't trust refuses the whole send."""
+    by_repo: dict[Path, list[str]] = {}
+    for rel in rels:
+        repo = _repo_of(root, rel)
+        if repo is not None:
+            by_repo.setdefault(repo, []).append(rel)
+    out = set()
+    for repo, group in by_repo.items():
+        sub = {str((root / rel).relative_to(repo)) if (root / rel).is_relative_to(repo) else rel: rel for rel in group}
+        try:
+            r = subprocess.run(["git", "-C", str(repo), "check-ignore", "--stdin", "-z"],
+                               input="\0".join(sub) + "\0", capture_output=True, text=True, timeout=30)
+        except (OSError, subprocess.SubprocessError):
+            r = None
+        if r is None or r.returncode not in (0, 1) or (r.returncode == 1 and r.stderr.strip()):
+            raise Refused("this folder holds a git repository, but git could not say which files it ignores (are the "
+                          "command line tools installed?): nothing is sent")
+        out |= {sub[x] for x in r.stdout.split("\0") if x in sub}
+    return out
 
 
 def rule_out(rel: str) -> str | None:
-    parts = [p.lower() for p in Path(rel).parts]
+    parts = [fold(p) for p in Path(rel).parts]
     if any(p in NEVER_DIRS for p in parts[:-1]):
         return "inside a folder that is never sent"
     if any(fnmatch.fnmatchcase(parts[-1], pat) for pat in NEVER_NAMES):
@@ -208,8 +243,11 @@ def _read_regular(path: Path) -> bytes:
     """A regular file's bytes, never through a link, never blocking on a pipe or device."""
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
             raise OSError("not a regular file")
+        if st.st_nlink > 1:
+            raise HardLink()
         with os.fdopen(fd, "rb", closefd=False) as f:
             return f.read(MAX_FILE + 1)
     finally:
@@ -227,6 +265,8 @@ def check_file(root: Path, rel: str, ignored: set[str], add_ignored, extra) -> t
         return None, "a link: never followed"
     try:
         data = _read_regular(p)
+    except HardLink:
+        return None, "a hard link (the same file may live outside the project): never sent"
     except OSError:
         return None, "not a readable regular file"
     if len(data) > MAX_FILE:
@@ -241,7 +281,7 @@ def check_file(root: Path, rel: str, ignored: set[str], add_ignored, extra) -> t
     return (None, why) if why else (data, None)
 
 
-def build_list(root, wanted: list[str], add_ignored: list[str] = ()) -> dict:
+def build_list(root, wanted: list[str], add_ignored: list[str] = (), reserve_bytes: int = 0) -> dict:
     """The exact list of files that would leave, and what was left out and why (shown to the owner on the ask).
     wanted: paths relative to root (files or folders). add_ignored: git-ignored files the owner added by name."""
     root = Path(root).resolve()
@@ -260,7 +300,7 @@ def build_list(root, wanted: list[str], add_ignored: list[str] = ()) -> dict:
             continue
         if rp.is_dir():
             for dp, dns, fns in os.walk(rp):
-                dns[:] = sorted(d for d in dns if d.lower() not in NEVER_DIRS and not Path(dp, d).is_symlink())
+                dns[:] = sorted(d for d in dns if fold(d) not in NEVER_DIRS and not Path(dp, d).is_symlink())
                 for fn in sorted(fns):
                     f = Path(dp, fn)
                     rel = str(f.relative_to(root))
@@ -271,7 +311,7 @@ def build_list(root, wanted: list[str], add_ignored: list[str] = ()) -> dict:
             out.append({"path": w, "why": "not found"})
     cand = sorted(dict.fromkeys(cand))
     ignored = _git_ignored(root, cand)
-    files, total = [], 0
+    files, total = [], reserve_bytes          # the brief counts against MAX_TOTAL too
     for rel in cand:
         data, why = check_file(root, rel, ignored, add_ignored, extra)
         if not why and total + len(data) > MAX_TOTAL:
@@ -281,7 +321,7 @@ def build_list(root, wanted: list[str], add_ignored: list[str] = ()) -> dict:
             continue
         total += len(data)
         files.append({"path": rel, "bytes": len(data), "sha256": sha(data)})
-    return {"root": str(root), "files": files, "left_out": out, "bytes": total,
+    return {"root": str(root), "files": files, "left_out": out, "bytes": total - reserve_bytes,
             "list_id": sha(json.dumps([[f["path"], f["sha256"]] for f in files]).encode())[:16]}
 
 
@@ -356,13 +396,17 @@ def spent(job: str | None = None) -> dict:
         try:
             r = json.loads(x)
             r["usd"] = _num(r["usd"], 0, 1e6)
-            last[str(r["id"])] = r
-        except (ValueError, KeyError, TypeError, Refused):
+            r["t"] = _num(r["t"], 0, now() + 60)
+            if r.get("state") not in ("reserved", "settled", "released") or not isinstance(r.get("job"), str) \
+                    or not isinstance(r.get("id"), str):
+                raise ValueError("bad row")
+            last[r["id"]] = r
+        except (ValueError, KeyError, TypeError, AttributeError, Refused):
             damaged = True
     week = job_total = 0.0
     for r in last.values():
         amt = r["usd"] if r.get("state") in ("settled", "reserved") else 0.0
-        if now() - float(r.get("t") or 0) < WEEK:
+        if now() - r["t"] < WEEK:
             week += amt
         if job is not None and r.get("job") == job:
             job_total += amt
@@ -384,7 +428,7 @@ def reserve(job: str, usd: float) -> str:
         if s["week_usd"] + usd > c["week_usd"]:
             raise Refused(f"this would pass the weekly cap ({s['week_usd']:.2f} + up to {usd:.2f} > "
                           f"{c['week_usd']:.2f} USD)")
-        rid = f"{int(now() * 1000)}-{os.getpid()}"
+        rid = uuid.uuid4().hex
         _append("spend.jsonl", {"id": rid, "job": job, "usd": usd, "state": "reserved", "t": now()})
         return rid
 
@@ -557,13 +601,15 @@ def ask(job: str, provider: str, model: str, root, wanted, brief: str, owns: lis
         raise Refused(f"unknown provider {provider}")
     if not isinstance(brief, str) or not brief.strip():
         raise Refused("the brief is empty")
+    if len(brief.encode()) > MAX_BRIEF:
+        raise Refused(f"the brief is longer than {MAX_BRIEF // 1024} KB")
     why = secret_in(brief, _org_secret_values())
     if why:
         raise Refused(f"the brief {why}: remove it first")
     owns = sorted({o for o in owns if isinstance(o, str) and o and not o.startswith("/") and ".." not in Path(o).parts})
     if not owns:
         raise Refused("the part owns no files, so nothing could come back")
-    lst = build_list(root, wanted, add_ignored)
+    lst = build_list(root, wanted, add_ignored, reserve_bytes=len(brief.encode()))
     est = estimate(provider, model, lst["bytes"] + len(brief.encode()) + 1024)
     a = {"job": job, "provider": provider, "provider_name": PROVIDERS[provider]["name"], "model": model,
          "files": lst["files"], "left_out": lst["left_out"], "root": lst["root"], "list_id": lst["list_id"],
@@ -571,6 +617,10 @@ def ask(job: str, provider: str, model: str, root, wanted, brief: str, owns: lis
          "caps": caps(), "spent": spent(job), "add_ignored": sorted(add_ignored), "made": iso()}
     a["agreed"] = "standing" if _standing_match(a) else None
     with locked():
+        old = rj(f"asks/{job}.json", None)
+        if old and old.get("agreed") and not old.get("sent") and old.get("agreed") != "standing":
+            raise Refused("you already said yes to this job's ask and it has not been sent: send it or cancel it "
+                          "before asking again")
         wj(f"asks/{job}.json", a)
     if a["agreed"]:
         record("consent", job=job, provider=provider, model=model, list_id=a["list_id"], files=len(a["files"]),
@@ -585,26 +635,43 @@ def _standing_key(a) -> str:
 def _standing_match(a) -> bool:
     s = rj("consent.json", {}).get("standing", {}).get(_standing_key(a))
     return bool(s and s.get("list_id") == a["list_id"] and s.get("model") == a["model"]
-                and s.get("owns") == a["owns"])
+                and s.get("owns") == a["owns"] and s.get("brief_sha") == a["brief_sha"])
 
 
-def agree(job: str, remember_project: bool = False) -> dict:
-    """The owner's yes to the stored ask of this job (one send)."""
+def agree(job: str, list_id: str, brief_sha: str, provider: str, model: str, remember_project: bool = False) -> dict:
+    """The owner's yes to the ask they saw (one send). list_id, brief_sha, provider and model come from the ask that
+    was shown; if the stored ask is any different now, the yes is refused (a rebuilt ask needs a new yes)."""
     with locked():
         a = rj(f"asks/{_job_name(job)}.json", None)
         if not a:
             raise Refused("nothing to agree to: make the ask first")
+        if (a.get("list_id"), a.get("brief_sha"), a.get("provider"), a.get("model")) != (list_id, brief_sha,
+                                                                                          provider, model):
+            raise Refused("the ask changed after it was shown to you: look at it again")
+        if a.get("sent"):
+            raise Refused("this ask was sent already: ask again")
         a["agreed"] = iso()
         wj(f"asks/{job}.json", a)
         if remember_project:
             c = rj("consent.json", {"standing": {}})
             c.setdefault("standing", {})[_standing_key(a)] = {
-                "list_id": a["list_id"], "model": a["model"], "owns": a["owns"],
+                "list_id": a["list_id"], "model": a["model"], "owns": a["owns"], "brief_sha": a["brief_sha"],
                 "files": [f["path"] for f in a["files"]], "at": iso()}
             wj("consent.json", c)
     record("consent", job=job, provider=a["provider"], model=a["model"], list_id=a["list_id"], files=len(a["files"]),
            standing=remember_project)
     return a
+
+
+def cancel(job: str) -> bool:
+    """Drop this job's stored ask (and any yes not yet used)."""
+    with locked():
+        f = home() / "asks" / f"{_job_name(job)}.json"
+        had = f.exists() and not (rj(f"asks/{job}.json", {}) or {}).get("sent")
+        with contextlib.suppress(FileNotFoundError):
+            f.unlink()
+    record("cancel", job=job)
+    return had
 
 
 def forget_project(root: str, provider: str) -> bool:
@@ -636,15 +703,32 @@ def payload(a: dict, contents: dict[str, str]) -> dict:
                          {"role": "user", "content": a["brief"] + ("\n\nFiles:\n" + files_txt if files_txt else "")}]}
 
 
+def _owned(rel: str, pattern: str) -> bool:
+    """Segment-wise glob: '*' never crosses '/', so 'src/*' owns src/a.py but not src/x/a.py ('src/**' owns all)."""
+    rp, pp = Path(rel).parts, Path(pattern).parts
+    if pp and pp[-1] == "**":
+        return len(rp) > len(pp) - 1 and all(fnmatch.fnmatchcase(a, b) for a, b in zip(rp, pp[:-1]))
+    return len(rp) == len(pp) and all(fnmatch.fnmatchcase(a, b) for a, b in zip(rp, pp))
+
+
 def parse_reply(text: str, owns: list[str]) -> tuple[dict, list[str]]:
-    """Files from the reply that the part owns (owns: exact paths or globs). Everything else is dropped (R3)."""
+    """Files from the reply that the part owns (owns: exact paths or globs). Everything else is dropped (R3): hidden
+    paths, agent/CI/editor config and instruction files come back only when the part owns that exact path. The caller
+    writes them with no-follow inside the resolved project folder, after the part's check."""
     got, dropped = {}, []
     blocks = re.split(r"^=== FILE: (.+?) ===[ \t]*$\n?", text, flags=re.M)
+    exact = {fold(o) for o in owns}
     for i in range(1, len(blocks) - 1, 2):
         rel, body = blocks[i].strip(), blocks[i + 1]
         p = Path(rel)
-        bad = (not rel or p.is_absolute() or ".." in p.parts or "\\" in rel or p.name.lower() in PROTECTED
-               or bool(rule_out(rel)) or not any(fnmatch.fnmatchcase(rel, o) for o in owns))
+        parts = [fold(x) for x in p.parts]
+        hidden_or_config = (parts and (parts[-1] in PROTECTED or any(x in PROTECTED_DIRS for x in parts)
+                                       or any(x.startswith(".") for x in parts)
+                                       or fnmatch.fnmatchcase(parts[-1], "*instructions*.md")))
+        bad = (not rel or p.is_absolute() or ".." in p.parts or "\\" in rel or "\0" in rel
+               or any(ord(c) < 32 for c in rel) or bool(rule_out(rel))
+               or (hidden_or_config and fold(rel) not in exact)
+               or not any(_owned(rel, o) for o in owns))
         if bad:
             dropped.append(rel)
         else:

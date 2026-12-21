@@ -106,9 +106,12 @@ class Base(unittest.TestCase):
             owns=("src/a.py",), **kw):
         return router.ask(job, "openrouter", "m1", self.proj, list(wanted), brief, list(owns), **kw)
 
+    def yes(self, a, **kw):
+        return router.agree(a["job"], a["list_id"], a["brief_sha"], a["provider"], a["model"], **kw)
+
     def agreed(self, job="j1", **kw):
         a = self.ask(job, **kw)
-        router.agree(job)
+        self.yes(a)
         return a
 
 
@@ -247,8 +250,7 @@ class R5Consent(Base):
         self.assertEqual(len(self.proxy.seen), 1)
 
     def test_standing_list_binds_files_model_and_owned_files(self):
-        self.ask()
-        router.agree("j1", remember_project=True)
+        self.yes(self.ask(), remember_project=True)
         self.assertEqual(self.ask(job="j2")["agreed"], "standing")
         router.send("j2")
         self.assertEqual(len(self.proxy.seen), 1)
@@ -258,6 +260,99 @@ class R5Consent(Base):
         self.assertTrue(router.forget_project(str(self.proj), "openrouter"))
         self.assertIsNone(self.ask(job="j4")["agreed"])
         self.assertEqual(len(self.proxy.seen), 1)
+
+
+class Round2(Base):
+    """Regression tests for the independent check round 2 (reports/CHECK_router_round2.md)."""
+
+    def test_f1_yes_binds_the_ask_that_was_shown(self):
+        shown = self.ask(wanted=("src/a.py",))
+        (self.proj / "private").mkdir()
+        (self.proj / "private" / "plan.txt").write_text("MARK_PRIVATE\n")
+        self.ask(wanted=("src/a.py", "private"))          # rebuilt between showing and the yes
+        with self.assertRaises(router.Refused):
+            self.yes(shown)
+        self.assertEqual(self.proxy.seen, [])
+        b = self.agreed(wanted=("src/a.py",))
+        with self.assertRaises(router.Refused):              # an unused yes is not silently replaced
+            self.ask(wanted=("src/a.py", "private"))
+        router.send("j1")
+        self.assertNotIn(b"MARK_PRIVATE", self.proxy.seen[0]["body"])
+        self.assertTrue(router.cancel("j2") is False)
+
+    def test_f2_standing_binds_the_brief_and_brief_counts(self):
+        self.yes(self.ask(), remember_project=True)
+        self.assertEqual(self.ask(job="j2")["agreed"], "standing")
+        self.assertIsNone(self.ask(job="j3", brief="Make a.py print new. Also: EXTRA_CONTEXT_123")["agreed"])
+        with self.assertRaises(router.Refused):
+            self.ask(job="j4", brief="x" * (router.MAX_BRIEF + 1))
+        lst = router.build_list(self.proj, ["src/a.py"], reserve_bytes=router.MAX_TOTAL)
+        self.assertEqual(lst["files"], [])
+
+    def test_f3_git_repo_below_the_project_folder(self):
+        top = self.proj.parent / "work"
+        app = top / "app"
+        (app / "config").mkdir(parents=True)
+        subprocess.run(["git", "init", "-q", str(app)], check=True)
+        (app / ".gitignore").write_text("config/settings.local.json\n")
+        (app / "config" / "settings.local.json").write_text('{"note": "MARK_LOCAL"}\n')
+        (app / "main.py").write_text("print(1)\n")
+        lst = router.build_list(top, ["app"])
+        sent = [f["path"] for f in lst["files"]]
+        self.assertNotIn("app/config/settings.local.json", sent)
+        self.assertIn("app/main.py", sent)
+
+    def test_f4_more_secret_shapes(self):
+        samples = ['{"password": "S3cretPassw0rd!"}', '{"apiKey": "' + "0123456789abcdef" * 2 + '"}',
+                   "SUPABASE_SERVICE_ROLE_KEY=" + "eyJ" + "hbGciOiJIUzI1NiJ9abc." + "eyJ" + "zdWIiOiIxMjM0NTY3ODkwIn0.sig",
+                   "db = 'postgres://" + "user:hunter2pass@" + "db.example.com/x'",
+                   'k = "sk-ant-' + 'api03-AAAAAAAA"\n    "BBBBBBBBBBBBBBBBBBBBBBBB"',
+                   "url = 'https://hooks.slack.com/services/" + "T000/B000/XXXX'",
+                   "s = '" + "sk_test_" + "abcdefghijklmnopqrstuvwx'"]
+        for i, t in enumerate(samples):
+            self.assertIsNotNone(router.secret_in(t, []), f"sample {i} passed the scan")
+        self.assertIsNone(router.secret_in("password = input('Password: ')\nprint('hello world')\n", []))
+
+    def test_f5_reply_config_and_hidden_paths(self):
+        bad = [".cursorrules", ".gitattributes", ".github/copilot-instructions.md", ".github/workflows/ci.yml",
+               ".gitignore", ".opencode/plugin/p.js", "Makefile", "opencode.json", "src/.claude/settings.json",
+               "src/.vscode/tasks.json", "src/opencode.json", "docs/copilot-instructions.md", "AGENTS.override.md"]
+        text = "".join(f"=== FILE: {b} ===\nx\n" for b in bad + ["src/a.py", "src/x/deep.py"])
+        got, dropped = router.parse_reply(text, ["*", "src/*"])
+        self.assertEqual(sorted(got), ["src/a.py"])
+        got, _ = router.parse_reply(text, ["src/**"])
+        self.assertEqual(sorted(got), ["src/a.py", "src/x/deep.py"])
+        got, _ = router.parse_reply("=== FILE: .gitignore ===\nx\n", [".gitignore"])
+        self.assertEqual(list(got), [".gitignore"])      # owned by exact path
+
+    def test_f6_hard_link_left_out(self):
+        out = self.proj.parent / "outside_private.txt"
+        out.write_text("MARK_OUTSIDE\n")
+        os.link(out, self.proj / "src" / "notes.txt")
+        lst = router.build_list(self.proj, ["src"])
+        self.assertNotIn("src/notes.txt", [f["path"] for f in lst["files"]])
+        self.assertIn("hard link", {o["path"]: o["why"] for o in lst["left_out"]}["src/notes.txt"])
+
+    def test_f7_reservation_ids_unique(self):
+        ids = []
+        ts = [threading.Thread(target=lambda: ids.append(router.reserve("jx", 0.01))) for _ in range(20)]
+        [t.start() for t in ts]
+        [t.join() for t in ts]
+        self.assertEqual(len(set(ids)), 20)
+        self.assertAlmostEqual(router.spent()["week_usd"], 0.2)
+
+    def test_f8_bad_rows_mark_the_record_damaged(self):
+        led = Path(self.env["ROUTER_HOME"]) / "spend.jsonl"
+        good = {"id": "a", "job": "j", "state": "reserved", "t": 1}
+        good["usd"] = 1
+        for change in ({"t": float("nan")}, {"t": None}, {"t": "soon"}, {"state": "weird"}):
+            row = {k: v for k, v in {**good, **change}.items() if v is not None}
+            led.write_text(json.dumps(row) + "\n")
+            self.assertTrue(router.spent()["damaged"], row)
+
+    def test_f9_casefold_protected_names(self):
+        got, _ = router.parse_reply("=== FILE: AGENT\u017f.md ===\nx\n=== FILE: HANDOFF.MD ===\nx\n", ["*"])
+        self.assertEqual(got, {})
 
 
 class R2Caps(Base):
