@@ -192,13 +192,34 @@ def _org_secret_values() -> list[str]:
     return organism_secrets.values(root)
 
 
-def secret_in(text: str, extra: list[str]) -> str | None:
+CONFIG_NAMES = ["*.yml", "*.yaml", "*.ini", "*.cfg", "*.conf", "*.properties", "*.toml", "*.env.*", "*.envrc",
+                "*.tf", "*.hcl", "dockerfile", "*.dockerfile", "*compose*", "*.json", "*.plist", "*.xml"]
+# config-like files: any secret-named key in any case, "- " / "export " allowed in front, a literal of 6+ characters
+# that is not a ${...} / {{...}} / {env:...} reference or an obvious placeholder
+CONFIG_SECRET = re.compile(
+    r"(?im)^[ \t]*(?:-[ \t]+|export[ \t]+)?['\"]?[\w.\-]*(?:password|passwd|passphrase|pwd|secret|api[_.\-]?key|apikey|"
+    r"token|private[_.\-]?key|access[_.\-]?key|credential|auth[_.\-]?token|authorization)[\w.\-]*['\"]?[ \t]*[:=][ \t]*"
+    r"(?!['\"]?(?:\$\{|\{\{|\{env:|<|changeme|change_me|your[_\-]|xxx|\.\.\.|null\b|none\b|true\b|false\b|~"
+    r"|[0-9.]+['\"]?[ \t]*,?[ \t]*$|\$\(|`|[\w.]+\())"
+    r"['\"]?[^\s'\"#,}]{6,}")
+CONN_SECRET = re.compile(r"(?i)\b(?:AccountKey|SharedAccessKey|aws_secret_access_key)\s*[=:]\s*[^\s;'\"]{8,}")
+
+
+def is_config(rel: str) -> bool:
+    n = fold(Path(rel).name)
+    return "." not in n.lstrip(".") or any(fnmatch.fnmatchcase(n, p) for p in CONFIG_NAMES)
+
+
+def secret_in(text: str, extra: list[str], config: bool = False) -> str | None:
     """A pattern scan: it leaves out what it recognises (keys, passwords, tokens, credentials in URLs). It can't
-    recognise every secret, which is why the owner sees every file before anything leaves."""
+    recognise every secret, which is why the owner sees every file before anything leaves. Config-like files
+    (config=True) get a wider rule: any secret-named key with a literal value."""
     joined = re.sub(r"""['"]\s*\+?\s*\n?\s*['"]""", "", text)   # a key split over two string literals
     for p in SECRET_PATTERNS:
         if p.search(text) or p.search(joined):
             return "looks like a key or password"
+    if CONN_SECRET.search(text) or (config and CONFIG_SECRET.search(text)):
+        return "looks like a key or password"
     for v in extra:
         if v and v in text:
             return "contains one of this turtle's own secrets"
@@ -211,20 +232,29 @@ def _repos_of(root: Path, rel: str) -> list[Path]:
 
 
 # git never runs a project's own hooks or fsmonitor command for us (a planted repository must not run code)
-GIT_SAFE = ["git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "core.untrackedCache=false"]
+# --no-index: the index is never read, so a partial clone can't fetch a missing .gitignore through a command its
+# config chooses (ssh/ext/uploadpack). Cost: a tracked file that matches an ignore rule is left out too (add by name).
+GIT_SAFE = ["git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "core.untrackedCache=false",
+            "-c", "protocol.allow=never"]
+
+
+def _git_env() -> dict:
+    """The caller's environment without any GIT_* variable (GIT_DIR, GIT_INDEX_FILE, GIT_CONFIG_* ...)."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update({"GIT_CONFIG_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0", "GIT_NO_LAZY_FETCH": "1"})
+    return env
 
 
 def _check_ignore(repo: Path, rels: list[str]):
-    """(ignored set, ok). ok=False when git gave no usable answer."""
-    env = {**os.environ, "GIT_CONFIG_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0"}
+    """(ignored set, ok, stderr). ok=False when git gave no usable answer."""
     try:
-        r = subprocess.run([*GIT_SAFE, "-C", str(repo), "check-ignore", "--stdin", "-z"], input="\0".join(rels) + "\0",
-                           capture_output=True, text=True, timeout=30, env=env)
-    except (OSError, subprocess.SubprocessError):
-        return set(), False
+        r = subprocess.run([*GIT_SAFE, "-C", str(repo), "check-ignore", "--no-index", "--stdin", "-z"],
+                           input="\0".join(rels) + "\0", capture_output=True, text=True, timeout=30, env=_git_env())
+    except (OSError, subprocess.SubprocessError) as e:
+        return set(), False, str(e)
     if r.returncode not in (0, 1) or (r.returncode == 1 and r.stderr.strip()):
-        return set(), False
-    return {x for x in r.stdout.split("\0") if x}, True
+        return set(), False, r.stderr
+    return {x for x in r.stdout.split("\0") if x}, True, ""
 
 
 def _git_ignored(root: Path, rels: list[str]) -> set[str]:
@@ -242,15 +272,15 @@ def _git_ignored(root: Path, rels: list[str]) -> set[str]:
     out = set()
     for repo, group in by_repo.items():
         sub = {os.path.relpath(root / rel, repo): rel for rel in group}
-        got, ok = _check_ignore(repo, list(sub))
+        got, ok, _ = _check_ignore(repo, list(sub))
         if ok:
             out |= {sub[x] for x in got if x in sub}
             continue
         for rp, rel in sub.items():                  # one at a time, to tell who can't answer
-            got, ok = _check_ignore(repo, [rp])
+            got, ok, err = _check_ignore(repo, [rp])
             if ok:
                 out |= {rel for x in got if x == rp}
-            elif nearest.get(rel) == repo:
+            elif nearest.get(rel) == repo or "submodule" not in err:   # only "that's a submodule's file" is skipped
                 shown = os.path.relpath(repo, root) if repo == root or root in repo.parents else str(repo)
                 raise Refused(f"git could not say which files it ignores in the repository at {shown} (is it "
                               "damaged, or are the command line tools missing?): nothing is sent")
@@ -304,7 +334,7 @@ def check_file(root: Path, rel: str, ignored: set[str], add_ignored, extra) -> t
         return None, "not a UTF-8 text file"
     if "\0" in text:
         return None, "not a text file"
-    why = secret_in(text, extra)
+    why = secret_in(text, extra, config=is_config(rel))
     return (None, why) if why else (data, None)
 
 

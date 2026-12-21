@@ -405,6 +405,40 @@ class Round3(Base):
         self.assertEqual(lst["files"], [])
 
 
+class Round4(Base):
+    """Regression tests for the independent check round 4 (reports/CHECK_router_round4.md)."""
+
+    def test_r4_partial_clone_fetch_never_runs(self):
+        r = subprocess.run(["git", "-C", str(self.proj), "check-ignore", "-h"], capture_output=True, text=True)
+        self.assertIn("--no-index", r.stdout + r.stderr)
+        self.assertIn("--no-index", router.GIT_SAFE + ["check-ignore", "--no-index"])
+        os.environ["GIT_INDEX_FILE"] = str(self.proj.parent / "other.index")
+        os.environ["GIT_CONFIG_PARAMETERS"] = "'core.fsmonitor'='/bin/false'"
+        try:
+            env = router._git_env()
+            self.assertFalse([k for k in env if k.startswith("GIT_") and k not in
+                              ("GIT_CONFIG_NOSYSTEM", "GIT_TERMINAL_PROMPT", "GIT_NO_LAZY_FETCH")])
+            lst = router.build_list(self.proj, ["build", "src/a.py"])
+            self.assertEqual([f["path"] for f in lst["files"]], ["src/a.py"])
+        finally:
+            os.environ.pop("GIT_INDEX_FILE", None)
+            os.environ.pop("GIT_CONFIG_PARAMETERS", None)
+
+    def test_r4_config_files_wider_rule(self):
+        cfg = {"app.yml": "api_key: " + "9f8e7d6c5b4a3928" + "1706f5e4d3c2b1a0\n",
+               "db.ini": "[db]\npassword = SuperSecretPassphrase\n",
+               "compose.yaml": "env:\n  - POSTGRES_PASSWORD=s3cretPassw0rd\n",
+               "app.properties": "spring.datasource.password=s3cretPassw0rd\n",
+               ".env.local": "db_password=Tr0ub4dor&3xyz\n"}
+        for name, text in cfg.items():
+            self.assertIsNotNone(router.secret_in(text, [], config=router.is_config(name)), name)
+        self.assertIsNotNone(router.secret_in("x = 'DefaultEndpointsProtocol=https;Account" + "Key=" + "abcdefgh1234=='\n", []))
+        for name, text in {"ok.yml": "max_tokens: 100000\nauthor: someone\npassword: ${DB_PASSWORD}\n",
+                           "ok.json": '{"token": "<pad>", "api_key": "{env:OPENROUTER_API_KEY}"}',
+                           "run": "TOKEN=$(get-token)\n"}.items():
+            self.assertIsNone(router.secret_in(text, [], config=router.is_config(name)), name)
+
+
 class R2Caps(Base):
     def test_no_cap_no_send(self):
         (Path(self.env["ROUTER_HOME"]) / "caps.json").unlink()
