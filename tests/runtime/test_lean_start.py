@@ -13,8 +13,12 @@ an 8K engine refused it and OpenCode compacted in a loop; and the edit/write too
   - prompt: a budget under 12,000 tokens gets the tiny prompt (task, folder, handoff, URGENT, answer size, budget,
     plan, main-result lines; other verbs as pointers); 16K keeps the lean prompt; the same in both run modes apart from
     the turtle's own closing lines
+  - prompt and config read the same window: an endpoint set to 64K whose engine runs at 8K gets the tiny prompt AND
+    lean.js (review 2026-12-21: they used to read different numbers)
+  - plugin URLs are percent-encoded file URLs (a toolkit inside "Coherent Turtle.app" has a space in its path)
   - with the pinned OpenCode (when installed; set OPENCODE_BIN), the first request at 8K offers bash, read, write, edit,
-    grep and glob, and its system prompt and tool descriptions are short (characters, as a stand-in for tokens)
+    grep and glob, and its system prompt and tool descriptions are short (characters, as a stand-in for tokens); the
+    same from a toolkit copy whose path has a space (a raw file:// URL with a space made OpenCode hang)
 
 Hermetic apart from the optional real-OpenCode part (a stand-in model server on 127.0.0.1; no AI session).
   python3 tests/runtime/test_lean_start.py
@@ -85,8 +89,8 @@ class Stand(http.server.BaseHTTPRequestHandler):
             self.wfile.write(b)
 
 
-def config(root: Path, env: dict, window: int, web: str = "1") -> dict:
-    r = subprocess.run([sys.executable, "-B", str(KIT / "lib" / "pipes" / "open_config.py"), "engine", "", str(root)],
+def config(root: Path, env: dict, window: int, web: str = "1", kit: Path = KIT) -> dict:
+    r = subprocess.run([sys.executable, "-B", str(kit / "lib" / "pipes" / "open_config.py"), "engine", "", str(root)],
                        capture_output=True, text=True, env={**env, "ORGANISM_CONTEXT_WINDOW": str(window),
                                                             "ORGANISM_WEB_SEARCH": web, "ORGANISM_WEB_FETCH": web})
     assert r.returncode == 0, r.stderr
@@ -147,34 +151,38 @@ console.log(JSON.stringify({{ system: out.system, tools }}))
     check("lean.js: an unknown tool keeps its description", t["codesearch"] == "LONG ORIGINAL codesearch", t)
 
 
-def real_opencode(root: Path, env: dict, port: int) -> None:
+def real_opencode(root: Path, env: dict, port: int, kit: Path = KIT, label: str = "") -> None:
     oc = os.environ.get("OPENCODE_BIN") or shutil.which("opencode")
     if not oc:
         print("  (no OpenCode found: set OPENCODE_BIN to the pinned 1.19.6 binary to run the real-harness checks)")
         return
-    cfg = config(root, env, 8192, web="0")
+    cfg = config(root, env, 8192, web="0", kit=kit)
     for p in cfg["provider"].values():
         p["options"]["baseURL"] = f"http://127.0.0.1:{port}/v1"
         p["options"]["apiKey"] = "none"
     SEEN.clear()
     e = {**env, "OPENCODE_CONFIG_CONTENT": json.dumps(cfg), "OPENCODE_DISABLE_AUTOUPDATE": "1",
          "OPENCODE_DISABLE_MODELS_FETCH": "1", "OPENCODE_DISABLE_LSP_DOWNLOAD": "1", "ORGANISM_ROOT": str(root)}
-    r = subprocess.run([oc, "run", "--format", "json", "--auto", "--title", "t", "-m", cfg["model"], "Say done."],
-                       env=e, cwd=root, capture_output=True, text=True, timeout=180, start_new_session=True,
-                       stdin=subprocess.DEVNULL)   # opencode run reads a piped stdin into the message
+    try:
+        r = subprocess.run([oc, "run", "--format", "json", "--auto", "--title", "t", "-m", cfg["model"], "Say done."],
+                           env=e, cwd=root, capture_output=True, text=True, timeout=180, start_new_session=True,
+                           stdin=subprocess.DEVNULL)   # opencode run reads a piped stdin into the message
+    except subprocess.TimeoutExpired:
+        check(f"real OpenCode{label}: the session starts (no hang)", False, "timed out after 180 s")
+        return
     first = next((q for q in SEEN if q.get("tools")), None)
     if first is None:
-        check("real OpenCode: a session request reached the stand-in", False, r.stdout[-600:] + r.stderr[-600:])
+        check(f"real OpenCode{label}: a session request reached the stand-in", False, r.stdout[-600:] + r.stderr[-600:])
         return
     names = sorted(t["function"]["name"] for t in first["tools"])
-    check("real OpenCode at 8K: bash, edit, glob, grep, read, write offered (edit and write back)",
+    check(f"real OpenCode at 8K{label}: bash, edit, glob, grep, read, write offered (edit and write back)",
           names == ["bash", "edit", "glob", "grep", "read", "write"], names)
     sysmsg = next((m["content"] for m in first["messages"] if m["role"] == "system"), "")
     sysmsg = sysmsg if isinstance(sysmsg, str) else json.dumps(sysmsg)
-    check("real OpenCode at 8K: the system prompt is short (< 2,500 characters; 0.1.6.1: ~19,000)",
+    check(f"real OpenCode at 8K{label}: the system prompt is short (< 2,500 characters; 0.1.6.1: ~19,000)",
           len(sysmsg) < 2500 and "You are opencode" not in sysmsg, len(sysmsg))
     desc = sum(len(t["function"]["description"]) for t in first["tools"])
-    check("real OpenCode at 8K: all tool descriptions together < 1,500 characters (0.1.6.1: ~8,900)", desc < 1500,
+    check(f"real OpenCode at 8K{label}: all tool descriptions together < 1,500 characters (0.1.6.1: ~8,900)", desc < 1500,
           desc)
 
 
@@ -205,6 +213,11 @@ def main() -> int:
               and cfg["tools"].get("write") is not False, cfg["tools"])
         check(f"{w}: lean start {'on' if w <= 32768 else 'off'} (32K or less)", lean == (w <= 32768), plug)
         check(f"{w}: urgent.js still first", plug[:1] == ["urgent.js"], plug)
+    from urllib.parse import unquote, urlparse
+    urls = config(root, env, 8192)["plugin"]
+    check("plugin URLs: file URLs with no raw space, each pointing at its file",
+          all(u.startswith("file://") and " " not in u and Path(unquote(urlparse(u).path)).is_file() for u in urls),
+          urls)
     on, off = config(root, env, 8192, "1")["tools"], config(root, env, 8192, "0")["tools"]
     check("8K: the owner's web switch is honoured (lean start never turns web tools on or off)",
           on.get("webfetch") is True and on.get("websearch") is True and off.get("webfetch") is False
@@ -237,10 +250,28 @@ def main() -> int:
     p16 = prompt(root, env, 16384, task)
     check("16K keeps the lean prompt (full command lines)", "organism wall write --from" in p16, p16[:300])
 
+    print("prompt and config read the same window (endpoint says 64K, the engine holds 8K)")
+    epf = root / ".organism" / "open_endpoints.json"
+    ep0 = epf.read_text()
+    ep = json.loads(ep0)
+    ep["endpoints"]["engine"]["context"] = 65536
+    epf.write_text(json.dumps(ep))
+    pm = prompt(root, env, 8192, task)
+    cm = config(root, env, 8192)
+    check("mismatch: tiny prompt (the 8K window, not the endpoint's 64K setting)",
+          "organism wall --help" in pm and "organism wall write --from" not in pm, pm[:400])
+    check("mismatch: lean.js loaded for the same window", any(u.endswith("lean.js") for u in cm["plugin"]),
+          cm["plugin"])
+    epf.write_text(ep0)
+
     print("lean.js hooks (Node)")
     node_hooks()
     print("real OpenCode (optional)")
     real_opencode(root, env, port)
+    spaced = W / "Coherent Turtle.app" / "toolkit"          # the Mac app's layout: a space in the toolkit's path
+    shutil.copytree(KIT, spaced, symlinks=True, ignore=shutil.ignore_patterns(".git", ".engines", ".tools", "mac",
+                                                                              "__pycache__", "node_modules"))
+    real_opencode(root, env, port, kit=spaced, label=" (toolkit path with a space)")
     print(f"\n{N - len(FAILS)}/{N} passed" + (f"; FAILED: {FAILS}" if FAILS else ""))
     shutil.rmtree(W, ignore_errors=True) if not FAILS else None
     return 1 if FAILS else 0

@@ -46,13 +46,18 @@ def small_context(root: Path, pipe: str | None) -> bool:
     organism runs it (owner 2026-12-14: the only difference is one session at a time; audit D1)."""
     if not pipe or not pipe.startswith("open"):
         return False
-    try:
-        sys.path.insert(0, str(KIT / "core" / "turtle"))
-        import cost
-        _n, ep = cost.endpoint(root, pipe, dict(os.environ))
-        return int(ep.get("context") or 0) <= 32768
-    except Exception:
-        return False
+    try:      # the same window as the OpenCode config's lean start (context_budget.lean_start), so prompt and harness
+        sys.path.insert(0, str(KIT / "lib"))     # never disagree (review 2026-12-21: endpoint 64K + engine at 8K)
+        import context_budget as cb
+        return cb.lean_start(cb.budget(root, pipe))
+    except Exception:          # noqa: BLE001  the budget reader failed: the endpoint's setting, as before
+        try:
+            sys.path.insert(0, str(KIT / "core" / "turtle"))
+            import cost
+            _n, ep = cost.endpoint(root, pipe, dict(os.environ))
+            return int(ep.get("context") or 0) <= 32768
+        except Exception:
+            return False
 
 
 def answer_cap(root: Path, pipe: str | None) -> int | None:
@@ -216,7 +221,9 @@ def build_tiny(root: Path, mid: str, m: dict, d: Path, ho: Path, task: str, pipe
         "",
         "HOW TO ACT (ORGANISM_ROOT is set):",
         f"- Change files only under {', '.join(m.get('owns', []))}; your folder: {d}",
-        f"- Before you end: one short line in {ho} saying what is done and what is next.",
+        f"- Before you end: one short line in {ho} saying what is done and what is next"
+        + (" (it exists: read it first, it may hold work from an earlier session)" if ho.exists() else "") + ".",
+        f"- What this organism knows: {d}/CANON.md (grep it before a design or fix; add what you learned).",
         f"- Walls (a wall sent to you: ack it when done; or send one), surprises, patches, owner decisions: only when "
         "the task needs them; `organism wall --help`, `organism surprise --help`, `organism decide --help`.",
         f"- URGENT signals for you arrive in {root}/walls/URGENT_{mid}.json; act on them first.",

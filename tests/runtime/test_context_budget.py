@@ -124,7 +124,9 @@ def main() -> int:
     check("OpenCode compaction only past the runner's end", lim["input"] - cfg["compaction"]["reserved"]
           == bud["compact_at"] > bud["end_at"], cfg.get("compaction"))
     plug = cfg.get("plugin") or [""]
-    check("urgent plugin loaded and present", plug[0].startswith("file://") and Path(plug[0][7:]).is_file(), plug)
+    from urllib.parse import unquote, urlparse
+    check("urgent plugin loaded and present (file URL, spaces percent-encoded)", plug[0].startswith("file://")
+          and " " not in plug[0] and Path(unquote(urlparse(plug[0]).path)).is_file(), plug)
 
     print("prompt (both run modes)")
     task = root / "task.txt"

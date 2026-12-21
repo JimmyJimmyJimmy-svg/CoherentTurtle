@@ -51,6 +51,10 @@ def main() -> int:
     root = W / "org"
     assert subprocess.run([str(KIT / "bin" / "organism"), "init", str(root)], env=env,
                           capture_output=True).returncode == 0
+    # organism scope: in box scope busy_reason() also sees other organisms' turns on this machine (a benchmark, the
+    # owner's own Turtle), which is right for the loop but not what this test is about (review 2026-12-21)
+    assert subprocess.run([str(KIT / "bin" / "organism"), "turtle", "set", "slot_scope", "organism"], env=env,
+                          cwd=root, capture_output=True).returncode == 0
     os.environ.clear()
     os.environ.update(env)
     for d in ("lib", "core/registry", "core/turtle"):
