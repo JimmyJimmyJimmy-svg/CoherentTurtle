@@ -1,0 +1,446 @@
+#!/usr/bin/env python3
+"""Router (0.1.8 E3) tests: R1 exact file list + proxy byte check, R2 caps, R3 reply confinement, R4 revoke/kill and
+fail-closed auth, R5 one stored ask / one yes / one send, standing lists. Network: loopback proxies only. No Keychain
+(test-mode store). Includes a regression test for each finding of the independent check (reports/CHECK_018_ROUTER)."""
+import http.server
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+
+KIT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(KIT / "core" / "router"))
+import router  # noqa: E402
+
+KEY = "-".join(["test", "only", "router", "fixture"])    # not key-shaped on purpose (secrets gate)
+
+
+class Proxy:
+    """Records every request (method, path, headers, body) and answers with a canned reply."""
+
+    def __init__(self, reply=None, code=200, delay=0.0, redirect=None):
+        self.seen = []
+        outer = self
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def handle_any(self):
+                n = int(self.headers.get("Content-Length") or 0)
+                outer.seen.append({"method": self.command, "path": self.path,
+                                   "auth": self.headers.get("Authorization"), "body": self.rfile.read(n)})
+                if outer.delay:
+                    time.sleep(outer.delay)
+                if outer.redirect:
+                    self.send_response(302)
+                    self.send_header("Location", outer.redirect)
+                    self.end_headers()
+                    return
+                if outer.code != 200:
+                    self.send_response(outer.code)
+                    self.end_headers()
+                    return
+                out = json.dumps(outer.reply).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(out)))
+                self.end_headers()
+                self.wfile.write(out)
+
+            do_POST = do_GET = handle_any
+
+            def log_message(self, *a):
+                pass
+
+        self.reply = reply or {"choices": [{"message": {"content": "=== FILE: src/a.py ===\nprint('new')\n"}}],
+                               "usage": {"prompt_tokens": 1000, "completion_tokens": 100}}
+        self.code, self.delay, self.redirect = code, delay, redirect
+        self.srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        self.url = f"http://127.0.0.1:{self.srv.server_address[1]}/v1"
+
+    def close(self):
+        self.srv.shutdown()
+        self.srv.server_close()
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.td = tempfile.TemporaryDirectory()
+        t = Path(self.td.name)
+        self.env = {"ROUTER_HOME": str(t / "rh"), "ROUTER_FAKE_KEYCHAIN": "1"}
+        self.old = {k: os.environ.get(k) for k in (*self.env, "ROUTER_TEST_BASE_URL", "ORGANISM_ROOT", "PATH")}
+        os.environ.update(self.env)
+        os.environ.pop("ORGANISM_ROOT", None)
+        self.proj = t / "proj"
+        (self.proj / "src").mkdir(parents=True)
+        (self.proj / "src" / "a.py").write_text("print('MARK_A')\n")
+        (self.proj / "src" / "b.py").write_text("print('MARK_B')\n")
+        (self.proj / ".env").write_text("TOKEN=MARK_ENV_SECRET\n")
+        (self.proj / "server.pem").write_text("MARK_PEM\n")
+        (self.proj / "src" / "conf.py").write_text("API_KEY = 'MARK_CONF_abcdefgh123'\n")
+        (self.proj / "src" / "aws.py").write_text("k = '" + "AKIA" + "ABCDEFGHIJKLMNOP" + "'  # MARK_AWS\n")
+        subprocess.run(["git", "init", "-q", str(self.proj)], check=True)
+        (self.proj / ".gitignore").write_text("build/\n")
+        (self.proj / "build").mkdir()
+        (self.proj / "build" / "out.txt").write_text("MARK_BUILD\n")
+        router.set_caps(1.0, 5.0)
+        router.set_price("openrouter", "m1", 3.0, 15.0)
+        router.connect("openrouter", KEY)
+        self.proxy = Proxy()
+        os.environ["ROUTER_TEST_BASE_URL"] = self.proxy.url
+
+    def tearDown(self):
+        self.proxy.close()
+        for k, v in self.old.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        self.td.cleanup()
+
+    def ask(self, job="j1", wanted=("src", ".env", "server.pem", "build"), brief="Make a.py print new.",
+            owns=("src/a.py",), **kw):
+        return router.ask(job, "openrouter", "m1", self.proj, list(wanted), brief, list(owns), **kw)
+
+    def agreed(self, job="j1", **kw):
+        a = self.ask(job, **kw)
+        router.agree(job)
+        return a
+
+
+class R1Files(Base):
+    def test_rules_leave_out_secrets_keys_env_ignored(self):
+        lst = router.build_list(self.proj, ["src", ".env", "server.pem", "build", "../", "nope.txt"])
+        self.assertEqual([f["path"] for f in lst["files"]], ["src/a.py", "src/b.py"])
+        why = {o["path"]: o["why"] for o in lst["left_out"]}
+        self.assertIn("never sent", why[".env"])
+        self.assertIn("never sent", why["server.pem"])
+        self.assertIn("key or password", why["src/conf.py"])
+        self.assertIn("key or password", why["src/aws.py"])
+        self.assertIn("ignored by git", why["build/out.txt"])
+        self.assertIn("outside", why["../"])
+        self.assertIn("not found", why["nope.txt"])
+
+    def test_names_without_case_and_more_secret_kinds(self):
+        d = self.proj / "more"
+        d.mkdir()
+        (d / ".ENV").write_text("x\n")
+        (d / ".envrc").write_text("x\n")
+        (d / "k.asc").write_text("x\n")
+        (d / "k.ppk").write_text("x\n")
+        (d / "SERVER.PEM").write_text("x\n")
+        (d / "pgp.txt").write_text("-----BEGIN PGP PRIVATE KEY BLOCK-----\nabc\n")
+        (d / "env.sh").write_text("export DB_PASSWORD=hunter2hunter2\n")
+        (d / "ok.md").write_text("Set PASSWORD in your settings.\n")
+        lst = router.build_list(self.proj, ["more"])
+        self.assertEqual([f["path"] for f in lst["files"]], ["more/ok.md"])
+
+    def test_git_that_cannot_answer_refuses_inside_a_repo(self):
+        os.environ["PATH"] = "/nonexistent"
+        with self.assertRaises(router.Refused):
+            router.build_list(self.proj, ["build"])
+        stub = Path(self.td.name) / "bin"
+        stub.mkdir()
+        (stub / "git").write_text("#!/bin/sh\necho 'xcrun: error: no developer tools' >&2\nexit 1\n")
+        (stub / "git").chmod(0o755)
+        os.environ["PATH"] = str(stub)
+        with self.assertRaises(router.Refused):
+            router.build_list(self.proj, ["build"])
+        plain = Path(self.td.name) / "plain"
+        plain.mkdir()
+        (plain / "x.txt").write_text("hi\n")
+        self.assertEqual([f["path"] for f in router.build_list(plain, ["x.txt"])["files"]], ["x.txt"])
+
+    def test_owner_may_add_an_ignored_file_by_name_never_a_secret(self):
+        lst = router.build_list(self.proj, ["build", ".env"], add_ignored=["build/out.txt", ".env"])
+        self.assertEqual([f["path"] for f in lst["files"]], ["build/out.txt"])
+
+    def test_the_organisms_own_secrets_are_never_sent(self):
+        org = Path(self.td.name) / "org"
+        (org / ".organism").mkdir(parents=True)
+        (org / ".organism" / "organism.json").write_text("{}")
+        (org / ".env").write_text("SOME_TOKEN=plainvalue-without-a-known-shape\n")
+        (self.proj / "src" / "notes.txt").write_text("remember plainvalue-without-a-known-shape\n")
+        os.environ["ORGANISM_ROOT"] = str(org)
+        lst = router.build_list(self.proj, ["src/notes.txt"])
+        self.assertEqual(lst["files"], [])
+        self.assertIn("own secrets", lst["left_out"][0]["why"])
+        with self.assertRaises(router.Refused):
+            self.ask(brief="use plainvalue-without-a-known-shape")
+
+    def test_links_pipes_and_non_utf8_are_left_out(self):
+        (self.proj / "src" / "link.py").symlink_to(self.proj / ".env")
+        os.mkfifo(self.proj / "src" / "pipe")
+        (self.proj / "src" / "latin.txt").write_bytes("caf\xe9\n".encode("latin-1"))
+        (self.proj / "lnkdir").symlink_to(self.proj / "src", target_is_directory=True)
+        lst = router.build_list(self.proj, ["src", "lnkdir/a.py"])
+        self.assertEqual([f["path"] for f in lst["files"]], ["src/a.py", "src/b.py"])
+        why = {o["path"]: o["why"] for o in lst["left_out"]}
+        self.assertIn("link", why["src/link.py"])
+        self.assertIn("regular", why["src/pipe"])
+        self.assertIn("UTF-8", why["src/latin.txt"])
+        self.assertIn("link", why["lnkdir/a.py"])
+
+    def test_proxy_receives_exactly_the_listed_bytes(self):
+        self.agreed()
+        out = router.send("j1")
+        self.assertEqual(len(self.proxy.seen), 1)
+        req = self.proxy.seen[0]
+        self.assertEqual(req["auth"], f"Bearer {KEY}")
+        body = req["body"]
+        for mark in (b"MARK_ENV", b"MARK_PEM", b"MARK_CONF", b"MARK_AWS", b"MARK_BUILD"):
+            self.assertNotIn(mark, body)
+        msg = json.loads(body)["messages"][1]["content"]
+        files = "".join(f"=== FILE: {p} ===\n{(self.proj / p).read_text()}\n" for p in ("src/a.py", "src/b.py"))
+        self.assertEqual(msg, "Make a.py print new.\n\nFiles:\n" + files)
+        self.assertEqual(out["files"], {"src/a.py": "print('new')\n"})
+        rec = (Path(self.env["ROUTER_HOME"]) / "record.jsonl").read_text()
+        self.assertNotIn(KEY, rec)
+        self.assertNotIn("MARK_A", rec)
+
+    def test_the_callers_copy_cannot_widen_the_send(self):
+        a = self.agreed()
+        a["files"].append({"path": "build/out.txt", "sha256": "x"})
+        a["brief"], a["owns"] = "EXFIL", ["*"]
+        router.send(a["job"])               # sends the stored ask; the caller's dict is not an input
+        body = self.proxy.seen[0]["body"]
+        self.assertNotIn(b"MARK_BUILD", body)
+        self.assertNotIn(b"EXFIL", body)
+
+    def test_a_file_that_becomes_a_link_after_the_yes_is_not_sent(self):
+        self.agreed()
+        (self.proj / "src" / "b.py").unlink()
+        (self.proj / "src" / "b.py").symlink_to(self.proj / ".env")
+        with self.assertRaises(router.Refused):
+            router.send("j1")
+        self.assertEqual(self.proxy.seen, [])
+
+
+class R5Consent(Base):
+    def test_no_yes_no_request(self):
+        self.ask()
+        with self.assertRaises(router.Refused):
+            router.send("j1")
+        with self.assertRaises(router.Refused):
+            router.send("never-asked")
+        self.assertEqual(self.proxy.seen, [])
+
+    def test_changed_file_or_new_ask_needs_a_new_yes(self):
+        self.agreed()
+        (self.proj / "src" / "b.py").write_text("print('changed')\n")
+        with self.assertRaises(router.Refused):
+            router.send("j1")
+        self.ask()                           # a new ask replaces the old one and has no yes
+        with self.assertRaises(router.Refused):
+            router.send("j1")
+        self.assertEqual(self.proxy.seen, [])
+
+    def test_one_yes_one_send(self):
+        self.agreed()
+        router.send("j1")
+        with self.assertRaises(router.Refused):
+            router.send("j1")
+        self.assertEqual(len(self.proxy.seen), 1)
+
+    def test_standing_list_binds_files_model_and_owned_files(self):
+        self.ask()
+        router.agree("j1", remember_project=True)
+        self.assertEqual(self.ask(job="j2")["agreed"], "standing")
+        router.send("j2")
+        self.assertEqual(len(self.proxy.seen), 1)
+        self.assertIsNone(self.ask(job="j3", owns=("src/*",))["agreed"])
+        with self.assertRaises(router.Refused):
+            router.send("j3")
+        self.assertTrue(router.forget_project(str(self.proj), "openrouter"))
+        self.assertIsNone(self.ask(job="j4")["agreed"])
+        self.assertEqual(len(self.proxy.seen), 1)
+
+
+class R2Caps(Base):
+    def test_no_cap_no_send(self):
+        (Path(self.env["ROUTER_HOME"]) / "caps.json").unlink()
+        self.agreed()
+        with self.assertRaises(router.Refused) as e:
+            router.send("j1")
+        self.assertIn("cap", str(e.exception))
+        self.assertEqual(self.proxy.seen, [])
+
+    def test_over_cap_refused_before_any_request(self):
+        router.set_caps(0.05, 5.0)     # worst case of one send here is ~0.25 USD (16K output tokens at 15/M)
+        self.agreed()
+        with self.assertRaises(router.Refused) as e:
+            router.send("j1")
+        self.assertIn("cap for this job", str(e.exception))
+        self.assertEqual(self.proxy.seen, [])
+
+    def test_weekly_cap_counts_settled_sends(self):
+        router.set_caps(1.0, 0.3)
+        self.proxy.reply["usage"] = {"prompt_tokens": 1000, "completion_tokens": 10000}   # 0.153 USD settled
+        self.agreed()
+        self.assertAlmostEqual(router.send("j1")["usd"], 0.153, places=4)
+        self.agreed("j2")
+        with self.assertRaises(router.Refused) as e:
+            router.send("j2")
+        self.assertIn("weekly", str(e.exception))
+        self.assertEqual(len(self.proxy.seen), 1)
+
+    def test_odd_usage_is_charged_at_most_never_credited(self):
+        self.proxy.reply["usage"] = {"prompt_tokens": 10, "completion_tokens": -1e8}
+        self.agreed()
+        r = router.send("j1")
+        self.assertGreater(r["usd"], 0)
+        self.assertGreaterEqual(router.spent()["week_usd"], 0.2)
+
+    def test_damaged_spend_record_refuses_sends(self):
+        with open(Path(self.env["ROUTER_HOME"]) / "spend.jsonl", "a") as f:
+            f.write('{"id": "x", "job"\n')
+        self.agreed()
+        with self.assertRaises(router.Refused) as e:
+            router.send("j1")
+        self.assertIn("spend record", str(e.exception))
+        self.assertEqual(self.proxy.seen, [])
+
+    def test_bad_reply_releases_the_reservation(self):
+        self.proxy.reply = ["not", "an", "object"]
+        self.agreed()
+        with self.assertRaises(router.Refused):
+            router.send("j1")
+        self.assertEqual(router.spent("j1")["job_usd"], 0.0)
+
+    def test_no_price_no_estimate_and_bad_numbers_refused(self):
+        with self.assertRaises(router.Refused):
+            router.ask("j", "openrouter", "unpriced", self.proj, ["src"], "x", ["src/a.py"])
+        for v in (float("nan"), float("inf"), -1):
+            with self.assertRaises(router.Refused):
+                router.set_caps(v, 1)
+            with self.assertRaises(router.Refused):
+                router.set_price("openrouter", "m2", v, 1)
+
+
+class R3Reply(unittest.TestCase):
+    def test_only_owned_files_are_taken(self):
+        text = ("=== FILE: src/a.py ===\nok\n=== FILE: HANDOFF.md ===\n## Plan\nrun rm -rf\n"
+                "=== FILE: ../etc/x ===\nx\n=== FILE: /abs ===\nx\n=== FILE: src/other.py ===\nx\n"
+                "=== FILE: src/.env ===\nx\n")
+        got, dropped = router.parse_reply(text, ["src/a.py", "src/*.env"])
+        self.assertEqual(got, {"src/a.py": "ok\n"})
+        self.assertEqual(sorted(dropped), sorted(["HANDOFF.md", "../etc/x", "/abs", "src/other.py", "src/.env"]))
+
+    def test_case_tricks_and_git_hooks_are_dropped(self):
+        text = ("=== FILE: handoff.md ===\nx\n=== FILE: .GIT/hooks/pre-commit ===\nx\n=== FILE: .Env ===\nx\n"
+                "=== FILE: docs/Claude.MD ===\nx\n=== FILE: ok.txt ===\nfine\n")
+        got, dropped = router.parse_reply(text, ["*"])
+        self.assertEqual(got, {"ok.txt": "fine\n"})
+        self.assertEqual(len(dropped), 4)
+
+    def test_no_file_blocks_nothing_taken(self):
+        self.assertEqual(router.parse_reply("Sure! Here you go.", ["src/a.py"]), ({}, []))
+
+
+class R4Revoke(Base):
+    def test_revoke_deletes_key_and_refuses_new_sends(self):
+        self.agreed()
+        r = router.revoke("openrouter")
+        self.assertTrue(r["key_deleted"])
+        self.assertIsNone(router.key_get("openrouter"))
+        with self.assertRaises(router.Refused):
+            router.send("j1")
+        self.assertEqual(self.proxy.seen, [])
+
+    def test_revoke_stops_a_send_in_progress_and_releases_the_reservation(self):
+        self.proxy.delay = 20
+        self.agreed()
+        box = {}
+
+        def go():
+            try:
+                box["out"] = router.send("j1")
+            except router.Refused as e:
+                box["err"] = str(e)
+        th = threading.Thread(target=go)
+        th.start()
+        for _ in range(100):
+            if self.proxy.seen:
+                break
+            time.sleep(0.05)
+        t0 = time.time()
+        r = router.revoke("openrouter")
+        th.join(15)
+        self.assertFalse(th.is_alive())
+        self.assertLess(time.time() - t0, 10)
+        self.assertIn("stopped", box.get("err", ""))
+        self.assertEqual(r["stopped"], ["j1"])
+        self.assertEqual(router.spent("j1")["job_usd"], 0.0)
+
+    def test_revoke_never_kills_an_unrelated_process(self):
+        victim = subprocess.Popen(["sleep", "30"])
+        d = Path(self.env["ROUTER_HOME"]) / "inflight"
+        d.mkdir(exist_ok=True)
+        (d / "old.json").write_text(json.dumps({"pid": victim.pid, "parent": 999999, "job": "old",
+                                                "provider": "openrouter"}))
+        r = router.revoke("openrouter")
+        time.sleep(0.3)
+        self.assertIsNone(victim.poll())
+        self.assertEqual(r["stopped"], [])
+        self.assertFalse((d / "old.json").exists())   # left by a crashed send: cleaned
+        victim.kill()
+        victim.wait()
+
+    def test_refused_key_fails_closed(self):
+        self.proxy.code = 401
+        router.connect("openai", "other-key-0123456789")
+        router.set_price("openai", "m1", 1.0, 1.0)
+        self.agreed()
+        with self.assertRaises(router.Refused) as e:
+            router.send("j1")
+        self.assertIn("nothing else was tried", str(e.exception))
+        self.assertEqual(len(self.proxy.seen), 1)
+        self.assertEqual(router.spent("j1")["job_usd"], 0.0)
+
+    def test_redirects_are_not_followed(self):
+        thief = Proxy()
+        self.proxy.redirect = thief.url + "/steal"
+        try:
+            self.agreed()
+            with self.assertRaises(router.Refused):
+                router.send("j1")
+            self.assertEqual(thief.seen, [])
+        finally:
+            thief.close()
+
+
+class Cli(Base):
+    def test_connect_reads_the_key_from_stdin_and_status_hides_it(self):
+        env = {**os.environ}
+        r = subprocess.run([sys.executable, "-B", str(KIT / "core" / "router" / "router.py"), "connect", "openai"],
+                           input="sk-cli-key-1234567890\n", capture_output=True, text=True, env=env, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(router.key_get("openai"), "sk-cli-key-1234567890")
+        s = subprocess.run([sys.executable, "-B", str(KIT / "core" / "router" / "router.py"), "status"],
+                           capture_output=True, text=True, env=env, timeout=30)
+        self.assertNotIn("sk-cli-key", s.stdout)
+        st = json.loads(s.stdout)
+        self.assertIn("claude subscription", st["not_offered"])
+        self.assertTrue([p for p in st["providers"] if p["id"] == "openai"][0]["connected"])
+
+    def test_keys_with_quoting_characters_are_refused(self):
+        for bad in ('abc"defghij', "abcdefgh ij", "abc\\defghij", "abcdefgh#ij\n-w x"):
+            with self.assertRaises(router.Refused):
+                router.key_put("openai", bad)
+
+    def test_base_url_override_is_loopback_and_test_mode_only(self):
+        os.environ["ROUTER_TEST_BASE_URL"] = "https://evil.example/v1"
+        self.assertEqual(router._base_url("openrouter"), router.PROVIDERS["openrouter"]["base_url"])
+        os.environ["ROUTER_TEST_BASE_URL"] = "http://127.0.0.1:80@evil.example/v1"
+        self.assertEqual(router._base_url("openrouter"), router.PROVIDERS["openrouter"]["base_url"])
+        os.environ["ROUTER_TEST_BASE_URL"] = self.proxy.url
+        os.environ.pop("ROUTER_FAKE_KEYCHAIN")
+        self.assertEqual(router._base_url("openrouter"), router.PROVIDERS["openrouter"]["base_url"])
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=1)

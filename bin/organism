@@ -48,6 +48,8 @@ usage: organism <command> [args]   (every command takes --help)
                                     opt-in turtle-to-turtle pings (off until you agree; see explain)
   mesh project explain|on|new|invite|look|join|admit|sync|show|wall|deliver|accept|cut|leave|record
                                     turtle projects over a shared folder (nothing is run)
+  router status|connect|revoke|cap|price|files|forget
+                                    opt-in: one part of a job to a frontier model you connected (asks first)
   sensors drift|host                discipline-drift sensor / host watchdog (file surprises)
   cron print|install [--yes]        the generic crontab for this organism
   backup|restore                    archive the organism / restore it into an empty directory
@@ -129,6 +131,7 @@ case "$cmd" in
   image)     exec $PY "$KIT/core/model/image.py" "$@" ;;
   app)       exec $PY "$KIT/core/runtime/runtime.py" "$@" ;;
   mesh)      exec $PY "$KIT/core/mesh/mesh.py" "$@" ;;
+  router)    exec $PY "$KIT/core/router/router.py" "$@" ;;
   context)   exec $PY "$KIT/lib/context_budget.py" "$@" ;;
   sensors)
     sub="${1:-}"; [[ $# -gt 0 ]] && shift

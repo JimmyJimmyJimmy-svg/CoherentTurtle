@@ -1,0 +1,832 @@
+#!/usr/bin/env python3
+"""organism router: send ONE part of a job to a frontier model the owner connected, only after the owner says yes.
+
+Local is the default; nothing here runs unless the owner connects a provider, sets a spend cap and agrees per job.
+Rules (privacy review 2026-12-21, R1-R6):
+  R1 what leaves = an exact file list the owner saw, built here (`ask`) and kept here; `send(job)` sends only that
+     stored copy, re-reads each file, and refuses if one changed, became a link or now fails a rule. .env*, keys,
+     certs, keychain files, git internals, git-ignored files and anything the secret scan matches are left out by
+     rule (names compared without case). The owner may add a git-ignored file by name; a secret is never sent. If git
+     can't say what it ignores, nothing in that repository is sent.
+  R2 a spend cap per job and per week, held here (not the provider's own cap): the worst-case cost is reserved before
+     the call and the call is refused if it would pass either cap. No cap set, or a damaged spend record = no send.
+  R3 the reply is data: only files the part owns are taken from it, never HANDOFF.md, instructions, git or other rule
+     files (names compared without case); it never gets credentials or tools; the part's own check runs before the
+     join (caller).
+  R4 revoke = delete the stored key + stop a send in progress + refuse new sends. A refused key (401/403) fails
+     closed: no other provider is tried without a new ask. Redirects are never followed (the key stays with the
+     provider's host).
+  R5 one yes = one send of one job's stored ask. "Remember for this project" is a visible standing list (root,
+     provider, model, files, owned files) the owner can drop; anything different is a new ask.
+  R6 (owner): ChatGPT sign-in and its client id are not here yet; providers are API keys (OpenRouter, OpenAI,
+     Anthropic, Google), each billed to the owner's own account.
+Keys live in the macOS Keychain (service "Coherent Turtle router"), never in files, logs or command lines.
+"""
+from __future__ import annotations
+
+import argparse
+import contextlib
+import fcntl
+import fnmatch
+import hashlib
+import json
+import math
+import os
+import re
+import signal
+import stat
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+KEYCHAIN_SERVICE = "Coherent Turtle router"
+# OpenAI-compatible chat endpoints. Prices are the owner's to set per model (USD per million tokens, from the
+# provider's price page): we fetch no price lists, and a model without a price can't be estimated, so it isn't sent.
+PROVIDERS = {
+    "openrouter": {"name": "OpenRouter", "base_url": "https://openrouter.ai/api/v1"},
+    "openai": {"name": "OpenAI (API key)", "base_url": "https://api.openai.com/v1"},
+    "anthropic": {"name": "Anthropic (API key)", "base_url": "https://api.anthropic.com/v1"},
+    "google": {"name": "Google AI Studio (API key)",
+               "base_url": "https://generativelanguage.googleapis.com/v1beta/openai"},
+}
+NOT_OFFERED = {"claude subscription": "Anthropic does not allow other apps to use Claude plan sign-ins",
+               "gemini subscription": "Google does not allow other apps to use Gemini app sign-ins"}
+MAX_FILE = 256 * 1024          # bytes per file sent
+MAX_TOTAL = 1024 * 1024        # bytes per send (files + brief)
+MAX_OUTPUT = 16384             # reply tokens asked for (the reservation assumes all of them)
+SEND_TIMEOUT = 600
+# compared lowercased (macOS disks ignore case)
+NEVER_NAMES = [".env", ".env*", "*.env", ".envrc", "*.pem", "*.key", "*.p12", "*.pfx", "*.p8", "*.jks", "*.keystore",
+               "*.der", "*.crt", "*.cer", "*.csr", "*.ppk", "*.asc", "*.gpg", "*.pgp", "*.kdbx", "*.keychain",
+               "*.keychain-db", "id_rsa*", "id_dsa*", "id_ecdsa*", "id_ed25519*", ".netrc", ".npmrc", ".pypirc",
+               ".git-credentials", ".htpasswd", "credentials", "credentials.*", "*.tfstate", "*.tfstate.*",
+               "*.tfvars", "*.sqlite", "*.sqlite3", "*.db", ".ds_store"]
+NEVER_DIRS = {".git", ".ssh", ".aws", ".gnupg", ".organism", ".swarms", "node_modules", ".venv", "__pycache__",
+              ".azure", ".kube", ".docker"}
+SECRET_PATTERNS = [re.compile(p) for p in (
+    r"-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----", r"PuTTY-User-Key-File", r"\bsk-[A-Za-z0-9_\-]{20,}",
+    r"\bAKIA[0-9A-Z]{16}\b", r"\bASIA[0-9A-Z]{16}\b", r"\bgh[pousr]_[A-Za-z0-9]{30,}", r"\bgithub_pat_[A-Za-z0-9_]{40,}",
+    r"\bxox[abprs]-[A-Za-z0-9\-]{10,}", r"\bAIza[0-9A-Za-z_\-]{35}\b", r"\b[sr]k_live_[0-9A-Za-z]{20,}",
+    r"\bglpat-[0-9A-Za-z_\-]{20,}", r"\bnpm_[A-Za-z0-9]{36}\b",
+    r"(?i)\b(?:password|passwd|secret|api[_-]?key|access[_-]?token)\s*[:=]\s*['\"][^'\"\s]{8,}['\"]",
+    r"(?im)^\s*(?:export\s+)?[A-Z0-9_]*(?:PASSWORD|PASSWD|SECRET|API_?KEY|ACCESS_?TOKEN|PRIVATE_?KEY)[A-Z0-9_]*"
+    r"\s*[:=]\s*[^\s'\"#]{8,}")]
+PROTECTED = {"handoff.md", "claude.md", "agents.md", "canon.md", "gemini.md"}
+WEEK = 7 * 86400
+
+
+class Refused(Exception):
+    pass
+
+
+# ------------------------------------------------------------------ store
+
+def home() -> Path:
+    env = os.environ.get("ROUTER_HOME")
+    if env:
+        d = Path(env)
+    else:
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "lib"))
+        from organism_common import org_root
+        d = org_root() / ".organism" / "router"
+    d.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return d
+
+
+@contextlib.contextmanager
+def locked(name="router"):
+    fd = os.open(home() / f".{name}.lock", os.O_WRONLY | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
+def rj(name, default):
+    try:
+        return json.loads((home() / name).read_text())
+    except (OSError, ValueError):
+        return default
+
+
+def wj(name, obj):
+    p = home() / name
+    p.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    tmp = p.with_name(p.name + ".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(json.dumps(obj, indent=1) + "\n")
+    os.replace(tmp, p)
+
+
+def _append(name, row):
+    fd = os.open(home() / name, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    with os.fdopen(fd, "a") as f:
+        f.write(json.dumps(row, sort_keys=True) + "\n")
+
+
+def record(kind, **fields):
+    """The owner's own record of every router event (what left, to whom, cost). Never contents or keys."""
+    _append("record.jsonl", {"at": iso(), "kind": kind, **fields})
+
+
+def now() -> float:
+    return time.time()
+
+
+def iso(t=None) -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now() if t is None else t))
+
+
+def sha(b: bytes) -> str:
+    return hashlib.sha256(b).hexdigest()
+
+
+def _job_name(job: str) -> str:
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._\-]{0,79}", job or ""):
+        raise Refused("a job id is 1-80 letters, digits, '.', '_' or '-'")
+    return job
+
+
+# ------------------------------------------------------------------ R1: the exact file list
+
+def _org_secret_values() -> list[str]:
+    """The organism's own .env values (never sent even if a file quotes them). Outside an organism: none."""
+    env = os.environ.get("ORGANISM_ROOT")
+    cands = [Path(env)] if env else [Path.cwd().resolve(), *Path.cwd().resolve().parents]
+    root = next((c for c in cands if (c / ".organism" / "organism.json").is_file()), None)
+    if root is None:
+        return []
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "lib"))
+    import organism_secrets
+    return organism_secrets.values(root)
+
+
+def secret_in(text: str, extra: list[str]) -> str | None:
+    for p in SECRET_PATTERNS:
+        if p.search(text):
+            return "looks like a key or password"
+    for v in extra:
+        if v and v in text:
+            return "contains one of this turtle's own secrets"
+    return None
+
+
+def _in_repo(root: Path) -> bool:
+    return any((d / ".git").exists() for d in (root, *root.parents))
+
+
+def _git_ignored(root: Path, rels: list[str]) -> set[str]:
+    """Files git ignores. Inside a repository, an answer we can't trust refuses the whole send."""
+    if not rels or not _in_repo(root):
+        return set()
+    try:
+        r = subprocess.run(["git", "-C", str(root), "check-ignore", "--stdin", "-z"], input="\0".join(rels) + "\0",
+                           capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        r = None
+    if r is None or r.returncode not in (0, 1) or (r.returncode == 1 and r.stderr.strip()):
+        raise Refused("this folder is a git repository, but git could not say which files it ignores (are the "
+                      "command line tools installed?): nothing is sent")
+    return {x for x in r.stdout.split("\0") if x}
+
+
+def rule_out(rel: str) -> str | None:
+    parts = [p.lower() for p in Path(rel).parts]
+    if any(p in NEVER_DIRS for p in parts[:-1]):
+        return "inside a folder that is never sent"
+    if any(fnmatch.fnmatchcase(parts[-1], pat) for pat in NEVER_NAMES):
+        return "key, password or settings file: never sent"
+    return None
+
+
+def _read_regular(path: Path) -> bytes:
+    """A regular file's bytes, never through a link, never blocking on a pipe or device."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError("not a regular file")
+        with os.fdopen(fd, "rb", closefd=False) as f:
+            return f.read(MAX_FILE + 1)
+    finally:
+        os.close(fd)
+
+
+def check_file(root: Path, rel: str, ignored: set[str], add_ignored, extra) -> tuple[bytes | None, str | None]:
+    why = rule_out(rel)
+    if not why and rel in ignored and rel not in set(add_ignored):
+        why = "ignored by git (add it by name to send it)"
+    if why:
+        return None, why
+    p = root / rel
+    if any(q.is_symlink() for q in [p, *p.parents] if q == root or root in q.parents):
+        return None, "a link: never followed"
+    try:
+        data = _read_regular(p)
+    except OSError:
+        return None, "not a readable regular file"
+    if len(data) > MAX_FILE:
+        return None, f"bigger than {MAX_FILE // 1024} KB"
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return None, "not a UTF-8 text file"
+    if "\0" in text:
+        return None, "not a text file"
+    why = secret_in(text, extra)
+    return (None, why) if why else (data, None)
+
+
+def build_list(root, wanted: list[str], add_ignored: list[str] = ()) -> dict:
+    """The exact list of files that would leave, and what was left out and why (shown to the owner on the ask).
+    wanted: paths relative to root (files or folders). add_ignored: git-ignored files the owner added by name."""
+    root = Path(root).resolve()
+    if not root.is_dir():
+        raise Refused(f"{root} is not a folder")
+    extra = _org_secret_values()
+    cand, out = [], []
+    for w in wanted:
+        p = root / w
+        if any(q.is_symlink() for q in [p, *p.parents]):
+            out.append({"path": w, "why": "a link: never followed"})
+            continue
+        rp = p.resolve()
+        if rp != root and root not in rp.parents:
+            out.append({"path": w, "why": "outside the project folder"})
+            continue
+        if rp.is_dir():
+            for dp, dns, fns in os.walk(rp):
+                dns[:] = sorted(d for d in dns if d.lower() not in NEVER_DIRS and not Path(dp, d).is_symlink())
+                for fn in sorted(fns):
+                    f = Path(dp, fn)
+                    rel = str(f.relative_to(root))
+                    (out.append({"path": rel, "why": "a link: never followed"}) if f.is_symlink() else cand.append(rel))
+        elif rp.exists():
+            cand.append(str(rp.relative_to(root)))
+        else:
+            out.append({"path": w, "why": "not found"})
+    cand = sorted(dict.fromkeys(cand))
+    ignored = _git_ignored(root, cand)
+    files, total = [], 0
+    for rel in cand:
+        data, why = check_file(root, rel, ignored, add_ignored, extra)
+        if not why and total + len(data) > MAX_TOTAL:
+            why = f"the send would pass {MAX_TOTAL // 1024} KB"
+        if why:
+            out.append({"path": rel, "why": why})
+            continue
+        total += len(data)
+        files.append({"path": rel, "bytes": len(data), "sha256": sha(data)})
+    return {"root": str(root), "files": files, "left_out": out, "bytes": total,
+            "list_id": sha(json.dumps([[f["path"], f["sha256"]] for f in files]).encode())[:16]}
+
+
+# ------------------------------------------------------------------ R2: spend caps
+
+def _num(v, lo, hi) -> float:
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        raise Refused("not a number")
+    if not math.isfinite(f) or not (lo <= f <= hi):
+        raise Refused(f"must be between {lo} and {hi}")
+    return f
+
+
+def caps() -> dict:
+    return rj("caps.json", {})
+
+
+def set_caps(job_usd: float | None, week_usd: float | None):
+    with locked():
+        c = caps()
+        if job_usd is not None:
+            c["job_usd"] = round(_num(job_usd, 0, 10000), 4)
+        if week_usd is not None:
+            c["week_usd"] = round(_num(week_usd, 0, 10000), 4)
+        wj("caps.json", c)
+    record("caps", **{k: c.get(k) for k in ("job_usd", "week_usd")})
+    return c
+
+
+def prices() -> dict:
+    return rj("prices.json", {})
+
+
+def set_price(provider: str, model: str, in_per_m: float, out_per_m: float):
+    if provider not in PROVIDERS:
+        raise Refused(f"unknown provider {provider}")
+    if not re.fullmatch(r"[A-Za-z0-9._:/\-]{1,120}", model or ""):
+        raise Refused("a model id is letters, digits and . _ : / -")
+    pin, pout = _num(in_per_m, 0.000001, 1000), _num(out_per_m, 0.000001, 1000)
+    with locked():
+        p = prices()
+        p[f"{provider}/{model}"] = {"in": pin, "out": pout}
+        wj("prices.json", p)
+
+
+def estimate(provider: str, model: str, in_bytes: int) -> dict:
+    """Worst case: every byte one token in, MAX_OUTPUT tokens out. No price = no estimate = no send (R2)."""
+    pr = prices().get(f"{provider}/{model}")
+    if not pr:
+        raise Refused(f"no price set for {provider}/{model}: set it from the provider's price page first "
+                      "(organism router price ...)")
+    tin = in_bytes + 2000
+    usd = tin * pr["in"] / 1e6 + MAX_OUTPUT * pr["out"] / 1e6
+    return {"tokens_in_max": tin, "tokens_out_max": MAX_OUTPUT, "usd_max": round(usd, 4)}
+
+
+def spent(job: str | None = None) -> dict:
+    """Per reservation id its latest row; open reservations count at their reserved amount. A line we can't read
+    makes the record 'damaged' (every send refused until the owner looks), never a lower total."""
+    last, damaged = {}, False
+    try:
+        lines = (home() / "spend.jsonl").read_text().splitlines()
+    except FileNotFoundError:
+        lines = []
+    except OSError:
+        lines, damaged = [], True
+    for x in lines:
+        if not x.strip():
+            continue
+        try:
+            r = json.loads(x)
+            r["usd"] = _num(r["usd"], 0, 1e6)
+            last[str(r["id"])] = r
+        except (ValueError, KeyError, TypeError, Refused):
+            damaged = True
+    week = job_total = 0.0
+    for r in last.values():
+        amt = r["usd"] if r.get("state") in ("settled", "reserved") else 0.0
+        if now() - float(r.get("t") or 0) < WEEK:
+            week += amt
+        if job is not None and r.get("job") == job:
+            job_total += amt
+    return {"week_usd": round(week, 4), "job_usd": round(job_total, 4), "damaged": damaged}
+
+
+def reserve(job: str, usd: float) -> str:
+    with locked():
+        c = caps()
+        if "job_usd" not in c or "week_usd" not in c:
+            raise Refused("set a spend cap per job and per week first (organism router cap --job USD --week USD)")
+        s = spent(job)
+        if s["damaged"]:
+            raise Refused(f"the spend record {home() / 'spend.jsonl'} has a line Turtle can't read: nothing is sent "
+                          "until it is fixed")
+        if s["job_usd"] + usd > c["job_usd"]:
+            raise Refused(f"this would pass the cap for this job ({s['job_usd']:.2f} + up to {usd:.2f} > "
+                          f"{c['job_usd']:.2f} USD)")
+        if s["week_usd"] + usd > c["week_usd"]:
+            raise Refused(f"this would pass the weekly cap ({s['week_usd']:.2f} + up to {usd:.2f} > "
+                          f"{c['week_usd']:.2f} USD)")
+        rid = f"{int(now() * 1000)}-{os.getpid()}"
+        _append("spend.jsonl", {"id": rid, "job": job, "usd": usd, "state": "reserved", "t": now()})
+        return rid
+
+
+def settle(rid: str, job: str, usd: float):
+    with locked():
+        _append("spend.jsonl", {"id": rid, "job": job, "usd": round(usd, 6), "state": "settled", "t": now()})
+
+
+def release(rid: str, job: str):
+    with locked():
+        _append("spend.jsonl", {"id": rid, "job": job, "usd": 0.0, "state": "released", "t": now()})
+
+
+def cost(reply: dict, pr: dict, est: dict) -> float:
+    """What the reply says it used, clamped to [0, reserved]; a missing or odd count is charged at the maximum."""
+    u = reply.get("usage") if isinstance(reply.get("usage"), dict) else {}
+
+    def n(k, dflt):
+        v = u.get(k)
+        return float(v) if isinstance(v, (int, float)) and math.isfinite(v) and v >= 0 else dflt
+    usd = n("prompt_tokens", est["tokens_in_max"]) * pr["in"] / 1e6 + n("completion_tokens", MAX_OUTPUT) * pr["out"] / 1e6
+    return min(est["usd_max"], max(0.0, usd))
+
+
+# ------------------------------------------------------------------ R4: keys (macOS Keychain) and the kill switch
+
+def _test_mode() -> bool:
+    # tests only (Linux CI has no Keychain): both must be set, and the store is a 0600 file inside ROUTER_HOME
+    return os.environ.get("ROUTER_FAKE_KEYCHAIN") == "1" and bool(os.environ.get("ROUTER_HOME"))
+
+
+def _fake(update=None) -> dict:
+    f = home() / "fake_keychain.json"
+    d = json.loads(f.read_text()) if f.exists() else {}
+    if update:
+        update(d)
+        fd = os.open(f, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as fh:
+            json.dump(d, fh)
+    return d
+
+
+def key_put(provider: str, secret: str):
+    if provider not in PROVIDERS:
+        raise Refused(f"unknown provider {provider}")
+    secret = secret.strip()
+    if not re.fullmatch(r"[A-Za-z0-9._~+/=:\-]{8,4096}", secret):
+        raise Refused("that does not look like an API key")
+    if _test_mode():
+        _fake(lambda d: d.__setitem__(provider, secret))
+        return
+    if sys.platform != "darwin":
+        raise Refused("keys are kept in the macOS Keychain; this is not a Mac")
+    # `security -i` reads its command from stdin, so the key is never on a command line (ps shows argv); the key
+    # and provider are restricted above to characters that need no quoting
+    cmd = f'add-generic-password -U -s "{KEYCHAIN_SERVICE}" -a {provider} -w {secret}\n'
+    r = subprocess.run(["/usr/bin/security", "-i"], input=cmd, capture_output=True, text=True, timeout=30)
+    if r.returncode != 0 or key_get(provider) != secret:
+        raise Refused("the Keychain did not store the key")
+
+
+def key_get(provider: str) -> str | None:
+    if _test_mode():
+        return _fake().get(provider)
+    if sys.platform != "darwin":
+        return None
+    r = subprocess.run(["/usr/bin/security", "find-generic-password", "-s", KEYCHAIN_SERVICE, "-a", provider, "-w"],
+                       capture_output=True, text=True, timeout=30)
+    return (r.stdout.strip() or None) if r.returncode == 0 else None
+
+
+def key_delete(provider: str) -> bool:
+    if _test_mode():
+        had = provider in _fake()
+        _fake(lambda d: d.pop(provider, None))
+        return had
+    if sys.platform != "darwin":
+        return False
+    r = subprocess.run(["/usr/bin/security", "delete-generic-password", "-s", KEYCHAIN_SERVICE, "-a", provider],
+                       capture_output=True, text=True, timeout=30)
+    return r.returncode == 0
+
+
+def connect(provider: str, secret: str):
+    key_put(provider, secret)
+    with locked():
+        st = rj("providers.json", {})
+        st[provider] = {"connected": iso(), "revoked": None}
+        wj("providers.json", st)
+    record("connect", provider=provider)
+
+
+def _revoked(provider: str) -> bool:
+    st = rj("providers.json", {}).get(provider)
+    return not st or bool(st.get("revoked"))
+
+
+def _parent_of(pid: int) -> int | None:
+    try:
+        r = subprocess.run(["ps", "-o", "ppid=", "-p", str(pid)], capture_output=True, text=True, timeout=10)
+        return int(r.stdout.strip()) if r.returncode == 0 and r.stdout.strip() else None
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def _stop(marker: dict) -> bool:
+    """Stop the send child of a marker, only if it is still the child of the process that wrote the marker (a pid
+    reused after a crash is never touched). The child leads its own process group."""
+    pid, parent = marker.get("pid"), marker.get("parent")
+    if not (isinstance(pid, int) and isinstance(parent, int)) or _parent_of(pid) != parent:
+        return False
+    with contextlib.suppress(OSError):
+        os.killpg(pid, signal.SIGTERM)
+        return True
+    return False
+
+
+def revoke(provider: str) -> dict:
+    """Delete the key, stop a send in progress, refuse new sends (until the owner connects again)."""
+    stopped = []
+    with locked():
+        st = rj("providers.json", {})
+        st[provider] = {**st.get(provider, {}), "revoked": iso()}
+        wj("providers.json", st)
+        d = home() / "inflight"
+        for f in sorted(d.glob("*.json")) if d.is_dir() else []:
+            try:
+                m = json.loads(f.read_text())
+            except (OSError, ValueError):
+                continue
+            if m.get("provider") == provider and _stop(m):
+                stopped.append(m.get("job"))
+            elif isinstance(m.get("parent"), int) and not _alive(m["parent"]):
+                with contextlib.suppress(OSError):
+                    f.unlink()             # left by a crashed send
+    deleted = key_delete(provider)
+    record("revoke", provider=provider, key_deleted=deleted, stopped=len(stopped))
+    return {"provider": provider, "key_deleted": deleted, "stopped": stopped}
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
+def usable(provider: str) -> str:
+    if provider not in PROVIDERS:
+        raise Refused(f"unknown provider {provider}")
+    if _revoked(provider):
+        raise Refused(f"{PROVIDERS[provider]['name']} is not connected")
+    k = key_get(provider)
+    if not k:
+        raise Refused(f"{PROVIDERS[provider]['name']} has no key in the Keychain: connect it again")
+    return k
+
+
+# ------------------------------------------------------------------ R5: one stored ask, one yes, one send
+
+def ask(job: str, provider: str, model: str, root, wanted, brief: str, owns: list[str], add_ignored=()) -> dict:
+    """Build and keep the ask: the files that leave, what is left out, the brief, where it goes, the worst-case cost.
+    Nothing is sent. A standing project list that matches exactly counts as the owner's yes."""
+    _job_name(job)
+    if provider not in PROVIDERS:
+        raise Refused(f"unknown provider {provider}")
+    if not isinstance(brief, str) or not brief.strip():
+        raise Refused("the brief is empty")
+    why = secret_in(brief, _org_secret_values())
+    if why:
+        raise Refused(f"the brief {why}: remove it first")
+    owns = sorted({o for o in owns if isinstance(o, str) and o and not o.startswith("/") and ".." not in Path(o).parts})
+    if not owns:
+        raise Refused("the part owns no files, so nothing could come back")
+    lst = build_list(root, wanted, add_ignored)
+    est = estimate(provider, model, lst["bytes"] + len(brief.encode()) + 1024)
+    a = {"job": job, "provider": provider, "provider_name": PROVIDERS[provider]["name"], "model": model,
+         "files": lst["files"], "left_out": lst["left_out"], "root": lst["root"], "list_id": lst["list_id"],
+         "brief": brief, "brief_sha": sha(brief.encode())[:16], "owns": owns, "estimate": est,
+         "caps": caps(), "spent": spent(job), "add_ignored": sorted(add_ignored), "made": iso()}
+    a["agreed"] = "standing" if _standing_match(a) else None
+    with locked():
+        wj(f"asks/{job}.json", a)
+    if a["agreed"]:
+        record("consent", job=job, provider=provider, model=model, list_id=a["list_id"], files=len(a["files"]),
+               standing=True)
+    return a
+
+
+def _standing_key(a) -> str:
+    return f"{a['root']}|{a['provider']}"
+
+
+def _standing_match(a) -> bool:
+    s = rj("consent.json", {}).get("standing", {}).get(_standing_key(a))
+    return bool(s and s.get("list_id") == a["list_id"] and s.get("model") == a["model"]
+                and s.get("owns") == a["owns"])
+
+
+def agree(job: str, remember_project: bool = False) -> dict:
+    """The owner's yes to the stored ask of this job (one send)."""
+    with locked():
+        a = rj(f"asks/{_job_name(job)}.json", None)
+        if not a:
+            raise Refused("nothing to agree to: make the ask first")
+        a["agreed"] = iso()
+        wj(f"asks/{job}.json", a)
+        if remember_project:
+            c = rj("consent.json", {"standing": {}})
+            c.setdefault("standing", {})[_standing_key(a)] = {
+                "list_id": a["list_id"], "model": a["model"], "owns": a["owns"],
+                "files": [f["path"] for f in a["files"]], "at": iso()}
+            wj("consent.json", c)
+    record("consent", job=job, provider=a["provider"], model=a["model"], list_id=a["list_id"], files=len(a["files"]),
+           standing=remember_project)
+    return a
+
+
+def forget_project(root: str, provider: str) -> bool:
+    with locked():
+        c = rj("consent.json", {"standing": {}})
+        had = c.setdefault("standing", {}).pop(f"{str(Path(root).resolve())}|{provider}", None) is not None
+        wj("consent.json", c)
+    record("forget", provider=provider)
+    return had
+
+
+# ------------------------------------------------------------------ the send (R1 bytes, R2 reserve, R3 reply, R4)
+
+def _base_url(provider: str) -> str:
+    t = os.environ.get("ROUTER_TEST_BASE_URL")     # tests only: a loopback proxy, and only in test mode
+    if t and _test_mode() and re.fullmatch(r"http://127\.0\.0\.1:[0-9]{1,5}(/[A-Za-z0-9/_\-]*)?", t):
+        return t.rstrip("/")
+    return PROVIDERS[provider]["base_url"]
+
+
+SYSTEM = ("You write files for one part of a project. Reply ONLY with whole files, each as a line "
+          "'=== FILE: <relative path> ===' followed by its full content. Write only these files: {owns}.")
+
+
+def payload(a: dict, contents: dict[str, str]) -> dict:
+    files_txt = "".join(f"=== FILE: {f['path']} ===\n{contents[f['path']]}\n" for f in a["files"])
+    return {"model": a["model"], "max_tokens": MAX_OUTPUT,
+            "messages": [{"role": "system", "content": SYSTEM.format(owns=", ".join(a["owns"]))},
+                         {"role": "user", "content": a["brief"] + ("\n\nFiles:\n" + files_txt if files_txt else "")}]}
+
+
+def parse_reply(text: str, owns: list[str]) -> tuple[dict, list[str]]:
+    """Files from the reply that the part owns (owns: exact paths or globs). Everything else is dropped (R3)."""
+    got, dropped = {}, []
+    blocks = re.split(r"^=== FILE: (.+?) ===[ \t]*$\n?", text, flags=re.M)
+    for i in range(1, len(blocks) - 1, 2):
+        rel, body = blocks[i].strip(), blocks[i + 1]
+        p = Path(rel)
+        bad = (not rel or p.is_absolute() or ".." in p.parts or "\\" in rel or p.name.lower() in PROTECTED
+               or bool(rule_out(rel)) or not any(fnmatch.fnmatchcase(rel, o) for o in owns))
+        if bad:
+            dropped.append(rel)
+        else:
+            got[rel] = body
+    return got, dropped
+
+
+def send(job: str, post=None) -> dict:
+    """Send the stored ask of this job, exactly, once. Returns {files, dropped, usd}; the caller stages the files for
+    the part's check (never writes them into the project before the check passes)."""
+    with locked():
+        a = rj(f"asks/{_job_name(job)}.json", None)
+        if not a or not a.get("agreed"):
+            raise Refused("no yes from you for this job")
+        if a.get("sent"):
+            raise Refused("this yes was used already: ask again")
+        if a["agreed"] == "standing" and not _standing_match(a):
+            raise Refused("the remembered project list changed: ask again")
+        a["sent"] = iso()                       # one yes, one send, even if the send fails below
+        wj(f"asks/{job}.json", a)
+    key = usable(a["provider"])
+    root = Path(a["root"])
+    extra = _org_secret_values()
+    ignored = _git_ignored(root, [f["path"] for f in a["files"]])
+    contents = {}
+    for f in a["files"]:                        # R1: re-check every listed file now; changed = new ask
+        data, why = check_file(root, f["path"], ignored, a.get("add_ignored", []), extra)
+        if why or sha(data) != f["sha256"]:
+            raise Refused(f"{f['path']} changed since you agreed ({why or 'new content'}): ask again")
+        contents[f["path"]] = data.decode("utf-8")
+    body = json.dumps(payload(a, contents)).encode()
+    est = estimate(a["provider"], a["model"], len(body))
+    rid = reserve(a["job"], est["usd_max"])
+    settled = False
+    d = home() / "inflight"
+    d.mkdir(mode=0o700, exist_ok=True)
+    marker = d / f"{rid}.json"
+    marker.write_text(json.dumps({"pid": None, "parent": os.getpid(), "job": job, "provider": a["provider"]}))
+    try:
+        record("send", job=job, provider=a["provider"], model=a["model"], list_id=a["list_id"],
+               files=[f["path"] for f in a["files"]], bytes=len(body), reserved_usd=est["usd_max"])
+        url = _base_url(a["provider"]) + "/chat/completions"
+        try:
+            reply = post(url, key, body) if post else _post(url, key, body, marker, a["provider"])
+        except urllib.error.HTTPError as e:
+            if e.code in (401, 403):
+                record("auth_refused", provider=a["provider"], code=e.code)
+                raise Refused(f"{PROVIDERS[a['provider']]['name']} refused the key ({e.code}); nothing else was "
+                              "tried. Connect it again or choose another provider.")
+            raise Refused(f"{PROVIDERS[a['provider']]['name']} answered {e.code}")
+        except (urllib.error.URLError, OSError, TimeoutError) as e:
+            raise Refused(f"could not reach {PROVIDERS[a['provider']]['name']}: {e}")
+        if not isinstance(reply, dict):
+            raise Refused("the provider's answer was not understood")
+        usd = cost(reply, prices()[f"{a['provider']}/{a['model']}"], est)
+        settle(rid, job, usd)
+        settled = True
+        try:
+            text = reply["choices"][0]["message"]["content"]
+        except (KeyError, IndexError, TypeError):
+            text = ""
+        got, dropped = parse_reply(text if isinstance(text, str) else "", a["owns"])
+        record("reply", job=job, provider=a["provider"], files=sorted(got), dropped=len(dropped), usd=round(usd, 6))
+        return {"files": got, "dropped": dropped, "usd": round(usd, 6)}
+    finally:
+        if not settled:
+            release(rid, job)
+        with contextlib.suppress(OSError):
+            marker.unlink()
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(req.full_url, code, "redirects are not followed", headers, fp)
+
+
+def _post(url: str, key: str, body: bytes, marker: Path, provider: str) -> dict:
+    """The HTTP call runs in a child process (its own process group), so revoke can stop it without touching the
+    caller (which may be the Turtle's own loop). The key and body go to the child on stdin, never its command line."""
+    child = subprocess.Popen([sys.executable, "-I", str(Path(__file__).resolve()), "_post"], stdin=subprocess.PIPE,
+                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
+    with locked():
+        m = json.loads(marker.read_text())
+        marker.write_text(json.dumps({**m, "pid": child.pid}))
+        if _revoked(provider):                 # a revoke between the key read and now: stop before anything leaves
+            child.kill()
+            child.wait()
+            raise OSError("the send was stopped")
+    try:
+        out, _ = child.communicate(json.dumps({"url": url, "key": key, "body": body.decode()}).encode(),
+                                   timeout=SEND_TIMEOUT + 30)
+    except subprocess.TimeoutExpired:
+        child.kill()
+        child.wait()
+        raise TimeoutError("no answer in time")
+    if child.returncode != 0:
+        raise OSError("the send was stopped" if child.returncode < 0 else "the send failed")
+    try:
+        r = json.loads(out or b"{}")
+    except ValueError:
+        raise OSError("the send failed")
+    if "http_error" in r:
+        raise urllib.error.HTTPError(url, int(r["http_error"]), "refused", None, None)
+    if "error" in r:
+        raise OSError(r["error"])
+    return r.get("reply")
+
+
+def _post_child() -> int:
+    a = json.loads(sys.stdin.buffer.read())
+    req = urllib.request.Request(a["url"], data=a["body"].encode(), method="POST",
+                                 headers={"Authorization": f"Bearer {a['key']}", "Content-Type": "application/json"})
+    opener = urllib.request.build_opener(_NoRedirect)
+    try:
+        with opener.open(req, timeout=SEND_TIMEOUT) as r:     # https provider URLs; tests: loopback
+            out = {"reply": json.loads(r.read(8 * 1024 * 1024))}
+    except urllib.error.HTTPError as e:
+        out = {"http_error": e.code}
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        out = {"error": str(getattr(e, "reason", e))[:200]}
+    sys.stdout.write(json.dumps(out))
+    return 0
+
+
+# ------------------------------------------------------------------ CLI
+
+def status() -> dict:
+    st = rj("providers.json", {})
+    return {"providers": [{"id": p, "name": v["name"], "connected": not _revoked(p),
+                           "since": (st.get(p) or {}).get("connected")} for p, v in PROVIDERS.items()],
+            "not_offered": NOT_OFFERED, "caps": caps(), "spent": spent(),
+            "standing": rj("consent.json", {}).get("standing", {})}
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="organism router", description=__doc__.split("\n")[0])
+    ap.add_argument("--json", action="store_true")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("status")
+    c = sub.add_parser("connect", help="store an API key (read from stdin, never an argument)")
+    c.add_argument("provider", choices=sorted(PROVIDERS))
+    r = sub.add_parser("revoke")
+    r.add_argument("provider", choices=sorted(PROVIDERS))
+    cp = sub.add_parser("cap")
+    cp.add_argument("--job", type=float)
+    cp.add_argument("--week", type=float)
+    pp = sub.add_parser("price", help="USD per million tokens, from the provider's price page")
+    pp.add_argument("provider", choices=sorted(PROVIDERS))
+    pp.add_argument("model")
+    pp.add_argument("--in", dest="pin", type=float, required=True)
+    pp.add_argument("--out", dest="pout", type=float, required=True)
+    fl = sub.add_parser("files", help="show exactly what would leave (nothing is sent)")
+    fl.add_argument("root")
+    fl.add_argument("paths", nargs="+")
+    fl.add_argument("--add-ignored", action="append", default=[])
+    fg = sub.add_parser("forget", help="drop a remembered project list")
+    fg.add_argument("root")
+    fg.add_argument("provider", choices=sorted(PROVIDERS))
+    a = ap.parse_args(argv)
+    try:
+        if a.cmd == "status":
+            out = status()
+        elif a.cmd == "connect":
+            connect(a.provider, sys.stdin.readline())
+            out = {"connected": a.provider}
+        elif a.cmd == "revoke":
+            out = revoke(a.provider)
+        elif a.cmd == "cap":
+            out = set_caps(a.job, a.week)
+        elif a.cmd == "price":
+            set_price(a.provider, a.model, a.pin, a.pout)
+            out = {"price": f"{a.provider}/{a.model}", "in": a.pin, "out": a.pout}
+        elif a.cmd == "files":
+            out = build_list(a.root, a.paths, a.add_ignored)
+        else:
+            out = {"forgot": forget_project(a.root, a.provider)}
+    except Refused as e:
+        print(json.dumps({"error": str(e)}) if a.json else f"router: {e}", file=sys.stderr)
+        return 1
+    print(json.dumps(out, indent=1))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(_post_child() if sys.argv[1:] == ["_post"] else main())
