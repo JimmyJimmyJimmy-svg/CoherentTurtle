@@ -245,7 +245,7 @@ def main():
     n0 = len(o.turns())
     ok("nested session recorded and stopped", o.wait(lambda: any(x.get("i1_violations") for x in o.turns()[n0:]), 60),
        o.turns()[n0:])
-    ok("nothing of the nested session survives", not slot.marked(o.root) or o.wait(lambda: not slot.marked(o.root), 15))
+    ok("nothing of the nested session survives", not slot.marked(o.root, own=True) or o.wait(lambda: not slot.marked(o.root, own=True), 15))
     o.stub("sub-billing", STUB_ACK="1")
     o.wait(o.resting, 60)
 
@@ -297,7 +297,7 @@ def main():
     o.wall("root", "sub-support", "escape")
     ok("escapee killed at turn end", o.wait(lambda: any(x.get("leftovers_killed") for x in o.turns()), 60),
        o.turns()[-1])
-    ok("no marked process left", o.wait(lambda: not slot.marked(o.root), 15))
+    ok("no marked process left", o.wait(lambda: not slot.marked(o.root, own=True), 15))
     o.stub("sub-support", STUB_ACK="1")
     o.stop_loop()
 
@@ -307,7 +307,9 @@ def main():
     o.start_loop()
     ok("turn running before the 'reboot'", o.wait(lambda: o.loop_state().get("member") == "sub-billing"
                                                   and o.loop_state().get("status") == "working", 30))
-    for p in slot.marked(o.root):
+    # own=True: in box scope marked() lists every organism's turn on this machine; a test must never kill those
+    # (2026-12-21: this line SIGKILLed a real benchmark turn running in another organism on the same box)
+    for p in slot.marked(o.root, own=True):
         try:
             os.kill(p, signal.SIGKILL)
         except ProcessLookupError:      # it ended between the listing and the kill
@@ -332,13 +334,13 @@ def main():
         str(KIT / "core" / "turtle"), str(KIT / "lib"), str(KIT / "core" / "registry"), str(o.root),
         str(STUBS / "claude"))
     srv = subprocess.Popen([sys.executable, "-c", code], env=dict(o.env, STUB_SLEEP="40"), cwd=str(o.root))
-    ok("the concierge holds the slot", o.wait(lambda: slot.is_held(o.root) and slot.marked(o.root), 10))
+    ok("the concierge holds the slot", o.wait(lambda: slot.is_held(o.root) and slot.marked(o.root, own=True), 10))
     srv.kill()
     srv.wait()
     ok("the slot frees with the console", o.wait(lambda: not slot.is_held(o.root), 10))
     ok("its model session died with it (direct child)", o.wait(lambda: not any(
-        "stub_agent" in " ".join(watch._procs().get(p, {}).get("argv", [])) for p in slot.marked(o.root)), 10))
-    ok("leftovers still block a launch until swept", not slot.marked(o.root) or slot.busy_reason(o.root) is not None)
+        "stub_agent" in " ".join(watch._procs().get(p, {}).get("argv", [])) for p in slot.marked(o.root, own=True)), 10))
+    ok("leftovers still block a launch until swept", not slot.marked(o.root, own=True) or slot.busy_reason(o.root) is not None)
     slot.sweep_all(o.root)
 
     print("turtle: usage limit, overload: holds per credential, others continue")
@@ -526,7 +528,7 @@ def main():
     ok("the loop exits within the service stop timeout (150 s)", z.loop.poll() is not None, time.time() - t0)
     ok("the turn is recorded as stopped because the turtle stopped", any(
         x.get("stop_reason") == "the turtle is stopping" for x in z.turns()), [x.get("stop_reason") for x in z.turns()])
-    ok("nothing of the turn is left running", z.wait(lambda: not slot.marked(z.root), 15))
+    ok("nothing of the turn is left running", z.wait(lambda: not slot.marked(z.root, own=True), 15))
 
     print(f"test_turtle: {PASS} passed, {FAIL} failed")
     return 1 if FAIL else 0
@@ -547,7 +549,7 @@ if __name__ == "__main__":
             import slot
             for d in TMP.iterdir():
                 if (d / ".organism").is_dir():
-                    for p in slot.marked(d):
+                    for p in slot.marked(d, own=True):      # never another organism's turn (see above)
                         os.kill(p, signal.SIGKILL)
         except Exception:
             pass

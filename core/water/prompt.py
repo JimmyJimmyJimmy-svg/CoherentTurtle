@@ -154,6 +154,8 @@ def build_lean(root: Path, mid: str, task: str, pipe: str | None = None) -> str:
     d = reg.member_dir(root, m)
     parent = m.get("parent") or "owner"
     ho = d / ".swarms" / "HANDOFF.md"
+    if tiny_context(root, pipe):
+        return build_tiny(root, mid, m, d, ho, task, pipe)
     lines = [
         f"You are '{mid}' in this organism. Purpose: {m['binder']}",
         "",
@@ -178,6 +180,51 @@ def build_lean(root: Path, mid: str, task: str, pipe: str | None = None) -> str:
         f"- URGENT signals for you arrive in {root}/walls/URGENT_{mid}.json; act on them first.",
     ] + parts_line(answer_cap(root, pipe)) + context_lines(root, mid, pipe, lean=True) + picture_lines(root) \
         + app_lines(root)
+    if name_turtle(root):
+        lines += ["", "You are the only session running: never wait or poll for replies. Write the wall and END the "
+                      "session. Another turn later: organism turtle again --why \"...\". `organism water` only queues. "
+                      "Never start another AI tool. Limits: " + os.environ.get("ORGANISM_TURTLE_LIMITS", "see task") + "."]
+    return "\n".join(lines) + "\n"
+
+
+TINY_BUDGET = 12000      # tokens: an 8K window (budget 7,372) and anything up to ~13K
+
+
+def tiny_context(root: Path, pipe: str | None) -> bool:
+    """A budget this small cannot carry the full command list next to the work (owner 2026-12-21: an 8K model 'fails
+    over and over'; measured 0.1.6.1 start 8,388 tokens). Keyed on the model's budget, the same in both run modes."""
+    try:
+        sys.path.insert(0, str(KIT / "lib"))
+        import context_budget as cb
+        return 0 < cb.budget(root, pipe or "claude")["budget"] < TINY_BUDGET
+    except Exception:          # noqa: BLE001
+        return False
+
+
+def build_tiny(root: Path, mid: str, m: dict, d: Path, ho: Path, task: str, pipe: str | None) -> str:
+    """build_lean for the smallest windows: the same task, folder, handoff, URGENT, answer-size and budget lines; the
+    organism's other verbs and the app/design guides become one-line pointers the session reads only when the task
+    needs them (their full text is in the docs and in `organism <verb> --help`)."""
+    app = app_lines(root)
+    main_line = [x for x in app if x.startswith("- End your last message")]
+    guides = [g for g in (KIT / "docs" / "APP_RUNTIME.md", KIT / "docs" / "APP_DESIGN.md") if g.is_file()]
+    lines = [
+        f"You are '{mid}' in this organism. Purpose: {m['binder']}",
+        "",
+        "YOUR TASK (do it directly; read only the files it names):",
+        task.rstrip(),
+        "",
+        "HOW TO ACT (ORGANISM_ROOT is set):",
+        f"- Change files only under {', '.join(m.get('owns', []))}; your folder: {d}",
+        f"- Before you end: one short line in {ho} saying what is done and what is next.",
+        f"- Walls (a wall sent to you: ack it when done; or send one), surprises, patches, owner decisions: only when "
+        "the task needs them; `organism wall --help`, `organism surprise --help`, `organism decide --help`.",
+        f"- URGENT signals for you arrive in {root}/walls/URGENT_{mid}.json; act on them first.",
+    ] + parts_line(answer_cap(root, pipe)) + context_lines(root, mid, pipe, lean=True) + picture_lines(root)
+    if guides:
+        lines.append("- Building an app or a page: read only the part you need of " + " and ".join(str(g) for g in guides)
+                     + " (grep first).")
+    lines += main_line
     if name_turtle(root):
         lines += ["", "You are the only session running: never wait or poll for replies. Write the wall and END the "
                       "session. Another turn later: organism turtle again --why \"...\". `organism water` only queues. "

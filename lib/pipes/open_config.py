@@ -65,10 +65,17 @@ cfg = {"$schema": "https://opencode.ai/config.json", "autoupdate": False, "share
 cfg["compaction"] = {"reserved": max(1, bud["budget"] - bud["compact_at"])}
 # URGENT signals reach OpenCode sessions through a plugin that runs the same hook as the Claude pipe (both modes).
 cfg["plugin"] = ["file://" + str(Path(__file__).resolve().parent / "opencode" / "urgent.js")]
+# A small window (32K or less, the prompt's small_context rule): OpenCode's own start does not fit next to the work
+# (measured 8,388 tokens on an 8K model before any work, 2026-12-21), so lean.js replaces its generic system prompt,
+# the inlined charter (a pointer instead) and the long tool descriptions. Keyed on the model's window, both run modes.
+if context_budget.lean_start(bud):
+    cfg["plugin"].append("file://" + str(Path(__file__).resolve().parent / "opencode" / "lean.js"))
 # Small local models: every tool definition costs prompt tokens (and minutes of prefill on a CPU). Members need read,
 # write, edit, bash, grep and glob; the rest is off (`question` would wait for a person who is not there).
+# Never list patch or multiedit here: OpenCode 1.19.6 maps them to the same "edit" permission as edit and write, so
+# switching them off removed edit and write from every session (found 2026-12-21; models wrote files through bash).
 cfg["tools"] = {t: False for t in ("todowrite", "todoread", "webfetch", "websearch", "codesearch", "task", "skill",
-                                   "question", "batch", "patch", "list", "multiedit")}
+                                   "question", "batch", "list")}
 # Web search and web pages are on unless the owner switched them off (ORGANISM_WEB_SEARCH/FETCH=0: the turtle passes
 # Settings > What Turtle can do); the same default whether the turtle or the organism runs the session (audit, owner
 # 2026-12-14). websearch is OpenCode's own tool on Exa's hosted search (no key; OPENCODE_ENABLE_EXA set by open.sh).

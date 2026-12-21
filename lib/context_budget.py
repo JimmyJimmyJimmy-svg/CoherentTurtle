@@ -174,6 +174,15 @@ def budget(root: Path, pipe: str | None, env: dict | None = None, model: str | N
                 compact_at=int(b * COMPACT), pipe=pipe or "claude", metered=metered(pipe))
 
 
+LEAN_WINDOW = 32768      # the prompt's small_context rule (core/water/prompt.py): 32K or less
+
+
+def lean_start(b: dict) -> bool:
+    """A window this small gets the lean OpenCode start (lib/pipes/opencode/lean.js). Keyed on the model's window
+    only, never on the run mode (parity, owner 2026-12-14)."""
+    return 0 < int(b.get("window") or 0) <= LEAN_WINDOW
+
+
 def metered(pipe: str | None) -> bool:
     """Pipes whose session logs carry the context in use after each step (the watcher can act on them)."""
     return str(pipe or "claude").split(":", 1)[0] in ("claude", "open")
