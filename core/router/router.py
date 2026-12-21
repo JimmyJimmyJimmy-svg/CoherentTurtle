@@ -76,11 +76,11 @@ SECRET_PATTERNS = [re.compile(p) for p in (
     r"\bglpat-[0-9A-Za-z_\-]{20,}", r"\bnpm_[A-Za-z0-9]{36}\b",
     r"\bsk-ant-[A-Za-z0-9_\-]{8,}", r"\b[sr]k_test_[0-9A-Za-z]{20,}", r"hooks\.slack\.com/services/[A-Za-z0-9/]+",
     r"\beyJ[A-Za-z0-9_\-]{10,}\.eyJ[A-Za-z0-9_\-]{10,}\.",                        # a JWT
-    r"\b[A-Za-z][A-Za-z0-9+.\-]*://[^/\s:@'\"<>\[\]]+:[^@\s/'\"<>\[\]]{3,}@",                     # user:password@ in a URL
+    r"(?<![A-Za-z0-9+.\-])[A-Za-z][A-Za-z0-9+.\-]*://[^/\s:@'\"<>\[\]]+:[^@\s/'\"<>\[\]]{3,}@",                     # user:password@ in a URL
     r"\bhf_[A-Za-z0-9]{30,}", r"\bSG\.[A-Za-z0-9_\-]{16,}\.[A-Za-z0-9_\-]{16,}", r"\bGOCSPX-[A-Za-z0-9_\-]{20,}",
     r"\b[0-9]{8,10}:AA[A-Za-z0-9_\-]{33}\b",                                            # a Telegram bot token
     # a quoted literal assigned to a secret-named key (any case): not an env-var NAME in capitals, not a read of one
-    r"(?i)\b[\w\-]*(?:password|passwd|passphrase|secret|api[_-]?key|apikey|access[_-]?token|auth[_-]?token|"
+    r"(?i)(?<![\w\-])[\w\-]*(?:password|passwd|passphrase|secret|api[_-]?key|apikey|access[_-]?token|auth[_-]?token|"
     r"private[_-]?key|client[_-]?secret|role[_-]?key|service[_-]?key)[\w\-]*['\"]?\s*[:=]\s*"
     r"['\"](?-i:(?![A-Z][A-Z0-9_]*['\"]))(?!\$\{|\{env:|\{\{)[^'\"\s]{8,}['\"]",
     # env-style lines (capital names only): a literal value, never a call, an index or a ${...} / env read
@@ -198,14 +198,20 @@ CONFIG_NAMES = ["*.yml", "*.yaml", "*.ini", "*.cfg", "*.conf", "*.properties", "
 # that is not a ${...} / {{...}} / {env:...} reference or an obvious placeholder
 CONFIG_SECRET = re.compile(
     r"(?im)^[ \t]*(?:-[ \t]+|export[ \t]+)?['\"]?[\w.\-]*(?:password|passwd|passphrase|pwd|secret|api[_.\-]?key|apikey|"
-    r"token|private[_.\-]?key|access[_.\-]?key|credential|auth[_.\-]?token|authorization)[\w.\-]*['\"]?[ \t]*[:=][ \t]*"
+    r"token|private[_.\-]?key|access[_.\-]?key|credential|auth[_.\-]?token|authorization)[\w.\-]*"
+    r"(?<!existingsecret)(?<![_.\-]file)(?<![_.\-]path)(?<![_.\-]name)(?<![_.\-]type)(?<![_.\-]policy)(?<![_.\-]length)(?<![_.\-]format)"
+    r"['\"]?[ \t]*[:=][ \t]*"
     r"(?!['\"]?(?:\$\{|\{\{|\{env:|<|changeme|change_me|your[_\-]|xxx|\.\.\.|null\b|none\b|true\b|false\b|~"
-    r"|[0-9.]+['\"]?[ \t]*,?[ \t]*$|\$\(|`|[\w.]+\())"
+    r"|[0-9.]+['\"]?[ \t]*,?[ \t]*$|\$\(|`|[\w.]+\(|var\.|local\.|module\.|data\.|random_|!|/|\./))"
     r"['\"]?[^\s'\"#,}]{6,}")
+XML_SECRET = re.compile(r"(?i)<(?:password|passwd|secret|api[_\-]?key|apikey|token|access[_\-]?key|private[_\-]?key)>"
+                        r"[ \t]*(?!\$\{)[^<\s]{6,}[ \t]*</|<key>[^<]*(?:password|secret|api[_\-]?key|apikey|token)[^<]*</key>"
+                        r"\s*<string>(?!\$\{)[^<\s]{6,}</string>")
 CONN_SECRET = re.compile(r"(?i)\b(?:AccountKey|SharedAccessKey|aws_secret_access_key)\s*[=:]\s*[^\s;'\"]{8,}")
 
 
 def is_config(rel: str) -> bool:
+    """yml/yaml/ini/cfg/conf/properties/toml/.env.*/compose/json/plist/xml files and files with no extension."""
     n = fold(Path(rel).name)
     return "." not in n.lstrip(".") or any(fnmatch.fnmatchcase(n, p) for p in CONFIG_NAMES)
 
@@ -218,7 +224,7 @@ def secret_in(text: str, extra: list[str], config: bool = False) -> str | None:
     for p in SECRET_PATTERNS:
         if p.search(text) or p.search(joined):
             return "looks like a key or password"
-    if CONN_SECRET.search(text) or (config and CONFIG_SECRET.search(text)):
+    if CONN_SECRET.search(text) or (config and (CONFIG_SECRET.search(text) or XML_SECRET.search(text))):
         return "looks like a key or password"
     for v in extra:
         if v and v in text:
@@ -247,43 +253,37 @@ def _git_env() -> dict:
 
 def _check_ignore(repo: Path, rels: list[str]):
     """(ignored set, ok, stderr). ok=False when git gave no usable answer."""
-    try:
+    try:                                     # "./" so a name like ':!x' is a path, never pathspec magic
         r = subprocess.run([*GIT_SAFE, "-C", str(repo), "check-ignore", "--no-index", "--stdin", "-z"],
-                           input="\0".join(rels) + "\0", capture_output=True, text=True, timeout=30, env=_git_env())
+                           input="".join("./" + x + "\0" for x in rels), capture_output=True, text=True, timeout=30,
+                           env=_git_env())
+    except subprocess.TimeoutExpired:
+        return set(), False, "timed out"
     except (OSError, subprocess.SubprocessError) as e:
         return set(), False, str(e)
     if r.returncode not in (0, 1) or (r.returncode == 1 and r.stderr.strip()):
         return set(), False, r.stderr
-    return {x for x in r.stdout.split("\0") if x}, True, ""
+    return {x[2:] if x.startswith("./") else x for x in r.stdout.split("\0") if x}, True, ""
 
 
 def _git_ignored(root: Path, rels: list[str]) -> set[str]:
     """Files git ignores. Every repository from the file up is asked (one inside another, or below the project
-    folder); a file any of them ignores is left out. The nearest repository must answer, or nothing is sent; an
-    outer repository that can't speak for a nested one's file (a submodule) is skipped for that file."""
+    folder); a file any of them ignores is left out. Every repository must answer, or nothing is sent."""
     by_repo: dict[Path, list[str]] = {}
-    nearest: dict[str, Path] = {}
     for rel in rels:
         repos = _repos_of(root, rel)
-        if repos:
-            nearest[rel] = repos[0]
         for repo in repos:
             by_repo.setdefault(repo, []).append(rel)
     out = set()
     for repo, group in by_repo.items():
         sub = {os.path.relpath(root / rel, repo): rel for rel in group}
-        got, ok, _ = _check_ignore(repo, list(sub))
-        if ok:
-            out |= {sub[x] for x in got if x in sub}
-            continue
-        for rp, rel in sub.items():                  # one at a time, to tell who can't answer
-            got, ok, err = _check_ignore(repo, [rp])
-            if ok:
-                out |= {rel for x in got if x == rp}
-            elif nearest.get(rel) == repo or "submodule" not in err:   # only "that's a submodule's file" is skipped
-                shown = os.path.relpath(repo, root) if repo == root or root in repo.parents else str(repo)
-                raise Refused(f"git could not say which files it ignores in the repository at {shown} (is it "
-                              "damaged, or are the command line tools missing?): nothing is sent")
+        got, ok, err = _check_ignore(repo, list(sub))
+        if not ok:          # with --no-index an outer repository answers for nested ones too, so any failure refuses
+            shown = os.path.relpath(repo, root) if repo == root or root in repo.parents else str(repo)
+            why = "git took too long to answer" if err == "timed out" else \
+                "git could not say which files it ignores (is it damaged, or are the command line tools missing?)"
+            raise Refused(f"repository at {shown}: {why}: nothing is sent")
+        out |= {sub[x] for x in got if x in sub}
     return out
 
 

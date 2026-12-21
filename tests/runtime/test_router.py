@@ -439,6 +439,34 @@ class Round4(Base):
             self.assertIsNone(router.secret_in(text, [], config=router.is_config(name)), name)
 
 
+class Round5(Base):
+    """Regression tests for the independent check round 5 (reports/CHECK_router_round5.md)."""
+
+    def test_r5_scan_is_linear(self):
+        for text in ("a-" * 131072, "a." * 131072, "a_" * 131072):
+            t0 = time.monotonic()
+            router.secret_in(text, [], config=True)
+            self.assertLess(time.monotonic() - t0, 3.0)
+
+    def test_r5_colon_names_are_paths(self):
+        (self.proj / ".gitignore").write_text("build/\n*.secret\n")
+        (self.proj / ":!x.py").write_text("print(1)\n")
+        (self.proj / ":!a.secret").write_text("MARK\n")
+        lst = router.build_list(self.proj, [":!x.py", ":!a.secret", "src/a.py"])
+        self.assertEqual([f["path"] for f in lst["files"]], [":!x.py", "src/a.py"])
+
+    def test_r5_config_rule_both_ways(self):
+        for name, text in {"settings.xml": "<server><password>Zx9qWm2Lp4Kq</password></server>",
+                           "Info.plist": "<key>APIKey</key>\n<string>Zx9qWm2Lp4KqAbc</string>"}.items():
+            self.assertIsNotNone(router.secret_in(text, [], config=router.is_config(name)), name)
+        for name, text in {"compose.yml": "POSTGRES_PASSWORD_FILE: /run/secrets/db_password\n",
+                           "main.tf": "password = var.db_password\nother_password = random_password.db.result\n",
+                           "values.yaml": "existingSecret: my-release-redis\npassword: !vault |\n",
+                           "ci.yml": "token-format: access_token\ntoken_type: bearer_jwt\nsecret_name: prod/db/x\n",
+                           "p.yml": "token_path: secrets/token\npassword_policy: strong_mode\n"}.items():
+            self.assertIsNone(router.secret_in(text, [], config=router.is_config(name)), name)
+
+
 class R2Caps(Base):
     def test_no_cap_no_send(self):
         (Path(self.env["ROUTER_HOME"]) / "caps.json").unlink()
