@@ -865,7 +865,7 @@ def engine_failure(root: Path, cur: dict, outcome: str, log: str | None, t0: flo
     return None
 
 
-CONTEXT_SPLIT = "The job did not fit one session: if more than one independent part is left (e.g. pages, game logic, tests), do not go on alone part by part; give the parts to members now (organism speciate subroot <name> --parent <you> --binder \"one sentence\" --owns \"<its files>\" --task \"...\", or a DIRECTIVE wall to a member), each with its files and a check, and keep the join and the final check for yourself (canon SA-2 (ii), SA-1, SA-4). "      # same text as core/water/run_session.py SPLIT (both modes)
+CONTEXT_SPLIT = "The job did not fit one session: if more than one independent part is left (e.g. pages, game logic, tests), do not go on alone part by part; write a ## Plan with parts in .swarms/HANDOFF.md now (one line each: - <name>: owns <files>; check <command>; <what>), write the shared core, and end: the harness makes one member per part, runs each in its own session and gives you the join (canon SA-2 (ii), SA-1, SA-4). "      # same text as core/water/run_session.py SPLIT (both modes)
 CUT_MAX = 8          # continuations of one request after cut-off answers, then it ends with a plain reason
 
 
@@ -912,6 +912,20 @@ def _app_update_turn(root: Path, tid) -> bool:
     return bool(tid) and rj(sdir(root) / "app_update_turn.json", {}).get("turn_id") == tid
 
 
+def _plan_mod():
+    if str(KIT / "lib") not in sys.path:
+        sys.path.insert(0, str(KIT / "lib"))
+    import plan_gate
+    return plan_gate
+
+
+def _plan_waits(root: Path, mid: str | None) -> bool:
+    try:
+        return bool(mid) and _plan_mod().waiting(root, mid)
+    except Exception:      # noqa: BLE001  never lose a turn's record over the plan gate
+        return False
+
+
 def ended_why(root: Path, cur: dict, outcome: str, rc, log: str | None, t0: float) -> dict:
     """{reason, stopped_by_you, log_tail, model_log_tail?} for a finished turn: the plain reason it ended (the line
     that says why, not 'Stopped'), whether the owner stopped it, and the last log lines (owner's report 2026-12: turns
@@ -928,6 +942,18 @@ def ended_why(root: Path, cur: dict, outcome: str, rc, log: str | None, t0: floa
     nf = refused_folder(root, log)
     if nf:
         out["needs_folder"] = nf
+    if outcome in ("ok", "context_budget") and not stop and _plan_waits(root, cur.get("member")):
+        # 0.1.7 A2: the session's plan was accepted and its parts run in their own sessions (lib/plan_gate.py); the
+        # owner's request stays open and the planner's join is held until every part has ended
+        n = len(_plan_mod().open_parts(root, cur.get("member")))
+        adv = (_plan_mod().load(root, cur.get("member")) or {}).get("advice") or {}
+        out.update(cut_off=True, context_full=False, plan_wait=True, waiting_on="parts", cap=None,
+                   reason=f"{turtle_name(root)} split the work into parts ({n} to do); each runs in its own session "
+                          "with a clean context, then the parts are joined and checked."
+                          + (" " + adv["text"] if adv.get("text") else ""))
+        if adv.get("command"):
+            out["advice_command"] = adv["command"]      # the owner's one tap (never run by Turtle itself)
+        return out
     if outcome == "context_budget" and not stop:
         # the session used its context budget (core/water/run_session.py, both run modes): the work goes on in the
         # next session from its handoff; the owner's request stays open (same path as a cut-off answer)
@@ -2580,7 +2606,8 @@ class Loop:
                 if n <= CUT_MAX:
                     q.update(waiting_on="continue", reason=rec.get("reason"), continuations=n,
                              turn_id=cur.get("turn_id"),
-                             continue_kind="context" if rec.get("context_full") else "length")
+                             continue_kind="parts" if rec.get("plan_wait") else
+                             "context" if rec.get("context_full") else "length")
                     wj(src, q)
                     left.append(r)
                 else:
@@ -2611,7 +2638,10 @@ class Loop:
                     int(ms.get("cut_streak", 0)) < CUT_MAX:
                 cap = rec.get("cap")
                 c = rec.get("context") or {}
-                why = ("your previous session used its context budget (about "
+                why = ("the parts of your plan have ended (the harness ran each part's check; the results are in "
+                       "your prompt). Join them now: run the check of the whole job, fix small seams, then mark the "
+                       "plan done in HANDOFF.md ('Plan: done')." if rec.get("plan_wait") else
+                       "your previous session used its context budget (about "
                        f"{int(c.get('peak') or 0):,} of {int(c.get('budget') or 0):,} tokens) before the work was "
                        "finished. Continue the same work: read .swarms/HANDOFF.md and .swarms/state.json first, check "
                        "files the previous session was writing (they may be half-written), then do the next step. Keep "
@@ -2623,7 +2653,8 @@ class Loop:
                        "where it stopped: look at what was written (files, HANDOFF.md), then go on. Write long "
                        "files in parts: create with the first part, then add the rest with further edits.")
                 enqueue(root, mid, "again", by="turtle", why=why,
-                        extra={"turn": cur.get("turn_id"), "continuation": True})
+                        extra={"turn": cur.get("turn_id"), "continuation": True,
+                               **({"plan_join": True} if rec.get("plan_wait") else {})})
         else:
             holds.pop(cred, None)
             ms.pop("cut_streak", None)

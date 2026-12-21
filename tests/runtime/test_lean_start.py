@@ -239,7 +239,7 @@ def main() -> int:
     for name, p in (("turtle", pt), ("organism", po)):
         check(f"8K tiny prompt ({name} mode): task, folder, handoff, URGENT, budget, plan and main-result lines",
               all(x in p for x in ("ledger.py", "your folder:", "HANDOFF.md", "URGENT", "CONTEXT BUDGET",
-                                   "PLAN LINE", "Main result:")), p)
+                                   "## Plan", "Main result:")), p)
         check(f"8K tiny prompt ({name} mode): other verbs are pointers, not full command lines",
               "organism wall write --from" not in p and "organism wall --help" in p, p)
     strip = lambda p: p.split("\nYou are the only session running")[0]

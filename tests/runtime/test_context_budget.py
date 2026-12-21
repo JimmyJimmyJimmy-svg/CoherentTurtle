@@ -139,10 +139,11 @@ def main() -> int:
     lean, full = prompt(False), prompt(True)
     for nm, p in (("lean", lean), ("full", full)):
         check(f"{nm}: states the budget from the engine", "CONTEXT BUDGET" in p and f"{bud['budget']:,} tokens" in p, p[-1500:])
-        check(f"{nm}: asks for a plan line with a canon reason (not 'no members')",
-              "Plan: one session" in p and "is not a reason" in p, p[-1200:])
-        check(f"{nm}: says how to split (speciate subroot, owns, shared core)",
-              "speciate subroot" in p and "--owns" in p and "shared core" in p, p[-1500:])
+        check(f"{nm}: asks for a ## Plan in HANDOFF.md (one session, or parts; 0.1.7 A2 harness-held plan)",
+              "`## Plan`" in p and "One session: <why>" in p and "HANDOFF.md" in p, p[-1200:])
+        check(f"{nm}: says how to split (parts with owns and a check, shared core first; the harness makes members)",
+              "owns <files" in p and "check <command" in p and "Shared core" in p and "one member per part" in p,
+              p[-1500:])
     oj = root / ".organism" / "organism.json"
     o = json.loads(oj.read_text())
     oj.write_text(json.dumps(dict(o, run_mode="turtle")))

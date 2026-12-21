@@ -47,7 +47,7 @@ def _wrap_message(b: dict, used: int, end_at: int) -> str:
             f"handoff. At {end_at:,} tokens this session is ended between two steps.")
 
 
-SPLIT = "The job did not fit one session: if more than one independent part is left (e.g. pages, game logic, tests), do not go on alone part by part; give the parts to members now (organism speciate subroot <name> --parent <you> --binder \"one sentence\" --owns \"<its files>\" --task \"...\", or a DIRECTIVE wall to a member), each with its files and a check, and keep the join and the final check for yourself (canon SA-2 (ii), SA-1, SA-4). "
+SPLIT = "The job did not fit one session: if more than one independent part is left (e.g. pages, game logic, tests), do not go on alone part by part; write a ## Plan with parts in .swarms/HANDOFF.md now (one line each: - <name>: owns <files>; check <command>; <what>), write the shared core, and end: the harness makes one member per part, runs each in its own session and gives you the join (canon SA-2 (ii), SA-1, SA-4). "
 
 
 def _continue_task(b: dict, peak: int, ended: bool, n: int, member: str = "<you>") -> str:
@@ -334,6 +334,12 @@ def main(argv: list[str]) -> int:
         stop_mark.unlink()               # a new session of the member: an earlier stop is over
     except OSError:
         pass
+    try:     # 0.1.7 A2: a planner's writes to its open parts' files are found at the end (lib/plan_gate.py)
+        import plan_gate
+        _deny = plan_gate.denied_globs(root, member)
+        plan_before = plan_gate.snapshot(root, _deny) if _deny else None
+    except Exception:          # noqa: BLE001  never lose a session over the plan gate
+        plan_gate, plan_before = None, None
     import organism_proc as _proc
     _proc.set_subreaper()            # Linux: tools started in their own session stay below this runner (review N1)
     child = subprocess.Popen(cmd)
@@ -442,6 +448,20 @@ def main(argv: list[str]) -> int:
                            f"{CHAIN_MAX} continuations in a row: not continued again; split the work into smaller "
                            "pieces or use a model with a larger context"}
     usage["outcome"] = outcome
+    pg = {}
+    if plan_gate is not None and not stopped:
+        # 0.1.7 A2 (both run modes): the harness reads the session's ## Plan, checks and measures it, makes one member
+        # per part, runs a part's check when its session ends, and gives the planner the join (lib/plan_gate.py)
+        try:
+            ho = reg.member_dir(root, m) / ".swarms" / "HANDOFF.md" if m else None
+            rm = plan_gate.room(root, pipe, b=b) if b else None
+            pg = plan_gate.at_session_end(root, member, ho.read_text(encoding="utf-8", errors="replace")
+                                          if ho and ho.is_file() else None, outcome["kind"], rm, me, plan_before)
+        except Exception as e:     # noqa: BLE001
+            pg = {"action": "error", "error": str(e)[:200]}
+        if pg.get("action") not in (None, "none"):
+            usage["plan"] = {k: v for k, v in pg.items() if k in ("action", "parts", "part", "errors", "violations",
+                                                                  "error")}
     (root / "logs").mkdir(exist_ok=True)
     with oc.open_append(root / "logs" / "usage.jsonl") as fh:
         fh.write(json.dumps(usage) + "\n")
@@ -450,7 +470,7 @@ def main(argv: list[str]) -> int:
                              "log": log, "pid": me, "rc": rc}) + "\n")
     events.emit(root, "session_exited", member=member, pid=me, rc=rc, seconds=secs, pipe=pipe,
                 outcome=outcome["kind"], by=member, via="water")
-    if outcome["kind"] == "context_budget" and chain < CHAIN_MAX:
+    if outcome["kind"] == "context_budget" and chain < CHAIN_MAX and not pg.get("takes_over"):
         _continue(root, member, _continue_task(b, ctx["peak"], ctx["ended"], chain + 1, member), chain + 1, pipe, model)
     return rc
 

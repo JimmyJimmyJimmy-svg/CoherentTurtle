@@ -106,6 +106,7 @@ else PROMPT="$($PY "$HERE/prompt.py" "$MEMBER" "$TMPD/task" $NORULES --pipe "$PI
 # shellcheck source=/dev/null
 source "$KIT/lib/pipes/$BASE.sh"
 DISPATCH_CMD=(); DISPATCH_KEYS=()
+export ORGANISM_PLAN_MEMBER="$MEMBER"     # open_config.py: a planner may not write its open parts' files (plan_gate)
 case "$BASE" in
   claude) build_cmd_claude "$MODEL" "$PROMPT" "$ROOT" "$RESUME" ;;
   open)   build_cmd_open "$MODEL" "$PROMPT" "$ROOT" "$ENDPOINT" || exit 1 ;;

@@ -110,23 +110,30 @@ def context_lines(root: Path, mid: str, pipe: str | None, lean: bool = False) ->
                "and end; a little later the session is ended between two steps and the next session continues from "
                ".swarms/HANDOFF.md. " if b.get("metered", True) and not too_small else "")
             + "Keep HANDOFF.md current as you go (`organism context` shows the budget).")
-    plan = "- PLAN LINE: before you build, decide with the test above and say it in one plain line, the first thing you write, and put it in HANDOFF.md: \"Plan: one session - <why, e.g. small enough to fit the budget>\" or \"Plan: N parts -> members <names> - <why>\". \"There are no members yet\" is not a reason either way: members are made when the work has separate parts that each need a session of their own."
+    plan = [f"- PLAN (the harness holds it; 0.1.7): the first thing you write, in {HANDOFF_REL} under a heading `## Plan`. "
+            f"Either `One session: <why>` when the job fits this session (about ~{kb} KB of reading and writing), or "
+            "2-5 parts, one line each: `- <name>: owns <files or folder/**>; check <command that proves it works>; "
+            "<what to build>`, with a line `Shared core: <files>` above them (data shapes, function names; you write "
+            "these files yourself now). Each file belongs to one part. The harness measures each part against this "
+            "model's room, makes one member per part and runs each in its own fresh session, runs each check, and "
+            "gives you the join at the end. So: write the plan and the shared core, then end; do not build the parts "
+            "yourself. A plan it refuses comes back with the reason."]
+    try:
+        sys.path.insert(0, str(KIT / "lib"))
+        import plan_gate
+        plan += plan_gate.plan_lines(root, mid)
+    except Exception:          # noqa: BLE001
+        pass
     if lean:
-        return [head, plan, f"- Read files in parts; search before reading. A job that needs more than ~{kb} KB of reading "
-                      "and writing: split it by domain (e.g. logic / UI / tests), write the shared core first, then "
-                      f"one member per part: organism speciate subroot <name> --parent {mid} --binder \"...\" --owns "
-                      "\"<its files>\" --task \"...\" (at most 5 children), or a DIRECTIVE wall to a member."]
+        return [head, *plan, "- Read files in parts; search before reading. Keep HANDOFF.md short: the ## Plan, then "
+                             "three lines Done / Next / Open."]
     return [head,
             "- SIZE THE WORK TO THE BUDGET (canon SA-2 (ii) context trigger): read files in parts and search before "
             f"reading. If the job needs more than about half of the budget (more than ~{kb} KB of files to read and "
-            "write, or several parts of an app), do not do it all in one session. Plan it; write the shared core "
-            "yourself first (file layout, data shapes, interfaces between parts; SA-4) and record it in your "
-            "outputs; then split the rest by domain into units with disjoint files, each with its own check "
-            "(SA-1), e.g. game logic / user interface / tests. Give each unit to a member sized so its work fits one "
-            f"session of this budget: organism speciate subroot <name> --parent {mid} --binder \"one sentence\" "
-            "--owns \"<its folder>/**\" [--owns ...] --task \"what to build, the shared core's path, how to check it\" (at most 5 "
-            "children per member, depth 3, owns disjoint), or a DIRECTIVE wall to an existing member. Members "
-            "report back by wall; you join and check the result.", plan]
+            "write, or several parts of an app), do not do it all in one session: plan parts by domain (e.g. game "
+            "logic / user interface / tests) with disjoint files and their own check (SA-1), shared core first "
+            "(SA-4), at most 5 parts per member, depth 3. Parts report back by wall; you join and check the result.",
+            *plan]
 
 
 def picture_lines(root: Path) -> list[str]:
@@ -192,6 +199,7 @@ def build_lean(root: Path, mid: str, task: str, pipe: str | None = None) -> str:
     return "\n".join(lines) + "\n"
 
 
+HANDOFF_REL = ".swarms/HANDOFF.md"
 TINY_BUDGET = 12000      # tokens: an 8K window (budget 7,372) and anything up to ~13K
 
 

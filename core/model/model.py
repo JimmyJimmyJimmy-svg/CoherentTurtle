@@ -2,6 +2,9 @@
 """model.py — the turtle's own model engines and models, so no model server app has to be installed.
 
   organism model recommend [--json]        the model that suits this machine (Apple silicon: by its whole memory)
+  organism model advise [--job-tokens N] [--kind code|write] [--json]
+                                           would another model or context on this machine give a better result for
+                                           a job of that size (switch advice only from measured benchmark rows)
   organism model list [--json]             models you can get, models on this machine, the one this organism uses
   organism model get <id>                  download a model (checked against its sha256; an interrupted download resumes)
   organism model import <path> [--name N]  use a model you already have (GGUF file, or a safetensors folder); never copied
@@ -2729,6 +2732,9 @@ def main(argv: list[str]) -> int:
         return cmd_found(look_in, as_json)
     if cmd == "recommend":
         return cmd_recommend(as_json)
+    if cmd == "advise":          # 0.1.7 A3: would another model/context here give a better result (core/model/advice.py)
+        import advice
+        return advice.cli(root, rest, as_json)
     if cmd == "list":
         return cmd_list(root, as_json)
     if cmd == "get" and len(rest) == 1:

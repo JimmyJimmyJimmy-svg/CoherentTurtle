@@ -101,6 +101,16 @@ if allowed:
         ext[d] = "allow"
         ext[d + "/*"] = "allow"
     cfg["permission"] = {"external_directory": ext}
+# 0.1.7 A2: while a planner's parts are open, its own session may not write their files (lib/plan_gate.py; the
+# member comes from water.sh). Same rule in both run modes; writes by other means are found when the session ends.
+try:
+    import plan_gate
+    _pm = os.environ.get("ORGANISM_PLAN_MEMBER") or ""
+    _deny = plan_gate.opencode_deny(root, _pm) if _pm else {}
+except Exception:          # noqa: BLE001  never lose a session over the plan gate
+    _deny = {}
+if _deny:
+    cfg.setdefault("permission", {})["edit"] = {"*": "allow", **_deny}
 if bud["budget"] >= 58000 and (root / "CLAUDE.md").is_file():      # 64k model (minus the buffer) or more
     cfg["instructions"] = [str(root / "CLAUDE.md")]   # room for the root charter next to the member's AGENTS.md
 print(key_env)

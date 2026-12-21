@@ -91,6 +91,13 @@ if [[ -n "${STUB_TALK:-}" && -n "${ORGANISM_MEMBER:-}" ]]; then   # only talk: a
   done
   printf '{"type":"result","result":"talked"}\n'; exit 0
 fi
+# STUB_HANDOFF=F: this session's .swarms/HANDOFF.md becomes F (plan gate tests); STUB_WRITES=F: lines "rel<TAB>text"
+# are written to $ORGANISM_ROOT/rel (a part's work, or a planner writing a part's file by another route)
+if [[ -n "${STUB_HANDOFF:-}" ]]; then mkdir -p .swarms && cp "$STUB_HANDOFF" .swarms/HANDOFF.md; fi
+if [[ -n "${STUB_WRITES:-}" && -n "${ORGANISM_ROOT:-}" ]]; then
+  while IFS=$'\t' read -r rel text; do [[ -z "$rel" ]] && continue
+    mkdir -p "$(dirname "$ORGANISM_ROOT/$rel")"; printf '%s\n' "$text" > "$ORGANISM_ROOT/$rel"; done < "$STUB_WRITES"
+fi
 [[ -z "${STUB_NOFILE:-}" ]] && echo "OK $(date +%s%N)" > ok.txt
 if [[ -n "${STUB_ACK:-}" && -n "${ORGANISM_MEMBER:-}" ]]; then
   for f in $(organism wall list --to "$ORGANISM_MEMBER" --status PENDING --json | jq -r '.[].file'); do
