@@ -58,11 +58,18 @@ Every command writes only inside this folder, and the folder must be inside your
    - something crossing the words;
    - text smaller than 2.6 % of the frame height (28 px at 1080p);
    - text touching the frame edge;
-   - words of the script missing at the key frame.
+   - words of the script missing at the key frame;
+   - blown highlights: more than 0.3 % of the frame pure white, measured at 192x108 (a flat white patch on the
+     subject, or a white card or logo: make it off-white). Not counted when the ground is white by design: half the
+     frame border pure white, or a starter scene whose `COLORS.ground` in look.js is near white (luma 245 or more;
+     its backdrop is white in the middle and darker at the edges). The old starter (pure white clay) measured
+     0.4-0.6 %, the new one 0.03-0.07 %.
 
    Fix until every still passes and is one you would show. `organism video sheet films/launch` makes the contact
    sheet and the join sheets, and reports a pop (the picture jumping between two frames inside a beat) and text
-   problems in the middle of each beat.
+   problems in the middle of each beat and while the new words rise at each join (from 0.15 s into the beat).
+   Words inside a mask (the starter's `.line`) are judged by the part the mask shows, and not at all while less
+   than half of them is visible.
 4. **Check.** `organism video check films/launch` renders the stills and sheets again. It writes one requirement per
    beat (key frame, words, the join into it) plus one for the whole sheet, attaches the evidence with the machine
    checks, and queues a **separate checker session**. The checker's task comes in parts of 3 beats
@@ -77,12 +84,16 @@ Every command writes only inside this folder, and the folder must be inside your
 6. **Render.** `organism video render films/launch`. Every frame is rendered at its exact time and encoded, then the
    file is read back (size, frame rate, frame count). This step is refused until the storyboard check has passed for
    the current scene. `--draft` makes a half-size rough cut at up to 30 fps to judge the pace first.
-   `out/render.json` lists pops, dead holds (nothing moving for 0.6 s) and empty frames.
+   `out/render.json` lists pops, stutters, dead holds (nothing moving for 0.6 s) and empty frames. A stutter is one
+   frame that changes at least 3 times more than the two frames before and after it: the camera or the subject skips
+   (a big change at a beat's first frame counts as a cut, not a stutter).
    `organism video probe films/launch` checks the file's size, frame rate, duration and frame count, and decodes
    frames to check that they are not empty.
 7. **Final frame study.** `organism video check films/launch --stage final` repeats the check on frames decoded from
-   the encoded file (what the viewer will see) and adds the storyboard still next to each one. Other sessions judge
-   it again.
+   the encoded file (what the viewer will see) and adds the storyboard still next to each one. Each decoded key frame
+   is compared with the same frame as rendered: under 34 dB PSNR the encoder lost visible detail and the check fails
+   (measured: 44-47 dB at 1080p; 28-31 dB with the encoder starved to 0.02 bits a pixel).
+   Stutters in render.json fail the file requirement. Other sessions judge it again.
 
 `organism video status films/launch` shows where the film stands and the next step.
 
@@ -117,17 +128,35 @@ The scene is a web page that the renderer opens at `http://localhost/scene/index
 ## Worked example: adapting the starter scene
 
 The starter (`core/video/templates/scene/`) has:
-- one flat ground, a key light from the upper left, a soft rim light and contact shadows;
+- a ground that is lit in the centre and darkens softly toward the edges, a warm key light from the upper left, a
+  weak cool fill, a rim light and soft contact shadows;
 - one accent colour;
-- a large white clay pebble with a blue ring, and dark satellites that arrive beat by beat;
-- a camera that travels to a new composition on every beat;
+- a large off-white clay pebble with a blue ring, and dark satellites that arrive beat by beat;
+- a camera that travels to a new composition on every beat with eased moves (0.8 s, starting 0.4 s before the beat,
+  so the subject crosses while no words are up; the new words rise from 0.2 s) that blend into each other (no jump at
+  a join), a slow push-in and a small orbit through the whole film (parallax), and an `end` composition for the last
+  beat (subject centred, words on top);
+- a calm end: the subject's motion slows to a fifth of its speed through the last beat;
 - big words that rise out of a mask and are pushed out at the end of the beat.
+
+**The finish** (engine.js, what makes frames look made rather than rendered). The scene is drawn in linear light
+into a half-float buffer at `ss` times the video size with 4x MSAA, `blur` times per frame across half a frame
+interval (motion blur by sub-frame accumulation), averaged, tone mapped (Khronos PBR Neutral: colours stay true,
+highlights roll off), laid over the backdrop and dithered before 8 bits (no banding). Defaults: `ss` 2, `blur` 3 at
+50 fps or more and 5 below, `shutter` 0.5, `grain` 1. `render --draft` uses `ss` 1 and `blur` 1. Change them with
+`export const FINISH = {...}` in look.js, `"finish": {...}` in video.json, or `VIDEO_FINISH='{"ss":1,"blur":3}'`
+for one command (for example a quicker look on a slow machine). `ss` is a whole number (1, 2 or 3; each video pixel
+is the average of ss x ss drawn ones). The render buffers take about 64 bytes a drawn pixel (1080p at `ss` 2: about
+530 MB of GPU memory), so `ss` is lowered to fit about 256 MB on a machine with 8 GB or less (a local model already
+holds most of it) and 1.2 GB above (`VIDEO_GPU_MB` to change; not yet measured on a Mac). A scene that is not
+built on the starter gets none of this and must do its own antialiasing and tone mapping.
 
 Everything a session changes is in `scene/look.js` (about 60 lines). `engine.js` is the machinery and never needs to
 be read. Change one thing at a time and run `storyboard` after each change:
 
-1. **Colours and type** (`COLORS`, `TYPE`). Keep the ground flat and the accent for one meaning. The accent word must
-   stay at 4.5:1 or more against the ground (the check will tell you).
+1. **Colours and type** (`COLORS`, `TYPE`). `COLORS.ground` is the lit centre of the backdrop (`COLORS.edge`
+   optional). Keep the accent for one meaning; the accent word must stay at 4.5:1 or more against the ground (the
+   check will tell you). Keep the subject's colour off pure white (about `#d9dee6`), or its shading is lost.
 2. **The subject** (`build` makes it, `move` places it at time `t`). For example, a card instead of the pebble:
    ```js
    const card = new THREE.Mesh(new THREE.BoxGeometry(2.4, 1.5, 0.12),
@@ -135,8 +164,8 @@ be read. Change one thing at a time and run `storyboard` after each change:
    card.castShadow = true;
    g.add(card);
    ```
-3. **Compositions** (`LAYOUTS`, `ORDER`): each beat gets a layout (`left`, `right`, `low`, `close`), or set `"layout"`
-   on a beat in video.json. Two beats in a row never share a composition. Move `cam` and `look` until the subject sits
+3. **Compositions** (`LAYOUTS`, `ORDER`): each beat gets a layout (`left`, `right`, `low`, `close`; the last beat of
+   3 or more gets `end`), or set `"layout"` on a beat in video.json. Words go `left`, `right`, `bottom` or `top`. Two beats in a row never share a composition. Move `cam` and `look` until the subject sits
    on one side and the words have clean ground on the other.
 4. **Motion** (`move(S, t, beat, k)`): everything is a function of `t`. `k(i)` runs from 0 to 1 as beat `i` arrives
    (eased), so things can arrive beat by beat. Keep a slow drift so that nothing stops dead.
@@ -146,12 +175,17 @@ be read. Change one thing at a time and run `storyboard` after each change:
 - **Frame rate: 60 fps by default.** Camera travel and type motion look smoother at 60, and it is Cinetic's default
   for an open brief. 60 fps takes twice as long to render as 30. `--fps 30` in `new` halves the time for slow machines
   or long films. Use `render --draft` for pace checks.
-- **Encoding:** WebCodecs inside the same Chromium, written to **MP4 (H.264)** by mp4-muxer (MIT, vendored). If that
+- **Encoding:** WebCodecs inside the same Chromium, written to **MP4 (H.264)** by mp4-muxer (MIT, vendored), at
+  0.2 bits per pixel per frame (about 25 Mbit/s at 1080p60, about 30 MB for 10 s; `VIDEO_BPP` changes it). That keeps
+  the dither and fine edges: measured 43-47 dB PSNR against the rendered frames. If that
   Chromium has no H.264 encoder, the film is written as **WebM (VP9)** by webm-muxer (MIT, vendored). If Chromium has
   no video encoder at all, an `ffmpeg` already on the machine is used (`VIDEO_FFMPEG=/path`, or
   `render --encoder ffmpeg`). The toolkit never bundles ffmpeg. `render --container webm` chooses WebM.
-- **Time:** measured on a busy 6-core Linux box drawing in software: about 0.5 s a frame at 640x360. 1080p takes
-  several times longer there. Mac speeds have not been measured yet. A 16 s film at 60 fps is 960 frames. The renderer prints its progress and an estimate of the time left. It
+- **Time:** the finish multiplies the drawing work (`ss`² x `blur`, 12x at the defaults for 60 fps). Measured on a
+  busy 6-core Linux box drawing in software (SwiftShader, no GPU): 1080p60 without the finish 2.6 s a frame (26 min
+  for 10 s); with `ss` 1.5 (before whole numbers) and `blur` 3 at 1080p30 see the 0.1.8 quality report. On a Mac the GPU draws, so the
+  screenshot and the encoder dominate; expected well under a second a frame (several minutes for 10 s at 60 fps), not
+  yet measured. A 16 s film at 60 fps is 960 frames. The renderer prints its progress and an estimate of the time left. It
   waits for a free browser slot (`BROWSER_SLOTS`).
 
 ## For agents

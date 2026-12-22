@@ -127,6 +127,19 @@ window.render = (t) => {
 window.sceneReady = new Promise((ok) => { const w = () => (window.spec ? ok() : setTimeout(w, 20)); w(); });
 </script></body></html>"""
 
+# A ball moving smoothly that jumps by 15 % of the width at t = 1.0 s (inside the first beat, not at a join).
+JUMP_SCENE = """<!doctype html><html><body style="margin:0;background:#e8e8e8;overflow:hidden">
+<canvas id="c" style="position:absolute;inset:0"></canvas>
+<div style="position:absolute;left:8%;top:8%;font:600 18px sans-serif;color:#111">Hello there</div>
+<script>
+const c = document.getElementById("c"); c.width = innerWidth; c.height = innerHeight;
+window.render = (t) => {
+  const W = c.width, H = c.height, g = c.getContext("2d");
+  g.fillStyle = "#e8e8e8"; g.fillRect(0, 0, W, H);
+  g.fillStyle = "#223"; g.beginPath(); g.arc(W * (0.25 + 0.05 * t + (t >= 1.0 ? 0.15 : 0)), H * 0.62, H * 0.18, 0, 7); g.fill();
+};
+</script></body></html>"""
+
 NET_SCENE = """<!doctype html><html><body style="margin:0;background:#fff">
 <div style="position:absolute;left:40px;top:60px;font:30px sans-serif">Hello there</div>
 <script>
@@ -196,6 +209,67 @@ class Layout(unittest.TestCase):
         r = run(["render", "v"], self.p)
         self.assertEqual(r.returncode, 1)
         self.assertIn("storyboard check has not passed", r.stderr)
+
+    def test_machine_rules_for_motion_highlights_and_encoding(self):
+        # a skip: one frame changing far more than the frames around it; a cut at a beat start is not a skip
+        smooth = [0.5 + 0.01 * i for i in range(40)]
+        self.assertEqual(V.find_stutters(smooth, set(), 30), [])
+        skip = smooth[:]
+        skip[20] = 6.0
+        self.assertEqual([x["frame"] for x in V.find_stutters(skip, set(), 30)], [20])
+        self.assertEqual([x["frame"] for x in V.find_stutters(skip, {20}, 30)], [20])     # small jump at a join: a skip
+        cut = smooth[:]
+        cut[20] = 60.0
+        self.assertEqual(V.find_stutters(cut, {20}, 30), [])                              # a real cut
+        ramp = [0.3] * 10 + [4.0 * 0.9 ** i for i in range(30)]                          # words rising: a step, not a skip
+        self.assertEqual(V.find_stutters(ramp, set(), 30), [])
+        still = [0.0] * 10 + [0.6] + [0.0] * 10                                          # a tiny change on a still frame
+        self.assertEqual(V.find_stutters(still, set(), 30), [])
+        # blown highlights (not when the ground itself is white) and encoder loss
+        base = {"mean": 200, "std": 30, "texts": None}
+        self.assertTrue(any("blown" in x for x in V.judge_still({"width": 320, "height": 180}, None,
+                                                                 {**base, "clip": 0.05, "clipEdge": 0.0, "ground_luma": 232.0})))
+        # a blown close-up subject on a light or unknown ground is caught however much of the frame it fills
+        for gl in (232.0, 240.0, None):
+            self.assertTrue(any("blown" in x for x in V.judge_still({"width": 320, "height": 180}, None,
+                                                                     {**base, "clip": 0.3, "clipEdge": 0.0, "ground_luma": gl})))
+        # the starter on a white ground declared in look.js (its backdrop edges darken, so the border is not white)
+        self.assertFalse(V.judge_still({"width": 320, "height": 180}, None,
+                                       {**base, "clip": 0.45, "clipEdge": 0.0, "ground_luma": 255.0}))
+        fd = Path(tempfile.mkdtemp(dir=_TMP))
+        (fd / "scene").mkdir()
+        (fd / "scene" / "engine.js").write_text("//")
+        (fd / "scene" / "look.js").write_text('export const COLORS = { ground: "#fafafa", ink: "#111111" };')
+        self.assertGreater(V.ground_luma(fd, {}), 245)
+        for text, white in (('const X = { background: "#ffffff" };\nexport const COLORS = { ground: "#202020" };', False),
+                            ('// was ground: "#ffffff"\nexport const COLORS = { ground: "#202020" };', False),
+                            ("export const COLORS = { 'ground': '#FFF', ink: '#000' };", True),
+                            ('export const COLORS = { background: "#ffffff", ground: "#202020" };', False)):
+            (fd / "scene" / "look.js").write_text(text)
+            self.assertEqual((V.ground_luma(fd, {}) or 0) >= V.WHITE_GROUND_LUMA, white, text)
+        (fd / "scene" / "engine.js").unlink()
+        self.assertIsNone(V.ground_luma(fd, {}))             # not the starter: no declared ground
+        self.assertFalse(V.judge_still({"width": 320, "height": 180}, None, {**base, "clip": 0.6, "clipEdge": 0.95}))
+        self.assertFalse(V.judge_still({"width": 320, "height": 180}, None, {**base, "clip": 0.001, "clipEdge": 0.0}))
+        self.assertTrue(any("loses detail" in x for x in V.judge_still({"width": 320, "height": 180}, None,
+                                                                        {**base, "psnr": 30.0})))
+        self.assertFalse(V.judge_still({"width": 320, "height": 180}, None, {**base, "psnr": 44.0}))
+        # the finish settings: only known keys in range, the environment after video.json
+        os.environ.pop("VIDEO_FINISH", None)
+        os.environ["VIDEO_GPU_MB"] = "1200"
+        try:
+            self.assertEqual(V.finish_of({"finish": {"ss": 2, "blur": 99, "evil": "x", "grain": True}}),
+                             {"ss": 2, "ssMax": 3})
+            os.environ["VIDEO_FINISH"] = '{"ss": 1.4, "blur": 2}'
+            self.assertEqual(V.finish_of({"finish": {"ss": 2}}), {"ss": 1, "blur": 2, "ssMax": 3})   # whole numbers
+            # the memory cap (about 64 bytes a drawn pixel): 1080p ss 2 needs ~530 MB, so 256 MB -> ss 1, 720p -> 2
+            os.environ["VIDEO_GPU_MB"] = "256"
+            self.assertEqual(V.finish_of({}, 1920, 1080)["ssMax"], 1)
+            self.assertEqual(V.finish_of({}, 1280, 720)["ssMax"], 2)
+        finally:
+            os.environ.pop("VIDEO_FINISH", None)
+            os.environ.pop("VIDEO_GPU_MB", None)
+        self.assertEqual(V.bpp(), 0.2)
 
     def test_key_times_sit_inside_their_beats(self):
         for st, en in ((0, 0.9), (0, 2), (2, 7)):
@@ -359,10 +433,56 @@ class Browser(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(stage_state(sd, "board"), "passed")
 
+    def test_8_starter_film_moves_without_skips_and_encodes_close_to_the_render(self):
+        fd = self.small("films/flow", [("Slow", "the pebble turns"), ("Slow is *fine*", "a calm end")], None)
+        r = run(["check", "films/flow", "--no-queue"], self.p)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        rd = fd / "assess" / "board_1"
+        vf = self.p / "flow_v.json"
+        vf.write_text(json.dumps(verdict_for(rd)))
+        self.assertEqual(run(["verdict", "films/flow", "--file", str(vf)], self.p, who="checker").returncode, 0)
+        s = V.spec(fd)
+        # starved encoder: the decoded film no longer matches the rendered frames, and the check says so
+        r = run(["render", "films/flow"], self.p, VIDEO_BPP="0.02")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        low = V.final_stills(fd, s)
+        self.assertTrue(any(any("loses detail" in x for x in v["problems"]) for v in low.values()), low)
+        # the default: no skips in the starter's camera (it used to jump at every join), and close to the render
+        r = run(["render", "films/flow"], self.p)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(json.loads((fd / "out" / "render.json").read_text())["stutters"], [])
+        good = V.final_stills(fd, s)
+        for v in good.values():
+            self.assertGreaterEqual(v["psnr"], V.MIN_PSNR, good)
+            self.assertFalse([x for x in v["problems"] if "loses detail" in x or "blown" in x], v)
+        # a scene that teleports its subject mid-beat is caught
+        td = self.small("films/jump", [("Hello there", "a ball"), ("", "the ball")], JUMP_SCENE)
+        r = run(["render", "films/jump", "--draft"], self.p)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("STUTTER", r.stdout)
+        self.assertEqual([x["t"] for x in json.loads((td / "out" / "draft.json").read_text())["stutters"]], [1.0])
+
+    def test_10_words_under_a_clipping_body_are_seen_and_word_changes_are_not_skips(self):
+        # check round test.2 B1: body {overflow:hidden} with absolute words (0-px tall body) hid every word from the
+        # text checks; B2: words changing at a join were read as a camera skip
+        bd = self.small("films/body", [("Hello there", "a ball"), ("Good night", "the ball")], JUMP_SCENE.replace(
+            '<div style="position:absolute;left:8%;top:8%;font:600 18px sans-serif;color:#111">Hello there</div>',
+            '<div id="w" style="position:absolute;left:8%;top:8%;font:600 18px sans-serif;color:#111"></div>').replace(
+            "window.render = (t) => {", "window.render = (t) => { document.getElementById('w').textContent = "
+            "t < 1.5 ? 'Hello there' : 'Good night';").replace("(t >= 1.0 ? 0.15 : 0)", "0"))
+        r = run(["storyboard", "films/body"], self.p)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        c = json.loads((bd / "storyboard" / "checks.json").read_text())
+        for b in ("b1", "b2"):
+            self.assertFalse([x for x in c[b]["problems"] if "not all on screen" in x], c[b])
+        r = run(["render", "films/body", "--draft"], self.p)          # the words change at the join (1.5 s)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(json.loads((bd / "out" / "draft.json").read_text())["stutters"], [])
+
     def test_9_nothing_written_outside_the_video_folders(self):
         after = tree(self.p, skip=self.d)
         extra = {k for k in after if k not in self.before and not k.startswith("films/")}
-        extra -= {"films", "bad_v.json", "v.json", "parts_v.json"}          # the test's own verdict files
+        extra -= {"films", "bad_v.json", "v.json", "parts_v.json", "flow_v.json"}   # the test's own verdict files
         self.assertEqual(extra, set())
         self.assertEqual(after["outside.txt"], self.before["outside.txt"])
 
@@ -372,7 +492,8 @@ class Browser(unittest.TestCase):
              "--beats", str(n)], self.p)
         d = self.p / name
         fill(d, beats)
-        (d / "scene" / "index.html").write_text(html)
+        if html:
+            (d / "scene" / "index.html").write_text(html)
         return d
 
 

@@ -37,6 +37,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 let ok = await Checks.smoke(report: URL(fileURLWithPath: args[i + 1]))
                 exit(ok ? 0 : 1)
             }
+            // notifications draw the icon Launch Services has on record: refresh it after an update changed it
+            DispatchQueue.global(qos: .utility).async { NSLog("%@", "Coherent Turtle: " + IconRegistration.refreshIfChanged()) }
             Updater.shared.start()
             AppModel.shared.start()
         }

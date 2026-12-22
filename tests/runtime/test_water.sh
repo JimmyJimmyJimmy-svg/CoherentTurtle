@@ -81,4 +81,24 @@ check "session registered as live" bash -c '[ -n "$(organism status sub-support 
 check_rc "second start of a live member refused" 2 organism water sub-support --task t
 check_rc "capacity gate" 4 env ORGANISM_MAX_SESSIONS=1 organism water sub-billing --task t
 check "force replaces the live session" env STUB_SLEEP=0 organism water sub-support --task t --force --wait
+# OpenCode's plugin packages (lib/install/opencode_deps.py): a real open-pipe start copies the set shipped next to the
+# binary into OpenCode's config folder first, so OpenCode itself downloads nothing (0.1.8 test.2)
+OCD="$T_TMP/ocbin"; mkdir -p "$OCD"; cp "$T_KIT/tests/runtime/stub_bin/opencode" "$OCD/opencode"
+sed -i.bak "s#\$(dirname \"\$0\")#$T_KIT/tests/runtime/stub_bin#" "$OCD/opencode" && rm -f "$OCD/opencode.bak"
+python3 -B - "$OCD" "$T_KIT" <<'PY'
+import json, sys
+from pathlib import Path
+d = Path(sys.argv[1]) / "config-seed"; sys.path.insert(0, sys.argv[2] + "/lib/install")
+import opencode_deps as od
+(d / "node_modules" / "@opencode-ai" / "plugin").mkdir(parents=True)
+(d / "node_modules" / "@opencode-ai" / "plugin" / "package.json").write_text('{"name":"@opencode-ai/plugin"}')
+(d / "package.json").write_text(json.dumps({"dependencies": {"@opencode-ai/plugin": "1.19.6"}}))
+(d / "package-lock.json").write_text(json.dumps({"packages": {"": {"dependencies": {"@opencode-ai/plugin": "1.19.6"}}}}))
+od.main(["manifest", str(d)])
+PY
+XC="$T_TMP/xdgconf"
+check "open pipe start seeds OpenCode's packages" env STUB_SLEEP=0 OPENCODE_BIN="$OCD/opencode" XDG_CONFIG_HOME="$XC" \
+  organism water sub-support --task t --pipe open --wait
+check "seeded node_modules and lock" test -f "$XC/opencode/node_modules/@opencode-ai/plugin/package.json" -a -f "$XC/opencode/package-lock.json"
+check "the stub was the binary" test "$(head -1 "$T_TMP/argv")" = "opencode"
 done_t

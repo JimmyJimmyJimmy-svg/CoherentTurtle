@@ -84,6 +84,34 @@ for s in 128 256 512; do
   sips -z $((s * 2)) $((s * 2)) "$MAC/$ICON_PNG" --out "$ICONSET/icon_${s}x${s}@2x.png" >/dev/null
 done
 iconutil -c icns "$ICONSET" -o "$C/Resources/AppIcon.icns"
+# the same pictures as an asset catalog (Assets.car + CFBundleIconName): what current macOS prefers for the app's
+# icon in notifications, the Dock and Finder; the .icns stays for older systems. Needs actool (Xcode; on the runner).
+if xcrun --find actool >/dev/null 2>&1; then
+  XCA="$(mktemp -d)/Assets.xcassets"; mkdir -p "$XCA/AppIcon.appiconset"
+  cp "$ICONSET"/*.png "$XCA/AppIcon.appiconset/"
+  /usr/bin/python3 -I - "$XCA" <<'PY'
+import json, os, sys
+d = sys.argv[1]
+images = []
+for s in (16, 32, 128, 256, 512):
+    for scale, suffix in ((1, ""), (2, "@2x")):
+        images.append({"idiom": "mac", "size": "%dx%d" % (s, s), "scale": "%dx" % scale,
+                       "filename": "icon_%dx%d%s.png" % (s, s, suffix)})
+json.dump({"info": {"version": 1, "author": "xcode"}}, open(os.path.join(d, "Contents.json"), "w"))
+json.dump({"images": images, "info": {"version": 1, "author": "xcode"}},
+          open(os.path.join(d, "AppIcon.appiconset", "Contents.json"), "w"))
+PY
+  PARTIAL="$(mktemp -d)/partial.plist"
+  if xcrun actool "$XCA" --compile "$C/Resources" --platform macosx --minimum-deployment-target "$MIN_MACOS" \
+       --app-icon AppIcon --output-partial-info-plist "$PARTIAL" --errors --warnings && [[ -f "$C/Resources/Assets.car" ]]; then
+    /usr/libexec/PlistBuddy -c "Add :CFBundleIconName string AppIcon" "$C/Info.plist"
+    plutil -lint "$C/Info.plist"
+  else   # the smoke step "the app icon is registered" reports it; the .icns icon still works
+    echo "actool failed: the app gets the .icns icon only"; rm -f "$C/Resources/Assets.car"
+  fi
+else
+  echo "no actool (Xcode) here: the app gets the .icns icon only (notifications may keep an older icon)"
+fi
 # the menu-bar pictures (36x36 templates, loaded by name; the app falls back to a system symbol without them)
 MB="$MAC/${ICON_MENUBAR_DIR:-Resources/MenuBar}"
 if ls "$MB"/*.png >/dev/null 2>&1; then
@@ -135,8 +163,12 @@ echo "== sign ($([[ "$SIGN_ID" == - ]] && echo ad-hoc || echo "$SIGN_ID"))"
 n=0
 while IFS= read -r -d '' f; do
   if [[ "$(file -b "$f")" == *Mach-O* ]]; then codesign --force --sign "$SIGN_ID" "$f"; n=$((n + 1)); fi
-done < <(find "$T" -type f \( -perm -u+x -o -name '*.dylib' -o -name '*.so' \) -print0)
+done < <(find "$T" -type f \( -perm -u+x -o -name '*.dylib' -o -name '*.so' -o -name '*.node' \) -print0)
 echo "signed $n Mach-O files in the toolkit"
+# signing changed OpenCode's packaged native module: its manifest is rewritten (water.sh checks it before copying)
+if [[ -d "$T/.tools/opencode/config-seed" ]]; then
+  "$T/.tools/bin/python3" -B "$T/lib/install/opencode_deps.py" manifest "$T/.tools/opencode/config-seed"
+fi
 codesign --force --deep --sign "$SIGN_ID" "$C/Frameworks/Sparkle.framework"
 codesign --force --sign "$SIGN_ID" --identifier "$BUNDLE_ID.agent" "$C/MacOS/turtle-agent"
 codesign --force --sign "$SIGN_ID" "$APP"

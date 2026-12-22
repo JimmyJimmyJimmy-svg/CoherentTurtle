@@ -21,16 +21,49 @@ function smallLuma(src) {
   g.imageSmoothingEnabled = true; g.imageSmoothingQuality = "high";
   g.drawImage(src, 0, 0, SW, SH);
   const d = g.getImageData(0, 0, SW, SH).data, L = new Float32Array(SW * SH);
-  for (let i = 0, j = 0; i < d.length; i += 4, j++) L[j] = 0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2];
+  let clip = 0, edge = 0, nEdge = 0;
+  for (let i = 0, j = 0; i < d.length; i += 4, j++) {
+    L[j] = 0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2];
+    const white = d[i] >= 250 && d[i + 1] >= 250 && d[i + 2] >= 250, x = j % SW, y = (j / SW) | 0;
+    if (white) clip++;
+    if (x < 6 || y < 4 || x >= SW - 6 || y >= SH - 4) { nEdge++; if (white) edge++; }
+  }
+  L.clip = clip / (SW * SH); L.clipEdge = edge / Math.max(1, nEdge);   // pure white: blown highlights (or a white ground)
   return L;
 }
 function stats(L) {
   let s = 0, s2 = 0;
   for (const v of L) { s += v; s2 += v * v; }
   const n = L.length, mean = s / n;
-  return { mean: +mean.toFixed(2), std: +Math.sqrt(Math.max(0, s2 / n - mean * mean)).toFixed(2) };
+  return { mean: +mean.toFixed(2), std: +Math.sqrt(Math.max(0, s2 / n - mean * mean)).toFixed(2),
+    clip: +(L.clip || 0).toFixed(4), clipEdge: +(L.clipEdge || 0).toFixed(3) };
 }
-function diff(A, B) { let s = 0; for (let i = 0; i < A.length; i++) s += Math.abs(A[i] - B[i]); return +(s / A.length).toFixed(2); }
+function boxMask(boxes) {
+  const m = new Uint8Array(SW * SH);
+  for (const r of boxes || []) {
+    const x0 = Math.max(0, Math.floor(r[0] * SW) - 1), y0 = Math.max(0, Math.floor(r[1] * SH) - 1);
+    const x1 = Math.min(SW, Math.ceil(r[2] * SW) + 1), y1 = Math.min(SH, Math.ceil(r[3] * SH) + 1);
+    for (let y = y0; y < y1; y++) m.fill(1, y * SW + x0, y * SW + Math.max(x0, x1));
+  }
+  return m;
+}
+function diff(A, B, frames) {
+  // raw: mean change over all pixels. masked: the same without the boxes where words are in the previous or this
+  // frame ([prevBoxes, boxes]), so words that change at a join are not read as a skip of the camera or the subject
+  // (check round test.2). When words cover more than half of either frame they are the picture: no mask.
+  let raw = 0;
+  for (let i = 0; i < A.length; i++) raw += Math.abs(A[i] - B[i]);
+  raw /= A.length;
+  let masked = raw;
+  const ms = (frames || []).map(boxMask);
+  const big = ms.some((m) => m.reduce((n, v) => n + v, 0) > m.length / 2);
+  if (ms.length && !big) {
+    let s = 0, n = 0;
+    for (let i = 0; i < A.length; i++) { if (ms.some((m) => m[i])) continue; s += Math.abs(A[i] - B[i]); n++; }
+    masked = n ? s / n : raw;
+  }
+  return { raw: +raw.toFixed(2), masked: +masked.toFixed(2) };
+}
 
 // WCAG relative luminance of an sRGB colour 0..255
 const lin = (c) => { c /= 255; return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4); };
@@ -98,17 +131,17 @@ async function encStart({ width, height, fps, prefer, bitrate }) {
   }
   return { container: null, codec: null, tried: tries };
 }
-async function encAdd(b64, i) {
+async function encAdd(b64, i, mask) {
   if (enc.err) throw enc.err;
   const bmp = await bitmap(b64);
-  const L = smallLuma(bmp), st = stats(L), jump = enc.prev ? diff(enc.prev, L) : 0;
+  const L = smallLuma(bmp), st = stats(L), dd = enc.prev ? diff(enc.prev, L, mask) : { raw: 0, masked: 0 };
   enc.prev = L;
   const us = 1e6 / enc.fps;
   const frame = new VideoFrame(bmp, { timestamp: Math.round(i * us), duration: Math.round(us) });
   enc.encoder.encode(frame, { keyFrame: i % Math.max(1, Math.round(enc.fps * 2)) === 0 });
   frame.close(); bmp.close(); enc.n++;
   while (enc.encoder.encodeQueueSize > 3) await new Promise((r) => setTimeout(r, 5));
-  return { ...st, jump };
+  return { ...st, jump: dd.raw, jumpM: dd.masked };
 }
 async function encEnd() {
   await enc.encoder.flush();
@@ -125,7 +158,9 @@ async function encEnd() {
 let vid = null;
 async function openVideo(url) {
   vid = document.createElement("video");
-  vid.muted = true; vid.preload = "auto"; vid.playsInline = true; vid.src = url;
+  // the whole file as a blob: a plain HTTP answer without byte ranges is not seekable (every seek went back to 0 s)
+  const blob = await (await fetch(url)).blob();
+  vid.muted = true; vid.preload = "auto"; vid.playsInline = true; vid.src = URL.createObjectURL(blob);
   vid.style.cssText = "position:fixed;left:0;top:0;width:64px;height:36px";
   document.body.appendChild(vid);                 // a video outside the page is never presented
   await new Promise((ok, bad) => { vid.onloadeddata = ok; vid.onerror = () => bad(new Error("the file cannot be decoded here: " + (vid.error && vid.error.message || "unknown"))); });
@@ -133,7 +168,10 @@ async function openVideo(url) {
 }
 async function grab(t) {
   const seek = Math.min(Math.max(0, t), Math.max(0, vid.duration - 1e-3));
-  if (Math.abs(vid.currentTime - seek) > 1e-6) await new Promise((ok) => { vid.onseeked = ok; vid.currentTime = seek; });
+  if (Math.abs(vid.currentTime - seek) > 1e-6) await new Promise((ok, bad) => {
+    const to = setTimeout(() => bad(new Error(`the film did not seek to ${seek} s within 30 s`)), 30000);
+    vid.onseeked = () => { clearTimeout(to); ok(); }; vid.currentTime = seek; });
+  if (Math.abs(vid.currentTime - seek) > 1e-3) throw new Error(`the film could not be seeked to ${seek} s (it stayed at ${vid.currentTime} s)`);
   await new Promise((ok) => { const to = setTimeout(ok, 300); if (vid.requestVideoFrameCallback) vid.requestVideoFrameCallback(() => { clearTimeout(to); ok(); }); });
   const c = new OffscreenCanvas(vid.videoWidth, vid.videoHeight);
   c.getContext("2d").drawImage(vid, 0, 0);
@@ -177,10 +215,25 @@ async function sheet({ rows, cellWidth, title, bg }) {
   return bytesToB64(new Uint8Array(await blob.arrayBuffer()));
 }
 
+// How close a decoded frame is to the frame that was rendered (PSNR in dB over RGB at full size): the encoder's loss.
+async function psnr(aB64, bB64) {
+  const A = await bitmap(aB64), B = await bitmap(bB64);
+  const w = Math.min(A.width, B.width), h = Math.min(A.height, B.height);
+  const px = (bmp) => { const c = new OffscreenCanvas(w, h), g = c.getContext("2d", { willReadFrequently: true });
+    g.drawImage(bmp, 0, 0, w, h); return g.getImageData(0, 0, w, h).data; };
+  const a = px(A), b = px(B);
+  A.close(); B.close();
+  let se = 0, n = 0;
+  for (let i = 0; i < a.length; i += 4) for (let k = 0; k < 3; k++) { const e = a[i + k] - b[i + k]; se += e * e; n++; }
+  const mse = se / Math.max(1, n);
+  return mse <= 1e-9 ? 99 : +(10 * Math.log10((255 * 255) / mse)).toFixed(2);
+}
+
 window.lab = {
   async measure(id, b64) { const bmp = await bitmap(b64); const L = smallLuma(bmp); bmp.close(); keep.set(id, L); return stats(L); },
-  diff(a, b) { return keep.has(a) && keep.has(b) ? diff(keep.get(a), keep.get(b)) : null; },
-  textContrast, encStart, encAdd, encEnd, openVideo, grab, sheet,
+  diff(a, b) { return keep.has(a) && keep.has(b) ? diff(keep.get(a), keep.get(b)).raw : null; },
+  diffPair(a, b, mask) { return keep.has(a) && keep.has(b) ? diff(keep.get(a), keep.get(b), mask) : null; },
+  textContrast, encStart, encAdd, encEnd, openVideo, grab, sheet, psnr,
 };
 window.labReady = true;
 </script>

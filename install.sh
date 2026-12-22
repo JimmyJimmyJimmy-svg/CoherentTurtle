@@ -589,6 +589,17 @@ opencode_step() {
       INSTALLED+=("OpenCode $ver")
     fi
   fi
+  # OpenCode's plugin packages, pinned (lib/install/opencode_deps.py): put next to the binary, copied into OpenCode's
+  # config folder before a session, so OpenCode never fetches them from npm itself (about 10 MB download, 64 MB unpacked)
+  local seed="$(dirname "$OC_BIN")/config-seed"
+  if [[ -f "$seed/MANIFEST.sha256" && -d "$seed/node_modules" ]]; then
+    say "  OpenCode's plugin packages present ($seed)"
+  elif ((DRY)); then say "  would download OpenCode's plugin packages (sha512 each) to $seed"
+  elif python3 -B "$KIT/lib/install/opencode_deps.py" fetch --platform "$plat" --dest "$seed" --cache "$(dirname "$OC_BIN")/.npm-cache" --opencode-lock "$lock"; then
+    rm -rf "$(dirname "$OC_BIN")/.npm-cache"; INSTALLED+=("OpenCode plugin packages $ver")
+  else
+    MISSING+=("OpenCode's plugin packages: download failed; re-run ./install.sh (until then OpenCode fetches them itself)")
+  fi
   # the command name: ~/.local/bin/opencode -> the pinned copy, unless you have your own there
   local link="$LOCAL_BIN/opencode"
   if [[ -L "$link" && "$(readlink "$link")" == "$OPENCODE_HOME/"* ]] || [[ ! -e "$link" && ! -L "$link" ]]; then

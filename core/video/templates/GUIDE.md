@@ -14,11 +14,16 @@ which step is next. The full reference is docs/VIDEO.md in the toolkit; you rare
    cannot judge your own pictures.
 4. **Fix.** If the check fails, `assess/board_<n>/FIX.md` lists what is open. Fix only those things, run
    `storyboard` and look, then `organism video check {dir}` again. After {max} rounds the owner decides.
-5. **Render.** `organism video render {dir}` (slow; fine). Use `--draft` first for a quick, small rough cut.
+5. **Render.** `organism video render {dir}` (slow: several minutes on a Mac; fine). Use `--draft` first for a quick,
+   small rough cut. Fix any STUTTER it prints (something jumps between two frames).
 6. **Final check.** `organism video check {dir} --stage final`; another session compares the film with the
    storyboard.
 
 Good films (from Cinetic Studio): start with something moving; one thing to read per beat; a new composition every
 beat; one accent colour; no fading words, shaking or flashing; end on a calm, clear frame.
+
+The engine already gives clean edges, motion blur, soft light and shadow, a backdrop with depth, eased camera moves
+and a calm last beat: keep it. In look.js keep colours soft (no pure white subject: it loses its shading), keep moves
+slow, and move things by `t` only.
 
 Before the storyboard, answer the four questions in BRIEF.md.

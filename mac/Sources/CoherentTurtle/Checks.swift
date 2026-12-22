@@ -827,6 +827,17 @@ enum Checks {
         await m.poll()
         rec("the loop answers (app-state)", running, "loop_running \(String(describing: m.state?.loopRunning)); mode \(modeBefore) -> \(m.config.serviceMode ?? "none"); \(m.config.serviceDetail ?? ""); error \(m.error ?? "-")")
 
+        // the icon notifications use: the bundle carries the asset-catalog icon, and the system's picture is saved
+        // next to the report (owner 2026-12-22: notifications showed the old icon)
+        let info = Bundle.main.infoDictionary ?? [:]
+        let car = FileManager.default.fileExists(atPath: Bundle.main.bundleURL.appendingPathComponent("Contents/Resources/Assets.car").path)
+        let reg = IconRegistration.refreshIfChanged()
+        let iconPNG = report.deletingLastPathComponent().appendingPathComponent("system-app-icon.png")
+        let saved = (try? IconRegistration.systemIconPNG()?.write(to: iconPNG)) != nil
+        rec("the app icon is registered (notifications)", car && (info["CFBundleIconName"] as? String) == "AppIcon" && saved,
+            "Assets.car \(car), CFBundleIconName \(info["CFBundleIconName"] as? String ?? "-"), \(reg), picture \(saved ? iconPNG.lastPathComponent : "not saved")",
+            critical: false)
+
         let art = TurtleArt.names.filter { TurtleArt.images[$0] == nil }
         rec("the turtle pictures are in the app", art.isEmpty, art.isEmpty ? "\(TurtleArt.names.count) pictures" : "missing: \(art.joined(separator: ", "))",
             critical: false)

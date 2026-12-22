@@ -10,7 +10,8 @@
   html, body { margin: 0; overflow: hidden; }
   body { position: fixed; inset: 0; }
   canvas { position: absolute; inset: 0; display: block; }   /* sized by the renderer */
-  #words { position: absolute; transform: translateY(-50%); letter-spacing: -0.025em; line-height: 1.02; }
+  #words { position: absolute; transform: translateY(-50%); letter-spacing: -0.025em; line-height: 1.02;
+           font-kerning: normal; font-feature-settings: "kern" 1; text-rendering: geometricPrecision; }
   .line { display: block; overflow: hidden; padding: 0.06em 0; }   /* each line is its own mask */
   .line > span { display: inline-block; will-change: transform; }
   .accent { color: var(--accent); }

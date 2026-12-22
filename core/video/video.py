@@ -66,6 +66,15 @@ BLACK_MEAN = 8.0
 CROSSED = 0.015              # share of a text box where the background is as dark/light as the text: an object crosses it
 POP = 40.0                   # mean brightness change between two consecutive frames inside a beat: a pop
 HOLD_SEC = 0.6               # identical consecutive frames for longer than this: a dead hold
+STUTTER = 3.0                # one frame changing this many times more than the frames around it: the motion skips
+STUTTER_MIN = 1.0            # ... and by at least this much (0-255 mean brightness change), so stillness is not judged
+CUT = 25.0                   # a change this big at a beat's first frame is a cut, not a skip
+CLIP = 0.003                 # share of the frame that is pure white (a flat blown patch), unless the ground itself is white
+WHITE_GROUND_LUMA = 245      # a starter ground this light (COLORS.ground in look.js) is white by design: its backdrop
+                             # is pure white in the middle. Read from the scene, not guessed from pixels (check round
+                             # test.2: border-brightness and white-area rules either let a blown close-up through or
+                             # failed a white ground with a dark subject at the edge).
+MIN_PSNR = 34.0              # decoded film vs the rendered frame (dB). Measured: 1080p 44-47, 320x180 38-42, starved 28-31
 PART = 3                     # beats per checker session (a small model holds the task of three beats at once)
 STEP_S = 120                 # the renderer's own limit per picture (render.mjs VIDEO_FRAME_TIMEOUT_S)
 
@@ -260,6 +269,50 @@ def cmd_script(d: Path, a) -> int:
 
 
 # ------------------------------------------------------------------ the browser half
+FINISH_KEYS = {"ss": (1.0, 3.0), "blur": (1, 16), "shutter": (0.0, 1.0), "grain": (0.0, 4.0)}
+
+
+def gpu_budget_bytes() -> int:
+    """Render-target memory the finish may use: about 256 MB on a machine with 8 GB or less (a local model already
+    holds about 2/3 of it in GPU memory on Apple silicon), 1.2 GB above. VIDEO_GPU_MB overrides. Unmeasured on a Mac."""
+    if (os.environ.get("VIDEO_GPU_MB") or "").isdigit():
+        return int(os.environ["VIDEO_GPU_MB"]) << 20
+    try:
+        ram = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
+    except (ValueError, OSError, AttributeError):
+        ram = 16 << 30
+    return (256 << 20) if ram <= (8.5 * (1 << 30)) else (1200 << 20)
+
+
+def finish_of(s: dict, w: int | None = None, h: int | None = None) -> dict:
+    """The starter engine's finish (supersampling, motion-blur sub-frames, shutter, dither), from video.json "finish"
+    and then VIDEO_FINISH (JSON, e.g. '{"ss":1,"blur":2}' for a quicker look on a slow machine). Unknown keys and
+    out-of-range values are dropped; the engine's own defaults fill the rest (ss 2, blur 5, shutter 0.5, grain 1).
+    ss is a whole number (1-3: each output pixel is the average of ss x ss rendered ones). ssMax caps it so the render
+    targets (~64 bytes a rendered pixel: 4x MSAA half-float colour + depth, resolve, accumulation) fit the budget."""
+    out = {}
+    srcs = [s.get("finish")]
+    try:
+        srcs.append(json.loads(os.environ.get("VIDEO_FINISH") or "null"))
+    except ValueError:
+        pass
+    for src in srcs:
+        if not isinstance(src, dict):
+            continue
+        for k, (lo, hi) in FINISH_KEYS.items():
+            v = src.get(k)
+            if isinstance(v, (int, float)) and not isinstance(v, bool) and lo <= v <= hi:
+                out[k] = int(round(v)) if k == "ss" else v
+    w, h = w or s.get("width") or 1920, h or s.get("height") or 1080
+    cap = 1
+    for ss in (3, 2):
+        if w * h * ss * ss * 64 <= gpu_budget_bytes():
+            cap = ss
+            break
+    out["ssMax"] = cap
+    return out
+
+
 def job(d: Path, s: dict, body: dict, tag: str, steps: int | None = None) -> dict:
     """Run one render.mjs job through the browser module's Node.js; its JSON result. Progress goes to stderr."""
     if not BROWSER.is_file():
@@ -268,7 +321,7 @@ def job(d: Path, s: dict, body: dict, tag: str, steps: int | None = None) -> dic
     work.mkdir(exist_ok=True)
     jf = work / f"job_{tag}.json"
     full = {"root": str(d), "scene": s["scene"], "width": s["width"], "height": s["height"], "fps": s["fps"],
-            "seconds": s["seconds"], **body}
+            "seconds": s["seconds"], "finish": finish_of(s, body.get("width"), body.get("height")), **body}
     jf.write_text(json.dumps(full))
     env = {**os.environ}
     env.setdefault("BROWSER_SLOT_WAIT", "3600")
@@ -307,6 +360,28 @@ def job(d: Path, s: dict, body: dict, tag: str, steps: int | None = None) -> dic
 
 
 # ------------------------------------------------------------------ machine checks on one still
+def ground_luma(d: Path, s: dict) -> float | None:
+    """The starter's declared ground (COLORS.ground in the scene's look.js) as luma 0-255; None for any other scene or
+    a ground not written as a plain #rgb / #rrggbb inside `COLORS = { ... }` (then the frame is judged as any other)."""
+    scene = s.get("scene") if isinstance(s.get("scene"), str) else "scene/index.html"
+    try:
+        sd = os.path.dirname(scene)
+        if not inside(d, os.path.join(sd, "engine.js")).is_file():
+            return None
+        text = inside(d, os.path.join(sd, "look.js")).read_text(errors="replace")
+    except (OSError, VideoError, ValueError):
+        return None
+    text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
+    text = re.sub(r"//[^\n]*", "", text)
+    m = re.search(r"\bCOLORS\s*=\s*\{([^}]*)\}", text)
+    m = m and re.search(r"(?<![\w$-])[\"']?ground[\"']?\s*:\s*[\"']#([0-9a-fA-F]{6}|[0-9a-fA-F]{3})[\"']", m.group(1))
+    if not m:
+        return None
+    h = m.group(1) if len(m.group(1)) == 6 else "".join(c * 2 for c in m.group(1))
+    r, g, b = (int(h[i:i + 2], 16) for i in (0, 2, 4))
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+
 def judge_still(s: dict, b: dict | None, r: dict) -> list[str]:
     """Plain problems a machine can see on one picture: empty/black frame, text contrast, size, edge, words."""
     bad = []
@@ -314,6 +389,15 @@ def judge_still(s: dict, b: dict | None, r: dict) -> list[str]:
         bad.append("empty frame: the picture is one flat colour")
     elif r["mean"] < BLACK_MEAN and r["std"] < 12:
         bad.append("black frame")
+    gl = r.get("ground_luma")
+    white_ground = r.get("clipEdge", 0) >= 0.5 or (gl is not None and gl >= WHITE_GROUND_LUMA)
+    if r.get("clip", 0) > CLIP and not white_ground:
+        bad.append(f"blown highlights: {r['clip'] * 100:.1f}% of the frame is pure white; lower the key light or make "
+                   "the subject's colour less white (e.g. #d9dee6) so its shading shows (a white logo or card that small reads "
+                   "as a blown patch too: make it off-white, e.g. #f2f2f2)")
+    if isinstance(r.get("psnr"), (int, float)) and r["psnr"] < MIN_PSNR:
+        bad.append(f"the encoded film loses detail here ({r['psnr']} dB against the rendered frame, needs {MIN_PSNR}): "
+                   "render again (a higher bitrate, VIDEO_BPP=0.3, or --encoder ffmpeg)")
     W, H = s["width"], s["height"]
     texts = r.get("texts")
     if texts is None:
@@ -361,9 +445,11 @@ def cmd_storyboard(d: Path, a) -> dict:
     shots = [{"t": beat_key(b), "out": f"storyboard/{b['id']}.png", "text": True} for b in beats]
     out = job(d, s, {"cmd": "stills", "shots": shots}, "storyboard")
     res = {}
+    gl = ground_luma(d, s)
     for b, r in zip(beats, out["shots"]):
         res[b["id"]] = {"t": r["t"], "file": r["out"], "sha256": r["sha256"], "mean": r["mean"], "std": r["std"],
-                        "texts": r.get("texts", []), "problems": judge_still(s, b, r), "notes": weak_notes(s, r)}
+                        "clip": r.get("clip"), "texts": r.get("texts", []),
+                        "problems": judge_still(s, b, {**r, "ground_luma": gl}), "notes": weak_notes(s, r)}
     old = read_json(inside(d, "storyboard/checks.json"), {}) if a.beat else {}
     old = old if isinstance(old, dict) else {}
     old.update(res)
@@ -421,6 +507,9 @@ def cmd_sheet(d: Path, a) -> dict:
         for t in join_times(s, i):
             n = add(t, f"sheets/{tag}/join_{s['beats'][i]['id']}_{t:.3f}.png")
             cells.append({"path": shots[n]["out"], "label": f"{t:.3f} s"})
+            if not a.from_video and t >= s["beats"][i]["start"] + 0.15:
+                shots[n]["text"] = True              # words rising at the join: nothing may cross them there either
+                texted.append((s["beats"][i]["id"], n))
         joins.append({"beat": s["beats"][i]["id"], "cells": cells})
     diffs = [[p[2], p[3]] for p in pairs]
     body = {"cmd": "grab", "video": rendered(d, s)["file"]} if a.from_video else {"cmd": "stills"}
@@ -677,10 +766,11 @@ def cmd_check(d: Path, a) -> int:
     for i, b in enumerate(s["beats"]):
         bid, r = b["id"], stills[b["id"]]
         img = str(inside(d, r["file"]))
-        flat = [x for x in r["problems"] if x.startswith(("empty frame", "black frame"))]
-        txt = [x for x in r["problems"] if x not in flat]
+        txt = [x for x in r["problems"] if x.startswith(("text ", "the beat's words"))]
+        flat = [x for x in r["problems"] if x not in txt]        # empty/black frame, blown highlights, encoder loss
         assess.add(rd, f"{bid}.frame", "frame", f"key frame at {r['t']} s ({r['file']}); machine: " +
-                   ("; ".join(flat) if flat else f"not empty (brightness {r['mean']}, variation {r['std']})"),
+                   ("; ".join(flat) if flat else f"not empty (brightness {r['mean']}, variation {r['std']})" +
+                    (f", {r['psnr']} dB against the rendered frame" if isinstance(r.get("psnr"), (int, float)) else "")),
                    file=img, ok=not flat, tool=V)
         if words_of(b):
             tx = ", ".join(f"{t['text'][:30]!r} {t['contrast']}:1 {t['size']:.0f}px" for t in r.get("texts", [])
@@ -707,9 +797,12 @@ def cmd_check(d: Path, a) -> int:
     assess.add(rd, "film.sheet", "frame", f"contact sheet ({sheet['sheet']}): rows are beats, 4 frames each",
                file=str(inside(d, sheet["sheet"])))
     if stage == "final":
+        st_ = read_json(inside(d, "out/render.json"), {}).get("stutters") or []
+        sk = [f"stutter at {x['t']} s ({x['ratio']}x the frames around it)" for x in st_[:6]]
         assess.add(rd, "film.file", "command", f"probe: {p['container']} {p['width']}x{p['height']} {p['fps']} fps "
-                   f"{p['duration']} s {p['frames']} frames" + ("; " + "; ".join(p["problems"]) if p["problems"] else ""),
-                   ok=not p["problems"], tool=V)
+                   f"{p['duration']} s {p['frames']} frames" + ("; " + "; ".join(p["problems"] + sk) if p["problems"] or sk
+                                                              else "; motion continuous (no stutter)"),
+                   ok=not p["problems"] and not sk, tool=V)
     parts = parts_of(s)
     for k in range(1, len(parts) + 1):
         write(d, f"assess/{stage}_{n}/CHECKER_{k}.md", checker_task(d, rd, stage, n, st["max"], k, parts))
@@ -814,6 +907,35 @@ def cmd_verdict(d: Path, a) -> int:
 
 
 # ------------------------------------------------------------------ render + probe
+MIN_BITRATE = 4_000_000       # small films get at least this (0.2 bits a pixel is far too little at 320x180)
+
+
+def bpp() -> float:
+    """Encoder bits per pixel per frame (WebCodecs): 0.2 keeps the dithered gradients and fine edges at 1080p
+    (about 25 Mbit/s at 1080p60), and never less than MIN_BITRATE. VIDEO_BPP overrides both (0.02-1)."""
+    try:
+        v = float(os.environ.get("VIDEO_BPP") or 0.2)
+    except ValueError:
+        v = 0.2
+    return min(1.0, max(0.02, v))
+
+
+def find_stutters(jumps: list, cuts: set, fps: int) -> list[dict]:
+    """Frames whose change from the frame before is STUTTER times the change around them (median of the two frames
+    before and the two after): the motion skips (a camera that jumps at a join, an object that teleports). A big
+    change at a beat's first frame is a cut and is not counted."""
+    out = []
+    for i in range(2, len(jumps) - 2):
+        j = jumps[i]
+        if j is None or j < STUTTER_MIN:
+            continue
+        nb = sorted(x or 0 for x in (jumps[i - 2], jumps[i - 1], jumps[i + 1], jumps[i + 2]))
+        ref = max(0.25, (nb[1] + nb[2]) / 2)
+        if j > STUTTER * ref and not (i in cuts and j > CUT):
+            out.append({"frame": i, "t": round(i / fps, 3), "change": round(j, 2), "ratio": round(j / ref, 1)})
+    return out
+
+
 def cmd_render(d: Path, a) -> int:
     s = spec(d)
     need_script_ok(s)
@@ -838,24 +960,29 @@ def cmd_render(d: Path, a) -> int:
     t0 = time.time()
     total = round(s["seconds"] * fps)
     r = job(d, s, {"cmd": "render", "width": w, "height": h, "fps": fps, "out": out, "keep": keep,
-                   "encoder": a.encoder, "prefer": a.container}, "render", steps=total + len(keep))
+                   "encoder": a.encoder, "prefer": a.container, "draft": bool(a.draft), "bitsPerPixel": bpp(),
+                   "minBitrate": 0 if os.environ.get("VIDEO_BPP") else MIN_BITRATE},
+            "render", steps=total + len(keep))
     got = probe_numbers(inside(d, r["file"]), {**s, "width": w, "height": h, "fps": fps})
     if got["problems"]:
         inside(d, r["file"]).unlink(missing_ok=True)
         raise VideoError("the encoded file is not what was asked: " + "; ".join(got["problems"]), 1)
     cuts = {round(b["start"] * fps) for b in s["beats"]}
     pops, holds, run = [], [], 0
-    for i, (mean, std, jump) in enumerate(r["stats"]):
+    for i, row in enumerate(r["stats"]):           # [mean, std, change, change without the words]
+        jump = row[2]
         if i and jump > POP and i not in cuts:
             pops.append({"frame": i, "t": round(i / fps, 3), "change": jump})
         run = run + 1 if i and jump == 0 else 0
         if run == int(HOLD_SEC * fps):
             holds.append({"from_t": round((i - run) / fps, 3)})
-    empty = [i for i, (mean, std, jump) in enumerate(r["stats"]) if std < FLAT_STD]
+    empty = [i for i, row in enumerate(r["stats"]) if row[1] < FLAT_STD]
+    # skips are judged without the words (they may change at a join); pops and dead holds on the whole picture
+    stutters = find_stutters([x[3] if len(x) > 3 else x[2] for x in r["stats"]], cuts, fps)
     rep = {"made": now(), "file": r["file"], "draft": bool(a.draft), "unchecked": bool(a.unchecked and board != "passed"),
            "encoder": r["encoder"], "container": r["container"], "codec": r["codec"], "width": w, "height": h,
            "fps": fps, "frames": r["frames"], "seconds": r["seconds"], "elapsed_s": round(time.time() - t0, 1),
-           "pops": pops, "dead_holds": holds, "empty_frames": empty[:50], "empty_count": len(empty),
+           "pops": pops, "stutters": stutters, "dead_holds": holds, "empty_frames": empty[:50], "empty_count": len(empty),
            "scene_errors": r.get("errors", [])[:5], "frame_sha256": r["hashes"]}
     write(d, "out/render.json" if not a.draft else "out/draft.json", json.dumps(rep, indent=1))
     if not a.draft:
@@ -864,6 +991,9 @@ def cmd_render(d: Path, a) -> int:
           f"{r['encoder']}) in {rep['elapsed_s']} s")
     for p in pops[:10]:
         print(f"  POP at {p['t']} s (frame {p['frame']}): the picture jumps by {p['change']}")
+    for x in stutters[:10]:
+        print(f"  STUTTER at {x['t']} s (frame {x['frame']}): the picture changes {x['ratio']}x more than the frames "
+              "around it (a skip in the camera or the subject; motion should be continuous)")
     for hd in holds[:10]:
         print(f"  dead hold from {hd['from_t']} s: nothing moves for {HOLD_SEC} s or more")
     if empty:
@@ -1017,13 +1147,16 @@ def final_stills(d: Path, s: dict) -> dict:
     the scene can still answer (text boxes come from the scene at the same time)."""
     r = rendered(d, s)
     shots = [{"t": beat_key(b), "out": f"frames/final_{b['id']}.png"} for b in s["beats"]]
+    for x, b in zip(shots, s["beats"]):                 # the same frame as the renderer drew it: what encoding lost
+        if not r.get("draft") and inside(d, f"frames/{b['id']}.png").is_file():
+            x["ref"] = f"frames/{b['id']}.png"
     out = job(d, s, {"cmd": "grab", "video": r["file"], "shots": shots}, "final")
     txt = job(d, s, {"cmd": "stills", "shots": [{"t": x["t"], "out": None, "text": True} for x in shots]}, "final_text")
     res = {}
     for b, g, t in zip(s["beats"], out["shots"], txt["shots"]):
         g = {**g, "texts": t.get("texts", [])}
         res[b["id"]] = {"t": g["t"], "file": g["out"], "mean": g["mean"], "std": g["std"], "texts": g["texts"],
-                        "problems": judge_still(s, b, g)}
+                        "psnr": g.get("psnr"), "problems": judge_still(s, b, {**g, "ground_luma": ground_luma(d, s)})}
     return res
 
 

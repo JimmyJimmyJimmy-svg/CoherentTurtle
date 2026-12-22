@@ -123,8 +123,32 @@ async function deadline(env, p, what, ms = FRAME_MS) {
   finally { clearTimeout(timer); }
 }
 
+// The part of a box that ancestors which really clip it leave visible. Only ancestors that clip count: html and
+// body never (a 0-px body with overflow:hidden and absolute children is common; check round test.2), and an
+// absolute/fixed box escapes every clipper below its containing block (CSS: overflow clips only descendants whose
+// containing-block chain passes through it). Shared by TEXTS and TEXT_BOXES.
+const CLIP_BOX = `function __clipBox(el, cs, x0, y0, x1, y1) {
+  let escAbs = cs.position === "absolute", escFixed = cs.position === "fixed";
+  for (let e = el.parentElement; e && e !== document.body && e !== document.documentElement; e = e.parentElement) {
+    const o = getComputedStyle(e);
+    const cbFixed = o.transform !== "none" || o.filter !== "none" || o.perspective !== "none" || /paint|layout|strict|content/.test(o.contain || "");
+    const cbAbs = cbFixed || o.position !== "static";
+    const escaping = escFixed ? !cbFixed : escAbs ? !cbAbs : false;
+    const clips = !(o.overflowX === "visible" && o.overflowY === "visible" && o.clipPath === "none");
+    if (!escaping && clips) {
+      const b = e.getBoundingClientRect();
+      x0 = Math.max(x0, b.left); y0 = Math.max(y0, b.top); x1 = Math.min(x1, b.right); y1 = Math.min(y1, b.bottom);
+    }
+    if (escFixed && cbFixed) escFixed = false;
+    if (escAbs && cbAbs) escAbs = false;
+    if (!escFixed && !escAbs) { escFixed = o.position === "fixed"; escAbs = o.position === "absolute"; }
+  }
+  return [x0, y0, x1, y1];
+}`;
+
 // What the page shows as text: every visible element with its own text, its box, size, colour and opacity.
 const TEXTS = `(() => {
+  ${CLIP_BOX}
   const out = [];
   const all = document.body ? document.body.querySelectorAll("*") : [];
   for (const el of all) {
@@ -137,13 +161,47 @@ const TEXTS = `(() => {
     for (let e = el; e && e.nodeType === 1; e = e.parentElement) op *= parseFloat(getComputedStyle(e).opacity || "1");
     if (op < 0.05) continue;
     const range = document.createRange(); range.selectNodeContents(el);
-    const r = range.getBoundingClientRect();
-    if (r.width < 1 || r.height < 1) continue;
+    const full = range.getBoundingClientRect();
+    if (full.width < 1 || full.height < 1) continue;
+    // what a mask shows of it: the box cut by every ancestor that clips its content (words rising out of a mask are
+    // judged by the part that is visible, and not at all while most of them are still hidden)
+    const [x0, y0, x1, y1] = __clipBox(el, cs, full.left, full.top, full.right, full.bottom);
+    const shown = Math.max(0, x1 - x0) * Math.max(0, y1 - y0) / (full.width * full.height);
+    if (shown < 0.5) continue;
+    const r = { x: x0, y: y0, width: x1 - x0, height: y1 - y0 };
     const m = cs.color.match(/[\\d.]+/g) || ["0", "0", "0", "1"];
     out.push({ text: own.slice(0, 80), size: parseFloat(cs.fontSize), opacity: op * (m[3] !== undefined ? parseFloat(m[3]) : 1),
       color: [+m[0], +m[1], +m[2]], rect: { x: r.x, y: r.y, w: r.width, h: r.height } });
   }
   return out;
+})()`;
+// Where visible words are, as fractions of the window [x0, y0, x1, y1]: each own text node's box (not its element's,
+// which may hold a canvas), cut by what clips it, skipping hidden and transparent text; the 200 largest.
+const TEXT_BOXES = `(() => {
+  ${CLIP_BOX}
+  const W = innerWidth || 1, H = innerHeight || 1, out = [];
+  const all = document.body ? document.body.querySelectorAll("*") : [];
+  for (const el of all) {
+    if (["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE"].includes(el.tagName)) continue;
+    const nodes = [...el.childNodes].filter((n) => n.nodeType === 3 && n.textContent.trim());
+    if (!nodes.length) continue;
+    const cs = getComputedStyle(el);
+    if (cs.visibility === "hidden" || cs.display === "none") continue;
+    let op = 1;
+    for (let e = el; e && e.nodeType === 1; e = e.parentElement) op *= parseFloat(getComputedStyle(e).opacity || "1");
+    if (op < 0.05) continue;
+    for (const n of nodes) {
+      const range = document.createRange(); range.selectNode(n);
+      const r = range.getBoundingClientRect();
+      if (r.width < 1 || r.height < 1) continue;
+      const [x0, y0, x1, y1] = __clipBox(el, cs, r.left, r.top, r.right, r.bottom);
+      const a0 = Math.max(0, x0), b0 = Math.max(0, y0), a1 = Math.min(W, x1), b1 = Math.min(H, y1);
+      if (a1 - a0 < 1 || b1 - b0 < 1) continue;
+      out.push([a0 / W, b0 / H, a1 / W, b1 / H]);
+    }
+  }
+  out.sort((p, q) => (q[2] - q[0]) * (q[3] - q[1]) - (p[2] - p[0]) * (p[3] - p[1]));
+  return out.slice(0, 200);
 })()`;
 const HIDE_TEXT = `* { color: transparent !important; text-shadow: none !important; -webkit-text-stroke: 0 !important;
   caret-color: transparent !important; text-decoration-color: transparent !important; }`;
@@ -202,13 +260,16 @@ async function openScene(env, job) {
   page.on("pageerror", (e) => errors.push(String(e.message || e).slice(0, 300)));
   page.on("console", (m) => { if (m.type() === "error") errors.push(m.text().slice(0, 300)); });
   await page.addInitScript(CLOCK);
+  // how the scene is being shot: the starter's engine reads it (frame rate for the shutter, draft = no finish)
+  const shotInfo = { fps: job.fps, draft: !!job.draft, finish: job.finish && typeof job.finish === "object" ? job.finish : {} };
+  await page.addInitScript(`window.__video = Object.freeze(${JSON.stringify(shotInfo)});`);
   const scene = served(job.root, job.scene);
   if (!scene) throw new Refused(`no scene at ${job.scene} in the video folder`);
   const rel = path.relative(fs.realpathSync(job.root), scene).split(path.sep).map(encodeURIComponent).join("/");
   await deadline(env, page.goto(`${ORIGIN}/${rel}`, { waitUntil: "load", timeout: 60000 }), "loading the page", 75000);
   const ok = await page.waitForFunction(() => typeof window.render === "function" || window.sceneReady !== undefined,
-    null, { timeout: 30000 }).then(() => true, () => false);
-  if (!ok) throw new Refused(`the scene defines no render(t) (window.render) within 30 s${errors.length ? ": " + errors[0] : ""}`);
+    null, { timeout: FRAME_MS }).then(() => true, () => false);       // a heavy scene on a small machine may take a while
+  if (!ok) throw new Refused(`the scene defines no render(t) (window.render) within ${FRAME_MS / 1000} s${errors.length ? ": " + errors[0] : ""}`);
   await deadline(env, page.evaluate(async () => { if (window.sceneReady) await window.sceneReady; if (document.fonts) await document.fonts.ready; }),
     "loading (sceneReady)");
   if (!(await deadline(env, page.evaluate(() => typeof window.render === "function"), "loading")))
@@ -279,9 +340,9 @@ function ffmpegPlan() {
   const bin = process.env.VIDEO_FFMPEG || "ffmpeg";
   const r = spawnSync(bin, ["-hide_banner", "-encoders"], { encoding: "utf8" });
   if (r.status !== 0) return null;
-  if (/\blibx264\b/.test(r.stdout)) return { bin, ext: ".mp4", container: "mp4", codec: "h264 (libx264)", args: ["-c:v", "libx264", "-preset", "slow", "-crf", "16", "-pix_fmt", "yuv420p", "-movflags", "+faststart"] };
-  if (/\blibvpx-vp9\b/.test(r.stdout)) return { bin, ext: ".webm", container: "webm", codec: "vp9 (libvpx)", args: ["-c:v", "libvpx-vp9", "-crf", "20", "-b:v", "0", "-row-mt", "1", "-pix_fmt", "yuv420p"] };
-  if (/\bmpeg4\b/.test(r.stdout)) return { bin, ext: ".mp4", container: "mp4", codec: "mpeg4", args: ["-c:v", "mpeg4", "-q:v", "2", "-pix_fmt", "yuv420p"] };
+  if (/\blibx264\b/.test(r.stdout)) return { bin, ext: ".mp4", container: "mp4", codec: "h264 (libx264)", args: ["-c:v", "libx264", "-preset", "slow", "-crf", "16", "-pix_fmt", "yuv420p", "-vf", "scale=out_color_matrix=bt709:out_range=tv", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv", "-movflags", "+faststart"] };
+  if (/\blibvpx-vp9\b/.test(r.stdout)) return { bin, ext: ".webm", container: "webm", codec: "vp9 (libvpx)", args: ["-c:v", "libvpx-vp9", "-crf", "20", "-b:v", "0", "-row-mt", "1", "-pix_fmt", "yuv420p", "-vf", "scale=out_color_matrix=bt709:out_range=tv", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv"] };
+  if (/\bmpeg4\b/.test(r.stdout)) return { bin, ext: ".mp4", container: "mp4", codec: "mpeg4", args: ["-c:v", "mpeg4", "-q:v", "2", "-pix_fmt", "yuv420p", "-vf", "scale=out_color_matrix=bt709:out_range=tv", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv"] };
   return null;
 }
 
@@ -297,7 +358,7 @@ async function render(job) {
     const lab = await openLab(env);
     const want = job.encoder || "auto";
     if (want !== "ffmpeg") {
-      const bitrate = Math.round(job.width * job.height * job.fps * (job.bitsPerPixel || 0.12));
+      const bitrate = Math.round(Math.max(job.minBitrate || 0, job.width * job.height * job.fps * (job.bitsPerPixel || 0.2)));
       partFile = outFile(job.root, base + ".part");
       env.fd = fs.openSync(partFile, "w");                     // the muxer writes its header as soon as it starts
       info = await lab.evaluate((o) => window.lab.encStart(o), { width: job.width, height: job.height, fps: job.fps, prefer: job.prefer || "mp4", bitrate });
@@ -323,20 +384,25 @@ async function render(job) {
     }
     const hashes = [], frames = [];
     const t0 = Date.now();
+    let prevBoxes = [];
     for (let i = 0; i < total; i++) {
       const t = i / job.fps;
       const png = await shoot(env, page, t);
+      // where words are (this frame and the one before), left out of the frame-to-frame change
+      const boxes = await deadline(env, page.evaluate(TEXT_BOXES), `the text boxes at ${t} s`);
+      const mask = [prevBoxes, boxes]; prevBoxes = boxes;
       if (i % 30 === 0) checkBlocked(env.blocked);
       hashes.push(sha(png).slice(0, 32));
       let st;
       if (ff) {
         if (!ff.stdin.write(png)) await new Promise((ok) => ff.stdin.once("drain", ok));
         st = await lab.evaluate(([id, b]) => window.lab.measure(id, b), [String(i % 2), png.toString("base64")]);
-        st.jump = i ? await lab.evaluate(([x, y]) => window.lab.diff(x, y), [String((i - 1) % 2), String(i % 2)]) : 0;
+        const dd = i ? await lab.evaluate(([x, y, m]) => window.lab.diffPair(x, y, m), [String((i - 1) % 2), String(i % 2), mask]) : null;
+        st.jump = dd ? dd.raw : 0; st.jumpM = dd ? dd.masked : 0;
       } else {
-        st = await lab.evaluate(([b, n]) => window.lab.encAdd(b, n), [png.toString("base64"), i]);
+        st = await lab.evaluate(([b, n, m]) => window.lab.encAdd(b, n, m), [png.toString("base64"), i, mask]);
       }
-      frames.push([+st.mean, +st.std, +st.jump]);
+      frames.push([+st.mean, +st.std, +st.jump, +st.jumpM]);   // change: all pixels; and without the words
       if (keep.has(i)) fs.writeFileSync(outFile(job.root, keep.get(i)), png);
       if ((i + 1) % Math.max(1, job.fps) === 0 || i === total - 1) {
         const el = (Date.now() - t0) / 1000;
@@ -385,8 +451,10 @@ async function grab(job) {
       const g = await lab.evaluate((t) => window.lab.grab(t), s.t + 0.5 / job.fps);   // the middle of the frame: never the one before
       const png = Buffer.from(g.png, "base64");
       await lab.evaluate(([id, b]) => window.lab.measure(id, b), [String(i), g.png]);
-      const r = { t: s.t, mean: g.mean, std: g.std, sha256: sha(png) };
+      const r = { t: s.t, mean: g.mean, std: g.std, clip: g.clip, clipEdge: g.clipEdge, sha256: sha(png) };
       if (s.out) { fs.writeFileSync(outFile(job.root, s.out), png); r.out = s.out; }
+      const ref = s.ref ? served(job.root, s.ref) : null;          // the same frame as rendered: what encoding lost
+      if (ref) r.psnr = await lab.evaluate(([x, y]) => window.lab.psnr(x, y), [fs.readFileSync(ref).toString("base64"), g.png]);
       shots.push(r);
     }
     const diffs = [];
