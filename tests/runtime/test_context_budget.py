@@ -190,8 +190,9 @@ def main() -> int:
 
     rc, secs, u = run(None)
     urg = list((hb / "consumed").glob("*withdrawn_URGENT_root.json"))
+    # the HANDOFF path is absolute (0.1.8, bench v4)
     check("URGENT wrap-up signal sent at wrap_at (withdrawn unread at exit)",
-          bool(urg) and "Write .swarms/HANDOFF.md" in urg[-1].read_text(), [p.name for p in hb.rglob("*URGENT*")])
+          bool(urg) and f"Write {root / '.swarms'}/HANDOFF.md" in urg[-1].read_text(), [p.name for p in hb.rglob("*URGENT*")])
     check("ended between steps at end_at (not after the agent's 60 s)", secs < 30, secs)
     check("exit record: outcome context_budget + peak/budget", u["outcome"]["kind"] == "context_budget"
           and u["context"]["ended"] and u["context"]["peak"] >= mk["end_at"] and u["context"]["first"] == 4000, u)

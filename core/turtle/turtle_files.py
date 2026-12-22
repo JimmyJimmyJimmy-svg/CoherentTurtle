@@ -94,7 +94,8 @@ def snapshot(roots: list[Path]) -> dict:
     """{path: (mtime_ns, size)} of the files under these folders (not .git, logs, node_modules, ...; at most
     SNAP_MAX_FILES, SNAP_MAX_DEPTH levels): compared after a turn to find what its commands wrote."""
     out: dict = {}
-    for r in roots:
+    for r in roots:            # a cap per folder: a big organism folder must not hide the folders the person gave
+        n0 = len(out)
         base = len(Path(r).parts)
         for d, dirs, files in os.walk(r):
             if len(Path(d).parts) - base >= SNAP_MAX_DEPTH:
@@ -107,8 +108,10 @@ def snapshot(roots: list[Path]) -> dict:
                 except OSError:
                     continue
                 out[p] = (st.st_mtime_ns, st.st_size)
-                if len(out) >= SNAP_MAX_FILES:
-                    return out
+                if len(out) - n0 >= SNAP_MAX_FILES:
+                    break
+            if len(out) - n0 >= SNAP_MAX_FILES:
+                break
     return out
 
 

@@ -109,13 +109,41 @@ def snap(root: Path, mid: str) -> dict:
             "patches": sum(_count(p, "*") for p in (root / "patches").glob(f"{mid}-to-*")) if (root / "patches").is_dir() else 0}
 
 
-def diff(root: Path, mid: str, before: dict) -> dict:
+def outside_changes(root: Path, folder_changes, folders=None) -> list[str]:
+    """Absolute paths changed in the turtle's added folders (`turtle folders add`), outside the organism folder (that
+    part is measured by snap/diff with the member's owns) and without the same bookkeeping noise (.swarms/, HANDOFF.md,
+    CANON.md, temp files). folder_changes: [(path, created|edited)] from turtle_files.changed_since."""
+    root = Path(root).resolve()
+    fs = sorted({Path(os.path.realpath(f)) for f in folders or []}, key=lambda x: -len(x.parts))
+    out = []
+    for item in folder_changes or []:
+        p = item[0] if isinstance(item, (list, tuple)) else item
+        if not isinstance(p, str):
+            continue
+        rp = Path(os.path.realpath(p))
+        if rp == root or root in rp.parents:
+            continue
+        # judged below the folder it was given in (a folder may itself sit under a dot-folder): hidden files and
+        # folders (Finder's .DS_Store, .swarms), editor backups, temp files, tool output folders, bookkeeping notes
+        base = next((f for f in fs if f == rp or f in rp.parents), None)
+        rel = rp.relative_to(base).parts if base else (rp.name,)
+        if ".tmp." in rp.name or rp.name in NOISE_NAMES or rp.name.endswith("~") \
+                or any(part.startswith(".") or part in SKIP_DIRS for part in rel):
+            continue
+        out.append(str(rp))
+    return sorted(set(out))
+
+
+def diff(root: Path, mid: str, before: dict, folder_changes=None, folders=None) -> dict:
+    """folder_changes: what changed in the added folders (paths in `folders`) this turn (see outside_changes); counted
+    as work."""
     root = Path(root).resolve()
     after = snap(root, mid)
     m = reg.must_get(reg.load(root), mid)
     mdir = str(reg.member_dir(root, m).relative_to(root)) if m.get("dir") not in (None, ".") else "."
     changed = sorted(k for k, v in after["files"].items() if before["files"].get(k) != v)
     deleted = sorted(k for k in before["files"] if k not in after["files"])
+    changed += outside_changes(root, folder_changes, folders)
     new_walls = [k for k in after["walls"] if k not in before["walls"]]
     written = [k for k in new_walls if Path(k).parent.name.startswith(f"{mid}-to-")]
     bad = [k for k in written if after["walls"][k][0] == "?"]

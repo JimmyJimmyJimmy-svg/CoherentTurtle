@@ -1669,10 +1669,16 @@ def serve_argv(root: Path, ch: dict) -> list[str]:
         # user", common/fit.cpp b13171), so a model a little bigger than GPU memory failed. Engines without --fit
         # (older builds) keep -ngl 99.
         place = ["--fit", "on"] if engine_has_fit(b) else ["-ngl", "99"]
-        # small Macs (owner 2026-12-17, 8 GB froze): one request slot (the turtle sends one at a time) and smaller
+        # one request slot on every machine (the turtle sends one request at a time; 0.1.8: bigger Macs ran 4) and a
+        # bounded prompt cache (llama-server keeps up to 8 GB by default: bench v4 engines grew +7.6 GB), only from
+        # memory left after the model at its context (found.prompt_cache_mb; measurement there). Small Macs (owner 2026-12-17, 8 GB froze): also smaller
         # batches. Measured 2026-12-17 (4B at 16k, llama.cpp b13171, CPU box): peak 4165-4343 MB -> 3714 MB.
-        if (proc.memory().get("total_mb") or 0) and (proc.memory().get("total_mb") or 0) <= fitmod.SMALL_MAC_MB:
-            place += ["-np", "1", "-ub", "256", "-b", "1024"]
+        ram = proc.memory().get("total_mb") or 0
+        place += ["-np", "1"]
+        if _binary_knows(Path(b).parent, ["--cache-ram"]):
+            place += ["--cache-ram", str(_prompt_cache_for(ch, ram))]
+        if ram and ram <= fitmod.SMALL_MAC_MB:
+            place += ["-ub", "256", "-b", "1024"]
         return [str(b), "-m", ch["path"], "--host", "127.0.0.1", "--port", str(ch["port"]),
                 "-c", str(ch["context"])] + place + ["--jinja", "-a", ch["model"], "--no-webui",
                 "-ctk", "q8_0", "-ctv", "q8_0", "--api-key-file", str(kf)] + (
@@ -1688,6 +1694,23 @@ def serve_argv(root: Path, ch: dict) -> list[str]:
     return [py, str(KIT / "core" / "model" / "keyed_proxy.py"), "--listen", str(ch["port"]), "--key-file", str(kf),
             "--upstream-port", str(up), "--", py, "-m", "mlx_lm.server", "--model", ch["path"], "--host", "127.0.0.1",
             "--port", str(up), "--allowed-origins", "http://127.0.0.1:1"] + extra
+
+
+def _prompt_cache_for(ch: dict, ram: int) -> int:
+    """--cache-ram for this choice on this machine (found.prompt_cache_mb); 0 when the model's size cannot be read."""
+    p = Path(ch.get("path") or "")
+    try:
+        w = sum(x.stat().st_size for x in fitmod.split_parts(p) if x.is_file()) / (1 << 20)
+    except OSError:
+        return 0
+    if not w:
+        return 0
+    try:                       # a vision projector is loaded next to the model (--mmproj): counted with it
+        pj = projector_for(ch)
+        w += pj.stat().st_size / (1 << 20) if pj else 0
+    except OSError:
+        pass
+    return fitmod.prompt_cache_mb(w, fitmod.kv_mb_per_1k(p), int(ch.get("context") or fitmod.LAUNCH_CTX), ram)
 
 
 def engine_has_fit(b: Path) -> bool:

@@ -231,14 +231,33 @@ check("serve: keyed proxy in front, `python -m runtime_mlx.cli serve <dir>` on l
 gch = {"engine": "llama.cpp", "port": 18999, "path": str(g4), "context": 16384, "model": "qwen3.5-4b"}
 M.choice_bin = lambda ch: W / "llama-server"
 M.engine_has_fit = lambda b: True
+real_knows = M._binary_knows
+M._binary_knows = lambda d, words: words == ["--cache-ram"]      # an engine build that has --cache-ram
 M.proc.memory = lambda: {"total_mb": 8192, "available_mb": 3000, "pressure": "normal"}
 a8 = M.serve_argv(org, gch)
 M.proc.memory = lambda: {"total_mb": 65536, "available_mb": 30000, "pressure": "normal"}
 a64 = M.serve_argv(org, gch)
+M.proc.memory = lambda: {"total_mb": 12288, "available_mb": 8000, "pressure": "normal"}
+a16 = M.serve_argv(org, gch)
+a16_32 = M.serve_argv(org, {**gch, "context": 262144})        # the model at a context that leaves no room over
+M._binary_knows = lambda d, words: False                     # an older build without --cache-ram
+a64_old = M.serve_argv(org, gch)
+M._binary_knows = real_knows
 M.proc.memory = real_mem
-check("llama.cpp on an 8 GB Mac: one slot, smaller batches (-np 1 -ub 256 -b 1024)",
-      " -np 1 -ub 256 -b 1024" in " ".join(a8), a8)
-check("... bigger Macs keep the arguments they had", "-np" not in a64 and "-ub" not in a64, a64)
+j8, j64 = " ".join(a8), " ".join(a64)
+check("llama.cpp on an 8 GB Mac: one slot, no prompt cache, smaller batches (-np 1 --cache-ram 0 -ub 256 -b 1024)",
+      " -np 1 --cache-ram 0 -ub 256 -b 1024" in j8, a8)
+check("0.1.8: bigger Macs also run one slot with a bounded prompt cache (llama-server's default keeps 8 GB)",
+      " -np 1 --cache-ram 1024" in j64 and "-ub" not in a64, a64)
+check("... 12 GB with room left after the model: 1024; at a context that leaves none: 0 (model first)",
+      a16[a16.index("--cache-ram") + 1] == "1024" and a16_32[a16_32.index("--cache-ram") + 1] == "0", (a16, a16_32))
+check("... an engine without --cache-ram is not given it (one slot still)", "--cache-ram" not in a64_old
+      and "-np" in a64_old, a64_old)
+w4 = g4.stat().st_size / (1 << 20)
+check("prompt cache: never on small Macs, never with unknown memory",
+      F.prompt_cache_mb(w4, F.kv_mb_per_1k(g4), 8192, 8192) == 0 and F.prompt_cache_mb(w4, None, 8192, 0) == 0)
+check("prompt cache: the fit rules are unchanged by it (need_mb has no cache term)",
+      F.need_mb(w4, 17, 16384) == int(w4 + 17 * 16 + F.SERVER_MB + F.ENGINE_OVERHEAD_MB))
 ink3 = W / "ink3"
 ink3.mkdir()
 (ink3 / "split.json").write_text(json.dumps({"format": "inkling2-split-v3", "ram_budget_bytes": 3880000000}))

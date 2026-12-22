@@ -646,13 +646,15 @@ def _released(root: Path, c: dict, hold: dict, cfg: dict) -> bool:
 # ------------------------------------------------------------------ the task given to a turn
 def build_task(root: Path, c: dict, cfg: dict, stats: dict, limits: dict) -> str:
     if "wind_down" in c["kinds"] or c.get("_phase") == "WIND_DOWN":
-        return ("The organism is winding down: the spending limit or end date is near. Write .swarms/HANDOFF.md and a "
-                "report wall to the owner: what is done, what is open, what you recommend next. Start nothing new.\n")
+        return (f"The organism is winding down: the spending limit or end date is near. Write "
+                f"{where_lines(root, c['member'])[0]}/HANDOFF.md and a report wall to the owner: what is done, what is "
+                "open, what you recommend next. Start nothing new.\n")
     parts = []
     ms = (stats.get("members") or {}).get(c["member"], {})
     if ms.get("needs_recovery"):
         parts.append(f"Your previous session ended before it finished ({ms.get('last_outcome', 'unknown')}"
-                     f"{': ' + ms['last_stop'] if ms.get('last_stop') else ''}). Read HANDOFF.md and state.json first "
+                     f"{': ' + ms['last_stop'] if ms.get('last_stop') else ''}). Read {where_lines(root, c['member'])[0]}"
+                     "/HANDOFF.md and state.json (same folder) first "
                      "and check for half-written files before new work.")
         if str(ms.get("last_stop", "")).startswith("no output"):
             parts.append("Your last step ran a long time with no output and hit the stall limit. Commands still "
@@ -695,7 +697,7 @@ def build_task(root: Path, c: dict, cfg: dict, stats: dict, limits: dict) -> str
         parts.append("Members have finished turns since you last ran: read their reports, then plan the next steps "
                      "(directive walls to the members that should act next), and end.")
     if not parts:
-        parts.append("Continue your work from HANDOFF.md.")
+        parts.append(f"Continue your work from {where_lines(root, c['member'])[0]}/HANDOFF.md.")
     # how to ask for a picture is in every session's prompt (core/water/prompt.py picture_lines, both modes)
     parts.append(f"Limits for this turn: {limits['minutes']:.0f} minutes, {limits['steps']} model steps.")
     return "\n\n".join(parts) + "\n"
@@ -866,6 +868,23 @@ def engine_failure(root: Path, cur: dict, outcome: str, log: str | None, t0: flo
 
 
 CONTEXT_SPLIT = "The job did not fit one session: if more than one independent part is left (e.g. pages, game logic, tests), do not go on alone part by part; write a ## Plan with parts in .swarms/HANDOFF.md now (one line each: - <name>: owns <files>; <what>; check <command>), write the shared core, and end: the harness makes one member per part, runs each in its own session and gives you the join (canon SA-2 (ii), SA-1, SA-4). "      # same text as core/water/run_session.py SPLIT (both modes)
+def where_lines(root: Path, mid: str) -> tuple[str, str]:
+    """(the member's .swarms folder, a sentence naming the folders the owner gave the turtle), both absolute: a
+    continuation that said '.swarms/HANDOFF.md' was read relative to wherever the model had gone (bench v4: handoffs
+    and part of the deliverable ended up in the wrong folder after overflow chains)."""
+    try:
+        sw = str(reg.member_dir(root, reg.must_get(reg.load(root), mid)) / ".swarms")
+    except (Exception, SystemExit):      # noqa: BLE001
+        sw = str(root / ".swarms")
+    try:
+        fs = [f["path"] for f in access.folders(sdir(root))]
+    except Exception:      # noqa: BLE001
+        fs = []
+    given = (f"The work itself goes in the folder the task names (folders you were given: {', '.join(fs)}), never in "
+             f"{sw}. " if fs else "")
+    return sw, given
+
+
 CUT_MAX = 8          # continuations of one request after cut-off answers, then it ends with a plain reason
 
 
@@ -2140,6 +2159,7 @@ class Loop:
         env["ORGANISM_CAP_BROWSER"] = "1" if cap.get("browser") else "0"
         env["ORGANISM_CAP_PICTURES"] = "1" if cap.get("pictures") else "0"
         env["ORGANISM_ALLOWED_DIRS"] = json.dumps(access.allowed_forms(self.s, root))    # (a name may hold ':')
+        env["ORGANISM_GIVEN_FOLDERS"] = json.dumps([f["path"] for f in access.folders(self.s)])   # run_session's notes
         tap = start_tap(root, c["pipe"]) if c.get("billing") == "local" else None
         if tap:         # the live view sees the answer as it is written; the session's requests pass unchanged
             env["ORGANISM_OPEN_TAP"] = tap["url"]
@@ -2296,8 +2316,9 @@ class Loop:
                               else float(cfg["stop_grace_sec"]) + 330)    # the model is gone: no slow wind-down
                 threading.Thread(target=lambda: subprocess.run(
                     [str(KIT / "bin" / "organism"), "stop", mid, "--grace", str(grace), "--from", "root", "--message",
-                     f"Turn ending ({why}): finish the current step, write .swarms/HANDOFF.md, update state.json, "
-                     "then end the session."], capture_output=True,
+                     f"Turn ending ({why}): finish the current step, write {where_lines(root, mid)[0]}/HANDOFF.md, "
+                     f"update {where_lines(root, mid)[0]}/state.json, then end the session. "
+                     f"{where_lines(root, mid)[1]}".strip()], capture_output=True,
                     env={**os.environ, "ORGANISM_ROOT": str(root)}), daemon=True).start()
             elif not warned and not stopping and (el > cap_s * float(cfg["wrap_up_at"])
                                                   or meter.sleeps >= int(cfg["sleep_polls"])
@@ -2305,8 +2326,9 @@ class Loop:
                 warned = True
                 msg = ("You are waiting or polling: nothing else runs while you work, so end the session now; you will "
                        "be started again when there is something new." if meter.sleeps >= int(cfg["sleep_polls"]) else
-                       "This turn is close to its limit: wrap up, write .swarms/HANDOFF.md and your report wall, then "
-                       "end (organism turtle again --why ... for more).")
+                       f"This turn is close to its limit: wrap up, write {where_lines(root, mid)[0]}/HANDOFF.md and "
+                       "your report wall, then end (organism turtle again --why ... for more). "
+                       + where_lines(root, mid)[1]).strip()
                 subprocess.run([str(KIT / "bin" / "organism"), "urgent", "send", mid, "--message", msg],
                                capture_output=True, env={**os.environ, "ORGANISM_ROOT": str(root)})
             if stopping and self.stop_ev.is_set() and not cur.get("stop_capped"):
@@ -2423,8 +2445,25 @@ class Loop:
             usd, csrc = float(u["cost_usd_reported"]), "reported"
         prog: dict = {}
         quarantined: list[str] = []
+        # the granted folders' before/after, once: progress counts work done there (bench v4: work in a folder added
+        # with `turtle folders add` was invisible, so correct work was held as '8 turns without changing any work')
+        self.files_changed = None
+        self.files_before_set = None
+        fb = getattr(self, "files_before", None)
+        if fb is not None:
+            try:
+                self.files_changed = artifacts.changed_since(
+                    fb, access.allowed_roots(self.s, root)[:1 + len(access.folders(self.s))])
+            except Exception:      # noqa: BLE001 -- a file scan must never fail a turn
+                self.files_changed = None
+            self.files_before = None
+            self.files_before_set = set(fb)
         if before is not None:
-            prog = progress.diff(root, mid, before)
+            try:
+                given = [f["path"] for f in access.folders(self.s)]
+            except Exception:      # noqa: BLE001
+                given = []
+            prog = progress.diff(root, mid, before, folder_changes=self.files_changed, folders=given)
         else:
             for f in (root / "walls").glob(f"{mid}-to-*/*.json"):
                 try:
@@ -2496,10 +2535,12 @@ class Loop:
                 base = root
             tool = artifacts.from_log(Path(log), Path(base)) if log else []
             items = list(tool) + [(str(root / rel), "edited") for rel in changed_sample if isinstance(rel, str)]
-            fb = getattr(self, "files_before", None)
-            if fb is not None:
-                items += artifacts.changed_since(fb, access.allowed_roots(self.s, root)[:1 + len(access.folders(self.s))])
-                self.files_before = None
+            fchg = getattr(self, "files_changed", None)
+            if fchg is not None:
+                items += fchg
+                self.files_changed = None
+            fb = getattr(self, "files_before_set", None)
+            self.files_before_set = None
             roots = access.allowed_roots(self.s, root)
             files = artifacts.ranked(items, roots, {os.path.normpath(p) for p, _a in tool})
             try:
@@ -2509,7 +2550,7 @@ class Loop:
             except (Exception, SystemExit):      # noqa: BLE001
                 apps = []
             main, kind = artifacts.main_result(final_text(root, log) if log else None, files, apps, roots)
-            out.update(items=items, before=set(fb) if fb else None, main=main, main_kind=kind, files=files[:40])
+            out.update(items=items, before=fb or None, main=main, main_kind=kind, files=files[:40])
         except Exception as e:      # noqa: BLE001 -- a record of files must never fail a turn
             notice(root, f"could not list this turn's files: {type(e).__name__}", "info")
         return out
@@ -2605,7 +2646,7 @@ class Loop:
             ms["last_outcome"] = "context_budget" if rec.get("context_full") else "cut_off"
             ms["last_stop"] = ""
             ms["cut_streak"] = int(ms.get("cut_streak", 0)) + 1       # continuations without an owner request
-            left = []
+            left, conts = [], []
             for r in cur.get("refs", []):
                 if not sense.is_request_ref(r):
                     continue
@@ -2616,6 +2657,23 @@ class Loop:
                 except OSError:
                     q = {}
                 if not q:
+                    continue
+                if q.get("kind") == "again" and q.get("continuation") and not (q.get("plan_join")
+                                                                                and not rec.get("plan_wait")):
+                    # the turtle's own continuation note: the next one replaces it. Kept open it was pasted into every
+                    # later task as well (bench v4: task 895 -> 7,623 bytes over 9 sessions at 8K); one open per member
+                    conts.append(r)
+                    q.update(outcome="superseded", turn_id=cur.get("turn_id"), ended_at=rec.get("ended_at"),
+                             reason="replaced by the next continuation")
+                    q.pop("waiting_on", None)
+                    try:
+                        wj(src, q)
+                        dst = src.parent / "done" / src.name
+                        no_links(dst)
+                        dst.parent.mkdir(parents=True, exist_ok=True)
+                        tree_move(src, dst)
+                    except OSError:
+                        pass
                     continue
                 n = int(q.get("continuations") or 0) + 1
                 if n <= CUT_MAX:
@@ -2650,28 +2708,54 @@ class Loop:
                         tree_move(src, dst)
                     except OSError:
                         pass
-            if left or not any(sense.is_request_ref(r) for r in cur.get("refs", [])) and \
-                    int(ms.get("cut_streak", 0)) < CUT_MAX:
+            asked = [r for r in cur.get("refs", []) if sense.is_request_ref(r) and r not in conts]
+            if left or not asked and int(ms.get("cut_streak", 0)) < CUT_MAX:
                 cap = rec.get("cap")
                 c = rec.get("context") or {}
+                sw, given = where_lines(root, mid)
+                for f2, q2 in sense.open_requests(root):      # newest wins: one open continuation per member
+                    if q2.get("kind") == "again" and q2.get("member") == mid and q2.get("continuation") \
+                            and q2.get("by") == "turtle" and f2.parent == sense.requests_dir(root) \
+                            and not (q2.get("plan_join") and not rec.get("plan_wait")):
+                        try:
+                            no_links(f2)
+                            q2.update(outcome="superseded", ended_at=rec.get("ended_at"),
+                                      reason="replaced by the next continuation")
+                            wj(f2, q2)
+                            dst = f2.parent / "done" / f2.name
+                            dst.parent.mkdir(parents=True, exist_ok=True)
+                            tree_move(f2, dst)
+                        except OSError:
+                            pass
                 why = (rec["plan_next"] if rec.get("plan_next") else
                        "the parts of your plan have ended (the harness ran each part's check; the results are in "
                        "your prompt). Join them now: run the check of the whole job, fix small seams, then mark the "
-                       "plan done in HANDOFF.md ('Plan: done')." if rec.get("plan_wait") else
+                       f"plan done in {sw}/HANDOFF.md ('Plan: done')." if rec.get("plan_wait") else
                        "your previous session used its context budget (about "
                        f"{int(c.get('peak') or 0):,} of {int(c.get('budget') or 0):,} tokens) before the work was "
-                       "finished. Continue the same work: read .swarms/HANDOFF.md and .swarms/state.json first, check "
-                       "files the previous session was writing (they may be half-written), then do the next step. Keep "
-                       "reads small (read files in parts, search before reading). "
-                       + CONTEXT_SPLIT.replace("<you>", mid) + "If the work is finished, say so in HANDOFF.md and end."
+                       f"finished. Continue the same work: read {sw}/HANDOFF.md and {sw}/state.json first, check "
+                       "files the previous session was writing (they may be half-written), then do the next step. "
+                       + given + "Keep reads small (read files in parts, search before reading). "
+                       + CONTEXT_SPLIT.replace("<you>", mid).replace(".swarms/HANDOFF.md", f"{sw}/HANDOFF.md")
+                       + f"If the work is finished, say so in {sw}/HANDOFF.md and end."
                        if rec.get("context_full") else
                        "your last answer was cut off at the model's length limit"
                        + (f" (about {cap} tokens)" if cap else "") + " before the work was finished. Continue "
-                       "where it stopped: look at what was written (files, HANDOFF.md), then go on. Write long "
+                       f"where it stopped: look at what was written (files, {sw}/HANDOFF.md), then go on. " + given +
+                       "Write long "
                        "files in parts: create with the first part, then add the rest with further edits.")
                 enqueue(root, mid, "again", by="turtle", why=why,
                         extra={"turn": cur.get("turn_id"), "continuation": True,
                                **({"plan_join": True} if rec.get("plan_wait") else {})})
+            elif conts and not asked:      # a member's own chain reached CUT_MAX: its last note ends with the reason
+                for r in conts:
+                    d = sense.ref_file(root, r)
+                    d = d.parent / "done" / d.name
+                    q = rj(d, {}) if d.is_file() and not d.is_symlink() else {}
+                    if q:
+                        q.update(outcome="cut_off", reason=f"{CUT_MAX} continuations in a row: not continued again; "
+                                 "split the work into smaller pieces or use a model with a larger context")
+                        wj(d, q)
         else:
             holds.pop(cred, None)
             ms.pop("cut_streak", None)

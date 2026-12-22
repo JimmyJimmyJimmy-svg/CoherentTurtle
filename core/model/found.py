@@ -321,6 +321,14 @@ ENGINE_OVERHEAD_MB = 400       # what the engine took beyond that estimate on th
                                # 4B, N=1 per row: engine RSS +300 to +950 MB over the prediction, 16k worst). Added to
                                # every prediction (0.1.6): an 8 GB Mac now gets 4B at 8k, not 16k; the memory guard
                                # stays the backstop for the larger readings until a Metal Mac is measured.
+PROMPT_CACHE_MB = 1024         # llama-server --cache-ram above SMALL_MAC_MB (its default 8192 MiB was never limited: engines
+                               # grew up to +7.6 GB per bench row, bench v4 2026-12-22). Measured 2026-12-22 (4B at 16k,
+                               # -np 1, b13171, CPU box, N=1, scratch/cacheram): a 1.9K-token prompt, then a short other
+                               # one, then the first again: 0 -> re-read in full (1,877 tokens, 94 s), 256 -> in full
+                               # (129 s), 1024 -> 521 tokens (22 s), 8192 -> 521 (25 s); RSS at the end 3.8 / 4.5 / 4.5 /
+                               # 4.6 GB. Only memory left in the model budget after the model at its context is given to
+                               # it (prompt_cache_mb), never on small machines: memory and context before speed (Turtle
+                               # binder). CONVENTIONAL until a Metal Mac is measured.
 SMALL_MAC_MB = 9000            # machines up to this much memory are "small" (8 GB Macs report 8192)
 SMALL_CTX = 16384              # small machines: the context is at most this (owner 2026-12-17: an 8 GB Mac swapped
                                # and froze with the 4B model at 32k; a user uninstalled)
@@ -363,7 +371,7 @@ def kv_mb_per_1k(p: Path | None) -> float | None:
 
 def need_mb(weights_mb: float, kv1k: float | None, ctx: int) -> int:
     """Memory a text model needs loaded at a context: weights (the file size: mmap), KV cache, engine buffers and the
-    measured engine overhead."""
+    measured engine overhead. The prompt cache is not in it: it only gets memory left over (prompt_cache_mb)."""
     return int(weights_mb + (kv1k if kv1k is not None else KV_MB_PER_1K) * ctx / 1024 + SERVER_MB + ENGINE_OVERHEAD_MB)
 
 
@@ -401,6 +409,20 @@ def fit_context(weights_mb: float, kv1k: float | None, ram_mb: int, want: int | 
         if c >= MIN_CTX and need_mb(weights_mb, kv1k, c) <= budget:
             return c
     return None
+
+
+def prompt_cache_mb(weights_mb: float, kv1k: float | None, ctx: int, ram_mb: int) -> int:
+    """llama-server's prompt cache (--cache-ram, MiB) for a model at ctx on a machine with ram_mb: PROMPT_CACHE_MB when
+    that much is left in the model budget (and under Metal's line on Apple silicon) after the model at its context,
+    else 0. The model and its context come first; the cache only speeds up a prompt that comes back after another one
+    (measured: at 256 MiB nothing was reused, so a smaller cache is not offered). 0 on small machines and when
+    the memory is unknown."""
+    if not ram_mb or ram_mb <= SMALL_MAC_MB:
+        return 0
+    budget = model_budget_mb(ram_mb)
+    if APPLE_SILICON:
+        budget = min(budget, metal_limit_mb(ram_mb))
+    return PROMPT_CACHE_MB if budget - need_mb(weights_mb, kv1k, ctx) >= PROMPT_CACHE_MB else 0
 
 
 def tensor_bytes(dims: tuple, t: int) -> int | None:
