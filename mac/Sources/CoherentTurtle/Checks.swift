@@ -274,6 +274,14 @@ enum Checks {
                              ("project-plan-needs-fix", 35), ("settings-ability-card", 36)] {
             shots.append((name, model(state()), kind))
         }
+        // 0.1.8-test.1: frontier models (Settings section, the connect sheet, the ask window: waiting, blocked, sent)
+        let fm = model(state())
+        fm.router.status = RouterSamples.settings
+        fm.routerWaiting = 1
+        for (name, kind) in [("settings-frontier-models", 37), ("sheet-router-connect", 38), ("sheet-router-ask", 39),
+                             ("sheet-router-ask-blocked", 40), ("sheet-router-ask-done", 41)] {
+            shots.append((name, fm, kind))
+        }
         var index: [[String: Any]] = []
         for (name, m, kind) in shots {
             for dark in [false, true] {
@@ -400,6 +408,28 @@ enum Checks {
                                                 Section("Turtle mesh") { AbilityCardBox(sample: PlanSamples.card) }
                                               }.formStyle(.grouped).background(Color(nsColor: .windowBackgroundColor)),
                                               model: m, dark: dark, size: CGSize(width: 480, height: 360))
+                case 37:
+                    shot = await Snapshot.png(Form { FrontierModelsSection() }.formStyle(.grouped)
+                                                .background(Color(nsColor: .windowBackgroundColor)),
+                                              model: m, dark: dark, size: CGSize(width: 480, height: 900))
+                case 38:
+                    if let p = RouterSamples.settings?.providers.first {
+                        shot = await Snapshot.png(RouterConnectSheet(rm: m.router, provider: p) {}
+                                                    .background(Color(nsColor: .windowBackgroundColor)),
+                                                  model: m, dark: dark)
+                    } else {
+                        shot = (nil, 0)
+                    }
+                case 39, 40, 41:
+                    let sample = kind == 39 ? RouterSamples.waiting : kind == 40 ? RouterSamples.blocked : RouterSamples.done
+                    if let a = sample {
+                        shot = await Snapshot.png(RouterAskView(rm: m.router, ask: a).padding(20)
+                                                    .frame(width: 580, height: 860, alignment: .top)
+                                                    .background(Color(nsColor: .windowBackgroundColor)),
+                                                  model: m, dark: dark, size: CGSize(width: 580, height: 860))
+                    } else {
+                        shot = (nil, 0)
+                    }
                 default: shot = await Snapshot.png(PanelView().background(Color(nsColor: .windowBackgroundColor)),
                                                               model: m, dark: dark)
                 }

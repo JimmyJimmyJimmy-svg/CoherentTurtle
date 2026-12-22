@@ -48,7 +48,7 @@ usage: organism <command> [args]   (every command takes --help)
                                     opt-in turtle-to-turtle pings (off until you agree; see explain)
   mesh project explain|on|new|invite|look|join|admit|sync|show|wall|deliver|accept|cut|leave|record
                                     turtle projects over a shared folder (nothing is run)
-  router status|connect|revoke|cap|price|files|forget
+  router status|connect|revoke|cap|price|files|forget|asks|show|ask|agree|cancel|send
                                     opt-in: one part of a job to a frontier model you connected (asks first)
   sensors drift|host                discipline-drift sensor / host watchdog (file surprises)
   cron print|install [--yes]        the generic crontab for this organism

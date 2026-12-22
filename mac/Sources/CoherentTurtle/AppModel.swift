@@ -198,6 +198,10 @@ final class AppModel: ObservableObject {
         try? p.run()
     }
     let service = BackgroundService()
+    /// 0.1.8-test.1: frontier models (opt-in): Settings > Frontier models and the ask window (Frontier.swift)
+    let router = RouterModel()
+    /// asks waiting for the person's yes (the main window's line); from `router status`
+    @Published var routerWaiting = 0
     lazy var windows = Windows(model: self)
     private var timer: Timer?
     private var polling = false
@@ -223,6 +227,7 @@ final class AppModel: ObservableObject {
             ?? Bundle.main.resourceURL!.appendingPathComponent("toolkit")
         self.toolkit = Toolkit(kit: kit)
         self.state = state
+        router.preview = preview
         if !preview {
             config = AppConfig.load(from: places.config)
             if let p = config.organismPath { toolkit.organism = URL(fileURLWithPath: p) }
@@ -398,6 +403,9 @@ final class AppModel: ObservableObject {
         }
         // internet projects (0.1.6): fetch from the other members too (a no-op refusal while projects are off)
         if meshTick % 12 == 7 { Task { _ = await ProjectsModel.call(toolkit, ["sync"], timeout: 120) } }
+        // frontier models (0.1.8-test.1, opt-in): asks waiting for a yes. Every tick (5 s) while a provider is
+        // connected or something waits; about once a minute otherwise (nothing can be sent then anyway)
+        if routerActive || meshTick % 12 == 3 { Task { await self.readRouter() } }
         // an engine problem: look once per problem for Unsloth Studio's server (offered as a fix)
         if let i = Presenter.engineIssue(s) {
             if i.line != unslothCheckedFor {
@@ -431,6 +439,20 @@ final class AppModel: ObservableObject {
             for p in posts { Notifier.shared.post(p, name: turtleName) }
             saveConfig(onlyIfChanged: true)
         }
+    }
+
+    /// Read `router status` often only when it matters: before the first read, or while an ask waits (otherwise
+    /// about once a minute, through the mesh tick).
+    var routerActive: Bool {
+        guard let s = router.status else { return true }
+        return s.waiting > 0
+    }
+
+    func readRouter() async {
+        guard !preview else { return }
+        let s = await router.load(toolkit, quiet: true)
+        let w = s?.waiting ?? 0
+        if w != routerWaiting { routerWaiting = w }
     }
 
     private var lastSaved: AppConfig?

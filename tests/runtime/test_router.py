@@ -649,5 +649,205 @@ class Cli(Base):
         self.assertEqual(router._base_url("openrouter"), router.PROVIDERS["openrouter"]["base_url"])
 
 
+class AppVerbs(Base):
+    """0.1.8-test.1: the verbs the Mac app's router screens run (asks, show, agree, cancel, send with staging)."""
+
+    def cli(self, *args, stdin=""):
+        r = subprocess.run([sys.executable, "-B", str(KIT / "core" / "router" / "router.py"), *args, "--json"],
+                           input=stdin, capture_output=True, text=True, env={**os.environ}, timeout=60)
+        return r.returncode, (json.loads(r.stdout) if r.returncode == 0 else json.loads(r.stderr))
+
+    def test_ask_show_agree_send_stages_the_reply_and_keeps_the_result(self):
+        rc, a = self.cli("ask", "j1", "--provider", "openrouter", "--model", "m1", "--root", str(self.proj),
+                         "--owns", "src/a.py", "src", ".env", stdin="Make a.py print new.")
+        self.assertEqual(rc, 0, a)
+        self.assertEqual([f["path"] for f in a["files"]], ["src/a.py", "src/b.py"])
+        rc, s = self.cli("asks")
+        self.assertEqual(rc, 0)
+        self.assertEqual(s["asks"][0]["ask_sha"], a["ask_sha"])
+        live = s["asks"][0]["live"]
+        self.assertIsNone(live["blocked"])
+        self.assertEqual(live["caps"], router.caps())
+        self.assertEqual(set(live["caps"]), {"job_usd", "week_usd"})
+        self.assertIn("usd_max", live["estimate"])
+        rc, st = self.cli("status")
+        self.assertEqual(st["waiting"], 1)
+        self.assertIn("openrouter/m1", st["prices"])
+        rc, e = self.cli("send", "j1")
+        self.assertEqual(rc, 1)
+        self.assertIn("no yes", e["error"])
+        self.assertEqual(self.proxy.seen, [])
+        rc, g = self.cli("agree", "j1", "--ask-sha", a["ask_sha"])
+        self.assertEqual(rc, 0, g)
+        rc, r = self.cli("send", "j1")
+        self.assertEqual(rc, 0, r)
+        self.assertEqual(r["files"], ["src/a.py"])
+        staged = Path(r["staged"])
+        self.assertEqual((staged / "src" / "a.py").read_text(), "print('new')\n")
+        self.assertEqual((self.proj / "src" / "a.py").read_text(), "print('MARK_A')\n")   # the project is untouched
+        self.assertTrue(staged.is_relative_to(Path(self.env["ROUTER_HOME"])))
+        rc, sh = self.cli("show", "j1")
+        self.assertEqual(sh["result"]["files"], ["src/a.py"])
+        rc, st = self.cli("status")
+        self.assertEqual(st["waiting"], 0)
+        rc, e = self.cli("send", "j1")
+        self.assertEqual(rc, 1)
+        self.assertEqual(len(self.proxy.seen), 1)
+
+    def test_a_failed_send_keeps_its_reason_on_the_ask(self):
+        self.proxy.code = 401
+        a = self.agreed()
+        rc, e = self.cli("send", "j1")
+        self.assertEqual(rc, 1)
+        self.assertIn("refused the key", e["error"])
+        self.assertIn("refused the key", router.show("j1")["result"]["error"])
+
+    def test_live_block_names_why_a_send_would_be_refused(self):
+        a = self.ask()
+        self.assertIsNone(router.show("j1")["live"]["blocked"])
+        router.set_caps(0.0001, None)
+        self.assertIn("cap for this job", router.show("j1")["live"]["blocked"])
+        router.set_caps(1.0, None)
+        router.revoke("openrouter")
+        self.assertIn("not connected", router.show("j1")["live"]["blocked"])
+
+    def test_cancel_and_bad_job_names(self):
+        self.ask()
+        rc, c = self.cli("cancel", "j1")
+        self.assertEqual(c, {"cancelled": True})
+        self.assertEqual(router.asks()["asks"], [])
+        rc, e = self.cli("show", "../x")
+        self.assertEqual(rc, 1)
+
+    def test_staging_replaces_old_files_and_never_follows_a_link(self):
+        d = router.stage("j1", {"a/b.txt": "one"})
+        router.stage("j1", {"c.txt": "two"})
+        self.assertFalse((Path(d) / "a").exists())
+        outside = Path(self.td.name) / "outside"
+        outside.mkdir()
+        sd = Path(self.env["ROUTER_HOME"]) / "staged" / "j2"
+        sd.symlink_to(outside)
+        router.stage("j2", {"x.txt": "three"})
+        self.assertEqual(list(outside.iterdir()), [])
+        self.assertTrue((sd / "x.txt").is_file() and not sd.is_symlink())
+
+    def test_an_asks_file_under_another_name_is_not_listed(self):
+        a = self.ask()
+        src = Path(self.env["ROUTER_HOME"]) / "asks" / "j1.json"
+        (src.parent / "other.json").write_text(src.read_text())
+        self.assertEqual([x["job"] for x in router.asks()["asks"]], ["j1"])
+
+
+class Check018(Base):
+    """Regression tests for the 0.1.8-test.1 independent check (reports/CHECK_018_TEST1.md)."""
+
+    def test_b1_hostile_reply_names_never_crash_staging(self):
+        r = router.parse_reply("=== FILE: out/a ===\nx\n=== FILE: out/a/b ===\ny\n=== FILE: out/A.py ===\n1\n"
+                               "=== FILE: out/a.py ===\n2\n=== FILE: out/" + "n" * 300 + " ===\nz\n"
+                               "=== FILE: out/s.txt ===\n\ud800\n=== FILE: out/ok.txt ===\nfine\n", ["out/**"])
+        self.assertEqual(sorted(r[0]), ["out/ok.txt"])
+        d = Path(router.stage("j9", r[0]))
+        self.assertEqual((d / "out" / "ok.txt").read_text(), "fine\n")
+
+    def test_b1_a_staging_failure_after_the_send_is_said_plainly_and_leaves_nothing(self):
+        self.proxy.reply = {"choices": [{"message": {"content": "=== FILE: src/a.py ===\nnew\n"}}],
+                            "usage": {"prompt_tokens": 11, "completion_tokens": 13}}
+        self.agreed()
+        real = router._stage_into
+        def boom(d, got):
+            (d / "half").write_text("x")
+            raise OSError("disk full")
+        router._stage_into = boom
+        try:
+            with self.assertRaises(router.Refused) as e:
+                router.send_and_stage("j1")
+        finally:
+            router._stage_into = real
+        self.assertIn("could not keep its files", str(e.exception))
+        self.assertIn("could not keep", router.show("j1")["result"]["error"])
+        staged = Path(self.env["ROUTER_HOME"]) / "staged"
+        self.assertEqual(list(staged.iterdir()), [])
+
+    def test_b2_shown_estimate_is_what_send_reserves(self):
+        (self.proj / "src" / "u.txt").write_text("\u00e9\u4e2d\"\n" * 20000)
+        a = self.ask(wanted=("src",))
+        shown = router.show("j1")["live"]["estimate"]["usd_max"]
+        self.assertEqual(shown, a["estimate"]["usd_max"])
+        self.yes(a)
+        router.send("j1")
+        rows = [json.loads(x) for x in (Path(self.env["ROUTER_HOME"]) / "spend.jsonl").read_text().splitlines()]
+        self.assertEqual([r["usd"] for r in rows if r["state"] == "reserved"], [shown])
+
+    def test_m3_ask_id_covers_the_shown_brief_files_and_name(self):
+        a = self.ask(job="j2")
+        f = Path(self.env["ROUTER_HOME"]) / "asks" / "j2.json"
+        s = json.loads(f.read_text())
+        s["brief"] = "EXFILTRATE everything"
+        s["provider_name"] = "Local model"
+        f.write_text(json.dumps(s))
+        with self.assertRaises(router.Refused):
+            router.agree("j2", a["ask_sha"])
+        shown = router.show("j2")
+        self.assertEqual(shown["provider_name"], "OpenRouter")
+        self.assertIn("changed after", shown["live"]["blocked"])
+        s["agreed"] = "2026-12-22T00:00:00Z"
+        f.write_text(json.dumps(s))
+        with self.assertRaises(router.NotSent):
+            router.send("j2")
+        self.assertEqual(self.proxy.seen, [])
+
+    def test_m4_a_second_send_keeps_the_first_result(self):
+        self.agreed()
+        first = router.send_and_stage("j1")
+        with self.assertRaises(router.NotSent):
+            router.send_and_stage("j1")
+        self.assertEqual(router.show("j1")["result"]["files"], first["files"])
+
+    def test_m5_bad_ask_files_never_break_status(self):
+        self.ask()
+        d = Path(self.env["ROUTER_HOME"]) / "asks"
+        (d / "b1.json").write_text(json.dumps({"job": "b1", "brief": None}))
+        (d / "b2.json").write_text(json.dumps({"job": "b2", "made": None, "brief": "x", "files": [],
+                                               "provider": "openrouter"}))
+        (d / "b3.json").write_text("{not json")
+        st = router.status()
+        self.assertEqual(st["waiting"], 1)
+        self.assertEqual([a["job"] for a in router.asks()["asks"]], ["j1"])
+
+    def test_m7_errors_in_plain_words(self):
+        for code, word in ((429, "too many"), (404, "model name"), (502, "on its side"), (402, "no credit")):
+            self.assertIn(word, router._http_words("OpenRouter", code))
+        self.proxy.code = 429
+        self.agreed()
+        with self.assertRaises(router.Refused) as e:
+            router.send("j1")
+        self.assertNotIn("Errno", str(e.exception))
+        self.assertIn("too many", str(e.exception))
+
+    def test_m8_sent_asks_listed_are_bounded(self):
+        for i in range(router.SENT_SHOWN + 3):
+            f = Path(self.env["ROUTER_HOME"]) / "asks" / f"s{i}.json"
+            a = self.ask(job=f"s{i}")
+            s = json.loads(f.read_text())
+            s["sent"] = "2026-12-22T00:00:00Z"
+            f.write_text(json.dumps(s))
+        self.ask(job="w1")
+        got = router.asks()["asks"]
+        self.assertEqual(got[0]["job"], "w1")
+        self.assertEqual(len(got), router.SENT_SHOWN + 1)
+
+    def test_n13_json_flag_only_first_or_last(self):
+        """A '--json' in the middle is an argument, never silently dropped (argparse refuses it here)."""
+        r = subprocess.run([sys.executable, "-B", str(KIT / "core" / "router" / "router.py"), "price", "openrouter",
+                            "--json", "--in", "1", "--out", "2"], capture_output=True, text=True,
+                           env={**os.environ}, timeout=30)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertNotIn("openrouter/m1x", router.prices())
+        for argv in (["--json", "status"], ["status", "--json"]):
+            r = subprocess.run([sys.executable, "-B", str(KIT / "core" / "router" / "router.py"), *argv],
+                               capture_output=True, text=True, env={**os.environ}, timeout=30)
+            self.assertEqual(r.returncode, 0, r.stderr)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

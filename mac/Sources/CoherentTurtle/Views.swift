@@ -138,6 +138,7 @@ struct PanelView: View {
             header
             if m.config.firstRunDone || m.preview {
                 meshBar
+                if m.routerWaiting > 0 { RouterWaitingButton() }
                 tabSwitch
                 switch m.tab {
                 case .now:
@@ -1193,6 +1194,7 @@ struct SettingsView: View {
             Section("Models for each step") {
                 RosterList()
             }
+            FrontierModelsSection()
             PicturesSection()
             Section("Background") {
                 Toggle("Start \(m.turtleName) when I log in", isOn: Binding(get: { m.config.startAtLogin },

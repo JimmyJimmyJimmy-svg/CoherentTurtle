@@ -25,7 +25,7 @@ on:
         type: choice
         options: [macos-15, macos-26, macos-14]
   push:
-    branches: [coherent-turtle]
+    branches: [coherent-turtle, router-018]   # router-018: owner test builds of 0.1.8 (DMG artifact only, never released)
 # one run per branch or tag: a newer push cancels the older run of the same branch, so a burst of pushes asks for one
 # Mac, not several. GitHub also replaces any run still WAITING in the same group by a newer one, whoever started it
 # (so a run started by hand on a branch waits for no later push); runs release.yml starts are on the tag, their own group.

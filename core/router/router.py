@@ -33,8 +33,10 @@ import json
 import math
 import os
 import re
+import shutil
 import signal
 import stat
+import tempfile
 import subprocess
 import sys
 import uuid
@@ -98,10 +100,15 @@ def fold(s: str) -> str:
     """Names compared the way a case-insensitive Mac disk might: NFC + casefold (so 'ſ' matches 's')."""
     return unicodedata.normalize("NFC", s).casefold()
 WEEK = 7 * 86400
+SENT_SHOWN = 20                # sent asks listed after the waiting ones (newest first)
 
 
 class Refused(Exception):
     pass
+
+
+class NotSent(Refused):
+    """Refused before this call used the yes: nothing left, and an earlier send's result must not be touched."""
 
 
 class HardLink(OSError):
@@ -314,7 +321,7 @@ def _read_regular(path: Path) -> bytes:
 def check_file(root: Path, rel: str, ignored: set[str], add_ignored, extra) -> tuple[bytes | None, str | None]:
     why = rule_out(rel)
     if not why and rel in ignored and rel not in set(add_ignored):
-        why = "ignored by git (add it by name to send it)"
+        why = "ignored by git: not sent (it can be added by name when the ask is made)"
     if why:
         return None, why
     p = root / rel
@@ -430,8 +437,7 @@ def estimate(provider: str, model: str, in_bytes: int) -> dict:
     """Worst case: every byte one token in, MAX_OUTPUT tokens out. No price = no estimate = no send (R2)."""
     pr = prices().get(f"{provider}/{model}")
     if not pr:
-        raise Refused(f"no price set for {provider}/{model}: set it from the provider's price page first "
-                      "(organism router price ...)")
+        raise Refused(f"no price set for {provider}/{model}: add it from the provider's price page first")
     tin = in_bytes + 2000
     usd = tin * pr["in"] / 1e6 + MAX_OUTPUT * pr["out"] / 1e6
     return {"tokens_in_max": tin, "tokens_out_max": MAX_OUTPUT, "usd_max": round(usd, 4)}
@@ -477,14 +483,14 @@ def reserve(job: str, usd: float) -> str:
             raise Refused("set a spend cap per job and per week first (organism router cap --job USD --week USD)")
         s = spent(job)
         if s["damaged"]:
-            raise Refused(f"the spend record {home() / 'spend.jsonl'} has a line Turtle can't read: nothing is sent "
-                          "until it is fixed")
+            raise Refused(f"the spend record has a line Turtle can't read, so nothing is sent until it is fixed "
+                          f"(file: {home() / 'spend.jsonl'})")
         if s["job_usd"] + usd > c["job_usd"]:
-            raise Refused(f"this would pass the cap for this job ({s['job_usd']:.2f} + up to {usd:.2f} > "
-                          f"{c['job_usd']:.2f} USD)")
+            raise Refused(f"this would pass the cap for this job: up to ${usd:.2f} more on top of ${s['job_usd']:.2f}, "
+                          f"cap ${c['job_usd']:.2f}")
         if s["week_usd"] + usd > c["week_usd"]:
-            raise Refused(f"this would pass the weekly cap ({s['week_usd']:.2f} + up to {usd:.2f} > "
-                          f"{c['week_usd']:.2f} USD)")
+            raise Refused(f"this would pass the weekly cap: up to ${usd:.2f} more on top of ${s['week_usd']:.2f}, "
+                          f"cap ${c['week_usd']:.2f}")
         rid = uuid.uuid4().hex
         _append("spend.jsonl", {"id": rid, "job": job, "usd": usd, "state": "reserved", "t": now()})
         return rid
@@ -667,11 +673,11 @@ def ask(job: str, provider: str, model: str, root, wanted, brief: str, owns: lis
     if not owns:
         raise Refused("the part owns no files, so nothing could come back")
     lst = build_list(root, wanted, add_ignored, reserve_bytes=len(brief.encode()))
-    est = estimate(provider, model, lst["bytes"] + len(brief.encode()) + 1024)
     a = {"job": job, "provider": provider, "provider_name": PROVIDERS[provider]["name"], "model": model,
          "files": lst["files"], "left_out": lst["left_out"], "root": lst["root"], "list_id": lst["list_id"],
-         "brief": brief, "brief_sha": sha(brief.encode())[:16], "owns": owns, "estimate": est,
+         "brief": brief, "brief_sha": sha(brief.encode())[:16], "owns": owns,
          "caps": caps(), "spent": spent(job), "add_ignored": sorted(add_ignored), "made": iso()}
+    a["estimate"] = estimate(provider, model, in_bytes(a))
     a["ask_sha"] = _ask_sha(a)
     a["agreed"] = "standing" if _standing_match(a) else None
     with locked():
@@ -693,8 +699,9 @@ def _standing_key(a) -> str:
 def _ask_sha(a) -> str:
     """One id for everything the owner is shown and agrees to: where, which model, which files (by content), the brief,
     which files may come back, which ignored files were added. Any change = a different ask."""
-    return sha(json.dumps([a["root"], a["provider"], a["model"], a["list_id"], a["brief_sha"], a["owns"],
-                           sorted(a.get("add_ignored") or [])]).encode())[:24]
+    files = [[f["path"], f["sha256"], int(f["bytes"])] for f in a["files"]]
+    return sha(json.dumps([a["root"], a["provider"], a["model"], files, sha(a["brief"].encode()), a["owns"],
+                           sorted(a.get("add_ignored") or []), a.get("left_out") or []], sort_keys=True).encode())[:24]
 
 
 def _standing_match(a) -> bool:
@@ -709,7 +716,11 @@ def agree(job: str, ask_sha: str, remember_project: bool = False) -> dict:
         a = rj(f"asks/{_job_name(job)}.json", None)
         if not a:
             raise Refused("nothing to agree to: make the ask first")
-        if not isinstance(ask_sha, str) or a.get("ask_sha") != ask_sha or _ask_sha(a) != ask_sha:
+        try:
+            now_sha = _ask_sha(a)
+        except (KeyError, TypeError, ValueError, AttributeError):
+            now_sha = None
+        if not isinstance(ask_sha, str) or a.get("ask_sha") != ask_sha or now_sha != ask_sha:
             raise Refused("the ask changed after it was shown to you: look at it again")
         if a.get("sent"):
             raise Refused("this ask was sent already: ask again")
@@ -759,6 +770,16 @@ SYSTEM = ("You write files for one part of a project. Reply ONLY with whole file
           "'=== FILE: <relative path> ===' followed by its full content. Write only these files: {owns}.")
 
 
+def in_bytes(a: dict) -> int:
+    """Bytes of text the model reads for this ask: system line, brief, file headers and file contents (each byte at
+    most one token). The ask screen, the ask and the send all estimate from this one number, so the reserve is never
+    more than the cost that was shown (JSON escaping changes the request size, not what the model reads)."""
+    sysline = SYSTEM.format(owns=", ".join(a["owns"]))
+    heads = sum(len(f"=== FILE: {f['path']} ===\n\n".encode()) for f in a["files"])
+    return len(sysline.encode()) + len(a["brief"].encode()) + len("\n\nFiles:\n") + heads \
+        + sum(int(f["bytes"]) for f in a["files"])
+
+
 def payload(a: dict, contents: dict[str, str]) -> dict:
     files_txt = "".join(f"=== FILE: {f['path']} ===\n{contents[f['path']]}\n" for f in a["files"])
     return {"model": a["model"], "max_tokens": MAX_OUTPUT,
@@ -792,6 +813,21 @@ def parse_reply(text: str, owns: list[str]) -> tuple[dict, list[str]]:
                or any(ord(c) < 32 for c in rel) or bool(rule_out(rel))
                or (hidden_or_config and fold(rel) not in exact)
                or not any(_owned(rel, o) for o in owns))
+        if not bad:
+            try:
+                body.encode("utf-8")
+                bad = len(rel.encode()) > 1000 or any(len(x.encode()) > 255 for x in p.parts)
+            except UnicodeEncodeError:
+                bad = True
+        if not bad:
+            # two names the Mac disk sees as one, or a file that is also a folder: keep neither
+            key = fold(rel)
+            clash = [k for k in got if fold(k) == key or fold(k).startswith(key + "/") or key.startswith(fold(k) + "/")]
+            if clash:
+                for k in clash:
+                    got.pop(k)
+                    dropped.append(k)
+                bad = True
         if bad:
             dropped.append(rel)
         else:
@@ -805,13 +841,17 @@ def send(job: str, post=None) -> dict:
     with locked():
         a = rj(f"asks/{_job_name(job)}.json", None)
         if not a or not a.get("agreed"):
-            raise Refused("no yes from you for this job")
+            raise NotSent("no yes from you for this job")
         if a.get("sent"):
-            raise Refused("this yes was used already: ask again")
-        if a.get("ask_sha") != _ask_sha(a):
-            raise Refused("the stored ask does not match what you agreed to: ask again")
+            raise NotSent("this yes was used already: ask again")
+        try:
+            same = a.get("ask_sha") == _ask_sha(a)
+        except (KeyError, TypeError, ValueError, AttributeError):
+            same = False
+        if not same:
+            raise NotSent("the stored ask does not match what you agreed to: ask again")
         if a["agreed"] == "standing" and not _standing_match(a):
-            raise Refused("the remembered project list changed: ask again")
+            raise NotSent("the remembered project list changed: ask again")
         a["sent"] = iso()                       # one yes, one send, even if the send fails below
         wj(f"asks/{job}.json", a)
     key = usable(a["provider"])
@@ -825,7 +865,7 @@ def send(job: str, post=None) -> dict:
             raise Refused(f"{f['path']} changed since you agreed ({why or 'new content'}): ask again")
         contents[f["path"]] = data.decode("utf-8")
     body = json.dumps(payload(a, contents)).encode()
-    est = estimate(a["provider"], a["model"], len(body))
+    est = estimate(a["provider"], a["model"], in_bytes(a))
     rid = reserve(a["job"], est["usd_max"])
     settled = False
     d = home() / "inflight"
@@ -843,9 +883,13 @@ def send(job: str, post=None) -> dict:
                 record("auth_refused", provider=a["provider"], code=e.code)
                 raise Refused(f"{PROVIDERS[a['provider']]['name']} refused the key ({e.code}); nothing else was "
                               "tried. Connect it again or choose another provider.")
-            raise Refused(f"{PROVIDERS[a['provider']]['name']} answered {e.code}")
-        except (urllib.error.URLError, OSError, TimeoutError) as e:
-            raise Refused(f"could not reach {PROVIDERS[a['provider']]['name']}: {e}")
+            raise Refused(_http_words(PROVIDERS[a['provider']]['name'], e.code))
+        except TimeoutError:
+            raise Refused(f"{PROVIDERS[a['provider']]['name']} did not answer in time")
+        except (urllib.error.URLError, OSError) as e:
+            if str(e) == "the send was stopped":
+                raise Refused("the send was stopped")
+            raise Refused(f"could not reach {PROVIDERS[a['provider']]['name']}: check the internet connection")
         if not isinstance(reply, dict):
             raise Refused("the provider's answer was not understood")
         usd = cost(reply, prices()[f"{a['provider']}/{a['model']}"], est)
@@ -863,6 +907,20 @@ def send(job: str, post=None) -> dict:
             release(rid, job)
         with contextlib.suppress(OSError):
             marker.unlink()
+
+
+def _http_words(name: str, code: int) -> str:
+    if code == 429:
+        return f"{name} said too many requests or your account's limit is reached (429): try again later"
+    if code in (400, 404, 422):
+        return f"{name} did not accept the request ({code}): check the model name and the price you set for it"
+    if code == 402:
+        return f"{name} says your account has no credit left (402)"
+    if 300 <= code < 400:
+        return f"{name} tried to send the request elsewhere ({code}); Turtle does not follow that"
+    if code >= 500:
+        return f"{name} had a problem on its side ({code}): try again later"
+    return f"{name} answered with an error ({code})"
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -924,8 +982,145 @@ def status() -> dict:
     st = rj("providers.json", {})
     return {"providers": [{"id": p, "name": v["name"], "connected": not _revoked(p),
                            "since": (st.get(p) or {}).get("connected")} for p, v in PROVIDERS.items()],
-            "not_offered": NOT_OFFERED, "caps": caps(), "spent": spent(),
-            "standing": rj("consent.json", {}).get("standing", {})}
+            "not_offered": NOT_OFFERED, "caps": caps(), "spent": spent(), "prices": prices(),
+            "standing": rj("consent.json", {}).get("standing", {}),
+            "waiting": _waiting()}
+
+
+def _waiting() -> int:
+    try:
+        return sum(1 for a in asks()["asks"] if not a.get("sent"))
+    except Exception:
+        return 0
+
+
+def _live(a: dict) -> dict:
+    """What the ask screen shows next to the stored ask: today's caps, spend, estimate and connection, and the one
+    reason (if any) a send would be refused now. Display only: send() checks everything again."""
+    c, s = caps(), spent(a["job"])
+    live = {"caps": c, "spent": s, "connected": not _revoked(a["provider"]), "blocked": None}
+    try:
+        live["estimate"] = estimate(a["provider"], a["model"], in_bytes(a))
+    except Refused as e:
+        live["estimate"], live["blocked"] = None, str(e)
+    if live["blocked"]:
+        pass
+    elif not live["connected"]:
+        live["blocked"] = f"{a['provider_name']} is not connected"
+    elif "job_usd" not in c or "week_usd" not in c:
+        live["blocked"] = "set a spend cap per job and per week first"
+    elif s["damaged"]:
+        live["blocked"] = "the spend record has a line Turtle can't read"
+    elif s["job_usd"] + live["estimate"]["usd_max"] > c["job_usd"]:
+        live["blocked"] = "this would pass the cap for this job"
+    elif s["week_usd"] + live["estimate"]["usd_max"] > c["week_usd"]:
+        live["blocked"] = "this would pass the weekly cap"
+    if a.get("agreed") == "standing" and not _standing_match(a):
+        live["blocked"] = "the remembered project list changed: ask again"
+    return live
+
+
+def asks() -> dict:
+    """Every stored ask, newest first, each with its live block. Sent asks stay listed with their result."""
+    d = home() / "asks"
+    out = []
+    for f in sorted(d.glob("*.json")) if d.is_dir() else []:
+        try:
+            a = json.loads(f.read_text())
+            _job_name(a["job"])
+            if f.stem != a["job"] or not isinstance(a.get("brief"), str) or not isinstance(a.get("files"), list):
+                continue
+            a["provider_name"] = PROVIDERS[a["provider"]]["name"]
+            a["made"] = a["made"] if isinstance(a.get("made"), str) else ""
+            a["unreadable"] = a.get("ask_sha") != _ask_sha(a)
+            out.append(a)
+        except Exception:
+            continue                            # one bad file never hides the rest (or the revoke button)
+    out.sort(key=lambda a: a["made"], reverse=True)
+    waiting = [a for a in out if not a.get("sent")]
+    out = waiting + [a for a in out if a.get("sent")][:SENT_SHOWN]
+    for a in out:
+        try:
+            a["live"] = _live(a)
+        except Exception:
+            a["live"] = {"blocked": "Turtle can't read this ask", "estimate": None}
+        if a["unreadable"]:
+            a["live"]["blocked"] = "this ask was changed after Turtle made it: cancel it"
+    return {"asks": out}
+
+
+def show(job: str) -> dict:
+    _job_name(job)
+    for a in asks()["asks"]:
+        if a["job"] == job:
+            return a
+    a = rj(f"asks/{job}.json", None)
+    if not a:
+        raise Refused("no ask for this job")
+    raise Refused("Turtle can't read this ask: cancel it")
+
+
+def stage(job: str, got: dict) -> str:
+    """Write the reply's files into the router's own staging folder (never the project): fresh folder, no links
+    followed, nothing outside it. The part's check runs on these before anything joins the project (caller)."""
+    base = home() / "staged"
+    if base.is_symlink():
+        raise Refused(f"{base} is a link: nothing is staged")
+    base.mkdir(mode=0o700, exist_ok=True)
+    d = base / _job_name(job)
+    tmp = Path(tempfile.mkdtemp(prefix=f".{job}.", dir=base))
+    try:
+        _stage_into(tmp, got)
+        if d.is_symlink() or d.is_file():
+            d.unlink()
+        elif d.exists():
+            shutil.rmtree(d)
+        os.rename(tmp, d)
+    except BaseException:
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise
+    return str(d)
+
+
+def _stage_into(d: Path, got: dict):
+    for rel, body in sorted(got.items()):
+        parts = Path(rel).parts
+        cur = d
+        for x in parts[:-1]:
+            cur = cur / x
+            if cur.is_symlink():
+                raise Refused(f"{rel}: a link inside the staging folder")
+            cur.mkdir(mode=0o700, exist_ok=True)
+        fd = os.open(cur / parts[-1], os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(body)
+
+
+def send_and_stage(job: str) -> dict:
+    """send(job) + stage the reply; the outcome (or the reason it failed) is kept on the ask for the ask screen."""
+    try:
+        r = send(job)
+    except NotSent:
+        raise                                   # this call sent nothing: an earlier result stays as it is
+    except Refused as e:
+        r = {"error": str(e)}
+    if "error" in r:
+        res = {"error": r["error"], "at": iso()}
+    else:
+        res = {"files": sorted(r["files"]), "dropped": r["dropped"], "usd": r["usd"], "at": iso()}
+        try:
+            res["staged"] = stage(job, r["files"])
+        except Exception as e:                  # the answer is paid for: say so plainly, keep nothing half-written
+            res = {"error": f"the answer came back (${r['usd']:.2f}) but Turtle could not keep its files "
+                            f"({type(e).__name__}); nothing was written", "usd": r["usd"], "at": iso()}
+    with locked():
+        a = rj(f"asks/{_job_name(job)}.json", None)
+        if a and a.get("sent"):
+            a["result"] = res
+            wj(f"asks/{job}.json", a)
+    if "error" in res:
+        raise Refused(res["error"])
+    return res
 
 
 def main(argv=None):
@@ -952,7 +1147,31 @@ def main(argv=None):
     fg = sub.add_parser("forget", help="drop a remembered project list")
     fg.add_argument("root")
     fg.add_argument("provider", choices=sorted(PROVIDERS))
+    sub.add_parser("asks", help="every stored ask, newest first, with what a send would cost now")
+    sh = sub.add_parser("show", help="one job's ask")
+    sh.add_argument("job")
+    ak = sub.add_parser("ask", help="make the ask for one part (nothing is sent; the brief is read from stdin)")
+    ak.add_argument("job")
+    ak.add_argument("--provider", required=True, choices=sorted(PROVIDERS))
+    ak.add_argument("--model", required=True)
+    ak.add_argument("--root", required=True)
+    ak.add_argument("--owns", action="append", required=True, help="a file or glob the reply may write (repeat)")
+    ak.add_argument("--add-ignored", action="append", default=[])
+    ak.add_argument("paths", nargs="+")
+    ag = sub.add_parser("agree", help="your yes to the ask you saw (one send)")
+    ag.add_argument("job")
+    ag.add_argument("--ask-sha", required=True)
+    ag.add_argument("--remember", action="store_true", help="also remember this exact list for the project")
+    cn = sub.add_parser("cancel")
+    cn.add_argument("job")
+    sd = sub.add_parser("send", help="send an agreed ask once; the reply's files are staged, not written")
+    sd.add_argument("job")
+    argv = list(sys.argv[1:] if argv is None else argv)
+    want_json = bool(argv) and (argv[0] == "--json" or argv[-1] == "--json")   # first or last (the app puts it last)
+    if want_json:
+        argv = argv[1:] if argv[0] == "--json" else argv[:-1]
     a = ap.parse_args(argv)
+    a.json = want_json
     try:
         if a.cmd == "status":
             out = status()
@@ -968,8 +1187,21 @@ def main(argv=None):
             out = {"price": f"{a.provider}/{a.model}", "in": a.pin, "out": a.pout}
         elif a.cmd == "files":
             out = build_list(a.root, a.paths, a.add_ignored)
-        else:
+        elif a.cmd == "forget":
             out = {"forgot": forget_project(a.root, a.provider)}
+        elif a.cmd == "asks":
+            out = asks()
+        elif a.cmd == "show":
+            out = show(a.job)
+        elif a.cmd == "ask":
+            brief = sys.stdin.read(MAX_BRIEF + 1)
+            out = ask(a.job, a.provider, a.model, a.root, a.paths, brief, a.owns, a.add_ignored)
+        elif a.cmd == "agree":
+            out = agree(a.job, a.ask_sha, a.remember)
+        elif a.cmd == "cancel":
+            out = {"cancelled": cancel(a.job)}
+        else:
+            out = send_and_stage(a.job)
     except Refused as e:
         print(json.dumps({"error": str(e)}) if a.json else f"router: {e}", file=sys.stderr)
         return 1

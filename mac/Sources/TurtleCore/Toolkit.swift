@@ -73,27 +73,33 @@ public final class Toolkit {
 
     /// Run `organism <args>`; onLine gets each stdout line as it arrives (download progress). Never throws: a
     /// program that cannot start is code 127 with the reason in err.
+    /// input: bytes for the command's stdin (a secret such as an API key goes here, never in args or env; small,
+    /// at most `inputMax`). nil = stdin is empty, as before.
     public func run(_ args: [String], timeout: TimeInterval = 120, env extra: [String: String] = [:],
-                    cwd: URL? = nil, cancel: CancelToken? = nil,
+                    cwd: URL? = nil, cancel: CancelToken? = nil, input: Data? = nil,
                     onLine: ((String) -> Void)? = nil) async -> CommandResult {
         await Toolkit.exec(organismCommand, args, env: environment(extra),
                            cwd: cwd ?? organism ?? URL(fileURLWithPath: NSHomeDirectory()),
-                           timeout: timeout, cancel: cancel, onLine: onLine)
+                           timeout: timeout, cancel: cancel, input: input, onLine: onLine)
     }
 
     public static func exec(_ program: URL, _ args: [String], env: [String: String], cwd: URL,
-                            timeout: TimeInterval, cancel: CancelToken? = nil,
+                            timeout: TimeInterval, cancel: CancelToken? = nil, input: Data? = nil,
                             onLine: ((String) -> Void)? = nil) async -> CommandResult {
         await withCheckedContinuation { (cont: CheckedContinuation<CommandResult, Never>) in
             DispatchQueue.global(qos: .userInitiated).async {
                 cont.resume(returning: execBlocking(program, args, env: env, cwd: cwd, timeout: timeout,
-                                                    cancel: cancel, onLine: onLine))
+                                                    cancel: cancel, input: input, onLine: onLine))
             }
         }
     }
 
+    /// The most stdin bytes `input:` takes: it is written into the pipe before the command starts, so it must fit
+    /// the pipe's buffer (16 KB at least on macOS) and the write can never block or hit a closed pipe.
+    public static let inputMax = 8192
+
     public static func execBlocking(_ program: URL, _ args: [String], env: [String: String], cwd: URL,
-                                    timeout: TimeInterval, cancel: CancelToken? = nil,
+                                    timeout: TimeInterval, cancel: CancelToken? = nil, input: Data? = nil,
                                     onLine: ((String) -> Void)? = nil) -> CommandResult {
         let p = Process()
         p.executableURL = program
@@ -103,13 +109,43 @@ public final class Toolkit {
         let outPipe = Pipe(), errPipe = Pipe()
         p.standardOutput = outPipe
         p.standardError = errPipe
-        p.standardInput = FileHandle.nullDevice
+        var inputEnd: FileHandle?
+        if let data = input {
+            guard data.count <= inputMax else {
+                return CommandResult(code: 2, out: "", err: "the input is too long", timedOut: false)
+            }
+            // a pipe of our own: the bytes wait in it and its write end is closed before the command starts, so the
+            // command reads them and then end-of-file (nothing can block, and nothing writes to a closed pipe)
+            var fds: [Int32] = [-1, -1]
+            guard pipe(&fds) == 0 else {
+                return CommandResult(code: 127, out: "", err: "the input could not be passed", timedOut: false)
+            }
+            // close-on-exec on both ends: no other command started meanwhile inherits them (this command gets its
+            // own copy as stdin, which exec keeps)
+            _ = fcntl(fds[0], F_SETFD, FD_CLOEXEC)
+            _ = fcntl(fds[1], F_SETFD, FD_CLOEXEC)
+            let wrote = data.withUnsafeBytes { (buf: UnsafeRawBufferPointer) -> Int in
+                guard let base = buf.baseAddress, buf.count > 0 else { return 0 }
+                return write(fds[1], base, buf.count)
+            }
+            close(fds[1])
+            guard wrote == data.count else {
+                close(fds[0])
+                return CommandResult(code: 127, out: "", err: "the input could not be passed", timedOut: false)
+            }
+            let h = FileHandle(fileDescriptor: fds[0], closeOnDealloc: true)
+            inputEnd = h
+            p.standardInput = h
+        } else {
+            p.standardInput = FileHandle.nullDevice
+        }
         do {
             try p.run()
         } catch {
             return CommandResult(code: 127, out: "", err: "\(program.lastPathComponent) could not start: \(error)",
                                  timedOut: false)
         }
+        try? inputEnd?.close()                // the command has its own copy now
         let timedOut = Flag()
         let timer = DispatchWorkItem {
             if p.isRunning {
