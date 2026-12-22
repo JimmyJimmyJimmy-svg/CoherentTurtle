@@ -35,8 +35,9 @@ public enum RouterCommands {
     public static func send(_ job: String) -> [String] { ["router", "send", job, "--json"] }
     public static func cancel(_ job: String) -> [String] { ["router", "cancel", job, "--json"] }
 
-    /// A send can take up to ~10 minutes (router.py SEND_TIMEOUT 600 s): a little more so the toolkit ends it first.
-    public static let sendTimeout: TimeInterval = 660
+    /// above the router's own worst case (git per repository + provider wait 630 s + staging), so the app never
+    /// stops a send the provider already answered (check 018 round 2)
+    public static let sendTimeout: TimeInterval = 1500
 
     /// "0.5", "3", "0.000001" (never "3e-06": plain digits read the same everywhere).
     public static func number(_ v: Double) -> String {
@@ -284,7 +285,8 @@ public struct RouterAsk: Decodable, Equatable, Identifiable {
         job = try c.decode(String.self, forKey: .job)
         provider = try c.decode(String.self, forKey: .provider)
         providerName = c.rStr(.providerName) ?? provider
-        model = c.rStr(.model) ?? ""
+        let md = c.rStr(.model)
+        model = md ?? ""
         let fl = (try? c.decodeIfPresent([RouterFile].self, forKey: .files)) ?? nil
         let lo = (try? c.decodeIfPresent([RouterLeftOut].self, forKey: .leftOut)) ?? nil
         files = fl ?? []
@@ -293,7 +295,8 @@ public struct RouterAsk: Decodable, Equatable, Identifiable {
         listId = c.rStr(.listId)
         let br = c.rStr(.brief)
         brief = br ?? ""
-        owns = c.rStrs(.owns)
+        let ow = (try? c.decodeIfPresent([String].self, forKey: .owns)) ?? nil
+        owns = ow ?? []
         estimate = (try? c.decodeIfPresent(RouterEstimate.self, forKey: .estimate)) ?? nil
         addIgnored = c.rStrs(.addIgnored)
         made = c.rStr(.made)
@@ -304,7 +307,7 @@ public struct RouterAsk: Decodable, Equatable, Identifiable {
         live = (try? c.decodeIfPresent(RouterLive.self, forKey: .live)) ?? nil
         // fail closed: what the window would show is not what was stored, so it can't be agreed to
         let flagged = ((try? c.decodeIfPresent(Bool.self, forKey: .unreadable)) ?? nil) ?? false
-        unreadable = flagged || fl == nil || lo == nil || br == nil || askSha.isEmpty
+        unreadable = flagged || fl == nil || lo == nil || br == nil || askSha.isEmpty || md == nil || (ow ?? []).isEmpty
     }
 
     public static func decode(_ data: Data) throws -> RouterAsk { try JSONDecoder().decode(RouterAsk.self, from: data) }

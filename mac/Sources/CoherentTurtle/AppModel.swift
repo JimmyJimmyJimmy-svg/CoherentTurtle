@@ -403,8 +403,8 @@ final class AppModel: ObservableObject {
         }
         // internet projects (0.1.6): fetch from the other members too (a no-op refusal while projects are off)
         if meshTick % 12 == 7 { Task { _ = await ProjectsModel.call(toolkit, ["sync"], timeout: 120) } }
-        // frontier models (0.1.8-test.1, opt-in): asks waiting for a yes. Every tick (5 s) while a provider is
-        // connected or something waits; about once a minute otherwise (nothing can be sent then anyway)
+        // frontier models (0.1.8-test.1, opt-in): asks waiting for a yes. Every tick (5 s) while something waits;
+        // about once a minute otherwise
         if routerActive || meshTick % 12 == 3 { Task { await self.readRouter() } }
         // an engine problem: look once per problem for Unsloth Studio's server (offered as a fix)
         if let i = Presenter.engineIssue(s) {

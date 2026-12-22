@@ -1,6 +1,6 @@
 # Third-party software
 
-Bundled (shipped in this repository, for the web console in `core/serve/console/` and the design kit for apps Turtle builds in `core/runtime/ui/`; nothing is fetched from a CDN):
+Bundled (shipped in this repository, for the web console in `core/serve/console/`, the design kit for apps Turtle builds in `core/runtime/ui/` and the video renderer in `core/video/`; nothing is fetched from a CDN):
 
 | Component | Files | Licence |
 |---|---|---|
@@ -8,6 +8,11 @@ Bundled (shipped in this repository, for the web console in `core/serve/console/
 | Space Grotesk (latin, 300/400/500; via Fontsource 5.3.1) | `core/serve/console/fonts/space-grotesk-*.woff2` | SIL Open Font License 1.1, Copyright 2020 The Space Grotesk Project Authors; text in `fonts/OFL-SpaceGrotesk.txt` |
 | IBM Plex Mono (latin, 400/500; via Fontsource 5.3.2) | `core/serve/console/fonts/ibm-plex-mono-*.woff2` | SIL Open Font License 1.1, Copyright 2017 IBM Corp.; text in `fonts/OFL-IBMPlexMono.txt` |
 | Pico CSS 2.1.1 (npm `@picocss/pico`, `css/pico.min.css`, unmodified; sha256 fbc9a63f...) | `core/runtime/ui/pico.min.css` (served to apps at `/_turtle/ui/pico.min.css`) | MIT, Copyright (c) 2019-2024 Pico; text in `core/runtime/ui/LICENSE-pico.md` |
+| three.js r184 (npm `three` 0.184.0: `build/three.module.min.js`, `build/three.core.min.js`, `examples/jsm/environments/RoomEnvironment.js`, unmodified) | `core/video/vendor/` (served to video scenes at `/_vendor/`) | MIT, Copyright (c) 2010-2026 three.js authors; text in `core/video/vendor/LICENSE-three.txt` |
+| mp4-muxer 5.2.2 (npm, `build/mp4-muxer.mjs`, unmodified) | `core/video/vendor/mp4-muxer.mjs` (writes the MP4 of `organism video render`) | MIT, Copyright (c) 2023 Vanilagy; text in `core/video/vendor/LICENSE-mp4-muxer.txt` |
+| webm-muxer 5.1.4 (npm, `build/webm-muxer.mjs`, unmodified) | `core/video/vendor/webm-muxer.mjs` (WebM when no H.264 encoder is available) | MIT, Copyright (c) 2022 Vanilagy; text in `core/video/vendor/LICENSE-webm-muxer.txt` |
+| Cinetic Studio method (github.com/Leonxlnx/cinetic, v3; method adapted, no code copied: script rehearsal, storyboard, contact-sheet and join review, taste rubric paraphrased in `core/video/video.py` and `docs/VIDEO.md`) | `core/video/`, `docs/VIDEO.md` | MIT, Copyright (c) 2026 Leonxlnx. Its Remotion kit (Cinetic 2) and its sound catalogue are not used |
+| NVIDIA NOCA assessor design (github.com/NVIDIA/NOCA; design only, no code copied: requirements checked against evidence by a separate pass before "done") | `core/runtime/assess.py`, `integrations/browser/lib/assess.mjs` | Apache-2.0 (NVIDIA code); nothing of it is included |
 
 Everything else in the toolkit is bash and Python standard library only, plus Node.js scripts for the optional
 browser module.

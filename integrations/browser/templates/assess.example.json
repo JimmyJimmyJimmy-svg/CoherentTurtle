@@ -1,0 +1,51 @@
+{
+  "task": "Quote page for the workshop site: a clear first screen and a quote form that really reaches the server",
+  "note": "Runs as-is against the bundled fixture site (organism browser fixture). Fact language: docs/BROWSER.md#assess-done-needs-evidence.",
+  "requirements": [
+    {
+      "id": "home-headline",
+      "says": "The home page headline reads Kitchens built to last and the page offers a quote",
+      "how": "dom",
+      "page": "/",
+      "expect": [
+        { "title": "Harbour Joinery" },
+        { "text": "h1", "equals": "Kitchens built to last" },
+        { "visible": { "role": "link", "name": "Get a quote" } }
+      ]
+    },
+    {
+      "id": "quote-form-sends",
+      "says": "Sending the quote form posts the name, email and campaign source and lands on the thanks page",
+      "how": "dom",
+      "page": "/signup.html?utm_source=newsletter&utm_campaign=spring",
+      "steps": [
+        { "fill": { "label": "Name", "value": "Test Visitor" } },
+        { "fill": { "label": "Email", "value": "test+${run:id}@example.com" } },
+        { "click": { "role": "button", "name": "Send" } }
+      ],
+      "expect": [
+        { "request": { "url": "/api/signup$", "method": "POST", "body_has": ["name", "email", "utm_source"], "body_equals": { "utm_source": "newsletter" }, "status": 200 } },
+        { "url": "^/thanks" },
+        { "text": "main", "contains": "we have your details" }
+      ]
+    },
+    {
+      "id": "hero-look",
+      "says": "The first screen shows the kitchen drawing beside the headline, with a clear Get a quote button",
+      "how": "visual",
+      "page": "/",
+      "look_at": { "selector": ".hero" }
+    },
+    {
+      "id": "send-button",
+      "says": "The Send button is enabled, reads Send and is easy to see and tap",
+      "how": "both",
+      "page": "/signup.html",
+      "expect": [
+        { "enabled": { "role": "button", "name": "Send" } },
+        { "text": { "role": "button", "name": "Send" }, "equals": "Send" }
+      ],
+      "look_at": { "role": "button", "name": "Send" }
+    }
+  ]
+}

@@ -849,5 +849,101 @@ class Check018(Base):
             self.assertEqual(r.returncode, 0, r.stderr)
 
 
+class Recheck018(Base):
+    """Round-2 re-check of 0.1.8-test.1 (reports/CHECK_018_TEST1.md)."""
+
+    def test_r1_a_result_never_lands_on_a_newer_ask(self):
+        self.agreed()
+        def post(url, key, body):
+            # while send #1 waits: a new ask + yes for the same job replaces the stored one
+            f = Path(self.env["ROUTER_HOME"]) / "asks" / "j1.json"
+            f.unlink()
+            a2 = self.ask(brief="Second ask.")
+            self.yes(a2)
+            return {"choices": [{"message": {"content": "=== FILE: src/a.py ===\nfirst\n"}}],
+                    "usage": {"prompt_tokens": 11, "completion_tokens": 13}}
+        real = router.send
+        router.send = lambda job, post_=None, stamp=None: real(job, post, stamp)
+        try:
+            with self.assertRaises(router.Refused) as e:
+                router.send_and_stage("j1")
+        finally:
+            router.send = real
+        self.assertIn("replaced", str(e.exception))
+        a = router.show("j1")
+        self.assertEqual(a["brief"], "Second ask.")
+        self.assertNotIn("result", a)
+        self.assertFalse((Path(self.env["ROUTER_HOME"]) / "staged" / "j1").exists())
+
+    def test_r1_cancel_refused_while_sending(self):
+        self.agreed()
+        d = Path(self.env["ROUTER_HOME"]) / "inflight"
+        d.mkdir()
+        (d / "x.json").write_text(json.dumps({"pid": None, "parent": os.getpid(), "job": "j1", "provider": "openrouter"}))
+        with self.assertRaises(router.Refused):
+            router.cancel("j1")
+
+    def test_r2_r5_reply_spellings_and_duplicates(self):
+        got, dropped = router.parse_reply("=== FILE: src/b.py ===\n1\n=== FILE: src//b.py ===\n2\n"
+                                          "=== FILE: src/./b.py ===\n3\n=== FILE: src/b.py ===\n4\n", ["src/**"])
+        self.assertEqual(got, {"src/b.py": "4\n"})
+        got, dropped = router.parse_reply("=== FILE: ./src/a.py ===\nx\n=== FILE: src/ ===\ny\n", ["src/**"])
+        self.assertEqual(got, {"src/a.py": "x\n"})
+        self.assertEqual(dropped, ["src/"])
+        router.stage("j7", got)
+
+    def test_r3_planted_byte_counts_never_make_a_negative_cost(self):
+        a = self.ask(wanted=("src",))
+        f = Path(self.env["ROUTER_HOME"]) / "asks" / "j1.json"
+        s = json.loads(f.read_text())
+        s["files"][0]["bytes"] = -10000000
+        s["ask_sha"] = router._ask_sha(s)
+        s["agreed"] = "2026-12-22T00:00:00Z"
+        f.write_text(json.dumps(s))
+        self.assertIsNone(router._load_ask(f))
+        with self.assertRaises(router.Refused):
+            router.send("j1")
+        self.assertFalse(router.spent()["damaged"])
+
+    def test_r4_show_reads_an_old_sent_ask(self):
+        for i in range(router.SENT_SHOWN + 2):
+            self.ask(job=f"s{i}")
+            f = Path(self.env["ROUTER_HOME"]) / "asks" / f"s{i}.json"
+            s = json.loads(f.read_text())
+            s["sent"], s["made"] = "2026-12-22T00:00:00Z", f"2026-12-01T00:00:{i:02d}Z"
+            f.write_text(json.dumps(s))
+        self.assertEqual(router.show("s0")["job"], "s0")
+
+    def test_r7_planted_links_are_not_followed(self):
+        victim = Path(self.td.name) / "victim"
+        victim.write_text("keep")
+        h = Path(self.env["ROUTER_HOME"])
+        (h / "caps.json.tmp").symlink_to(victim)
+        router.set_caps(2.0, None)
+        self.assertEqual(victim.read_text(), "keep")
+        (h / "spend.jsonl").unlink(missing_ok=True)
+        (h / "spend.jsonl").symlink_to(victim)
+        with self.assertRaises(OSError):
+            router._append("spend.jsonl", {"x": 1})
+        self.assertEqual(victim.read_text(), "keep")
+
+    def test_r8_staging_leftovers_are_cleared(self):
+        base = Path(self.env["ROUTER_HOME"]) / "staged"
+        base.mkdir()
+        (base / ".j1~old").mkdir()
+        (base / ".j1.x~keep").mkdir()                  # another job's (j1.x) staging is not touched
+        router.stage("j1", {"a.txt": "x"})
+        self.assertEqual(sorted(x.name for x in base.iterdir()), [".j1.x~keep", "j1"])
+
+    def test_cancel_refused_before_the_marker_exists(self):
+        a = self.agreed()
+        f = Path(self.env["ROUTER_HOME"]) / "asks" / "j1.json"
+        s = json.loads(f.read_text())
+        s.update(sent="2026-12-22T00:00:00Z", sent_id="x", sent_by=os.getpid())
+        f.write_text(json.dumps(s))
+        with self.assertRaises(router.Refused):
+            router.cancel("j1")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

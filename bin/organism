@@ -44,6 +44,8 @@ usage: organism <command> [args]   (every command takes --help)
   image models|get|ask|jobs|make    pictures from open image models (stable-diffusion.cpp), one step of the work
   app add|list|open|calls|set|revoke|remove
                                     apps Turtle builds, served on this machine, using its model, pictures and browser
+  assess new|add|verdict|check       "done" needs evidence for every requirement, judged by another session
+  video <command>                   3D / motion video made step by step: script, storyboard, frames checked, render
   mesh explain|on|status|invite|join|ping|sync|block|remove|ledger|card|pause|leave
                                     opt-in turtle-to-turtle pings (off until you agree; see explain)
   mesh project explain|on|new|invite|look|join|admit|sync|show|wall|deliver|accept|cut|leave|record
@@ -130,6 +132,8 @@ case "$cmd" in
   model)     exec $PY "$KIT/core/model/model.py" "$@" ;;
   image)     exec $PY "$KIT/core/model/image.py" "$@" ;;
   app)       exec $PY "$KIT/core/runtime/runtime.py" "$@" ;;
+  assess)    exec $PY "$KIT/core/runtime/assess.py" "$@" ;;
+  video)     exec $PY "$KIT/core/video/video.py" "$@" ;;
   mesh)      exec $PY "$KIT/core/mesh/mesh.py" "$@" ;;
   router)    exec $PY "$KIT/core/router/router.py" "$@" ;;
   context)   exec $PY "$KIT/lib/context_budget.py" "$@" ;;

@@ -1,0 +1,186 @@
+<!doctype html>
+<!-- lab.html: the helper page render.mjs opens next to the scene (served at http://localhost/_lab.html, never from the
+     network). It measures frames (brightness, flatness, frame-to-frame change, text contrast), encodes frames with
+     WebCodecs into MP4 (mp4-muxer, MIT) or WebM (webm-muxer, MIT), decodes frames of a finished file and lays out
+     contact sheets. Nothing here reads or writes files: render.mjs passes pictures in and takes bytes out. -->
+<meta charset="utf-8"><title>video lab</title>
+<body style="margin:0;background:#111">
+<script type="module">
+import * as MP4 from "/_vendor/mp4-muxer.mjs";
+import * as WEBM from "/_vendor/webm-muxer.mjs";
+
+const SW = 192, SH = 108;                       // the small picture every frame is measured on
+const keep = new Map();                         // id -> small luma, for frame-to-frame comparisons
+
+function b64ToBytes(b64) { const s = atob(b64); const u = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i); return u; }
+function bytesToB64(u8) { let s = ""; const C = 0x8000; for (let i = 0; i < u8.length; i += C) s += String.fromCharCode.apply(null, u8.subarray(i, i + C)); return btoa(s); }
+async function bitmap(b64) { return await createImageBitmap(new Blob([b64ToBytes(b64)], { type: "image/png" })); }
+
+function smallLuma(src) {
+  const c = new OffscreenCanvas(SW, SH), g = c.getContext("2d", { willReadFrequently: true });
+  g.imageSmoothingEnabled = true; g.imageSmoothingQuality = "high";
+  g.drawImage(src, 0, 0, SW, SH);
+  const d = g.getImageData(0, 0, SW, SH).data, L = new Float32Array(SW * SH);
+  for (let i = 0, j = 0; i < d.length; i += 4, j++) L[j] = 0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2];
+  return L;
+}
+function stats(L) {
+  let s = 0, s2 = 0;
+  for (const v of L) { s += v; s2 += v * v; }
+  const n = L.length, mean = s / n;
+  return { mean: +mean.toFixed(2), std: +Math.sqrt(Math.max(0, s2 / n - mean * mean)).toFixed(2) };
+}
+function diff(A, B) { let s = 0; for (let i = 0; i < A.length; i++) s += Math.abs(A[i] - B[i]); return +(s / A.length).toFixed(2); }
+
+// WCAG relative luminance of an sRGB colour 0..255
+const lin = (c) => { c /= 255; return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4); };
+const rel = (r, g, b) => 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+const ratio = (a, b) => (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+
+// The text measure: the background behind each text box (the frame shot with all text made transparent), its darkest
+// and lightest tenth, and the contrast of the text colour (blended by its opacity) against the worse of the two.
+async function textContrast(bgB64, texts) {
+  const bmp = await bitmap(bgB64);
+  const out = [];
+  for (const t of texts) {
+    const x = Math.max(0, Math.floor(t.rect.x)), y = Math.max(0, Math.floor(t.rect.y));
+    const w = Math.min(bmp.width - x, Math.ceil(t.rect.w)), h = Math.min(bmp.height - y, Math.ceil(t.rect.h));
+    if (w < 1 || h < 1) { out.push({ ...t, contrast: 0, why: "outside the frame" }); continue; }
+    const c = new OffscreenCanvas(w, h), g = c.getContext("2d", { willReadFrequently: true });
+    g.drawImage(bmp, x, y, w, h, 0, 0, w, h);
+    const d = g.getImageData(0, 0, w, h).data, lum = [];
+    let r = 0, gg = 0, b = 0, n = 0;
+    const step = Math.max(1, Math.floor(Math.sqrt((w * h) / 40000)));          // at most ~40k samples per box
+    for (let yy = 0; yy < h; yy += step) for (let xx = 0; xx < w; xx += step) {
+      const i = (yy * w + xx) * 4; lum.push(rel(d[i], d[i + 1], d[i + 2])); r += d[i]; gg += d[i + 1]; b += d[i + 2]; n++;
+    }
+    // something crossing the words: background pixels the text would barely stand out from
+    const tl0 = rel(...t.color);
+    const crossed = lum.filter((v) => ratio(tl0, v) < 2).length / Math.max(1, lum.length);
+    lum.sort((p, q) => p - q);
+    const lo = lum[Math.floor(lum.length * 0.1)], hi = lum[Math.min(lum.length - 1, Math.floor(lum.length * 0.9))];
+    const [cr, cg, cb] = t.color, op = Math.max(0, Math.min(1, t.opacity));
+    const mr = r / n, mg = gg / n, mb = b / n;
+    const tl = rel(op * cr + (1 - op) * mr, op * cg + (1 - op) * mg, op * cb + (1 - op) * mb);
+    out.push({ ...t, contrast: +Math.min(ratio(tl, lo), ratio(tl, hi)).toFixed(2), crossed: +crossed.toFixed(3) });
+  }
+  bmp.close();
+  return out;
+}
+
+// ------------------------------------------------------------------ encoder
+let enc = null;
+function pickContainer(prefer) { return prefer === "webm" ? ["webm", "mp4"] : ["mp4", "webm"]; }
+async function encStart({ width, height, fps, prefer, bitrate }) {
+  const tries = [];
+  for (const box of pickContainer(prefer)) {
+    const codecs = box === "mp4" ? ["avc1.640033", "avc1.4d0033", "avc1.42e033"] : [["vp09", "00", "41", "08"].join("."), "vp8"];
+    for (const codec of codecs) {
+      const cfg = { codec, width, height, framerate: fps, bitrate, bitrateMode: "variable", latencyMode: "quality" };
+      if (codec.startsWith("avc1")) cfg.avc = { format: "avc" };
+      let ok = false;
+      try { ok = (await VideoEncoder.isConfigSupported(cfg)).supported; } catch { ok = false; }
+      tries.push(`${box}/${codec}:${ok}`);
+      if (!ok) continue;
+      const pending = [];
+      const onData = (data, position) => { pending.push(window.vwrite(bytesToB64(data), position)); };
+      let muxer;
+      if (box === "mp4") muxer = new MP4.Muxer({ target: new MP4.StreamTarget({ onData }), fastStart: "in-memory",
+        video: { codec: "avc", width, height, frameRate: fps }, firstTimestampBehavior: "offset" });
+      else muxer = new WEBM.Muxer({ target: new WEBM.StreamTarget({ onData }), type: "webm",
+        video: { codec: codec === "vp8" ? "V_VP8" : "V_VP9", width, height, frameRate: fps }, firstTimestampBehavior: "offset" });
+      let err = null;
+      const encoder = new VideoEncoder({ output: (chunk, meta) => muxer.addVideoChunk(chunk, meta), error: (e) => { err = e; } });
+      encoder.configure(cfg);
+      enc = { encoder, muxer, pending, fps, box, codec, get err() { return err; }, prev: null, n: 0 };
+      return { container: box, codec, tried: tries };
+    }
+  }
+  return { container: null, codec: null, tried: tries };
+}
+async function encAdd(b64, i) {
+  if (enc.err) throw enc.err;
+  const bmp = await bitmap(b64);
+  const L = smallLuma(bmp), st = stats(L), jump = enc.prev ? diff(enc.prev, L) : 0;
+  enc.prev = L;
+  const us = 1e6 / enc.fps;
+  const frame = new VideoFrame(bmp, { timestamp: Math.round(i * us), duration: Math.round(us) });
+  enc.encoder.encode(frame, { keyFrame: i % Math.max(1, Math.round(enc.fps * 2)) === 0 });
+  frame.close(); bmp.close(); enc.n++;
+  while (enc.encoder.encodeQueueSize > 3) await new Promise((r) => setTimeout(r, 5));
+  return { ...st, jump };
+}
+async function encEnd() {
+  await enc.encoder.flush();
+  if (enc.err) throw enc.err;
+  enc.muxer.finalize();
+  await Promise.all(enc.pending);
+  enc.encoder.close();
+  const r = { frames: enc.n, container: enc.box, codec: enc.codec };
+  enc = null;
+  return r;
+}
+
+// ------------------------------------------------------------------ decode a finished file
+let vid = null;
+async function openVideo(url) {
+  vid = document.createElement("video");
+  vid.muted = true; vid.preload = "auto"; vid.playsInline = true; vid.src = url;
+  vid.style.cssText = "position:fixed;left:0;top:0;width:64px;height:36px";
+  document.body.appendChild(vid);                 // a video outside the page is never presented
+  await new Promise((ok, bad) => { vid.onloadeddata = ok; vid.onerror = () => bad(new Error("the file cannot be decoded here: " + (vid.error && vid.error.message || "unknown"))); });
+  return { duration: vid.duration, width: vid.videoWidth, height: vid.videoHeight };
+}
+async function grab(t) {
+  const seek = Math.min(Math.max(0, t), Math.max(0, vid.duration - 1e-3));
+  if (Math.abs(vid.currentTime - seek) > 1e-6) await new Promise((ok) => { vid.onseeked = ok; vid.currentTime = seek; });
+  await new Promise((ok) => { const to = setTimeout(ok, 300); if (vid.requestVideoFrameCallback) vid.requestVideoFrameCallback(() => { clearTimeout(to); ok(); }); });
+  const c = new OffscreenCanvas(vid.videoWidth, vid.videoHeight);
+  c.getContext("2d").drawImage(vid, 0, 0);
+  const L = smallLuma(c);
+  const blob = await c.convertToBlob({ type: "image/png" });
+  return { png: bytesToB64(new Uint8Array(await blob.arrayBuffer())), ...stats(L) };
+}
+
+// ------------------------------------------------------------------ contact sheet
+async function sheet({ rows, cellWidth, title, bg }) {
+  const pad = 12, label = 26, head = title ? 46 : 0;
+  const loaded = [];
+  let cols = 1;
+  for (const row of rows) {
+    const r = { name: row.name, cells: [] };
+    for (const c of row.cells) r.cells.push({ label: c.label, bmp: await bitmap(c.png) });
+    cols = Math.max(cols, r.cells.length);
+    loaded.push(r);
+  }
+  const first = loaded.find((r) => r.cells.length)?.cells[0]?.bmp;
+  const cw = cellWidth, ch = first ? Math.round((first.height / first.width) * cw) : Math.round(cw * 9 / 16);
+  const nameW = 150;
+  const W = nameW + pad + cols * (cw + pad), H = head + pad + loaded.length * (ch + label + pad);
+  const c = new OffscreenCanvas(W, H), g = c.getContext("2d");
+  g.fillStyle = bg || "#16181c"; g.fillRect(0, 0, W, H);
+  g.fillStyle = "#f2f2f2"; g.textBaseline = "top";
+  if (title) { g.font = "600 24px system-ui, -apple-system, Helvetica, Arial, sans-serif"; g.fillText(title, pad, 12); }
+  loaded.forEach((r, ri) => {
+    const y = head + pad + ri * (ch + label + pad);
+    g.fillStyle = "#f2f2f2"; g.font = "600 18px system-ui, -apple-system, Helvetica, Arial, sans-serif";
+    g.fillText(r.name, pad, y + 4, nameW - pad);
+    r.cells.forEach((cell, ci) => {
+      const x = nameW + pad + ci * (cw + pad);
+      g.imageSmoothingQuality = "high"; g.drawImage(cell.bmp, x, y, cw, ch);
+      g.fillStyle = "#c8c8c8"; g.font = "15px system-ui, -apple-system, Helvetica, Arial, sans-serif";
+      g.fillText(cell.label, x, y + ch + 5, cw);
+      cell.bmp.close();
+    });
+  });
+  const blob = await c.convertToBlob({ type: "image/png" });
+  return bytesToB64(new Uint8Array(await blob.arrayBuffer()));
+}
+
+window.lab = {
+  async measure(id, b64) { const bmp = await bitmap(b64); const L = smallLuma(bmp); bmp.close(); keep.set(id, L); return stats(L); },
+  diff(a, b) { return keep.has(a) && keep.has(b) ? diff(keep.get(a), keep.get(b)) : null; },
+  textContrast, encStart, encAdd, encEnd, openVideo, grab, sheet,
+};
+window.labReady = true;
+</script>

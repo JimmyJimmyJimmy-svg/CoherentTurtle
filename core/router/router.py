@@ -131,7 +131,7 @@ def home() -> Path:
 
 @contextlib.contextmanager
 def locked(name="router"):
-    fd = os.open(home() / f".{name}.lock", os.O_WRONLY | os.O_CREAT, 0o600)
+    fd = os.open(home() / f".{name}.lock", os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
         yield
@@ -149,15 +149,19 @@ def rj(name, default):
 def wj(name, obj):
     p = home() / name
     p.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if p.parent.is_symlink():
+        raise Refused(f"{p.parent} is a link: nothing written")
     tmp = p.with_name(p.name + ".tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    if tmp.is_symlink() or tmp.exists():
+        tmp.unlink()
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, "w") as f:
         f.write(json.dumps(obj, indent=1) + "\n")
     os.replace(tmp, p)
 
 
 def _append(name, row):
-    fd = os.open(home() / name, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    fd = os.open(home() / name, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, "a") as f:
         f.write(json.dumps(row, sort_keys=True) + "\n")
 
@@ -741,6 +745,17 @@ def cancel(job: str) -> bool:
     """Drop this job's stored ask (and any yes not yet used)."""
     with locked():
         f = home() / "asks" / f"{_job_name(job)}.json"
+        d = home() / "inflight"
+        for m in sorted(d.glob("*.json")) if d.is_dir() else []:
+            try:
+                mk = json.loads(m.read_text())
+            except (OSError, ValueError):
+                continue
+            if mk.get("job") == job and isinstance(mk.get("parent"), int) and _alive(mk["parent"]):
+                raise Refused("this job is being sent now: revoke the provider to stop it, then cancel")
+        cur = rj(f"asks/{job}.json", {}) or {}
+        if cur.get("sent") and "result" not in cur and isinstance(cur.get("sent_by"), int) and _alive(cur["sent_by"]):
+            raise Refused("this job is being sent now: revoke the provider to stop it, then cancel")
         had = f.exists() and not (rj(f"asks/{job}.json", {}) or {}).get("sent")
         with contextlib.suppress(FileNotFoundError):
             f.unlink()
@@ -777,7 +792,7 @@ def in_bytes(a: dict) -> int:
     sysline = SYSTEM.format(owns=", ".join(a["owns"]))
     heads = sum(len(f"=== FILE: {f['path']} ===\n\n".encode()) for f in a["files"])
     return len(sysline.encode()) + len(a["brief"].encode()) + len("\n\nFiles:\n") + heads \
-        + sum(int(f["bytes"]) for f in a["files"])
+        + sum(max(0, int(f["bytes"])) for f in a["files"])
 
 
 def payload(a: dict, contents: dict[str, str]) -> dict:
@@ -803,8 +818,12 @@ def parse_reply(text: str, owns: list[str]) -> tuple[dict, list[str]]:
     blocks = re.split(r"^=== FILE: (.+?) ===[ \t]*$\n?", text, flags=re.M)
     exact = {fold(o) for o in owns}
     for i in range(1, len(blocks) - 1, 2):
-        rel, body = blocks[i].strip(), blocks[i + 1]
+        raw, body = blocks[i].strip(), blocks[i + 1]
+        rel = "/".join(Path(raw).parts) if raw and not raw.startswith("/") else raw   # './a', 'a//b', 'a/./b' -> 'a/b'
         p = Path(rel)
+        if not rel or raw.endswith("/"):
+            dropped.append(raw)
+            continue
         parts = [fold(x) for x in p.parts]
         hidden_or_config = (parts and (parts[-1] in PROTECTED or any(x in PROTECTED_DIRS for x in parts)
                                        or any(x.startswith(".") for x in parts)
@@ -822,6 +841,7 @@ def parse_reply(text: str, owns: list[str]) -> tuple[dict, list[str]]:
         if not bad:
             # two names the Mac disk sees as one, or a file that is also a folder: keep neither
             key = fold(rel)
+            got.pop(rel, None)                  # the same name twice: the last copy wins
             clash = [k for k in got if fold(k) == key or fold(k).startswith(key + "/") or key.startswith(fold(k) + "/")]
             if clash:
                 for k in clash:
@@ -835,7 +855,7 @@ def parse_reply(text: str, owns: list[str]) -> tuple[dict, list[str]]:
     return got, dropped
 
 
-def send(job: str, post=None) -> dict:
+def send(job: str, post=None, stamp: dict | None = None) -> dict:
     """Send the stored ask of this job, exactly, once. Returns {files, dropped, usd}; the caller stages the files for
     the part's check (never writes them into the project before the check passes)."""
     with locked():
@@ -853,7 +873,11 @@ def send(job: str, post=None) -> dict:
         if a["agreed"] == "standing" and not _standing_match(a):
             raise NotSent("the remembered project list changed: ask again")
         a["sent"] = iso()                       # one yes, one send, even if the send fails below
+        a["sent_id"] = uuid.uuid4().hex         # which send a result belongs to (never another ask's)
+        a["sent_by"] = os.getpid()              # cancel waits for this process (marker comes later, after git)
         wj(f"asks/{job}.json", a)
+        if stamp is not None:
+            stamp["sent_id"] = a["sent_id"]
     key = usable(a["provider"])
     root = Path(a["root"])
     extra = _org_secret_values()
@@ -861,7 +885,7 @@ def send(job: str, post=None) -> dict:
     contents = {}
     for f in a["files"]:                        # R1: re-check every listed file now; changed = new ask
         data, why = check_file(root, f["path"], ignored, a.get("add_ignored", []), extra)
-        if why or sha(data) != f["sha256"]:
+        if why or sha(data) != f["sha256"] or len(data) != f["bytes"]:
             raise Refused(f"{f['path']} changed since you agreed ({why or 'new content'}): ask again")
         contents[f["path"]] = data.decode("utf-8")
     body = json.dumps(payload(a, contents)).encode()
@@ -1020,44 +1044,54 @@ def _live(a: dict) -> dict:
     return live
 
 
+def _load_ask(f: Path) -> dict | None:
+    """One stored ask as the screen sees it, or None when it can't be read (shape checked; ask id recomputed)."""
+    try:
+        a = json.loads(f.read_text())
+        _job_name(a["job"])
+        ok = (f.stem == a["job"] and isinstance(a.get("brief"), str) and isinstance(a.get("model"), str)
+              and isinstance(a.get("files"), list) and isinstance(a.get("owns"), list) and a["owns"]
+              and all(isinstance(o, str) for o in a["owns"])
+              and isinstance(a.get("add_ignored", []), list)
+              and all(isinstance(x, dict) and isinstance(x.get("path"), str) and isinstance(x.get("bytes"), int)
+                      and x["bytes"] >= 0 for x in a["files"]))
+        if not ok:
+            return None
+        a["provider_name"] = PROVIDERS[a["provider"]]["name"]
+        a["made"] = a["made"] if isinstance(a.get("made"), str) else ""
+        a["unreadable"] = a.get("ask_sha") != _ask_sha(a)
+        return a
+    except Exception:
+        return None
+
+
+def _with_live(a: dict) -> dict:
+    try:
+        a["live"] = _live(a)
+    except Exception:
+        a["live"] = {"blocked": "Turtle can't read this ask", "estimate": None}
+    if a["unreadable"]:
+        a["live"]["blocked"] = "this ask was changed after Turtle made it: cancel it"
+    return a
+
+
 def asks() -> dict:
-    """Every stored ask, newest first, each with its live block. Sent asks stay listed with their result."""
+    """Every stored ask, newest first, each with its live block. Sent asks stay listed (newest SENT_SHOWN)."""
     d = home() / "asks"
-    out = []
-    for f in sorted(d.glob("*.json")) if d.is_dir() else []:
-        try:
-            a = json.loads(f.read_text())
-            _job_name(a["job"])
-            if f.stem != a["job"] or not isinstance(a.get("brief"), str) or not isinstance(a.get("files"), list):
-                continue
-            a["provider_name"] = PROVIDERS[a["provider"]]["name"]
-            a["made"] = a["made"] if isinstance(a.get("made"), str) else ""
-            a["unreadable"] = a.get("ask_sha") != _ask_sha(a)
-            out.append(a)
-        except Exception:
-            continue                            # one bad file never hides the rest (or the revoke button)
-    out.sort(key=lambda a: a["made"], reverse=True)
+    out = [a for a in (_load_ask(f) for f in (sorted(d.glob("*.json")) if d.is_dir() else [])) if a]
+    out.sort(key=lambda a: a["made"], reverse=True)       # one bad file never hides the rest (or the revoke button)
     waiting = [a for a in out if not a.get("sent")]
-    out = waiting + [a for a in out if a.get("sent")][:SENT_SHOWN]
-    for a in out:
-        try:
-            a["live"] = _live(a)
-        except Exception:
-            a["live"] = {"blocked": "Turtle can't read this ask", "estimate": None}
-        if a["unreadable"]:
-            a["live"]["blocked"] = "this ask was changed after Turtle made it: cancel it"
-    return {"asks": out}
+    return {"asks": [_with_live(a) for a in waiting + [a for a in out if a.get("sent")][:SENT_SHOWN]]}
 
 
 def show(job: str) -> dict:
-    _job_name(job)
-    for a in asks()["asks"]:
-        if a["job"] == job:
-            return a
-    a = rj(f"asks/{job}.json", None)
-    if not a:
+    f = home() / "asks" / f"{_job_name(job)}.json"
+    if not f.exists():
         raise Refused("no ask for this job")
-    raise Refused("Turtle can't read this ask: cancel it")
+    a = _load_ask(f)
+    if not a:
+        raise Refused("Turtle can't read this ask: cancel it")
+    return _with_live(a)
 
 
 def stage(job: str, got: dict) -> str:
@@ -1068,7 +1102,12 @@ def stage(job: str, got: dict) -> str:
         raise Refused(f"{base} is a link: nothing is staged")
     base.mkdir(mode=0o700, exist_ok=True)
     d = base / _job_name(job)
-    tmp = Path(tempfile.mkdtemp(prefix=f".{job}.", dir=base))
+    for old in base.glob(f".{job}~*"):         # left by a staging that was killed ('~' is not in job names)
+        if old.is_symlink() or not old.is_dir():
+            old.unlink()
+        else:
+            shutil.rmtree(old, ignore_errors=True)
+    tmp = Path(tempfile.mkdtemp(prefix=f".{job}~", dir=base))
     try:
         _stage_into(tmp, got)
         if d.is_symlink() or d.is_file():
@@ -1098,8 +1137,9 @@ def _stage_into(d: Path, got: dict):
 
 def send_and_stage(job: str) -> dict:
     """send(job) + stage the reply; the outcome (or the reason it failed) is kept on the ask for the ask screen."""
+    stamp = {}
     try:
-        r = send(job)
+        r = send(job, stamp=stamp)
     except NotSent:
         raise                                   # this call sent nothing: an earlier result stays as it is
     except Refused as e:
@@ -1109,13 +1149,17 @@ def send_and_stage(job: str) -> dict:
     else:
         res = {"files": sorted(r["files"]), "dropped": r["dropped"], "usd": r["usd"], "at": iso()}
         try:
+            cur = rj(f"asks/{_job_name(job)}.json", None) or {}
+            if cur.get("sent_id") != stamp.get("sent_id"):
+                raise Refused("the ask was replaced while this send ran")
             res["staged"] = stage(job, r["files"])
         except Exception as e:                  # the answer is paid for: say so plainly, keep nothing half-written
             res = {"error": f"the answer came back (${r['usd']:.2f}) but Turtle could not keep its files "
-                            f"({type(e).__name__}); nothing was written", "usd": r["usd"], "at": iso()}
+                            f"({e if isinstance(e, Refused) else type(e).__name__}); nothing was written", "usd": r["usd"],
+                   "at": iso()}
     with locked():
         a = rj(f"asks/{_job_name(job)}.json", None)
-        if a and a.get("sent"):
+        if a and a.get("sent") and a.get("sent_id") == stamp.get("sent_id"):
             a["result"] = res
             wj(f"asks/{job}.json", a)
     if "error" in res:
