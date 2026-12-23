@@ -166,6 +166,7 @@ final class AppModel: ObservableObject {
     @Published var nameError: String?
     // engine fit 2: Unsloth Studio's server when one answers here (for "Use My Unsloth Server"); Start Fresh
     @Published var unslothServers: [UnslothServer] = []
+    @Published var modelPathDraft = ""      // the model path being typed (kept when it could not be used)
     /// Unsloth (Studio or Desktop) is installed on this Mac, running or not (F5)
     @Published var unslothInstalled = false
     private var unslothCheckedFor: String?
@@ -1414,6 +1415,14 @@ final class AppModel: ObservableObject {
         return await useModel(mid)
     }
 
+    /// The model at the path typed in ModelPathField, or nil with why in `error`.
+    func typedModel() -> URL? {
+        error = nil
+        let u = FoundModel.typedPath(modelPathDraft)
+        if u == nil { error = "Type the whole path to the model, starting with / or ~/." }
+        return u
+    }
+
     func chooseModelFile() -> URL? {
         let p = NSOpenPanel()
         p.title = "Choose a model"
@@ -1500,10 +1509,10 @@ final class AppModel: ObservableObject {
         if await useModel(id) { step = .background } else { step = .model }
     }
 
-    func setupImport() async {
-        guard let u = chooseModelFile() else { return }
+    func setupImport(_ picked: URL?) async {
+        guard let u = picked else { return }
         step = .working("Setting up your model...")
-        if await importModel(u) { step = .background } else { step = .model }
+        if await importModel(u) { modelPathDraft = ""; step = .background } else { step = .model }
     }
 
     func finishSetup(notifications: Bool) async {

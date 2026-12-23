@@ -1167,7 +1167,7 @@ def ensure_model(root: Path, pipe: str, env: dict, cfg: dict, tick=None) -> str 
             sys.path.insert(0, str(KIT / "core" / "model"))
             import model as modelmod
             ch = modelmod.choice(root)
-            if ch and ch.get("engine") != "unsloth":
+            if ch and ch.get("engine") not in modelmod.SERVER_ENGINES:
                 # one owner of the engine's lifecycle (U2 D2/D5): a leftover copy of Turtle's own engine on this port,
                 # or another Turtle engine of the same model file, is stopped, never taken for 'another program'
                 lo = modelmod.leftovers_on_port(root, ch)
@@ -1189,13 +1189,13 @@ def ensure_model(root: Path, pipe: str, env: dict, cfg: dict, tick=None) -> str 
         if fh:
             _note_check(root, fh)
             return fh
-        if ch and ch.get("engine") == "unsloth":
-            # Unsloth Studio's own server: it may have stopped, or restarted on a new port with a new key. check_ready
-            # finds it again (refresh) or writes the Unsloth line (C1); no start command and no hold (check M1)
+        if ch and ch.get("engine") in modelmod.SERVER_ENGINES:
+            # Unsloth Studio's or LM Studio's own server: it may have stopped, or restarted on a new port with a new key.
+            # check_ready finds it again (refresh) or writes that app's line (C1); no start command, no hold (check M1)
             try:
                 prob = modelmod.check_ready(root, timeout=min(60.0, float(cfg["model_start_timeout"])), tick=tick)
             except Exception as e:      # noqa: BLE001
-                return f"cannot check Unsloth Studio's model server ({type(e).__name__}: {e})"
+                return f"cannot check {modelmod.SERVER_ENGINES[ch['engine']]}'s model server ({type(e).__name__}: {e})"
             return engine_reason(_clip(prob.get("line"))) if prob else None
         c1 = engine_problem(root)
         # the engine could not run this model a short while ago (C1): do not start it again for every turn; a new

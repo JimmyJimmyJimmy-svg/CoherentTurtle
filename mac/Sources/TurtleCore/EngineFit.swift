@@ -5,7 +5,7 @@ import Foundation
 public struct EngineProblem: Decodable, Equatable {
     public var at: String?
     public var model: String?
-    public var engine: String?      // llama.cpp | mlx-lm | unsloth
+    public var engine: String?      // llama.cpp | mlx-lm | unsloth | lmstudio
     public var line: String?        // the engine's own error line (<= 300 characters)
     public var kind: String?        // unsupported_model | load_failed | out_of_memory | not_ready
     public var fix: String?         // choose_model | use_unsloth | free_memory

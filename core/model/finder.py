@@ -187,8 +187,8 @@ def suggestion(mm, rs: list[dict], ch: dict | None, advice: dict | None) -> dict
     cur = next((r for r in rs if r["in_use"]), None)
     if cur and cur["fit"]["state"] != "wont_fit":
         return None
-    if not cur and (ch or {}).get("engine") == "unsloth":
-        return None                      # Unsloth Studio serves it: its model is the owner's choice elsewhere
+    if not cur and (ch or {}).get("engine") in mm.SERVER_ENGINES:
+        return None                      # another app serves it: its model is the owner's choice elsewhere
     r = mm.recommend()
     if not r.get("fits"):
         return None
@@ -218,10 +218,11 @@ def finder(mm, root: Path | None, search: str | None = None, fits_only: bool = F
         except Exception as e:       # noqa: BLE001  (the finder works without the advisor; said, not hidden)
             adv = {"advice": "none", "text": None, "facts": [], "error": str(e)[:200]}
     cur = next((x for x in rs if x["in_use"]), None)
-    if cur is None and ch and ch.get("engine") == "unsloth":
-        cur = {"id": ch.get("model"), "name": ch.get("api_model") or "Unsloth Studio", "badge": badge(
+    if cur is None and ch and ch.get("engine") in mm.SERVER_ENGINES:
+        app = mm.SERVER_ENGINES[ch["engine"]]
+        cur = {"id": ch.get("model"), "name": ch.get("api_model") or app, "badge": badge(
             ch.get("api_model"), ch.get("path")), "format": "server", "fit": {"state": "unknown", "context": None,
-            "why": "served by Unsloth Studio"}, "in_use": True, "here": True, "source": "server"}
+            "why": f"served by {app}"}, "in_use": True, "here": True, "source": "server"}
     if cur is not None:
         cur = dict(cur, context=(ch or {}).get("context"),
                    loaded=bool(root and ch and ch.get("port") and mm.holders(root, ch)[0]))
@@ -351,9 +352,10 @@ def do_delete(mm, root: Path | None, mid: str) -> dict:
 # ------------------------------------------------------------------ unload
 def unload(mm, root: Path) -> dict:
     ch = mm.choice(root) or {}
-    if ch.get("engine") == "unsloth":
+    if ch.get("engine") in mm.SERVER_ENGINES:
         return {"ok": False, "stopped": [], "freed_mb": 0,
-                "why": "Unsloth Studio runs this model; unload it there (Turtle never stops another app's server)"}
+                "why": f"{mm.SERVER_ENGINES[ch['engine']]} runs this model; unload it there (Turtle never stops another "
+                       "app's server)"}
     if not ch.get("port"):
         return {"ok": True, "stopped": [], "freed_mb": 0, "why": "no model loaded"}
     ours, _ = mm.holders(root, ch)

@@ -96,7 +96,7 @@ def load_status(root: Path) -> dict | None:
     """Where the turtle's own engine is in starting: phase starting | loading | ready | stopped, with a real
     percentage while loading when one can be measured (resident memory of the engine against the model's size)."""
     ch = _choice(root)
-    if not ch or ch.get("engine") == "unsloth":
+    if not ch or ch.get("engine") in ("unsloth", "lmstudio"):
         return None
     try:
         import model as modelmod

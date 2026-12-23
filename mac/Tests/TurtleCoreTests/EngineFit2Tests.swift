@@ -175,6 +175,34 @@ final class EngineFit2Tests: XCTestCase {
         XCTAssertFalse(chat[3].isServer)
     }
 
+    func testLMStudioServerRows() throws {
+        let j = """
+        [{"path": "lmstudio:qwen4-35b-a3b-mlx", "format": "server", "source": "LM Studio (running)", "name": "qwen4-35b-a3b-mlx",
+          "engine": "lmstudio", "kind": "chat", "size_gb": 0, "runs_here": true, "why": "", "note": "", "use_id": "lmstudio:qwen4-35b-a3b-mlx"},
+         {"path": "lmstudio:gemma", "format": "server", "source": "LM Studio (running)", "name": "gemma", "engine": "lmstudio",
+          "kind": "chat", "runs_here": true, "why": "", "note": "loaded with only 4096 tokens of context", "use_id": "lmstudio:gemma"},
+         {"path": "/m/x.gguf", "source": "Ollama", "name": "x"}]
+        """
+        let rows = try JSONDecoder().decode([FoundModel].self, from: Data(j.utf8))
+        XCTAssertEqual(rows[0].detail, "running now in LM Studio")
+        XCTAssertEqual(rows[1].detail, "running now in LM Studio · loaded with only 4096 tokens of context")
+        // only the chosen one of several loaded models is in use; nothing is while no model is chosen
+        XCTAssertEqual(rows.map { $0.inUse("lmstudio:gemma") }, [false, true, false])
+        XCTAssertEqual(rows.map { $0.inUse(nil) }, [false, false, false])
+    }
+
+    func testTypedModelPath() {
+        let p = { (s: String) in FoundModel.typedPath(s, home: "/Users/x")?.path }
+        XCTAssertEqual(p("  /m/Qwen 3/q.gguf\n"), "/m/Qwen 3/q.gguf")
+        XCTAssertEqual(p("~/models/q.gguf"), "/Users/x/models/q.gguf")
+        XCTAssertEqual(p("~"), "/Users/x")
+        XCTAssertEqual(p("'/m/Qwen 3/q.gguf'"), "/m/Qwen 3/q.gguf")
+        XCTAssertEqual(p("\"~/a b\""), "/Users/x/a b")
+        XCTAssertEqual(p("/m/Qwen\\ 3/q\\(1\\).gguf"), "/m/Qwen 3/q(1).gguf")
+        XCTAssertEqual(p("file:///m/Qwen%203/q.gguf"), "/m/Qwen 3/q.gguf")
+        for bad in ["", "   ", "q.gguf", "models/q.gguf", "~other/q.gguf"] { XCTAssertNil(p(bad), bad) }
+    }
+
     func testModelListRowsOfferOnlyChatModelsThatRun() throws {
         let j = """
         [{"id": "qwen3.5-9b", "name": "Qwen3.5 9B", "here": true, "kind": "chat"},

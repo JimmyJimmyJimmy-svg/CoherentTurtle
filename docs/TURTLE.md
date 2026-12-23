@@ -312,6 +312,12 @@ engine stays the default for every other model. If Unsloth later moves or remove
 does not fall back to another program. Split models (`name-00001-of-00003.gguf`) are used from the folder that holds
 all parts, including the Hugging Face cache; one with a part still downloading is not listed.
 
+**A model loaded in LM Studio.** LM Studio runs GGUF and MLX models on its own engines. Load a model there with at least
+32,768 tokens of context, switch on its server (Developer > Start server), then `organism model use lmstudio` (several
+loaded: `organism model found` lists them, `organism model use lmstudio:<id>` picks one). The turtle uses that server as
+it is: it never starts, stops or changes it, and it sends no key, so a server set to require an API token is not
+supported. Needs LM Studio 0.4.0 or newer. `organism model use <id>` goes back to the turtle's own engine.
+
 **When the model cannot run.** A task that fails because the engine cannot run the chosen model (the engine's
 problem record, `engine_problem.json` in the turtle's private state, or the engine's own error in the task's log, such
 as OpenCode's `APIError Not Found: generation thread died` from an MLX server whose model never loaded) is not counted
