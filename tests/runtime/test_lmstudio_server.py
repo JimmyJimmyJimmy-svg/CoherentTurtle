@@ -125,6 +125,11 @@ def main() -> int:
         check("a context too small for a turn is noted", "4096" in gguf.get("note", "") and mlx.get("note") == "", rows)
 
         # ---- used
+        r = TE.run("use", "lmstudio")
+        ids = [x["id"] for x in json.loads(TE.run("roster", "--json").stdout or "{}")["models"]]
+        check("plain 'use lmstudio' takes the first loaded model and the roster holds its full id",
+              r.returncode == 0 and M.choice(org)["model"] in ids and "lmstudio" not in ids, (r.stderr, ids))
+        check("use does not say the turtle starts it", "starts it before" not in r.stdout, r.stdout)
         r = TE.run("use", "lmstudio:" + MLX)
         ch = M.choice(org) or {}
         ep = json.loads((org / ".organism" / "open_endpoints.json").read_text())["endpoints"]["engine"]

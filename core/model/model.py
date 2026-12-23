@@ -1322,9 +1322,10 @@ def _stop_pids(pids: list[int], root: Path, ch: dict, by: str = "organism model"
 
 def cmd_use(root: Path, mid: str, context: int | None, port: int | None) -> int:
     owner_only("use")
-    activate(root, mid, context, port)
-    roster_add(root, mid, None, context, front=True)   # the model you choose is the main one (first in the roster)
-    print("  the turtle starts it before the next turn on the open pipe; to start it now: organism model start")
+    ch = activate(root, mid, context, port)
+    roster_add(root, ch["model"], None, context, front=True)   # the model you choose is the main one (first in the roster)
+    if ch["engine"] not in SERVER_ENGINES:
+        print("  the turtle starts it before the next turn on the open pipe; to start it now: organism model start")
     return 0
 
 
