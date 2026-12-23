@@ -20,6 +20,9 @@ Rules (privacy review 2026-12-21, R1-R6):
      provider, model, files, owned files) the owner can drop; anything different is a new ask.
   R6 (owner): ChatGPT sign-in and its client id are not here yet; providers are API keys (OpenRouter, OpenAI,
      Anthropic, Google), each billed to the owner's own account.
+Prices (owner 2026-12-23): never typed. Connect checks the key by reading the provider's model list; OpenRouter's
+list carries prices, the others' prices come from lib/install/model_prices.json (dated, updated each release). Lists
+are read again after PRICE_MAX_AGE (on an ask, or `prices refresh`); a model with no known price is not sent.
 Keys live in the macOS Keychain (service "Coherent Turtle router"), never in files, logs or command lines.
 """
 from __future__ import annotations
@@ -29,6 +32,7 @@ import contextlib
 import fcntl
 import fnmatch
 import hashlib
+import http.client
 import json
 import math
 import os
@@ -43,19 +47,35 @@ import uuid
 import time
 import unicodedata
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
 KEYCHAIN_SERVICE = "Coherent Turtle router"
-# OpenAI-compatible chat endpoints. Prices are the owner's to set per model (USD per million tokens, from the
-# provider's price page): we fetch no price lists, and a model without a price can't be estimated, so it isn't sent.
+# OpenAI-compatible chat endpoints. Nobody types a price (owner 2026-12-23): on connect the key is checked by reading
+# the provider's model list. OpenRouter's list carries its prices ("api"); OpenAI, Anthropic and Google list models
+# without prices, so their prices come from the table shipped with each release (lib/install/model_prices.json,
+# "list", with its date and source page). A model without a known price can't be estimated, so it isn't sent.
 PROVIDERS = {
-    "openrouter": {"name": "OpenRouter", "base_url": "https://openrouter.ai/api/v1"},
-    "openai": {"name": "OpenAI (API key)", "base_url": "https://api.openai.com/v1"},
-    "anthropic": {"name": "Anthropic (API key)", "base_url": "https://api.anthropic.com/v1"},
-    "google": {"name": "Google AI Studio (API key)",
-               "base_url": "https://generativelanguage.googleapis.com/v1beta/openai"},
+    "openrouter": {"name": "OpenRouter", "base_url": "https://openrouter.ai/api/v1", "prices": "api",
+                   "key_url": "https://openrouter.ai/api/v1/key",           # the models list is public: check the key
+                   "models_url": "https://openrouter.ai/api/v1/models"},
+    "openai": {"name": "OpenAI (API key)", "base_url": "https://api.openai.com/v1", "prices": "list",
+               "models_url": "https://api.openai.com/v1/models"},
+    "anthropic": {"name": "Anthropic (API key)", "base_url": "https://api.anthropic.com/v1", "prices": "list",
+                  "models_url": "https://api.anthropic.com/v1/models?limit=1000"},
+    "google": {"name": "Google AI Studio (API key)", "prices": "list",
+               "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+               "models_url": "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000"},
 }
+PRICE_MAX_AGE = 24 * 3600      # prices are read again when older than this (on an ask, and when the app's settings open)
+PRICE_STALE_LIMIT = 7 * 86400  # prices from the provider older than this that can't be read again = no send
+FETCH_TIMEOUT = 30             # seconds per model-list request
+FETCH_MAX = 32 * 1024 * 1024   # bytes per model-list answer
+FETCH_PAGES = 20
+LIST_MAX_AGE_DAYS = 180       # the shipped table older than this (Turtle not updated) = its prices are not used
+PRICE_STORE = "model_prices.json"   # read from the providers; the old hand-typed prices.json is never read
+LIST_TABLE = Path(__file__).resolve().parents[2] / "lib" / "install" / "model_prices.json"
 NOT_OFFERED = {"claude subscription": "Anthropic does not allow other apps to use Claude plan sign-ins",
                "gemini subscription": "Google does not allow other apps to use Gemini app sign-ins"}
 MAX_FILE = 256 * 1024          # bytes per file sent
@@ -421,30 +441,244 @@ def set_caps(job_usd: float | None, week_usd: float | None):
     return c
 
 
-def prices() -> dict:
-    return rj("prices.json", {})
+# ------------------------------------------------------------------ prices: read from the providers, never typed
+
+def price_store() -> dict:
+    """{provider: {"source": "api"|"list", "checked_at", "t", "models": {id: price or {}}, "error", "error_at"}}"""
+    s = rj(PRICE_STORE, {})
+    return s if isinstance(s, dict) else {}
 
 
-def set_price(provider: str, model: str, in_per_m: float, out_per_m: float):
+def model_key(provider: str, model: str) -> str:
+    """How a model id is matched against the shipped table. Lowercase always. Google: the API lists "models/<id>",
+    chat uses "<id>", so the prefix is dropped. Anthropic: the page writes display names ("Opus N.M"); the API writes
+    "claude-opus-N-M", a dated snapshot "claude-opus-N-M-YYYYMMDD" (same model, same rate) or an alias ending "-0",
+    and some tools write "claude-opus-N.M": dots become hyphens and a -YYYYMMDD, -latest or trailing -0 is dropped.
+    OpenAI ids are matched exactly (a dated OpenAI snapshot can have another rate, so it is not guessed)."""
+    k = (model or "").strip().lower()
+    if provider == "google" and k.startswith("models/"):
+        k = k[len("models/"):]
+    if provider == "anthropic":
+        k = k.replace(".", "-")
+        k = re.sub(r"-(?:\d{8}|latest)$", "", k)
+        k = re.sub(r"(?<=\d)-0$", "", k)
+    return k
+
+
+_TABLE: dict = {}
+
+
+def list_table() -> dict:
+    """The shipped table, indexed: {"as_of", "providers": {provider: {"source", "rows": {key: row}}}}. A damaged or
+    missing table = no listed prices (those models are refused, never guessed)."""
+    if _TABLE.get("path") == str(LIST_TABLE):
+        return _TABLE["t"]
+    out = {"as_of": None, "providers": {}}
+    try:
+        d = json.loads(LIST_TABLE.read_text())
+        out["as_of"] = d["as_of"] if isinstance(d.get("as_of"), str) else None
+        for prov, v in (d.get("providers") or {}).items():
+            rows = {}
+            for r in v.get("models") or []:
+                row = _row(r)
+                if row and isinstance(r.get("id"), str):
+                    rows[model_key(prov, r["id"])] = row
+            out["providers"][prov] = {"source": v.get("source"), "rows": rows}
+    except (OSError, ValueError, TypeError, AttributeError, KeyError):
+        out = {"as_of": None, "providers": {}}
+    _TABLE.update(path=str(LIST_TABLE), t=out)
+    return out
+
+
+def _rate(v) -> float | None:
+    if isinstance(v, bool) or not isinstance(v, (str, int, float)):
+        return None
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return None
+    return f if math.isfinite(f) and 0 <= f <= 100000 else None
+
+
+def _row(r) -> dict | None:
+    """A table row {in, out, [long: {over, in, out} | [...]], [changes: [{from, in, out, [long]}]]} in USD per million,
+    checked; None when any part of it can't be read (then the model has no price, never a partial one)."""
+    if not isinstance(r, dict):
+        return None
+    pin, pout = _rate(r.get("in")), _rate(r.get("out"))
+    long = _tiers(r.get("long"))
+    if pin is None or pout is None or long is None:
+        return None
+    out = {"in": pin, "out": pout, "long": long}
+    ch = []
+    for c in r.get("changes") or []:
+        cin, cout = _rate((c or {}).get("in")), _rate((c or {}).get("out"))
+        clong = _tiers(c.get("long", r.get("long"))) if isinstance(c, dict) else None
+        if not (isinstance(c, dict) and isinstance(c.get("from"), str)
+                and re.fullmatch(r"\d{4}-\d{2}-\d{2}", c["from"])) or cin is None or cout is None or clong is None:
+            return None
+        ch.append({"from": c["from"], "in": cin, "out": cout, "long": clong})
+    if ch:
+        out["changes"] = sorted(ch, key=lambda c: c["from"])
+    return out
+
+
+def _tiers(v) -> list | None:
+    """Long-prompt rates: the whole request is charged at {in, out} when the prompt is over `over` tokens."""
+    if v is None:
+        return []
+    out = []
+    for t in (v if isinstance(v, list) else [v]):
+        over = t.get("over") if isinstance(t, dict) else None
+        tin, tout = _rate((t or {}).get("in")), _rate((t or {}).get("out"))
+        if not isinstance(over, int) or isinstance(over, bool) or over < 0 or tin is None or tout is None:
+            return None
+        out.append({"over": over, "in": tin, "out": tout})
+    return sorted(out, key=lambda t: t["over"])
+
+
+def _per_m(per_token) -> float | None:
+    """OpenRouter writes USD per token as a string; we keep USD per million."""
+    f = _rate(per_token)
+    return None if f is None else round(f * 1e6, 9)
+
+
+def parse_models(provider: str, pages: list) -> dict:
+    """The provider's model list -> {model id: price (api) or {} (listed, price from the table)}. Raises ValueError
+    when the answer does not have the documented shape."""
+    models = {}
+    for page in pages:
+        if not isinstance(page, dict):
+            raise ValueError("not an object")
+        items = page.get("models") if provider == "google" else page.get("data")
+        if not isinstance(items, list):
+            raise ValueError("no model list")
+        for m in items:
+            if not isinstance(m, dict):
+                continue
+            mid = m.get("name") if provider == "google" else m.get("id")
+            if not isinstance(mid, str) or not re.fullmatch(r"[A-Za-z0-9._:/~\-]{1,200}", mid):
+                continue
+            if provider == "google" and mid.startswith("models/"):
+                mid = mid[len("models/"):]
+            models[mid] = _api_price(m.get("pricing")) if provider == "openrouter" else {}
+    return models
+
+
+def _api_price(p) -> dict:
+    """OpenRouter's pricing block -> {in, out, long, [per_request]} per million, or {"in": None} when the price is
+    missing, "-1" or unreadable (unknown, never free). Overrides with min_prompt_tokens are long-prompt tiers;
+    they are taken to start AT min_prompt_tokens (one token early is the safe side)."""
+    if not isinstance(p, dict):
+        return {"in": None, "out": None}
+    pin, pout = _per_m(p.get("prompt")), _per_m(p.get("completion"))
+    if pin is None or pout is None:
+        return {"in": None, "out": None}
+    long, other = [], []
+    for o in p.get("overrides") or []:
+        if not isinstance(o, dict):
+            return {"in": None, "out": None}
+        mt = o.get("min_prompt_tokens")
+        oin, oout = _per_m(o.get("prompt", p.get("prompt"))), _per_m(o.get("completion", p.get("completion")))
+        if oin is None or oout is None or (mt is not None and (not isinstance(mt, int) or isinstance(mt, bool)
+                                                                or mt < 1)):
+            return {"in": None, "out": None}
+        (long if mt is not None else other).append({"over": (mt or 1) - 1, "in": oin, "out": oout})
+    # rates by time of day or weekday (utc_start/utc_end, utc_days): the dearest one is taken, every time (safe side)
+    for o in other:
+        pin, pout = max(pin, o["in"]), max(pout, o["out"])
+    for t in long:
+        for o in other:
+            t["in"], t["out"] = max(t["in"], o["in"]), max(t["out"], o["out"])
+    out = {"in": pin, "out": pout, "long": sorted(long, key=lambda t: t["over"])}
+    req = _rate(p.get("request"))
+    if p.get("request") not in (None, "", "0", 0) and req is None:
+        return {"in": None, "out": None}
+    if req:
+        out["per_request"] = req
+    return out
+
+
+def _today() -> str:
+    return time.strftime("%Y-%m-%d", time.gmtime(now()))
+
+
+def price_of(provider: str, model: str) -> dict:
+    """The price a send of this model is estimated and charged at: {in, out, long, [per_request], source, checked_at |
+    as_of, [next_change]}. No price = Refused with the reason in plain words (R2: no estimate, no send)."""
     if provider not in PROVIDERS:
         raise Refused(f"unknown provider {provider}")
-    if not re.fullmatch(r"[A-Za-z0-9._:/\-]{1,120}", model or ""):
-        raise Refused("a model id is letters, digits and . _ : / -")
-    pin, pout = _num(in_per_m, 0.000001, 1000), _num(out_per_m, 0.000001, 1000)
-    with locked():
-        p = prices()
-        p[f"{provider}/{model}"] = {"in": pin, "out": pout}
-        wj("prices.json", p)
+    name = PROVIDERS[provider]["name"]
+    st = price_store().get(provider)
+    if not isinstance(st, dict) or not isinstance(st.get("models"), dict) or not isinstance(st.get("t"), (int, float)):
+        raise Refused(f"Turtle has not read {name}'s models and prices yet: connect it, or check prices now")
+    if PROVIDERS[provider]["prices"] == "api":
+        m = st["models"].get(model)
+        if m is None:
+            raise Refused(f"{name} does not list a model called {model}: check the model name")
+        if not isinstance(m, dict) or _rate(m.get("in")) is None or _rate(m.get("out")) is None \
+                or _tiers(m.get("long")) is None:
+            raise Refused(f"{name} gives no price for {model}, so the most it could cost can't be worked out; "
+                          "it is not sent")
+        age = now() - st["t"]
+        if age > PRICE_STALE_LIMIT:
+            raise Refused(f"{name}'s prices were last read {int(age // 86400)} days ago and could not be read again: "
+                          "check prices now before sending")
+        pr = {"in": float(m["in"]), "out": float(m["out"]), "long": _tiers(m.get("long")), "source": "api",
+              "checked_at": st.get("checked_at")}
+        if _rate(m.get("per_request")):
+            pr["per_request"] = _rate(m["per_request"])
+        return pr
+    key = model_key(provider, model)
+    if key not in {model_key(provider, x) for x in st["models"]}:
+        raise Refused(f"{name} does not list a model called {model} for this key: check the model name")
+    tab = list_table()
+    try:
+        age_days = (time.mktime(time.strptime(_today(), "%Y-%m-%d"))
+                    - time.mktime(time.strptime(tab["as_of"] or "", "%Y-%m-%d"))) / 86400
+    except ValueError:
+        age_days = math.inf
+    if age_days > LIST_MAX_AGE_DAYS:
+        raise Refused(f"the prices listed with this version of Turtle for {name} are from {tab['as_of'] or 'an unknown day'}, "
+                      f"over {LIST_MAX_AGE_DAYS} days old, so they are not used: update Turtle to send to {name}")
+    row = (tab["providers"].get(provider) or {}).get("rows", {}).get(key)
+    if not row:
+        raise Refused(f"Turtle has no listed price for {name}'s {model} ({name} does not give prices to apps), so the "
+                      "most it could cost can't be worked out; it is not sent")
+    cur, nxt = {k: row[k] for k in ("in", "out", "long")}, None
+    for c in row.get("changes", []):
+        if c["from"] <= _today():
+            cur = {k: c[k] for k in ("in", "out", "long")}
+        elif nxt is None:
+            nxt = c
+    pr = {**cur, "source": "list", "as_of": tab["as_of"]}
+    if nxt:
+        pr["next_change"] = {"from": nxt["from"], "in": nxt["in"], "out": nxt["out"]}
+    return pr
+
+
+def _rates_for(pr: dict, tokens_in: float) -> tuple[float, float]:
+    """The rates a request with this many prompt tokens is charged at (the highest long tier it passes)."""
+    rin, rout = pr["in"], pr["out"]
+    for t in pr.get("long") or []:
+        if tokens_in > t["over"]:
+            rin, rout = t["in"], t["out"]
+    return rin, rout
+
+
+def _estimate(provider: str, model: str, in_bytes: int) -> tuple[dict, dict]:
+    pr = price_of(provider, model)
+    tin = in_bytes + 2000
+    # worst case over every rate a prompt of up to tin tokens could be charged at (a long tier is normally dearer;
+    # if one were cheaper, a shorter prompt would cost more, and that is the case reserved)
+    cands = [(pr["in"], pr["out"])] + [(t["in"], t["out"]) for t in pr.get("long") or [] if tin > t["over"]]
+    usd = max(tin * a / 1e6 + MAX_OUTPUT * b / 1e6 for a, b in cands) + pr.get("per_request", 0.0)
+    return {"tokens_in_max": tin, "tokens_out_max": MAX_OUTPUT, "usd_max": round(usd, 4)}, pr
 
 
 def estimate(provider: str, model: str, in_bytes: int) -> dict:
     """Worst case: every byte one token in, MAX_OUTPUT tokens out. No price = no estimate = no send (R2)."""
-    pr = prices().get(f"{provider}/{model}")
-    if not pr:
-        raise Refused(f"no price set for {provider}/{model}: add it from the provider's price page first")
-    tin = in_bytes + 2000
-    usd = tin * pr["in"] / 1e6 + MAX_OUTPUT * pr["out"] / 1e6
-    return {"tokens_in_max": tin, "tokens_out_max": MAX_OUTPUT, "usd_max": round(usd, 4)}
+    return _estimate(provider, model, in_bytes)[0]
 
 
 def spent(job: str | None = None) -> dict:
@@ -517,7 +751,9 @@ def cost(reply: dict, pr: dict, est: dict) -> float:
     def n(k, dflt):
         v = u.get(k)
         return float(v) if isinstance(v, (int, float)) and math.isfinite(v) and v >= 0 else dflt
-    usd = n("prompt_tokens", est["tokens_in_max"]) * pr["in"] / 1e6 + n("completion_tokens", MAX_OUTPUT) * pr["out"] / 1e6
+    tin = n("prompt_tokens", est["tokens_in_max"])
+    rin, rout = _rates_for(pr, tin)          # a prompt over a long-prompt threshold is charged at that tier, all of it
+    usd = tin * rin / 1e6 + n("completion_tokens", MAX_OUTPUT) * rout / 1e6 + pr.get("per_request", 0.0)
     return min(est["usd_max"], max(0.0, usd))
 
 
@@ -542,9 +778,7 @@ def _fake(update=None) -> dict:
 def key_put(provider: str, secret: str):
     if provider not in PROVIDERS:
         raise Refused(f"unknown provider {provider}")
-    secret = secret.strip()
-    if not re.fullmatch(r"[A-Za-z0-9._~+/=:\-]{8,4096}", secret):
-        raise Refused("that does not look like an API key")
+    secret = _clean_key(secret)
     if _test_mode():
         _fake(lambda d: d.__setitem__(provider, secret))
         return
@@ -580,13 +814,171 @@ def key_delete(provider: str) -> bool:
     return r.returncode == 0
 
 
-def connect(provider: str, secret: str):
-    key_put(provider, secret)
+def _clean_key(secret: str) -> str:
+    secret = (secret or "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9._~+/=:\-]{8,4096}", secret):
+        raise Refused("that does not look like an API key")
+    return secret
+
+
+def connect(provider: str, secret: str) -> dict:
+    """Check the key FIRST (the provider's model list must answer with it), then keep it. A refused or unchecked key
+    is never stored and never shows as connected; an earlier key and state stay as they were. The list read here
+    gives the models and (OpenRouter) their prices."""
+    if provider not in PROVIDERS:
+        raise Refused(f"unknown provider {provider}")
+    secret = _clean_key(secret)
+    t0 = now()
+    models = fetch_models(provider, secret)
     with locked():
         st = rj("providers.json", {})
+        rt = (st.get(provider) or {}).get("revoked_t")
+        if isinstance(rt, (int, float)) and rt >= t0:     # revoked while the key was being checked: the revoke wins
+            raise Refused(f"{PROVIDERS[provider]['name']} was revoked while the key was being checked: nothing was saved")
+        key_put(provider, secret)
         st[provider] = {"connected": iso(), "revoked": None}
         wj("providers.json", st)
-    record("connect", provider=provider)
+        _keep_models(provider, models)
+    record("connect", provider=provider, models=len(models))
+    return {"connected": provider, "models": len(models)}
+
+
+# ------------------------------------------------------------------ reading model lists (the key only in headers)
+
+def _test_base() -> str | None:
+    t = os.environ.get("ROUTER_TEST_BASE_URL")     # tests only: a loopback proxy, and only in test mode
+    if t and _test_mode() and re.fullmatch(r"http://127\.0\.0\.1:[0-9]{1,5}(/[A-Za-z0-9/_\-]*)?", t):
+        return t.rstrip("/")
+    return None
+
+
+def _list_urls(provider: str) -> tuple[str | None, str]:
+    """(key-check URL or None, model-list URL)."""
+    p, tb = PROVIDERS[provider], _test_base()
+    key_url, models_url = p.get("key_url"), p["models_url"]
+    if tb:
+        q = models_url.split("?", 1)
+        key_url = tb + "/key" if key_url else None
+        models_url = tb + "/models" + ("?" + q[1] if len(q) > 1 else "")
+    return key_url, models_url
+
+
+def _headers(provider: str, key: str | None) -> dict:
+    h = {"Accept": "application/json"}
+    if key is None:
+        return h
+    if provider == "anthropic":
+        return {**h, "x-api-key": key, "anthropic-version": "2023-06-01"}
+    if provider == "google":
+        return {**h, "x-goog-api-key": key}
+    return {**h, "Authorization": f"Bearer {key}"}
+
+
+def _http_get(url: str, headers: dict) -> dict:
+    """One GET; redirects are never followed (the key stays with the provider's host)."""
+    req = urllib.request.Request(url, method="GET", headers=headers)
+    opener = urllib.request.build_opener(_NoRedirect)
+    with opener.open(req, timeout=FETCH_TIMEOUT) as r:          # https provider URLs; tests: loopback
+        data = r.read(FETCH_MAX + 1)
+    if len(data) > FETCH_MAX:
+        raise ValueError("answer too large")
+    return json.loads(data)
+
+
+_get = _http_get                                    # tests replace this (no network)
+
+
+def fetch_models(provider: str, key: str) -> dict:
+    """The models this key can use ({id: price} for OpenRouter, {id: {}} for the others). A refused key, an error or a
+    list Turtle can't read raises Refused in plain words; the key never appears in it (it is only in headers)."""
+    name = PROVIDERS[provider]["name"]
+    key_url, url = _list_urls(provider)
+    try:
+        if key_url:                                  # OpenRouter: its model list is public, so check the key itself
+            _get(key_url, _headers(provider, key))
+            pages = [_get(url, _headers(provider, None))]
+        else:
+            pages = [_get(url, _headers(provider, key))]
+            for _ in range(FETCH_PAGES - 1):
+                last = pages[-1] if isinstance(pages[-1], dict) else {}
+                sep = "&" if "?" in url else "?"
+                if provider == "anthropic" and last.get("has_more") and isinstance(last.get("last_id"), str):
+                    nxt = url + sep + "after_id=" + urllib.parse.quote(last["last_id"], safe="")
+                elif provider == "google" and isinstance(last.get("nextPageToken"), str) and last["nextPageToken"]:
+                    nxt = url + sep + "pageToken=" + urllib.parse.quote(last["nextPageToken"], safe="")
+                else:
+                    break
+                pages.append(_get(nxt, _headers(provider, key)))
+        return parse_models(provider, pages)
+    except urllib.error.HTTPError as e:
+        if e.code in (400, 401, 403):            # Google answers a bad key with 400 (API_KEY_INVALID)
+            raise Refused(f"{name} refused the key ({e.code}), so it was not saved")
+        raise Refused(_http_words(name, e.code))
+    except TimeoutError:
+        raise Refused(f"{name} did not answer in time: try again")
+    except http.client.HTTPException:            # IncompleteRead, BadStatusLine, LineTooLong, ...
+        raise Refused(f"could not reach {name}: check the internet connection")
+    except (urllib.error.URLError, OSError) as e:
+        if isinstance(getattr(e, "reason", None), TimeoutError):
+            raise Refused(f"{name} did not answer in time: try again")
+        raise Refused(f"could not reach {name}: check the internet connection")
+    except (ValueError, TypeError, AttributeError):
+        raise Refused(f"{name}'s list of models was not understood")
+
+
+def _keep_models(provider: str, models: dict):
+    """Store a fresh list (caller holds the lock)."""
+    s = price_store()
+    s[provider] = {"source": PROVIDERS[provider]["prices"], "checked_at": iso(), "t": now(), "models": models}
+    wj(PRICE_STORE, s)
+
+
+def refresh_prices(provider: str | None = None, if_older: bool = False) -> dict:
+    """Read the model lists (and OpenRouter's prices) again for one provider or every connected one. if_older: only
+    those last read more than PRICE_MAX_AGE ago. One provider asked by name: its failure is the answer (Refused).
+    All: each failure is kept on the provider (shown in Settings) and the others still run."""
+    names = [provider] if provider else [p for p in PROVIDERS if not _revoked(p)]
+    out = []
+    for p in names:
+        if p not in PROVIDERS:
+            raise Refused(f"unknown provider {p}")
+        st = price_store().get(p) or {}
+        if if_older and isinstance(st.get("t"), (int, float)) and now() - st["t"] < PRICE_MAX_AGE \
+                and not st.get("error"):
+            out.append({"provider": p, "checked_at": st.get("checked_at"), "skipped": True})
+            continue
+        try:
+            models = fetch_models(p, usable(p))
+        except Refused as e:
+            with locked():
+                s = price_store()
+                s[p] = {**(s.get(p) or {}), "error": str(e), "error_at": iso()}
+                wj(PRICE_STORE, s)
+            record("prices", provider=p, ok=False)
+            if provider:
+                raise
+            out.append({"provider": p, "error": str(e)})
+            continue
+        with locked():
+            _keep_models(p, models)
+        record("prices", provider=p, ok=True, models=len(models))
+        out.append({"provider": p, "checked_at": price_store()[p]["checked_at"], "models": len(models)})
+    return {"checked": out}
+
+
+def _fresh_enough(provider: str, model: str):
+    """Before an ask: read the provider's list again when it is older than PRICE_MAX_AGE, never read, or does not
+    know this model (a new model). Best effort: on failure the stored list is used (price_of says why if it can't)."""
+    st = price_store().get(provider) or {}
+    known = isinstance(st.get("models"), dict) and (
+        model in st["models"] if PROVIDERS[provider]["prices"] == "api"
+        else model_key(provider, model) in {model_key(provider, x) for x in st["models"]})
+    if isinstance(st.get("t"), (int, float)) and now() - st["t"] < PRICE_MAX_AGE and known:
+        return
+    if _revoked(provider) or not key_get(provider):
+        return
+    with contextlib.suppress(Refused):
+        refresh_prices(provider)
 
 
 def _revoked(provider: str) -> bool:
@@ -619,7 +1011,7 @@ def revoke(provider: str) -> dict:
     stopped = []
     with locked():
         st = rj("providers.json", {})
-        st[provider] = {**st.get(provider, {}), "revoked": iso()}
+        st[provider] = {**st.get(provider, {}), "revoked": iso(), "revoked_t": now()}
         wj("providers.json", st)
         d = home() / "inflight"
         for f in sorted(d.glob("*.json")) if d.is_dir() else []:
@@ -676,7 +1068,10 @@ def ask(job: str, provider: str, model: str, root, wanted, brief: str, owns: lis
     owns = sorted({o for o in owns if isinstance(o, str) and o and not o.startswith("/") and ".." not in Path(o).parts})
     if not owns:
         raise Refused("the part owns no files, so nothing could come back")
+    if not re.fullmatch(r"[A-Za-z0-9._:/~\-]{1,200}", model or ""):
+        raise Refused("a model name is letters, digits and . _ : / ~ -")
     lst = build_list(root, wanted, add_ignored, reserve_bytes=len(brief.encode()))
+    _fresh_enough(provider, model)             # prices older than a day (or a model not seen yet): read them again
     a = {"job": job, "provider": provider, "provider_name": PROVIDERS[provider]["name"], "model": model,
          "files": lst["files"], "left_out": lst["left_out"], "root": lst["root"], "list_id": lst["list_id"],
          "brief": brief, "brief_sha": sha(brief.encode())[:16], "owns": owns,
@@ -700,17 +1095,36 @@ def _standing_key(a) -> str:
     return f"{a['root']}|{a['provider']}"
 
 
-def _ask_sha(a) -> str:
-    """One id for everything the owner is shown and agrees to: where, which model, which files (by content), the brief,
-    which files may come back, which ignored files were added. Any change = a different ask."""
+def _core_sha(a) -> str:
+    """Everything the owner agrees to except the price: where, which model, which files (by content), the brief,
+    which files may come back, which ignored files were added."""
     files = [[f["path"], f["sha256"], int(f["bytes"])] for f in a["files"]]
     return sha(json.dumps([a["root"], a["provider"], a["model"], files, sha(a["brief"].encode()), a["owns"],
                            sorted(a.get("add_ignored") or []), a.get("left_out") or []], sort_keys=True).encode())[:24]
 
 
+def _agreed_usd(a) -> float:
+    """The most it can cost, as shown on the ask (the yes covers this amount, never more)."""
+    return _num(a["estimate"]["usd_max"], 0, 1e6)
+
+
+def _ask_sha(a) -> str:
+    """One id for everything the owner is shown and agrees to, the most it can cost included. Any change = a
+    different ask."""
+    return sha(json.dumps([_core_sha(a), round(_agreed_usd(a), 6)]).encode())[:24]
+
+
 def _standing_match(a) -> bool:
+    """A remembered list counts as the yes for the same ask at the same or a lower most-it-can-cost."""
     s = rj("consent.json", {}).get("standing", {}).get(_standing_key(a))
-    return bool(s and s.get("ask_sha") == _ask_sha(a))
+    try:
+        return bool(s and s.get("core_sha") == _core_sha(a)
+                    and _agreed_usd(a) <= _num(s.get("usd_max"), 0, 1e6))
+    except (Refused, KeyError, TypeError, ValueError, AttributeError):
+        return False
+
+
+PRICE_UP = "the price went up since you said yes: look at it again"
 
 
 def agree(job: str, ask_sha: str, remember_project: bool = False) -> dict:
@@ -722,18 +1136,25 @@ def agree(job: str, ask_sha: str, remember_project: bool = False) -> dict:
             raise Refused("nothing to agree to: make the ask first")
         try:
             now_sha = _ask_sha(a)
-        except (KeyError, TypeError, ValueError, AttributeError):
+        except (KeyError, TypeError, ValueError, AttributeError, Refused):
             now_sha = None
         if not isinstance(ask_sha, str) or a.get("ask_sha") != ask_sha or now_sha != ask_sha:
             raise Refused("the ask changed after it was shown to you: look at it again")
         if a.get("sent"):
             raise Refused("this ask was sent already: ask again")
+        try:
+            usd_now = estimate(a["provider"], a["model"], in_bytes(a))["usd_max"]
+        except Refused:
+            usd_now = None                        # no price now: the send says why
+        if usd_now is not None and usd_now > _agreed_usd(a):
+            raise Refused("the price went up since this ask was made: it has to be asked again")
         a["agreed"] = iso()
         wj(f"asks/{job}.json", a)
         if remember_project:
             c = rj("consent.json", {"standing": {}})
             c.setdefault("standing", {})[_standing_key(a)] = {
-                "ask_sha": a["ask_sha"], "list_id": a["list_id"], "model": a["model"], "owns": a["owns"],
+                "ask_sha": a["ask_sha"], "core_sha": _core_sha(a), "usd_max": _agreed_usd(a),
+                "list_id": a["list_id"], "model": a["model"], "owns": a["owns"],
                 "files": [f["path"] for f in a["files"]], "at": iso()}
             wj("consent.json", c)
     record("consent", job=job, provider=a["provider"], model=a["model"], list_id=a["list_id"], files=len(a["files"]),
@@ -775,10 +1196,7 @@ def forget_project(root: str, provider: str) -> bool:
 # ------------------------------------------------------------------ the send (R1 bytes, R2 reserve, R3 reply, R4)
 
 def _base_url(provider: str) -> str:
-    t = os.environ.get("ROUTER_TEST_BASE_URL")     # tests only: a loopback proxy, and only in test mode
-    if t and _test_mode() and re.fullmatch(r"http://127\.0\.0\.1:[0-9]{1,5}(/[A-Za-z0-9/_\-]*)?", t):
-        return t.rstrip("/")
-    return PROVIDERS[provider]["base_url"]
+    return _test_base() or PROVIDERS[provider]["base_url"]
 
 
 SYSTEM = ("You write files for one part of a project. Reply ONLY with whole files, each as a line "
@@ -788,7 +1206,8 @@ SYSTEM = ("You write files for one part of a project. Reply ONLY with whole file
 def in_bytes(a: dict) -> int:
     """Bytes of text the model reads for this ask: system line, brief, file headers and file contents (each byte at
     most one token). The ask screen, the ask and the send all estimate from this one number, so the reserve is never
-    more than the cost that was shown (JSON escaping changes the request size, not what the model reads)."""
+    more than the cost that was shown (JSON escaping changes the request size, not what the model reads). The amount
+    shown is part of the ask's id; if prices went up since, the send is refused, so the reserve never passes it."""
     sysline = SYSTEM.format(owns=", ".join(a["owns"]))
     heads = sum(len(f"=== FILE: {f['path']} ===\n\n".encode()) for f in a["files"])
     return len(sysline.encode()) + len(a["brief"].encode()) + len("\n\nFiles:\n") + heads \
@@ -858,6 +1277,10 @@ def parse_reply(text: str, owns: list[str]) -> tuple[dict, list[str]]:
 def send(job: str, post=None, stamp: dict | None = None) -> dict:
     """Send the stored ask of this job, exactly, once. Returns {files, dropped, usd}; the caller stages the files for
     the part's check (never writes them into the project before the check passes)."""
+    a0 = rj(f"asks/{_job_name(job)}.json", None)
+    if isinstance(a0, dict) and a0.get("provider") in PROVIDERS and isinstance(a0.get("model"), str) \
+            and a0.get("agreed") and not a0.get("sent"):
+        _fresh_enough(a0["provider"], a0["model"])   # prices over a day old: read again (best effort) before reserving
     with locked():
         a = rj(f"asks/{_job_name(job)}.json", None)
         if not a or not a.get("agreed"):
@@ -866,12 +1289,18 @@ def send(job: str, post=None, stamp: dict | None = None) -> dict:
             raise NotSent("this yes was used already: ask again")
         try:
             same = a.get("ask_sha") == _ask_sha(a)
-        except (KeyError, TypeError, ValueError, AttributeError):
+        except (KeyError, TypeError, ValueError, AttributeError, Refused):
             same = False
         if not same:
             raise NotSent("the stored ask does not match what you agreed to: ask again")
         if a["agreed"] == "standing" and not _standing_match(a):
             raise NotSent("the remembered project list changed: ask again")
+        try:
+            est, pr = _estimate(a["provider"], a["model"], in_bytes(a))   # the price is fixed here, before anything leaves
+        except Refused as e:
+            raise NotSent(str(e))
+        if est["usd_max"] > _agreed_usd(a):     # the yes covers the amount shown, never more
+            raise NotSent(PRICE_UP)
         a["sent"] = iso()                       # one yes, one send, even if the send fails below
         a["sent_id"] = uuid.uuid4().hex         # which send a result belongs to (never another ask's)
         a["sent_by"] = os.getpid()              # cancel waits for this process (marker comes later, after git)
@@ -889,7 +1318,6 @@ def send(job: str, post=None, stamp: dict | None = None) -> dict:
             raise Refused(f"{f['path']} changed since you agreed ({why or 'new content'}): ask again")
         contents[f["path"]] = data.decode("utf-8")
     body = json.dumps(payload(a, contents)).encode()
-    est = estimate(a["provider"], a["model"], in_bytes(a))
     rid = reserve(a["job"], est["usd_max"])
     settled = False
     d = home() / "inflight"
@@ -916,7 +1344,7 @@ def send(job: str, post=None, stamp: dict | None = None) -> dict:
             raise Refused(f"could not reach {PROVIDERS[a['provider']]['name']}: check the internet connection")
         if not isinstance(reply, dict):
             raise Refused("the provider's answer was not understood")
-        usd = cost(reply, prices()[f"{a['provider']}/{a['model']}"], est)
+        usd = cost(reply, pr, est)
         settle(rid, job, usd)
         settled = True
         try:
@@ -937,7 +1365,7 @@ def _http_words(name: str, code: int) -> str:
     if code == 429:
         return f"{name} said too many requests or your account's limit is reached (429): try again later"
     if code in (400, 404, 422):
-        return f"{name} did not accept the request ({code}): check the model name and the price you set for it"
+        return f"{name} did not accept the request ({code}): check the model name"
     if code == 402:
         return f"{name} says your account has no credit left (402)"
     if 300 <= code < 400:
@@ -1006,9 +1434,63 @@ def status() -> dict:
     st = rj("providers.json", {})
     return {"providers": [{"id": p, "name": v["name"], "connected": not _revoked(p),
                            "since": (st.get(p) or {}).get("connected")} for p, v in PROVIDERS.items()],
-            "not_offered": NOT_OFFERED, "caps": caps(), "spent": spent(), "prices": prices(),
+            "not_offered": NOT_OFFERED, "caps": caps(), "spent": spent(), "prices": _used_prices(),
+            "price_sources": price_sources(),
             "standing": rj("consent.json", {}).get("standing", {}),
             "waiting": _waiting()}
+
+
+def price_sources() -> dict:
+    """Per connected provider: where its prices come from and when they were read (Settings shows one line each)."""
+    out, tab = {}, list_table()
+    for p in PROVIDERS:
+        if _revoked(p):
+            continue
+        st = price_store().get(p) or {}
+        models = st.get("models") if isinstance(st.get("models"), dict) else {}
+        row = {"source": PROVIDERS[p]["prices"], "checked_at": st.get("checked_at"), "models": len(models),
+               "error": st.get("error"), "error_at": st.get("error_at")}
+        if PROVIDERS[p]["prices"] == "api":
+            row["priced"] = sum(1 for m in models.values() if isinstance(m, dict) and _rate(m.get("in")) is not None)
+        else:
+            rows = (tab["providers"].get(p) or {}).get("rows", {})
+            row["priced"] = len({model_key(p, m) for m in models} & set(rows))
+            row["as_of"] = tab["as_of"]
+            row["page"] = (tab["providers"].get(p) or {}).get("source")
+        out[p] = row
+    return out
+
+
+def _all_prices(only: str | None) -> dict:
+    """Every model a connected provider listed, with its price or why it has none (CLI `prices`)."""
+    out = {}
+    for p in ([only] if only else [x for x in PROVIDERS if not _revoked(x)]):
+        models = (price_store().get(p) or {}).get("models") or {}
+        for m in sorted(models):
+            try:
+                out[f"{p}/{m}"] = price_of(p, m)
+            except Refused as e:
+                out[f"{p}/{m}"] = {"error": str(e)}
+    return out
+
+
+def _used_prices() -> dict:
+    """Prices of the models in stored asks and remembered lists ("<provider>/<model>": price), read-only."""
+    pairs = set()
+    d = home() / "asks"
+    for f in sorted(d.glob("*.json")) if d.is_dir() else []:
+        a = rj(f"asks/{f.name}", {})
+        if isinstance(a, dict) and a.get("provider") in PROVIDERS and isinstance(a.get("model"), str):
+            pairs.add((a["provider"], a["model"]))
+    for k, v in (rj("consent.json", {}).get("standing", {}) or {}).items():
+        prov = k.rsplit("|", 1)[-1]
+        if prov in PROVIDERS and isinstance(v, dict) and isinstance(v.get("model"), str):
+            pairs.add((prov, v["model"]))
+    out = {}
+    for prov, model in sorted(pairs):
+        with contextlib.suppress(Refused):
+            out[f"{prov}/{model}"] = price_of(prov, model)
+    return out
 
 
 def _waiting() -> int:
@@ -1024,9 +1506,9 @@ def _live(a: dict) -> dict:
     c, s = caps(), spent(a["job"])
     live = {"caps": c, "spent": s, "connected": not _revoked(a["provider"]), "blocked": None}
     try:
-        live["estimate"] = estimate(a["provider"], a["model"], in_bytes(a))
+        live["estimate"], live["price"] = _estimate(a["provider"], a["model"], in_bytes(a))
     except Refused as e:
-        live["estimate"], live["blocked"] = None, str(e)
+        live["estimate"], live["price"], live["blocked"] = None, None, str(e)
     if live["blocked"]:
         pass
     elif not live["connected"]:
@@ -1039,6 +1521,8 @@ def _live(a: dict) -> dict:
         live["blocked"] = "this would pass the cap for this job"
     elif s["week_usd"] + live["estimate"]["usd_max"] > c["week_usd"]:
         live["blocked"] = "this would pass the weekly cap"
+    if not live["blocked"] and live["estimate"] and live["estimate"]["usd_max"] > _agreed_usd(a):
+        live["blocked"] = "the price went up since this ask was made: it has to be asked again"
     if a.get("agreed") == "standing" and not _standing_match(a):
         live["blocked"] = "the remembered project list changed: ask again"
     return live
@@ -1172,18 +1656,18 @@ def main(argv=None):
     ap.add_argument("--json", action="store_true")
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("status")
-    c = sub.add_parser("connect", help="store an API key (read from stdin, never an argument)")
+    c = sub.add_parser("connect", help="check an API key with the provider, then store it (read from stdin, never "
+                                       "an argument)")
     c.add_argument("provider", choices=sorted(PROVIDERS))
     r = sub.add_parser("revoke")
     r.add_argument("provider", choices=sorted(PROVIDERS))
     cp = sub.add_parser("cap")
     cp.add_argument("--job", type=float)
     cp.add_argument("--week", type=float)
-    pp = sub.add_parser("price", help="USD per million tokens, from the provider's price page")
-    pp.add_argument("provider", choices=sorted(PROVIDERS))
-    pp.add_argument("model")
-    pp.add_argument("--in", dest="pin", type=float, required=True)
-    pp.add_argument("--out", dest="pout", type=float, required=True)
+    pp = sub.add_parser("prices", help="model prices as read from the providers (refresh: read them again now)")
+    pp.add_argument("action", nargs="?", choices=["show", "refresh"], default="show")
+    pp.add_argument("provider", nargs="?", choices=sorted(PROVIDERS))
+    pp.add_argument("--if-older", action="store_true", help=f"only lists read more than {PRICE_MAX_AGE // 3600} h ago")
     fl = sub.add_parser("files", help="show exactly what would leave (nothing is sent)")
     fl.add_argument("root")
     fl.add_argument("paths", nargs="+")
@@ -1220,15 +1704,16 @@ def main(argv=None):
         if a.cmd == "status":
             out = status()
         elif a.cmd == "connect":
-            connect(a.provider, sys.stdin.readline())
-            out = {"connected": a.provider}
+            out = connect(a.provider, sys.stdin.readline())
         elif a.cmd == "revoke":
             out = revoke(a.provider)
         elif a.cmd == "cap":
             out = set_caps(a.job, a.week)
-        elif a.cmd == "price":
-            set_price(a.provider, a.model, a.pin, a.pout)
-            out = {"price": f"{a.provider}/{a.model}", "in": a.pin, "out": a.pout}
+        elif a.cmd == "prices":
+            if a.action == "refresh":
+                out = refresh_prices(a.provider, if_older=a.if_older)
+            else:
+                out = {"sources": price_sources(), "models": _all_prices(a.provider)}
         elif a.cmd == "files":
             out = build_list(a.root, a.paths, a.add_ignored)
         elif a.cmd == "forget":

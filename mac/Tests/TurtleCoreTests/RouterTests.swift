@@ -34,8 +34,14 @@ final class RouterTests: XCTestCase {
      "not_offered": {"claude subscription": "Anthropic does not allow other apps to use Claude plan sign-ins"},
      "caps": {"job_usd": 0.4, "week_usd": 2.4},
      "spent": {"week_usd": 0.0312, "job_usd": 0.0, "damaged": false},
-     "prices": {"openrouter/anthropic/claude-sonnet-4.5": {"in": 2.75, "out": 13.75},
+     "prices": {"openrouter/anthropic/claude-sonnet-4.5": {"in": 2.75, "out": 13.75, "long": [], "source": "api",
+                                                            "checked_at": "2026-12-23T09:12:00Z"},
                 "openai/gpt-5-mini": {"in": 0.35, "out": 2.75}},
+     "price_sources": {"openrouter": {"source": "api", "checked_at": "2026-12-23T09:12:00Z", "models": 488,
+                                      "priced": 479, "error": null, "error_at": null},
+                       "openai": {"source": "list", "checked_at": "2026-12-23T09:12:03Z", "models": 40, "priced": 12,
+                                  "error": "could not reach OpenAI (API key): check the internet connection",
+                                  "as_of": "2026-12-23", "page": "https://developers.openai.com/api/docs/pricing"}},
      "standing": {
       "/Users/you/Projects/snake|openrouter": {
        "ask_sha": "484e245bf187b27c4cb8ed48", "list_id": "34fef7905fe4cdad", "model": "anthropic/claude-sonnet-4.5",
@@ -73,7 +79,7 @@ final class RouterTests: XCTestCase {
     static let waiting = ask(#""agreed": null, "# + live())
     static let standing = ask(#""agreed": "standing", "# + live())
     static let noPrice = ask(#""agreed": null, "#
-        + live(blocked: #""no price set for openrouter/anthropic/claude-sonnet-4.5: add it from the provider's price page first""#,
+        + live(blocked: #""OpenRouter gives no price for anthropic/claude-sonnet-4.5, so the most it could cost can't be worked out; it is not sent""#,
                estimate: "null"))
     static let done = ask(#""agreed": "2026-12-22T00:02:48Z", "sent": "2026-12-22T00:02:48Z", "result": {"files": ["src/test_a.py"], "dropped": ["HANDOFF.md"], "#
         + #""usd": 0.0312, "#
@@ -154,9 +160,10 @@ final class RouterTests: XCTestCase {
         let n = try XCTUnwrap(Self.noPrice)
         XCTAssertNil(n.live?.estimate)
         XCTAssertFalse(Router.canSend(n))
-        XCTAssertEqual(Router.blockedLine(n),
-                       "No price set for openrouter/anthropic/claude-sonnet-4.5: add it from the provider's price page first")
-        XCTAssertEqual(Router.mostLine(n.live!), "Most this can cost: not known (no price is set for this model)")
+        XCTAssertEqual(Router.blockedLine(n), "OpenRouter gives no price for anthropic/claude-sonnet-4.5, so the most it "
+                       + "could cost can't be worked out; it is not sent")
+        XCTAssertEqual(Router.mostLine(n.live!), "Most this can cost: not known (no price is known for this model)")
+        XCTAssertNil(n.live?.price)
     }
 
     func testAskSentWithResultOrError() throws {
@@ -227,9 +234,9 @@ final class RouterTests: XCTestCase {
         XCTAssertEqual(RouterCommands.revoke("openai"), ["router", "revoke", "openai", "--json"])
         XCTAssertEqual(RouterCommands.cap(job: 0.4, week: 7), ["router", "cap", "--job", "0.4", "--week", "7", "--json"])
         XCTAssertEqual(RouterCommands.cap(job: nil, week: 9), ["router", "cap", "--week", "9", "--json"])
-        XCTAssertEqual(RouterCommands.price(provider: "openrouter", model: "anthropic/claude-sonnet-4.5", inPerM: 2.75,
-                                            outPerM: 13.75),
-                       ["router", "price", "openrouter", "anthropic/claude-sonnet-4.5", "--in", "2.75", "--out", "13.75", "--json"])
+        XCTAssertEqual(RouterCommands.pricesRefresh(), ["router", "prices", "refresh", "--json"])
+        XCTAssertEqual(RouterCommands.pricesRefresh(provider: "openai"), ["router", "prices", "refresh", "openai", "--json"])
+        XCTAssertEqual(RouterCommands.pricesRefresh(ifOlder: true), ["router", "prices", "refresh", "--if-older", "--json"])
         XCTAssertEqual(RouterCommands.number(0.000001), "0.000001")
         XCTAssertEqual(RouterCommands.number(0.075), "0.075")
         XCTAssertEqual(RouterCommands.forget(root: "/Users/you/Projects/snake", provider: "openrouter"),
@@ -323,6 +330,49 @@ final class RouterTests: XCTestCase {
         XCTAssertEqual(Router.leftLine(noCaps.live!), "Left this job: no cap set · this week: no cap set")
         XCTAssertFalse(Router.canSend(noCaps))
         XCTAssertEqual(Router.blockedLine(noCaps), "Set a spend cap per job and per week first")
+    }
+
+    func testPricesAreReadOnlyWithTheirSource() throws {
+        let utc = TimeZone(identifier: "UTC")!
+        let f = try RouterStatus.decode(Data(Self.statusFull.utf8))
+        let or = try XCTUnwrap(f.prices["openrouter/anthropic/claude-sonnet-4.5"])
+        XCTAssertEqual(Router.priceSourceLine(or, providerName: "OpenRouter", timeZone: utc),
+                       "Price from OpenRouter, checked 23 Dec 2026, 09:12")
+        let typed = try XCTUnwrap(f.prices.first(where: { $0.key.hasPrefix("openai/") })?.value)   // no source
+        XCTAssertNil(Router.priceSourceLine(typed, providerName: "OpenAI"))
+        let src = Router.priceSourceRows(f)
+        XCTAssertEqual(src.map(\.provider), ["openai", "openrouter"])
+        XCTAssertEqual(Router.sourceLine(src[1].source, providerName: "OpenRouter", timeZone: utc),
+                       "Prices from OpenRouter, checked 23 Dec 2026, 09:12 (479 of 488 models)")
+        XCTAssertEqual(Router.sourceLine(src[0].source, providerName: "OpenAI", timeZone: utc),
+                       "Listed prices as of 23 Dec 2026 (12 of the 40 models this key can use)")
+        XCTAssertEqual(src[0].source.error, "could not reach OpenAI (API key): check the internet connection")
+        let empty = try RouterStatus.decode(Data(Self.statusEmpty.utf8))
+        XCTAssertTrue(empty.priceSources.isEmpty)
+
+        let listed = try JSONDecoder().decode(RouterPrice.self, from: Data(#"""
+        {"in": 0.75, "out": 3.75, "long": [], "source": "list", "as_of": "2026-12-23",
+         "next_change": {"from": "2027-01-01", "in": 1.5, "out": 7.5}}
+        """#.utf8))
+        XCTAssertEqual(Router.priceSourceLine(listed, providerName: "Google"), "Listed price as of 23 Dec 2026")
+        XCTAssertEqual(Router.nextChangeLine(listed), "From 1 Jan 2027: input $1.50 · output $7.50, per million")
+        let long = try JSONDecoder().decode(RouterPrice.self, from: Data(#"""
+        {"in": 2.5, "out": 15, "long": [{"over": 271999, "in": 5, "out": 22.5}], "per_request": 0.04, "source": "api"}
+        """#.utf8))
+        XCTAssertEqual(Router.priceLine(long), "Input $2.50 · output $15.00, per million; prompts over 272K tokens: "
+                       + "input $5.00 · output $22.50; plus $0.04 per request")
+        XCTAssertNil(Router.nextChangeLine(long))
+        XCTAssertEqual(Router.priceSourceLine(long, providerName: "OpenRouter"), "Price from OpenRouter")
+        XCTAssertEqual(Router.tokens(100000), "100K")
+        XCTAssertEqual(Router.tokens(1_000_000), "1M")
+        XCTAssertEqual(Router.tokens(1500), "1500")
+
+        let priced = try XCTUnwrap(Self.ask(#""agreed": null, "live": {"caps": {"job_usd": 0.4, "week_usd": 2.4}, "#
+            + #""spent": {"week_usd": 0, "job_usd": 0, "damaged": false}, "connected": true, "blocked": null, "#
+            + #""estimate": {"tokens_in_max": 3050, "tokens_out_max": 16384, "usd_max": 0.2337}, "#
+            + #""price": {"in": 2.75, "out": 13.75, "long": [], "source": "api", "checked_at": "2026-12-23T09:12:00Z"}}"#))
+        XCTAssertEqual(priced.live?.price?.inPerM, 2.75)
+        XCTAssertTrue(Router.canSend(priced))
     }
 
     func testWords() {

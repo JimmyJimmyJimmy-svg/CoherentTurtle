@@ -23,7 +23,12 @@ is the newest minimum among the programs inside (jq 1.8.2 needs 14.0, llama.cpp 
 Click the turtle in the menu bar:
 
 - **What should Turtle do?** Type a task and press Return. It starts now, or next if something is running.
-- The line below says what it is doing and for how long. **Stop Task** winds the current task down; **Watch** shows it step by step, and what the model is doing between
+- The line below says what it is doing and for how long, by what the work is: "Working on your task: ...",
+  "Planning: splitting your task into 3 steps", "Step 2 of 3: write the spending table", "Checking the result of step 1
+  (...)", "Checking the 3 steps' results and putting them together", "Waiting for your answer: ...". Anything else the
+  same step is doing is listed under **Details**; a task that runs in steps shows how far it is in your list ("Split
+  into 3 steps: 1 done; next: step 2 (...)"). The words come from `core/turtle/activity.py` (one source for the panel,
+  the Watch window, notifications and `organism turtle status`). **Stop Task** winds the current task down; **Watch** shows it step by step, and what the model is doing between
   steps: loading into memory (with the share read), reading your request (with the engine's progress), the words as
   it writes them with tokens per second, and why it is slow when memory is the reason. When a task
   cannot start, it says why in plain words (for example: your model server, such as Unsloth, is not running) with a

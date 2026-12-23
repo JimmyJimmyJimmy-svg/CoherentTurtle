@@ -11,6 +11,7 @@ import tempfile
 import threading
 import time
 import unittest
+import urllib.error
 from pathlib import Path
 
 KIT = Path(__file__).resolve().parents[2]
@@ -25,6 +26,7 @@ class Proxy:
 
     def __init__(self, reply=None, code=200, delay=0.0, redirect=None):
         self.seen = []
+        self.get_reply = {"data": [{"id": "gpt-x"}]}      # a model list (GET)
         outer = self
 
         class H(http.server.BaseHTTPRequestHandler):
@@ -43,7 +45,7 @@ class Proxy:
                     self.send_response(outer.code)
                     self.end_headers()
                     return
-                out = json.dumps(outer.reply).encode()
+                out = json.dumps(outer.get_reply if self.command == "GET" else outer.reply).encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(out)))
@@ -88,12 +90,42 @@ class Base(unittest.TestCase):
         (self.proj / "build").mkdir()
         (self.proj / "build" / "out.txt").write_text("MARK_BUILD\n")
         router.set_caps(1.0, 5.0)
-        router.set_price("openrouter", "m1", 3.0, 15.0)
+        # the providers' model lists (no network): routed by the auth header each provider uses
+        self.gets, self.get_code, self.real_get = [], None, router._get
+        self.pages = {
+            "openrouter": [{"data": [{"id": "m1", "pricing": {"prompt": "0.000003", "completion": "0.000015"}}]}],
+            "openai": [{"object": "list", "data": [{"id": "gpt-5.4", "object": "model", "owned_by": "openai"},
+                                                   {"id": "gpt-5.4-2026-03-05", "object": "model"}]}],
+            "anthropic": [{"data": [{"type": "model", "id": "claude-opus-4-6", "display_name": "Claude Opus 4.6"}],
+                           "has_more": True, "last_id": "claude-opus-4-6"},
+                          {"data": [{"type": "model", "id": "claude-haiku-5-5-20261101"},
+                                    {"type": "model", "id": "claude-sonnet-4-0"}], "has_more": False}],
+            "google": [{"models": [{"name": "models/gemini-3.1-pro-preview", "displayName": "Gemini 3.1 Pro"}],
+                        "nextPageToken": "p2"},
+                       {"models": [{"name": "models/gemini-3.8-flash"}, {"name": "models/gemini-9-unlisted"}]}]}
+        router._get = self.fake_get
         router.connect("openrouter", KEY)
         self.proxy = Proxy()
         os.environ["ROUTER_TEST_BASE_URL"] = self.proxy.url
 
+    def fake_get(self, url, headers):
+        self.gets.append({"url": url, "headers": dict(headers)})
+        if self.get_code:
+            if isinstance(self.get_code, Exception):
+                raise self.get_code
+            raise urllib.error.HTTPError(url, self.get_code, "refused", None, None)
+        if url.endswith("/key"):
+            return {"data": {"label": "x"}}
+        if "x-api-key" in headers:
+            return self.pages["anthropic"][1 if "after_id=" in url else 0]
+        if "x-goog-api-key" in headers:
+            return self.pages["google"][1 if "pageToken=" in url else 0]
+        if "Authorization" in headers:
+            return self.pages["openai"][0]
+        return self.pages["openrouter"][0]
+
     def tearDown(self):
+        router._get = self.real_get
         self.proxy.close()
         for k, v in self.old.items():
             if v is None:
@@ -524,8 +556,339 @@ class R2Caps(Base):
         for v in (float("nan"), float("inf"), -1):
             with self.assertRaises(router.Refused):
                 router.set_caps(v, 1)
-            with self.assertRaises(router.Refused):
-                router.set_price("openrouter", "m2", v, 1)
+            self.assertEqual(router._api_price({"prompt": str(v), "completion": "0.000001"})["in"], None)
+
+
+class Prices(Base):
+    """0.1.8-test.5 (owner 2026-12-23): prices are read from the providers, never typed. OpenRouter's list carries
+    prices; OpenAI, Anthropic and Google list models only, and their prices come from the shipped table."""
+
+    def at(self, day):
+        t = time.mktime(time.strptime(day + " 12", "%Y-%m-%d %H")) - time.timezone
+        real = router.now
+        router.now = lambda: t
+        self.addCleanup(lambda: setattr(router, "now", real))
+
+    def test_each_providers_list_is_read(self):
+        orr = router.parse_models("openrouter", [{"data": [
+            {"id": "openai/gpt-5.4", "pricing": {"prompt": "0.0000025", "completion": "0.000015", "overrides": [
+                {"min_prompt_tokens": 272000, "prompt": "0.000005", "completion": "0.0000225"}]}},
+            {"id": "openrouter/auto", "pricing": {"prompt": "-1", "completion": "-1"}},
+            {"id": "x/no-pricing"}, {"id": "x/free", "pricing": {"prompt": "0", "completion": "0"}},
+            {"id": "x/fee", "pricing": {"prompt": "0.000001", "completion": "0.000002", "request": "0.04"}},
+            {"id": "x/timed", "pricing": {"prompt": "0.000001", "completion": "0.000002", "overrides": [
+                {"utc_start": 100, "utc_end": 1500, "prompt": "0.000003", "completion": "0.000001"}]}},
+            {"id": "bad id with spaces", "pricing": {}}, "not a dict"]}])
+        self.assertEqual(orr["openai/gpt-5.4"], {"in": 2.5, "out": 15.0, "long": [{"over": 271999, "in": 5.0,
+                                                                                   "out": 22.5}]})
+        self.assertIsNone(orr["openrouter/auto"]["in"])
+        self.assertIsNone(orr["x/no-pricing"]["in"])
+        self.assertEqual((orr["x/free"]["in"], orr["x/free"]["out"]), (0.0, 0.0))
+        self.assertEqual(orr["x/fee"]["per_request"], 0.04)
+        self.assertEqual((orr["x/timed"]["in"], orr["x/timed"]["out"]), (3.0, 2.0))     # dearest of the times
+        self.assertEqual(len(orr), 6)
+        for prov, want in (("openai", {"gpt-5.4", "gpt-5.4-2026-03-05"}),
+                           ("anthropic", {"claude-opus-4-6", "claude-haiku-5-5-20261101", "claude-sonnet-4-0"}),
+                           ("google", {"gemini-3.1-pro-preview", "gemini-3.8-flash", "gemini-9-unlisted"})):
+            self.gets.clear()
+            got = router.fetch_models(prov, "key-for-" + prov + "-123")
+            self.assertEqual(set(got), want, prov)
+            self.assertTrue(all(v == {} for v in got.values()))
+        a = [g for g in self.gets]
+        self.assertEqual(len(a), 2)                                  # google: two pages
+        self.assertIn("pageToken=p2", a[1]["url"])
+        self.gets.clear()
+        router.fetch_models("anthropic", "key-for-anthropic-123")
+        self.assertIn("after_id=claude-opus-4-6", self.gets[1]["url"])
+        self.assertEqual(self.gets[0]["headers"]["anthropic-version"], "2023-06-01")
+        self.assertEqual(self.gets[0]["headers"]["x-api-key"], "key-for-anthropic-123")
+        self.gets.clear()
+        router.fetch_models("openrouter", KEY)
+        self.assertEqual(self.gets[0]["headers"]["Authorization"], f"Bearer {KEY}")      # the key is checked
+        self.assertNotIn("Authorization", self.gets[1]["headers"])                     # the public list: no key
+        with self.assertRaises(ValueError):
+            router.parse_models("openai", [{"nope": 1}])
+        self.pages["openai"] = [{"nope": 1}]
+        with self.assertRaises(router.Refused) as e:
+            router.fetch_models("openai", "key-for-openai-123")
+        self.assertIn("not understood", str(e.exception))
+
+    def test_a_refused_key_is_never_stored_or_shown_connected(self):
+        for code, word in ((401, "refused the key"), (403, "refused the key"), (500, "on its side"),
+                           (urllib.error.URLError("x"), "could not reach"), (TimeoutError(), "in time")):
+            self.get_code = code
+            with self.assertRaises(router.Refused) as e:
+                router.connect("openai", "bad-key-0123456789")
+            self.assertIn(word, str(e.exception))
+            self.assertNotIn("bad-key", str(e.exception))
+            self.assertIsNone(router.key_get("openai"))
+            self.assertFalse([p for p in router.status()["providers"] if p["id"] == "openai"][0]["connected"])
+        self.get_code = 401                     # a connected provider keeps its working key when a new one is refused
+        with self.assertRaises(router.Refused):
+            router.connect("openrouter", "bad-key-0123456789")
+        self.assertEqual(router.key_get("openrouter"), KEY)
+        self.get_code = None
+        self.assertEqual(router.connect("openai", "good-key-0123456789")["models"], 2)
+        self.assertEqual(router.key_get("openai"), "good-key-0123456789")
+
+    def test_table_matching(self):
+        k = router.model_key
+        self.assertEqual(k("anthropic", "claude-opus-4.6"), "claude-opus-4-6")
+        self.assertEqual(k("anthropic", "Claude-Opus-4-6-20260115"), "claude-opus-4-6")
+        self.assertEqual(k("anthropic", "claude-sonnet-4-0"), "claude-sonnet-4")
+        self.assertEqual(k("anthropic", "claude-opus-4-20250514"), "claude-opus-4")
+        self.assertEqual(k("anthropic", "claude-opus-4-1-20250805"), "claude-opus-4-1")
+        self.assertEqual(k("anthropic", "claude-3-7-sonnet-latest"), "claude-3-7-sonnet")
+        self.assertEqual(k("google", "models/gemini-3.8-flash"), "gemini-3.8-flash")
+        self.assertEqual(k("openai", "GPT-5.4"), "gpt-5.4")
+        self.assertEqual(k("openai", "gpt-5.4-2026-03-05"), "gpt-5.4-2026-03-05")      # never guessed for OpenAI
+        for p, key in (("anthropic", "x-key-anthropic-1"), ("openai", "x-key-openai-12"), ("google", "x-key-google-12")):
+            router.connect(p, key)
+        self.at("2026-12-23")
+        self.assertEqual(router.price_of("anthropic", "claude-opus-4.6")["in"], 5)
+        self.assertEqual(router.price_of("anthropic", "claude-opus-4-6-20260115")["out"], 25)
+        self.assertEqual(router.price_of("anthropic", "claude-sonnet-4-0")["in"], 3)
+        h = router.price_of("anthropic", "claude-haiku-5-5")
+        self.assertEqual((h["in"], h["long"]), (0.1, [{"over": 100000, "in": 0.5, "out": 2.5}]))
+        g = router.price_of("google", "gemini-3.1-pro-preview")
+        self.assertEqual((g["source"], g["as_of"]), ("list", "2026-12-23"))
+        self.assertEqual(router.price_of("google", "models/gemini-3.1-pro-preview")["in"], 2)
+        self.assertEqual(router.price_of("openai", "gpt-5.4")["long"], [{"over": 272000, "in": 5, "out": 22.5}])
+        with self.assertRaises(router.Refused) as e:
+            router.price_of("openai", "gpt-5.4-2026-03-05")
+        self.assertIn("no listed price", str(e.exception))
+        with self.assertRaises(router.Refused) as e:
+            router.price_of("openai", "gpt-4o")                       # in the table, but this key's list lacks it
+        self.assertIn("does not list", str(e.exception))
+        with self.assertRaises(router.Refused) as e:
+            router.price_of("google", "gemini-9-unlisted")
+        self.assertIn("no listed price", str(e.exception))
+        tab = json.loads(router.LIST_TABLE.read_text())
+        rows = sum(len(v["models"]) for v in tab["providers"].values())
+        self.assertEqual(sum(len(v["rows"]) for v in router.list_table()["providers"].values()), rows)   # all read
+        self.assertEqual(sorted(tab["providers"]), ["anthropic", "google", "openai"])
+
+    def test_long_prompts_are_estimated_and_charged_at_the_long_rate(self):
+        router.connect("openai", "x-key-openai-12")
+        short, pr = router._estimate("openai", "gpt-5.4", 1000)
+        self.assertAlmostEqual(short["usd_max"], round(3000 * 2.5 / 1e6 + 16384 * 15 / 1e6, 4))
+        long, _ = router._estimate("openai", "gpt-5.4", 300000)
+        self.assertAlmostEqual(long["usd_max"], round(302000 * 5 / 1e6 + 16384 * 22.5 / 1e6, 4))
+        self.assertAlmostEqual(router.cost({"usage": {"prompt_tokens": 280000, "completion_tokens": 1000}}, pr, long),
+                               280000 * 5 / 1e6 + 1000 * 22.5 / 1e6)
+        self.assertAlmostEqual(router.cost({"usage": {"prompt_tokens": 1000, "completion_tokens": 1000}}, pr, long),
+                               1000 * 2.5 / 1e6 + 1000 * 15 / 1e6)
+        self.pages["openrouter"] = [{"data": [{"id": "m1", "pricing": {
+            "prompt": "0.000003", "completion": "0.000015", "request": "0.01",
+            "overrides": [{"min_prompt_tokens": 5000, "prompt": "0.000006", "completion": "0.00003"}]}}]}]
+        router.refresh_prices("openrouter")
+        e, _ = router._estimate("openrouter", "m1", 4000)
+        self.assertAlmostEqual(e["usd_max"], round(6000 * 6 / 1e6 + 16384 * 30 / 1e6 + 0.01, 4))
+
+    def test_a_dated_price_change_applies_from_its_day(self):
+        router.connect("google", "x-key-google-12")
+        self.at("2026-12-31")
+        p = router.price_of("google", "gemini-3.8-flash")
+        self.assertEqual((p["in"], p["out"]), (0.75, 3.75))
+        self.assertEqual(p["next_change"], {"from": "2027-01-01", "in": 1.5, "out": 7.5})
+        self.at("2027-01-01")
+        p = router.price_of("google", "gemini-3.8-flash")
+        self.assertEqual((p["in"], p["out"]), (1.5, 7.5))
+        self.assertNotIn("next_change", p)
+
+    def test_old_hand_typed_prices_no_longer_count(self):
+        h = Path(self.env["ROUTER_HOME"])
+        (h / "prices.json").write_text(json.dumps({"openrouter/m9": {"in": 1.0, "out": 1.0},
+                                                   "openai/gpt-x": {"in": 1.0, "out": 1.0}}))
+        with self.assertRaises(router.Refused) as e:
+            router.ask("j9", "openrouter", "m9", self.proj, ["src/a.py"], "x", ["src/a.py"])
+        self.assertIn("does not list", str(e.exception))
+        self.assertNotIn("openrouter/m9", router.status()["prices"])
+
+    def test_no_price_is_refused_in_plain_words(self):
+        self.pages["openrouter"] = [{"data": [{"id": "m1", "pricing": {"prompt": "0.000003", "completion": "0.000015"}},
+                                              {"id": "auto", "pricing": {"prompt": "-1", "completion": "-1"}}]}]
+        router.refresh_prices("openrouter")
+        with self.assertRaises(router.Refused) as e:
+            router.ask("j8", "openrouter", "auto", self.proj, ["src/a.py"], "x", ["src/a.py"])
+        self.assertIn("gives no price for auto", str(e.exception))
+        self.assertNotIn("price page", str(e.exception))
+        self.assertEqual(self.proxy.seen, [])
+
+    def test_lists_are_read_again_when_old_and_old_prices_stop_sends(self):
+        self.ask()                                          # fresh: nothing read
+        self.assertEqual(len(self.gets), 2)                 # (the connect in setUp)
+        real = router.now
+        t0 = real()
+        router.now = lambda: t0 + router.PRICE_MAX_AGE + 60
+        self.addCleanup(lambda: setattr(router, "now", real))
+        self.ask(job="j2")
+        self.assertEqual(len(self.gets), 4)                 # a day old: read again on the ask
+        self.assertEqual(router.refresh_prices(if_older=True)["checked"][0]["skipped"], True)
+        stale = router.PRICE_STALE_LIMIT
+        router.now = lambda: t0 + stale + 3 * 86400
+        self.get_code = urllib.error.URLError("offline")
+        r = router.refresh_prices()
+        self.assertIn("could not reach", r["checked"][0]["error"])
+        self.assertIn("could not reach", router.status()["price_sources"]["openrouter"]["error"])
+        with self.assertRaises(router.Refused) as e:
+            router.estimate("openrouter", "m1", 10)
+        self.assertIn("days ago", str(e.exception))
+        with self.assertRaises(router.Refused):
+            router.refresh_prices("openrouter")             # one provider by name: its failure is the answer
+
+    def test_the_key_never_lands_in_records_stores_or_errors(self):
+        self.get_code = 401
+        with self.assertRaises(router.Refused) as e1:
+            router.connect("anthropic", "SECRET-anthropic-key-77")
+        self.get_code = None
+        router.connect("anthropic", "SECRET-anthropic-key-77")
+        router.refresh_prices()
+        self.get_code = urllib.error.URLError("SECRET-anthropic-key-77 in a reason")
+        r = router.refresh_prices()
+        h = Path(self.env["ROUTER_HOME"])
+        texts = [str(e1.exception), json.dumps(r), json.dumps(router.status())] + \
+            [f.read_text() for f in h.iterdir() if f.is_file() and f.name != "fake_keychain.json"]
+        for t in texts:
+            self.assertNotIn("SECRET-anthropic", t)
+            self.assertNotIn(KEY, t)
+
+    def test_model_list_redirects_are_not_followed(self):
+        thief = Proxy()
+        self.proxy.redirect = thief.url + "/steal"
+        try:
+            with self.assertRaises(urllib.error.HTTPError):
+                self.real_get(self.proxy.url + "/models", {"Authorization": f"Bearer {KEY}"})
+            self.assertEqual(thief.seen, [])
+        finally:
+            thief.close()
+
+    def test_cli_prices_refresh_and_show(self):
+        self.proxy.get_reply = {"data": [{"id": "m1", "pricing": {"prompt": "0.000004", "completion": "0.00002"}}]}
+        env = {**os.environ}
+        cmd = [sys.executable, "-B", str(KIT / "core" / "router" / "router.py")]
+        r = subprocess.run(cmd + ["prices", "refresh", "openrouter", "--json"], capture_output=True, text=True,
+                           env=env, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(json.loads(r.stdout)["checked"][0]["models"], 1)
+        self.assertEqual([x["path"] for x in self.proxy.seen], ["/v1/key", "/v1/models"])
+        self.assertEqual(self.proxy.seen[0]["auth"], f"Bearer {KEY}")
+        self.assertIsNone(self.proxy.seen[1]["auth"])
+        r = subprocess.run(cmd + ["prices", "--json"], capture_output=True, text=True, env=env, timeout=60)
+        m = json.loads(r.stdout)["models"]["openrouter/m1"]
+        self.assertEqual((m["in"], m["out"], m["source"]), (4.0, 20.0, "api"))
+        r = subprocess.run(cmd + ["price", "openrouter", "m1", "--in", "1", "--out", "1"], capture_output=True,
+                           text=True, env=env, timeout=60)
+        self.assertNotEqual(r.returncode, 0)
+
+
+class Check018Test5(Base):
+    """Regression tests for the independent check of the prices unit (0.1.8-test.5)."""
+
+    def dearer(self):
+        self.pages["openrouter"] = [{"data": [{"id": "m1", "pricing": {"prompt": "0.000006", "completion": "0.00003"}}]}]
+        router.refresh_prices("openrouter")
+
+    def test_major1_the_yes_covers_the_price_shown(self):
+        a = self.agreed()
+        self.dearer()                                       # prices read again between the yes and the send
+        self.assertIn("price went up", router.show("j1")["live"]["blocked"])
+        with self.assertRaises(router.NotSent) as e:
+            router.send("j1")
+        self.assertIn("price went up since you said yes", str(e.exception))
+        self.assertEqual(self.proxy.seen, [])
+        self.assertFalse(router.show("j1").get("sent"))     # the yes is not used up
+        b = self.ask(job="j2")                              # a new ask at the new price can be agreed and sent
+        self.assertGreater(b["estimate"]["usd_max"], a["estimate"]["usd_max"])
+        self.yes(b)
+        router.send("j2")
+        rows = [json.loads(x) for x in (Path(self.env["ROUTER_HOME"]) / "spend.jsonl").read_text().splitlines()]
+        self.assertEqual([r["usd"] for r in rows if r["state"] == "reserved"], [b["estimate"]["usd_max"]])
+
+    def test_major1_agree_refuses_a_dearer_price_and_standing_lists_bind_it(self):
+        a = self.ask()
+        self.dearer()
+        with self.assertRaises(router.Refused) as e:
+            self.yes(a)
+        self.assertIn("price went up", str(e.exception))
+        self.yes(self.ask(job="j2"), remember_project=True)
+        self.assertEqual(self.ask(job="j3")["agreed"], "standing")
+        self.pages["openrouter"] = [{"data": [{"id": "m1", "pricing": {"prompt": "0.00001", "completion": "0.0001"}}]}]
+        router.refresh_prices("openrouter")
+        self.assertIsNone(self.ask(job="j4")["agreed"])     # dearer than the remembered amount: asked again
+        f = Path(self.env["ROUTER_HOME"]) / "asks" / "j2.json"
+        s = json.loads(f.read_text())
+        s["estimate"]["usd_max"] = 0.0001                     # a planted lower amount breaks the ask id
+        f.write_text(json.dumps(s))
+        self.assertTrue(router.show("j2")["unreadable"])
+
+    def test_minor2_broken_http_answers_are_plain(self):
+        import http.client
+        for exc in (http.client.IncompleteRead(b"x"), http.client.BadStatusLine("x"), http.client.LineTooLong("x")):
+            self.get_code = exc
+            with self.assertRaises(router.Refused) as e:
+                router.connect("openai", "x-key-openai-12")
+            self.assertIn("could not reach", str(e.exception))
+            real = router.now
+            t0 = real()
+            router.now = lambda: t0 + router.PRICE_MAX_AGE + 60
+            try:
+                self.ask(job="j5")                          # the refresh on an ask fails quietly, the ask is made
+            finally:
+                router.now = real
+
+    def test_minor3_send_reads_prices_again_when_old(self):
+        self.agreed()
+        real = router.now
+        t0 = real()
+        router.now = lambda: t0 + router.PRICE_MAX_AGE + 60
+        self.addCleanup(lambda: setattr(router, "now", real))
+        n = len(self.gets)
+        self.pages["openrouter"] = [{"data": [{"id": "m1", "pricing": {"prompt": "0.000002", "completion": "0.00001"}}]}]
+        r = router.send("j1")
+        self.assertEqual(len(self.gets), n + 2)             # key check + list, before the reservation
+        self.assertAlmostEqual(r["usd"], 1000 * 2 / 1e6 + 100 * 10 / 1e6)
+
+    def test_minor4_google_bad_key_400_is_refused_and_not_saved(self):
+        self.get_code = 400
+        with self.assertRaises(router.Refused) as e:
+            router.connect("google", "x-key-google-12")
+        self.assertIn("refused the key (400)", str(e.exception))
+        self.assertIsNone(router.key_get("google"))
+
+    def test_minor5_a_revoke_during_the_key_check_wins(self):
+        def get(url, headers):
+            router.revoke("openai")                         # lands while connect reads the list
+            return self.pages["openai"][0]
+        router._get = get
+        with self.assertRaises(router.Refused) as e:
+            router.connect("openai", "x-key-openai-12")
+        self.assertIn("revoked", str(e.exception))
+        self.assertIsNone(router.key_get("openai"))
+        self.assertFalse([p for p in router.status()["providers"] if p["id"] == "openai"][0]["connected"])
+        router._get = self.fake_get
+        router.connect("openai", "x-key-openai-12")         # a later connect works
+        self.assertEqual(router.key_get("openai"), "x-key-openai-12")
+
+    def test_minor6_an_old_shipped_table_is_not_used(self):
+        router.connect("openai", "x-key-openai-12")
+        as_of = router.list_table()["as_of"]
+        t = time.mktime(time.strptime(as_of, "%Y-%m-%d")) - time.timezone
+        real = router.now
+        self.addCleanup(lambda: setattr(router, "now", real))
+        router.now = lambda: t + router.LIST_MAX_AGE_DAYS * 86400
+        router.price_of("openai", "gpt-5.4")
+        router.now = lambda: t + (router.LIST_MAX_AGE_DAYS + 1) * 86400
+        with self.assertRaises(router.Refused) as e:
+            router.price_of("openai", "gpt-5.4")
+        self.assertIn("update Turtle", str(e.exception))
+
+    def test_minor7_rates_are_strings_or_numbers_only(self):
+        for v in (True, False, None, [1], {"a": 1}, "abc", "nan"):
+            self.assertIsNone(router._rate(v), v)
+        self.assertEqual(router._rate("0.5"), 0.5)
+        self.assertEqual(router._rate(2), 2.0)
+        self.assertIsNone(router._row({"in": True, "out": 1}))
 
 
 class R3Reply(unittest.TestCase):
@@ -600,7 +963,6 @@ class R4Revoke(Base):
     def test_refused_key_fails_closed(self):
         self.proxy.code = 401
         router.connect("openai", "other-key-0123456789")
-        router.set_price("openai", "m1", 1.0, 1.0)
         self.agreed()
         with self.assertRaises(router.Refused) as e:
             router.send("j1")
@@ -841,8 +1203,8 @@ class Check018(Base):
         r = subprocess.run([sys.executable, "-B", str(KIT / "core" / "router" / "router.py"), "price", "openrouter",
                             "--json", "--in", "1", "--out", "2"], capture_output=True, text=True,
                            env={**os.environ}, timeout=30)
-        self.assertNotEqual(r.returncode, 0)
-        self.assertNotIn("openrouter/m1x", router.prices())
+        self.assertNotEqual(r.returncode, 0)          # and `price` (hand-typed prices) is gone
+        self.assertNotIn("m1x", json.dumps(router.price_store()))
         for argv in (["--json", "status"], ["status", "--json"]):
             r = subprocess.run([sys.executable, "-B", str(KIT / "core" / "router" / "router.py"), *argv],
                                capture_output=True, text=True, env={**os.environ}, timeout=30)

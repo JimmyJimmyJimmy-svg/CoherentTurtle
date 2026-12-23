@@ -20,10 +20,13 @@ public enum RouterCommands {
         if let w = week { a += ["--week", number(w)] }
         return a + ["--json"]
     }
-    /// USD per million (input / output), from the provider's price page.
-    public static func price(provider: String, model: String, inPerM: Double, outPerM: Double) -> [String] {
-        ["router", "price", provider, model, "--in", number(inPerM), "--out", number(outPerM), "--json"]
+    /// Read the model lists and prices from the providers again (nobody types a price). nil = every connected
+    /// provider; ifOlder = only those read more than a day ago (the settings view opening).
+    public static func pricesRefresh(provider: String? = nil, ifOlder: Bool = false) -> [String] {
+        ["router", "prices", "refresh"] + (provider.map { [$0] } ?? []) + (ifOlder ? ["--if-older"] : []) + ["--json"]
     }
+    /// above the toolkit's own worst case for reading four providers' lists (30 s per request, a few pages each)
+    public static let pricesTimeout: TimeInterval = 300
     public static func forget(root: String, provider: String) -> [String] {
         ["router", "forget", root, provider, "--json"]
     }
@@ -110,15 +113,81 @@ public struct RouterProvider: Decodable, Equatable, Identifiable {
     }
 }
 
-/// USD per million, input and output (the price page's two numbers).
+/// A long-prompt rate: the whole request costs these (USD per million) when the prompt is over `over` tokens.
+public struct RouterPriceTier: Decodable, Equatable {
+    public let over: Int
+    public let inPerM: Double
+    public let outPerM: Double
+    enum CodingKeys: String, CodingKey { case over, inPerM = "in", outPerM = "out" }
+    public init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        over = c.rInt(.over) ?? 0
+        inPerM = c.rNum(.inPerM) ?? 0
+        outPerM = c.rNum(.outPerM) ?? 0
+    }
+}
+
+/// A listed price that changes on a date ("from" is "2027-01-01").
+public struct RouterPriceChange: Decodable, Equatable {
+    public let from: String
+    public let inPerM: Double
+    public let outPerM: Double
+    enum CodingKeys: String, CodingKey { case from, inPerM = "in", outPerM = "out" }
+    public init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        from = c.rStr(.from) ?? ""
+        inPerM = c.rNum(.inPerM) ?? 0
+        outPerM = c.rNum(.outPerM) ?? 0
+    }
+}
+
+/// USD per million, input and output, read from the provider (source "api", checkedAt) or from the price table
+/// shipped with the app (source "list", asOf "2026-12-23"). Read-only: nobody types a price.
 public struct RouterPrice: Decodable, Equatable {
     public let inPerM: Double
     public let outPerM: Double
-    enum CodingKeys: String, CodingKey { case inPerM = "in", outPerM = "out" }
+    public let long: [RouterPriceTier]
+    public let perRequest: Double?
+    public let source: String?
+    public let checkedAt: String?
+    public let asOf: String?
+    public let nextChange: RouterPriceChange?
+    enum CodingKeys: String, CodingKey {
+        case inPerM = "in", outPerM = "out", long, perRequest = "per_request", source, checkedAt = "checked_at",
+             asOf = "as_of", nextChange = "next_change"
+    }
     public init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
         inPerM = c.rNum(.inPerM) ?? 0
         outPerM = c.rNum(.outPerM) ?? 0
+        long = ((try? c.decodeIfPresent([RouterPriceTier].self, forKey: .long)) ?? nil) ?? []
+        perRequest = c.rNum(.perRequest)
+        source = c.rStr(.source)
+        checkedAt = c.rStr(.checkedAt)
+        asOf = c.rStr(.asOf)
+        nextChange = (try? c.decodeIfPresent(RouterPriceChange.self, forKey: .nextChange)) ?? nil
+    }
+}
+
+/// Where one connected provider's prices come from (Settings shows one line each).
+public struct RouterPriceSource: Decodable, Equatable {
+    /// "api" (the provider's own list gives prices) or "list" (the table shipped with the app)
+    public let source: String
+    public let checkedAt: String?
+    public let asOf: String?
+    public let models: Int
+    public let priced: Int
+    /// the last check that did not work, in the toolkit's words (the older list is still used)
+    public let error: String?
+    enum CodingKeys: String, CodingKey { case source, checkedAt = "checked_at", asOf = "as_of", models, priced, error }
+    public init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        source = c.rStr(.source) ?? ""
+        checkedAt = c.rStr(.checkedAt)
+        asOf = c.rStr(.asOf)
+        models = c.rInt(.models) ?? 0
+        priced = c.rInt(.priced) ?? 0
+        error = c.rStr(.error)
     }
 }
 
@@ -148,12 +217,16 @@ public struct RouterStatus: Decodable, Equatable {
     public let notOffered: [String: String]
     public let caps: RouterCaps
     public let spent: RouterSpent
+    /// prices of the models in asks and remembered lists ("<provider>/<model>")
     public let prices: [String: RouterPrice]
+    /// per connected provider: where its prices come from and when they were read
+    public let priceSources: [String: RouterPriceSource]
     public let standing: [String: RouterStanding]
     /// asks not sent yet (the badge)
     public let waiting: Int
     enum CodingKeys: String, CodingKey {
-        case providers, notOffered = "not_offered", caps, spent, prices, standing, waiting
+        case providers, notOffered = "not_offered", caps, spent, prices, priceSources = "price_sources", standing,
+             waiting
     }
     public init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
@@ -162,6 +235,7 @@ public struct RouterStatus: Decodable, Equatable {
         caps = ((try? c.decodeIfPresent(RouterCaps.self, forKey: .caps)) ?? nil) ?? RouterCaps()
         spent = ((try? c.decodeIfPresent(RouterSpent.self, forKey: .spent)) ?? nil) ?? RouterSpent()
         prices = ((try? c.decodeIfPresent([String: RouterPrice].self, forKey: .prices)) ?? nil) ?? [:]
+        priceSources = ((try? c.decodeIfPresent([String: RouterPriceSource].self, forKey: .priceSources)) ?? nil) ?? [:]
         standing = ((try? c.decodeIfPresent([String: RouterStanding].self, forKey: .standing)) ?? nil) ?? [:]
         waiting = c.rInt(.waiting) ?? 0
     }
@@ -239,7 +313,9 @@ public struct RouterLive: Decodable, Equatable {
     public let blocked: String?
     /// nil when the model has no price (then it can't be sent)
     public let estimate: RouterEstimate?
-    enum CodingKeys: String, CodingKey { case caps, spent, connected, blocked, estimate }
+    /// the price the estimate used (nil with the estimate)
+    public let price: RouterPrice?
+    enum CodingKeys: String, CodingKey { case caps, spent, connected, blocked, estimate, price }
     public init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
         caps = ((try? c.decodeIfPresent(RouterCaps.self, forKey: .caps)) ?? nil) ?? RouterCaps()
@@ -247,6 +323,7 @@ public struct RouterLive: Decodable, Equatable {
         connected = c.rBool(.connected)
         blocked = c.rStr(.blocked)
         estimate = (try? c.decodeIfPresent(RouterEstimate.self, forKey: .estimate)) ?? nil
+        price = (try? c.decodeIfPresent(RouterPrice.self, forKey: .price)) ?? nil
     }
 }
 
@@ -339,6 +416,25 @@ public struct RouterAskList: Decodable, Equatable {
 struct RouterSkip: Decodable { init(from d: Decoder) throws {} }
 
 public struct RouterConnected: Decodable, Equatable { public let connected: String }
+/// `router prices refresh` answers {"checked": [{"provider", "checked_at"?, "models"?, "skipped"?, "error"?}]}.
+public struct RouterPricesChecked: Decodable, Equatable {
+    public let checked: [RouterPriceCheck]
+    enum CodingKeys: String, CodingKey { case checked }
+    public init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        checked = ((try? c.decodeIfPresent([RouterPriceCheck].self, forKey: .checked)) ?? nil) ?? []
+    }
+}
+public struct RouterPriceCheck: Decodable, Equatable {
+    public let provider: String
+    public let error: String?
+    enum CodingKeys: String, CodingKey { case provider, error }
+    public init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        provider = c.rStr(.provider) ?? ""
+        error = c.rStr(.error)
+    }
+}
 public struct RouterRevoked: Decodable, Equatable {
     public let provider: String
     public let keyDeleted: Bool
@@ -353,8 +449,6 @@ public struct RouterRevoked: Decodable, Equatable {
 }
 public struct RouterForgot: Decodable, Equatable { public let forgot: Bool }
 public struct RouterCancelled: Decodable, Equatable { public let cancelled: Bool }
-/// `router price` answers {"price": "<provider>/<model>", "in", "out"}.
-public struct RouterPriceSet: Decodable, Equatable { public let price: String }
 
 // MARK: - rows the screens list
 
@@ -370,6 +464,12 @@ public struct RouterPriceRow: Equatable, Identifiable {
     public let model: String
     public let price: RouterPrice
     public var id: String { key }
+}
+
+public struct RouterPriceSourceRow: Equatable, Identifiable {
+    public let provider: String
+    public let source: RouterPriceSource
+    public var id: String { provider }
 }
 
 public struct RouterStandingRow: Equatable, Identifiable {
@@ -461,7 +561,7 @@ public enum Router {
         guard a.sent == nil else { return nil }
         if a.unreadable { return "Turtle can't read this ask in full, so it can't be sent. Cancel it." }
         if let b = a.live?.blocked, !b.isEmpty { return plain(b) }
-        if a.live?.estimate == nil { return "No price is set for this model: add it in Settings > Frontier models." }
+        if a.live?.estimate == nil { return "No price is known for this model, so it can't be sent." }
         return nil
     }
 
@@ -518,14 +618,91 @@ public enum Router {
         return "$" + RouterCommands.number(v)
     }
 
-    /// "Input $2.75 · output $13.75, per million"
+    /// "Input $A · output $B, per million", then any long-prompt rate ("; prompts over <N>K tokens: input $C ·
+    /// output $D") and a per-request charge.
     public static func priceLine(_ p: RouterPrice) -> String {
-        "Input \(perMillion(p.inPerM)) · output \(perMillion(p.outPerM)), per million"
+        var s = "Input \(perMillion(p.inPerM)) · output \(perMillion(p.outPerM)), per million"
+        for t in p.long {
+            s += "; prompts over \(tokens(t.over)) tokens: input \(perMillion(t.inPerM)) · output \(perMillion(t.outPerM))"
+        }
+        if let r = p.perRequest, r > 0 { s += "; plus \(perMillion(r)) per request" }
+        return s
+    }
+
+    /// "272K", "100K", "1M", "1500".
+    public static func tokens(_ n: Int) -> String {
+        if n >= 1_000_000 && n % 1_000_000 == 0 { return "\(n / 1_000_000)M" }
+        if n >= 1000 && n % 1000 == 0 { return "\(n / 1000)K" }
+        if n >= 1000 && (n + 1) % 1000 == 0 { return "\((n + 1) / 1000)K" }   // OpenRouter: tier starts at the round number
+        return "\(n)"
+    }
+
+    /// Where a price comes from: "Price from OpenRouter, checked <day, time>" or "Listed price as of <day>" (nil
+    /// when the toolkit did not say).
+    public static func priceSourceLine(_ p: RouterPrice, providerName: String, timeZone: TimeZone = .current) -> String? {
+        switch p.source ?? "" {
+        case "api":
+            guard let w = dayTime(p.checkedAt, timeZone: timeZone) else { return "Price from \(providerName)" }
+            return "Price from \(providerName), checked \(w)"
+        case "list":
+            guard let d = day(p.asOf) else { return "Listed price" }
+            return "Listed price as of \(d)"
+        default:
+            return nil
+        }
+    }
+
+    /// "From 1 Jan 2027: input $1.50 · output $7.50, per million" (nil when no change is listed).
+    public static func nextChangeLine(_ p: RouterPrice) -> String? {
+        guard let c = p.nextChange, let d = day(c.from) else { return nil }
+        return "From \(d): input \(perMillion(c.inPerM)) · output \(perMillion(c.outPerM)), per million"
+    }
+
+    /// One provider's line in Settings: "Prices from OpenRouter, checked <day, time> (<n> of <m> models)" or
+    /// "Listed prices as of <day> (<n> of the <m> models this key can use)".
+    public static func sourceLine(_ s: RouterPriceSource, providerName: String, timeZone: TimeZone = .current) -> String {
+        let n = "\(s.priced) of " + (s.source == "api" ? count(s.models, "model", "models")
+                                                     : "the " + count(s.models, "model", "models") + " this key can use")
+        if s.checkedAt == nil { return "Prices not read yet" }
+        if s.source == "api" {
+            return "Prices from \(providerName), checked \(dayTime(s.checkedAt, timeZone: timeZone) ?? "-") (\(n))"
+        }
+        return "Listed prices as of \(day(s.asOf) ?? "-") (\(n))"
+    }
+
+    /// Connected providers' price sources, by provider id.
+    public static func priceSourceRows(_ s: RouterStatus) -> [RouterPriceSourceRow] {
+        s.priceSources.keys.sorted().map { RouterPriceSourceRow(provider: $0, source: s.priceSources[$0]!) }
+    }
+
+    /// "2026-12-23" -> "23 Dec 2026" (the date as written, no time zone shift).
+    public static func day(_ ymd: String?) -> String? {
+        guard let ymd = ymd else { return nil }
+        let p = DateFormatter()
+        p.locale = Locale(identifier: "en_US_POSIX")
+        p.timeZone = TimeZone(identifier: "UTC")
+        p.dateFormat = "yyyy-MM-dd"
+        guard let d = p.date(from: ymd) else { return nil }
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = TimeZone(identifier: "UTC")
+        f.dateFormat = "d MMM yyyy"
+        return f.string(from: d)
+    }
+
+    /// "2026-12-23T14:05:00Z" -> "23 Dec 2026, 14:05" in the given time zone.
+    public static func dayTime(_ iso: String?, timeZone: TimeZone = .current) -> String? {
+        guard let iso = iso, let d = ISO8601DateFormatter().date(from: iso) else { return nil }
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = timeZone
+        f.dateFormat = "d MMM yyyy, HH:mm"
+        return f.string(from: d)
     }
 
     /// "Most this can cost: $0.24" (worst case, rounded up), or why it can't be worked out.
     public static func mostLine(_ live: RouterLive) -> String {
-        guard let e = live.estimate else { return "Most this can cost: not known (no price is set for this model)" }
+        guard let e = live.estimate else { return "Most this can cost: not known (no price is known for this model)" }
         return "Most this can cost: \(moneyUp(e.usdMax))"
     }
 

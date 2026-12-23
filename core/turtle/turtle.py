@@ -71,6 +71,7 @@ import turtle_files as artifacts  # noqa: E402  (core/registry/artifacts.py is a
 import loops as owner_loops  # noqa: E402
 import owner_seal  # noqa: E402
 import model_live  # noqa: E402
+import activity  # noqa: E402
 
 DEFAULTS = {
     "turn_minutes": 45, "turn_minutes_local": 90, "turn_steps": 120, "turn_steps_local": 80,
@@ -1798,6 +1799,8 @@ class Loop:
             return False
         c = q["ready"][0]
         c["_phase"] = ph
+        # what this turn is for, in the person's words (panel, Watch window, feed, notifications; 0.1.8-test.5)
+        c["activity"] = activity.describe(root, c["member"], c.get("items"))
         limits = self.limits(c, cfg, ph)
 
         miss = pipe_missing(c.get("pipe") or "", env_values(root))
@@ -1814,7 +1817,7 @@ class Loop:
             swap = self.switch_model(c, ph)
             self.set_state(status="preparing", member=c["member"], phase=ph, since=oc.utc_now(),
                            why="checking the local model server (starting it if needed; it then stays warm)",
-                           why_asked=c.get("why"), request=next((_request_words(root, Path(x).stem)
+                           why_asked=c.get("why"), activity=c.get("activity"), request=next((_request_words(root, Path(x).stem)
                                                                  for x in c.get("refs") or []
                                                                  if isinstance(x, str) and x.startswith(sense.OWNER_REF)),
                                                                 None))
@@ -1872,7 +1875,8 @@ class Loop:
         cur = (mm.choice(self.root) or {}).get("model")
         if want == cur:
             return None
-        self.set_state(status="preparing", member=c["member"], phase=ph, why=f"switching the model to {want} for this step")
+        self.set_state(status="preparing", member=c["member"], phase=ph, why=f"switching the model to {want} for this step",
+                       why_asked=c.get("why"), activity=c.get("activity"))
         t0 = time.time()
         ctx = next((m.get("context") for m in mm.roster(self.root)["models"] if m.get("id") == want), None)
         try:
@@ -2138,7 +2142,7 @@ class Loop:
         alts = [{"member": x["member"], "score": x["score"], "why": x["why"]} for x in q["ready"][1:4]]
         cur = {"turn_id": tid, "member": mid, "pipe": c["pipe"], "credential": c.get("credential"),
                "billing": c.get("billing"), "kinds": c["kinds"], "why": c["why"], "score": c["score"],
-               "parts": c["parts"], "alternatives": alts, "refs": c["refs"], "phase": ph, "limits": limits,
+               "activity": c.get("activity"), "parts": c["parts"], "alternatives": alts, "refs": c["refs"], "phase": ph, "limits": limits,
                "status": "PLANNED", "planned_at": oc.utc_now()}
         save_cur(self.root, cur)
         s = slotmod.try_take(root, f"turn {mid}", tid)
@@ -2199,7 +2203,8 @@ class Loop:
             if len(st.get(key, {})) > 3000:
                 st[key] = dict(list(st[key].items())[-1500:])
         self.save_stats(st)
-        self.set_state(status="working", member=mid, turn=tid, why=c["why"], started_at=cur["started_at"], phase=ph,
+        self.set_state(status="working", member=mid, turn=tid, why=c["why"], activity=c.get("activity"),
+                       started_at=cur["started_at"], phase=ph,
                        limits=limits, billing=c.get("billing"))
         events.emit(root, "turn_started", member=mid, turn=tid, why=c["why"], by="turtle", via="turtle")
         if not self.subreaper:
@@ -2499,7 +2504,7 @@ class Loop:
                            if isinstance(r, str) and r.startswith(sense.OWNER_REF)} - {None})
         rec = {"turn_id": tid, "member": mid, "loop_ids": loop_ids, "pipe": cur.get("pipe"), "credential": cur.get("credential"),
                "billing": cur.get("billing"), "kinds": cur.get("kinds"), "why": cur.get("why"),
-               "score": cur.get("score"), "parts": cur.get("parts"), "alternatives": cur.get("alternatives"),
+               "activity": cur.get("activity"), "score": cur.get("score"), "parts": cur.get("parts"), "alternatives": cur.get("alternatives"),
                "phase": cur.get("phase"), "limits": cur.get("limits"), "started_at": cur.get("started_at"),
                "ended_at": oc.utc_now(), "seconds": secs, "rc": rc, "outcome": outcome,
                "refused_why": (" ".join(cur.get("water_out") or [])[-300:] or f"exit {rc}") if outcome == "refused" else None,
@@ -2582,7 +2587,7 @@ class Loop:
             words = next((w for w in (_request_words(root, r) for r in reqs) if w), None)
             artifacts.record(self.s, tf.get("items") or [], access.allowed_roots(self.s, root), before=tf.get("before"),
                              meta={"turn_id": cur["turn_id"], "member": mid, "request": reqs[0] if reqs else None,
-                                   "title": (words or _asked(cur.get("why")) or mid)[:120]})
+                                   "title": (words or activity.label(cur, _asked(cur.get("why")))[1] or mid)[:120]})
         except Exception as e:      # noqa: BLE001 -- a record of files must never fail a turn
             notice(root, f"could not record this turn's files: {type(e).__name__}", "info")
 
@@ -3572,7 +3577,7 @@ def status(root: Path) -> dict:
     cur = cur_of(root)
     st = rj(sdir(root) / "stats.json", {})
     now = {k: cur.get(k) for k in ("turn_id", "member", "why", "started_at", "limits", "live", "pipe", "billing",
-                                   "stop_reason")} if cur.get("status") == "RUNNING" else None
+                                   "stop_reason", "activity")} if cur.get("status") == "RUNNING" else None
     ic = rj(sdir(root) / "image_current.json", {}) if now is None else {}
     if ic.get("status") == "RUNNING" and _pid_alive(ic.get("loop_pid")):        # a picture is being made
         now = {k: ic.get(k) for k in ("turn_id", "member", "why", "started_at", "kind", "log")}
@@ -3727,7 +3732,8 @@ def results(root: Path, limit: int = 10) -> list[dict]:
         if not (isinstance(main, str) and (main_kind == "app" and re.match(r"^http://127\.0\.0\.1:\d+/", main)
                                            or main_kind == "file" and artifacts.shown(main) and os.path.isfile(main))):
             main, main_kind = (files[0], "file") if files else (None, None)
-        asked = _asked(t.get("why"))
+        asked = activity.label(t, _asked(t.get("why")))[1]     # the work by name, never "a message from root"
+        again = activity.again(t, _asked(t.get("why")))          # Try Again: your own task's full words, else none
         member = t.get("member") or "root"
         try:
             mdir = reg.member_dir(root, reg.must_get(reg.load(root), member)) if member != "root" else root
@@ -3738,8 +3744,8 @@ def results(root: Path, limit: int = 10) -> list[dict]:
         word = "Done: " if ok else "Stopped: " if t.get("stopped_by_you") or legacy_stop else "Did not finish: "
         out.append({"turn_id": t["turn_id"], "member": member, "outcome": t.get("outcome"),
                     "ended_at": t.get("ended_at"), "seconds": t.get("seconds"), "cost_usd": t.get("cost_usd"),
-                    "asked": asked, "summary": text,
-                    "title": _title(text, word + (asked or member)) if ok else word + (asked or member),
+                    "asked": asked, "again": again, "summary": text,
+                    "title": _title(text, word + (asked or "the next step")) if ok else word + (asked or "the next step"),
                     "reason": None if ok or legacy_stop and not t.get("stop_reason") else t.get("reason") or _old_reason(t),
                     "stopped_by_you": bool(t.get("stopped_by_you")) or legacy_stop,
                     "details": None if ok else (t.get("model_log_tail") or []) + (t.get("log_tail") or []),
@@ -3869,6 +3875,7 @@ def live(root: Path, max_events: int = 14) -> dict:
             ld = model_live.load_status(root)
             t0 = sense._ts(hb.get("since")) or None
             return {"running": True, "preparing": True, "asked": _asked(hb.get("why_asked") or ""),
+                    "activity": hb.get("activity"),
                     "request": hb.get("request"), "started_at": hb.get("since"),
                     "minutes": round((time.time() - t0) / 60, 1) if t0 else 0, "steps": None,
                     "last_activity_sec": 0, "stall_after_sec": int(float(cfg_of(root)["stall_minutes"]) * 60),
@@ -3889,6 +3896,7 @@ def live(root: Path, max_events: int = 14) -> dict:
         now = time.time()
         text = "Making the picture" if pr else "Getting the picture model ready"
         return {"running": True, "kind": "image", "asked": _asked(cur.get("why")), "request": _working_request(root, st),
+                "activity": cur.get("activity"),
                 "progress": {"step": pr["step"], "steps": pr["steps"]} if pr else None,
                 "started_at": cur.get("started_at"),
                 "minutes": round((now - started) / 60, 1), "steps": None,
@@ -3962,7 +3970,7 @@ def live(root: Path, max_events: int = 14) -> dict:
             if (mdl.get("since_sec") or 0) < stall_s:
                 act.append(0)
     return {"running": True, "asked": _asked(cur.get("why")), "request": _working_request(root, st),
-            "started_at": cur.get("started_at"),
+            "activity": activity.live(root, cur.get("member"), cur.get("activity")), "started_at": cur.get("started_at"),
             "minutes": round((now - started) / 60, 1), "steps": lv.get("steps"),
             "last_activity_sec": int(min(act)) if act else None,
             "stall_after_sec": int(float(cfg_of(root)["stall_minutes"]) * 60),
@@ -4016,6 +4024,10 @@ def feed(root: Path, st: dict, wait: dict | None, limit: int = 10) -> list[dict]
                         row.update(waiting_on="continue", reason=str(q["reason"])[:400],
                                    continuations=q.get("continuations"),
                                    continue_kind=q.get("continue_kind") or "length")
+                        if row["continue_kind"] == "parts":     # "Split into 3 steps: 1 done; next: step 2 (...)"
+                            pp = activity.plan_progress(root, q.get("member"))
+                            if pp:
+                                row["detail"] = pp["line"]
             else:
                 ok = q.get("outcome") in ("ok", None)       # answered before turns were recorded here: done
                 tr = ended.get(q.get("turn_id")) or {}
@@ -4130,7 +4142,9 @@ def app_state(root: Path) -> dict:
             "waiting_on": (wait := waiting_on(root, st)), "requests": feed(root, st, wait),
             "mode": st["mode"], "loop_running": st["loop_running"], "loop_why": st["loop_why"], "paused": st["paused"],
             "parked_reason": st["parked_reason"],
-            "now": {"member": cur.get("member"), "asked": _asked(cur.get("why")), "started_at": cur.get("started_at"),
+            "now": {"member": cur.get("member"), "asked": _asked(cur.get("why")),
+                    "activity": activity.live(root, cur.get("member"), cur.get("activity")),
+                    "started_at": cur.get("started_at"),
                     "kind": cur.get("kind") or "turn",
                     "minutes": round((time.time() - started) / 60, 1) if started else None,
                     "steps": (cur.get("live") or {}).get("steps")} if cur else None,
@@ -4441,7 +4455,7 @@ def main(argv: list[str]) -> int:
               f"phase {out['phase']}"
               + (f" ({out['phase_why']})" if out["phase_why"] else ""))
         if out["now"]:
-            print(f"now: {out['now']['why']} (since {out['now'].get('started_at')})")
+            print(f"now: {activity.label(out['now'], out['now'].get('why'))[0]} (since {out['now'].get('started_at')})")
         elif out["loop"] and out["loop_running"]:
             print(f"now: {out['loop'].get('status')}: {out['loop'].get('why') or 'no detail'}")
         elif out["loop_why"]:

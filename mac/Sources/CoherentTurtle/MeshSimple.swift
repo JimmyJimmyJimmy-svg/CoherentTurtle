@@ -379,6 +379,92 @@ struct NewConnectionSheet: View {
     }
 }
 
+// MARK: - Connect to Jimmy (0.1.8): its own yes, a status line, Disconnect
+
+/// One row under the connections. On Jimmy's own turtle it says how many turtles joined (they are listed above as
+/// connections, marked "Joined via Jimmy").
+struct MeshJimmyRow: View {
+    @EnvironmentObject var m: AppModel
+    let j: MeshJimmy
+    @ObservedObject var mm: MeshModel
+    var connect: () -> Void
+
+    var meLine: String {
+        let n = j.joined ?? 0
+        let who = n == 1 ? "1 turtle" : "\(n) turtles"
+        let tail = j.door == true ? "." : "; they can join while the mesh is on."
+        return "This turtle is Jimmy. " + who + " joined through it" + tail
+    }
+
+    var body: some View {
+        if j.is_me == true {
+            Text(meLine)
+                .font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+        } else {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                StatusDot(dot: j.state == "connected" ? "green" : j.state == "waiting" ? "yellow" : "gray")
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(j.label ?? "Not connected")
+                    if let w = j.knock_problem ?? j.why {
+                        Text(w).font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                Spacer()
+                if j.agreed == true {
+                    Button("Disconnect") { Task { await mm.act(m.toolkit, ["jimmy", "disconnect"]) } }
+                        .controlSize(.small)
+                        .help("Says goodbye to Jimmy and cuts the connection on this Mac")
+                } else {
+                    Button("Connect to Jimmy...") { connect() }
+                        .controlSize(.small)
+                        .disabled(j.available != true)
+                }
+            }
+            .disabled(mm.busy)
+        }
+    }
+}
+
+/// The yes: the toolkit's own lines (what Jimmy sees, and never sees), Jimmy's ID, Connect.
+struct MeshJimmySheet: View {
+    @EnvironmentObject var m: AppModel
+    @ObservedObject var mm: MeshModel
+    @Binding var shown: Bool
+    var sample: MeshJimmy?           // CI screenshots
+
+    var body: some View {
+        let j = sample ?? mm.status?.jimmy
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Connect to Jimmy").font(.title2).bold()
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(j?.lines ?? [], id: \.self) { Text($0).fixedSize(horizontal: false, vertical: true) }
+            }
+            .font(.body)
+            if let f = j?.fingerprint {
+                Text("Jimmy's ID  \(f)").font(.system(.caption, design: .monospaced)).foregroundColor(.secondary)
+                    .textSelection(.enabled)
+            }
+            if j?.test_card == true {
+                Text("This is a test Jimmy, not the Originator turtle.").font(.caption).foregroundColor(.orange)
+            }
+            if let n = mm.note { Text(n).font(.caption).foregroundColor(.red).fixedSize(horizontal: false, vertical: true) }
+            HStack {
+                Spacer()
+                Button("Not Now") { shown = false }.keyboardShortcut(.cancelAction)
+                Button("Connect") {
+                    guard let v = j?.version else { return }
+                    Task { if await mm.act(m.toolkit, ["jimmy", "connect", "--agree", v]) { shown = false } }
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(j?.version == nil || j?.available != true || mm.busy || sample != nil)
+            }
+        }
+        .padding(20)
+        .frame(width: 460)
+        .task { if sample == nil { mm.note = nil } }
+    }
+}
+
 // MARK: - Settings: details and advanced (all optional)
 
 struct MeshAdvanced: View {

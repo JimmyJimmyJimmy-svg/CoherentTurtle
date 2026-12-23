@@ -20,6 +20,7 @@ that for internet links. One consent (0.1.6): `mesh consent` shows three short l
 projects and internet connections behind them; `mesh on --agree-all V` agrees to all three at once.
 """
 import base64
+import calendar
 import fcntl
 import hashlib
 import hmac
@@ -140,6 +141,34 @@ CONSENT_LINES = [
 ]
 NET_KEEP_PEER = 40        # the other turtle's notes kept in our private net folder (it keeps its newest 20)
 CARD_CTX = b"turtle-mesh-1|card|"
+
+# Connect to Jimmy (0.1.8, owner 2026-12-23: "if people enable mesh and approve to connect to Jimmy, I should see their
+# turtles appear in my mesh"). Its own yes, its own version, separate from the one consent (like the ability card):
+# only turtles that turned the mesh on AND said yes here ever reach Jimmy. The user's turtle knocks on Jimmy's door
+# (turtle-net, ALPN turtle-net/knock/1) at the endpoint in Jimmy's card, whose binding is signed by Jimmy's key, so
+# nobody else (the relay included) can answer as Jimmy; Jimmy's hello must then carry Jimmy's key or the link pauses.
+JIMMY_LINES = [
+    "Connect your turtle to Jimmy, the Originator turtle run by Turtle's creator.",
+    "Jimmy sees your turtle's name, its Turtle version and ID, whether it is online, and its ability card if you share "
+    "it. Never your files, prompts, chats or work.",
+    "Your Mac connects to Jimmy's Mac over the internet, so Jimmy can see your internet address (unless Hide my "
+    "internet address is on).",
+    "Disconnect any time. Turning the mesh off or removing Jimmy disconnects too; turning the mesh back on reconnects.",
+]
+JIMMY_VERSION = hashlib.sha256(json.dumps(JIMMY_LINES).encode()).hexdigest()[:12]
+JIMMY_BYE_CTX = b"turtle-mesh-1|jimmy-bye|"
+JIMMY_KNOCK_EVERY = 86400   # a connected turtle knocks again once a day (Jimmy refreshes it, or re-adds it)
+KNOCK_BACKOFF = (300, 900, 3600)   # a knock that got no hello (or no answer) is tried again after 5, 15, then 60 min
+JOINED_MAX = 1000           # Jimmy keeps at most this many turtles that joined through its door
+JOINS_DAY = 300             # new turtles Jimmy takes per day (more knocks are refused and counted)
+ONLINE_S = 300              # Jimmy shows a joined turtle as online if it reached Jimmy in the last 5 minutes
+JOINED_FORGET = 30 * 86400  # a joined turtle not heard from for 30 days is removed (it re-joins on its next knock)
+NEVER_ONLINE_FORGET = 2 * 86400   # a joiner that never once reached Jimmy is removed after 2 days (knocks don't count)
+EVICT_OFFLINE = 7 * 86400   # when full, a joiner offline this long may make room for a new one
+QUIET_S, QUIET_PULL = 3600, 900   # a joiner quiet for an hour is pulled every 15 minutes, not every 30 s
+JOINED_KEEP = 8             # a joiner's notes Jimmy keeps
+JOINED_BUDGET = {"day_bytes": 65536, "day_files": 64, "max_file": 4096}   # turtle-net per-peer budget for joiners
+AFTER = {"jobs": [], "settle": False}   # knocks/goodbyes and turtle-net settling, run by net.py after the lock
 
 
 class Refused(Exception):
@@ -620,7 +649,14 @@ def receive(st: Store, lid: str) -> int:
             continue
         accepted += 1
     if link.get("carrier") == "internet":
-        own_files(box, keep=NET_KEEP_PEER)    # our private copies of its notes; it serves only its newest 20
+        own_files(box, keep=JOINED_KEEP if link.get("via_jimmy") else NET_KEEP_PEER)  # it serves its newest 20
+    if link.get("via_jimmy"):                 # a joiner is a stranger: nothing but its notes stays on Jimmy's disk
+        try:
+            for n in os.listdir(box):
+                if not re.fullmatch(r"[0-9]{10}\.msg", n) and stat.S_ISREG(os.lstat(box / n).st_mode):
+                    os.unlink(box / n)
+        except OSError:
+            pass
     return accepted
 
 
@@ -662,6 +698,10 @@ def handle(st: Store, lid: str, seq: int, body: dict, blob: bytes):
             send(st, lid, "pong", reply_to=body["nonce"])
         except Refused:
             pass
+        return
+    if k in ("msg", "invite") and (link.get("via_jimmy") or link.get("jimmy_joined")):
+        st.save()                 # Jimmy's connection carries names, online state and ability cards only
+        st.log(lid, "in", k, "ignored", **meta, note="not kept on a connection through Jimmy")
         return
     if k in ("msg", "invite"):
         held = not messages_ok(st)     # not agreed to messages yet: kept, shown after the yes, never counted as bad
@@ -755,15 +795,49 @@ def check_folder(folder: str, root: Path) -> str:
     return str(f)
 
 
+def _in_app() -> bool:
+    return ".app/Contents/Resources/" in str(Path(__file__).resolve())
+
+
+def jimmy_path():
+    """(path, test). Tests may point at another card with TURTLE_TEST_JIMMY_CARD, never inside the app, and a test card
+    is always shown as "Test Jimmy" (so no turtle is pointed at another Jimmy silently)."""
+    t = os.environ.get("TURTLE_TEST_JIMMY_CARD")
+    if t and not _in_app():
+        return Path(t), True
+    return JIMMY, False
+
+
+_JIMMY_CACHE = {}
+
+
 def jimmy_card():
+    """Jimmy's public card: key, fingerprint and (0.1.8) `net`, Jimmy's transport binding signed by Jimmy's key, or
+    None when the card has none or it does not check out."""
+    path, test = jimmy_path()
     try:
-        c = json.loads(JIMMY.read_text())
-    except (OSError, ValueError):
+        raw = path.read_bytes()
+    except OSError:
+        return None
+    if _JIMMY_CACHE.get("raw") == raw and _JIMMY_CACHE.get("test") == test:
+        return dict(_JIMMY_CACHE["card"])
+    try:
+        c = json.loads(raw)
+    except ValueError:
         return None
     pub = c.get("public_key")
-    return {"name": "Jimmy", "subtitle": "Originator turtle",
-            "pub": pub if _hex(pub, 64) else None,
-            "fingerprint": fingerprint(pub) if _hex(pub, 64) else None}
+    net = None
+    if _hex(pub, 64) and c.get("net") is not None:
+        P = _project()
+        try:
+            net = P.check_binding(c["net"], pub)
+        except (P.Refused, ValueError, TypeError):
+            net = None
+    out = {"name": "Jimmy", "subtitle": "Test Jimmy (not the Originator turtle)" if test else "Originator turtle",
+           "pub": pub if _hex(pub, 64) else None,
+           "fingerprint": fingerprint(pub) if _hex(pub, 64) else None, "net": net, "test": test}
+    _JIMMY_CACHE.update(raw=raw, test=test, card=out)
+    return dict(out)
 
 
 def fill_jimmy(st) -> None:
@@ -870,6 +944,8 @@ def need_messages(st: Store, lid: str) -> dict:
     need_current(st, internet=link.get("carrier") == "internet")
     if not messages_ok(st):
         raise Refused("messages are new: agree to the updated mesh text first")
+    if link.get("via_jimmy") or link.get("jimmy_joined"):
+        raise Refused("the connection with Jimmy carries names, online state and ability cards only")
     if link["state"] != "live":
         raise Refused({"contact": "this is a contact card only; link with this turtle first",
                        "waiting": "the other turtle hasn't said hello yet",
@@ -1206,10 +1282,26 @@ def public_link(link: dict) -> dict:
     j = jimmy_card()
     out["is_jimmy"] = link["id"] == "jimmy" or bool(j and j["pub"] and link.get("peer_pub") == j["pub"])
     if out["is_jimmy"]:
-        out["subtitle"] = "Originator turtle"
+        out["subtitle"] = j["subtitle"] if j else "Originator turtle"
     elif "jimmy" in (link.get("name") or "").lower() or "originator" in (link.get("name") or "").lower():
         out["subtitle"] = "Not the Originator turtle"
+    elif link.get("via_jimmy"):
+        out["subtitle"] = "Joined via Jimmy"
+    if link.get("via_jimmy"):
+        # Jimmy's view of a turtle that joined through its door: online = it reached Jimmy in the last 5 minutes
+        last = max(int(link.get("net_seen") or 0), _ts(link.get("last_seen")))
+        out["joined_via_jimmy"] = True
+        out["online"] = link["state"] == "live" and now() - last < ONLINE_S
+        out["last_online"] = iso(last) if last else None
+        out["dot"] = "green" if out["online"] else "gray"
     return out
+
+
+def _ts(v) -> int:
+    try:
+        return calendar.timegm(time.strptime(v, "%Y-%m-%dT%H:%M:%SZ"))
+    except (TypeError, ValueError):
+        return 0
 
 
 def cmd_status(st: Store) -> dict:
@@ -1226,6 +1318,7 @@ def cmd_status(st: Store) -> dict:
             "consent": {"version": consent_version(), "current": cur,
                         "new_line": None if cur or not st.consent.get("on") else new_line(st)},
             "me": me, "links": [public_link(l) for l in st.links.values() if l["state"] != "pairing"],
+            "jimmy": jimmy_status(st),
             "pairing": [{"id": l["id"], "code": l.get("pair_code"), "until": l.get("pair_until")}
                         for l in st.links.values() if l["state"] == "pairing" and l.get("pair_until", 0) > now()],
             "limits": {"message_bytes": MAX_MSG, "in_per_day": IN_DAY, "out_per_day": OUT_DAY,
@@ -1333,16 +1426,22 @@ def _canon(o) -> bytes:
     return json.dumps(o, sort_keys=True, separators=(",", ":")).encode()
 
 
-def ping_card(st: Store, endpoint: str, relay, secret_hex=None) -> dict:
-    """What this turtle sends inside a pairing code: name, mesh key, a transport binding signed by the mesh key, and
-    (inviter only) the link secret. The pairing channel is locked by the code, so only the code holder reads it."""
+def make_binding(st: Store, endpoint: str, relay) -> dict:
+    """The transport binding, signed by this turtle's mesh key: `endpoint` (its turtle-net key) belongs to it."""
     P = _project()
-    ident = st.identity()
-    seed = bytes.fromhex(ident["seed"])
     if not _hex(endpoint, 64):
         raise Refused("turtle-net gave no endpoint")
     b = {"endpoint": endpoint, "relay": relay or "", "not_after": int(now()) + P.BINDING_LIFE}
-    b["sig"] = ed25519.sign(seed, P.TRANSPORT_CTX + P.canon(b)).hex()
+    b["sig"] = ed25519.sign(bytes.fromhex(st.identity()["seed"]), P.TRANSPORT_CTX + P.canon(b)).hex()
+    return b
+
+
+def ping_card(st: Store, endpoint: str, relay, secret_hex=None) -> dict:
+    """What this turtle sends inside a pairing code: name, mesh key, a transport binding signed by the mesh key, and
+    (inviter only) the link secret. The pairing channel is locked by the code, so only the code holder reads it."""
+    ident = st.identity()
+    seed = bytes.fromhex(ident["seed"])
+    b = make_binding(st, endpoint, relay)
     c = {"kind": "turtle-ping-card", "v": 1, "name": st.consent.get("name") or "Turtle", "pub": ident["pub"],
          "net": b, "at": int(now())}
     if secret_hex:
@@ -1453,8 +1552,12 @@ def net_links(root: Path = None):
         except (Refused, P.Refused, ValueError, TypeError):
             continue
         peer = "b" if link["role"] == "a" else "a"
-        tags[link["tag"][:20]] = {"serve": [f"{link['role']}/"],
-                                  "peers": {b["endpoint"]: {"accept": [f"{peer}/"], "relay": b["relay"] or None}}}
+        pv = {"accept": [f"{peer}/"], "relay": b["relay"] or None}
+        if link.get("via_jimmy"):
+            act = _activity(link)
+            quiet = now() - (act or _ts(link.get("created_at"))) > QUIET_S
+            pv.update(JOINED_BUDGET, pull_every=QUIET_PULL if quiet else 0)
+        tags[link["tag"][:20]] = {"serve": [f"{link['role']}/"], "peers": {b["endpoint"]: pv}}
     return tags, waiting
 
 
@@ -1464,7 +1567,326 @@ def _net():
 
 
 def wants_net(st: Store) -> bool:
-    return any(l.get("carrier") == "internet" for l in st.links.values())
+    return any(l.get("carrier") == "internet" for l in st.links.values()) \
+        or bool(st.consent.get("jimmy_link")) or is_me_jimmy(st)
+
+
+# ---------------------------------------------------------------- Jimmy's door (0.1.8; sockets live in net.py)
+
+def is_me_jimmy(st: Store) -> bool:
+    ident = st.identity()
+    j = jimmy_card()
+    return bool(ident and j and j["pub"] and ident.get("pub") == j["pub"])
+
+
+def _activity(link) -> int:
+    """When a joined turtle last really reached Jimmy (its turtle-net asked us something, or a note of it arrived).
+    Knocks do not count: anyone can knock."""
+    return max(int(link.get("net_seen") or 0), _ts(link.get("last_seen")))
+
+
+def _evictable(links: dict, t: int):
+    """Who makes room when Jimmy is full: the oldest joiner that never reached Jimmy, else the one offline longest
+    (at least EVICT_OFFLINE); None = nobody, Jimmy is full."""
+    joined = [(i, l) for i, l in links.items() if l.get("via_jimmy") and l.get("state") != "blocked"]
+    never = sorted((_ts(l.get("created_at")), i) for i, l in joined if not _activity(l))
+    if never:
+        return never[0][1]
+    old = sorted((_activity(l), i) for i, l in joined if t - _activity(l) > EVICT_OFFLINE)
+    return old[0][1] if old else None
+
+
+def jimmy_door_full(root: Path = None) -> bool:
+    """Jimmy's door answers new turtles 'not taking new turtles right now': the day's joins are used up, or it holds
+    JOINED_MAX turtles and none can make room. Read from disk (net.py hands it to turtle-net)."""
+    root = root or home()
+    consent = _read(root / "consent.json", {})
+    d = consent.get("jimmy_door") or {}
+    if d.get("day") == today() and d.get("joins", 0) >= JOINS_DAY:
+        return True
+    links = _read(root / "links.json", {})
+    return sum(1 for l in links.values() if l.get("via_jimmy")) >= JOINED_MAX and _evictable(links, int(now())) is None
+
+
+def jimmy_door(root: Path = None) -> bool:
+    """Jimmy's own turtle (identity key = the key in Jimmy's card) takes knocks while its mesh is on, agreed and not
+    paused. Read from disk without the lock (net.py hands it to turtle-net with the allow-list)."""
+    root = root or home()
+    consent = _read(root / "consent.json", {"on": False})
+    ident = _read(root / "identity.json", None)
+    j = jimmy_card()
+    return bool(consent.get("on") and not consent.get("paused") and consent.get("agreed") == EXPLAIN_VERSION
+                and ident and j and j["pub"] and ident.get("pub") == j["pub"])
+
+
+def jimmy_wanted(st: Store) -> bool:
+    """The user's side: connected to Jimmy only while the yes to JIMMY_LINES stands, the mesh is on (not paused), the
+    one consent is current, Jimmy is in the contacts and its card carries a binding that checks out."""
+    j = jimmy_card()
+    return bool((st.consent.get("jimmy_link") or {}).get("agreed") == JIMMY_VERSION and st.consent.get("on")
+                and not st.consent.get("paused") and agreed_ok(st, internet=True) and consent_current(st)
+                and "jimmy" in st.links and j and j.get("net") and not is_me_jimmy(st))
+
+
+def jimmy_link_open(st: Store):
+    """A fresh internet link with Jimmy on the 'jimmy' contact: a new link secret (sent to Jimmy inside the knock), Jimmy's
+    key and binding from its card. Our hello waits in our outbox until Jimmy pulls it."""
+    j = jimmy_card()
+    old = st.links.get("jimmy") or {"id": "jimmy", "created_at": iso()}
+    secret = secrets.token_bytes(32)
+    link = {k: old[k] for k in ("id", "created_at") if k in old}
+    link.update(name=old.get("name") or "Jimmy", subtitle=j["subtitle"], role="a", secret=secret.hex(),
+                tag=tag_of(secret), carrier="internet", state="waiting", peer_pub=j["pub"],
+                fingerprint=j["fingerprint"], net_peer=j["net"], jimmy_joined=True, joined_at=iso())
+    st.links["jimmy"] = link
+    st.save()
+    st.log("jimmy", "local", "jimmy", "connecting", fingerprint=j["fingerprint"])
+    send_hello(st, "jimmy")
+
+
+def jimmy_close(st: Store, why: str):
+    """Cut the link with Jimmy here, whatever Jimmy heard: our notes go, the contact card stays."""
+    link = st.links.get("jimmy")
+    if not (link and link.get("jimmy_joined")):
+        return
+    remove_own_notes(link)
+    keep = {k: link[k] for k in ("id", "name", "subtitle", "peer_pub", "fingerprint", "created_at") if k in link}
+    st.links["jimmy"] = {**keep, "state": "contact", "note": None}
+    st.save()
+    st.log("jimmy", "local", "jimmy", "disconnected", note=why)
+
+
+def jimmy_knock_card(st: Store, endpoint: str, relay) -> dict:
+    """The knock: our ping card with the link secret (signed by our key, binding included) and how far we read Jimmy's
+    notes (so a Jimmy that forgot us goes on numbering after them)."""
+    link = st.links["jimmy"]
+    return {"kind": "turtle-jimmy-knock", "v": 1, "card": ping_card(st, endpoint, relay, secret_hex=link["secret"]),
+            "seq": int(link.get("in_seq", 0))}
+
+
+def jimmy_bye_card(st: Store):
+    link = st.links.get("jimmy") or {}
+    ident = st.identity()
+    if not (link.get("jimmy_joined") and link.get("tag") and ident):
+        return None
+    b = {"kind": "turtle-jimmy-bye", "v": 1, "pub": ident["pub"], "tag": link["tag"], "at": int(now())}
+    b["sig"] = ed25519.sign(bytes.fromhex(ident["seed"]), JIMMY_BYE_CTX + _canon(b)).hex()
+    return b
+
+
+def jimmy_after(st: Store):
+    """After on/off/pause/block/resume/remove/leave/consent: the Jimmy link follows (best effort; never stops the
+    command). Knocks and goodbyes are queued here and sent by net.run_after once the lock is released."""
+    if not (st.consent.get("jimmy_link") or (st.links.get("jimmy") or {}).get("jimmy_joined")):
+        return
+    try:
+        _net().jimmy_upkeep(st)
+    except Exception as e:  # noqa: BLE001
+        if (st.links.get("jimmy") or {}).get("jimmy_joined") and not jimmy_wanted(st):
+            jimmy_close(st, f"cut here ({type(e).__name__})")
+
+
+def jimmy_knock_result(st: Store, job: dict, err):
+    if job["op"] == "bye":
+        st.log("jimmy", "out", "goodbye", "not delivered" if err else "sent", **({"note": err[:200]} if err else {}))
+        return
+    link = st.links.get("jimmy")
+    if not link or link.get("tag") != job.get("tag"):
+        return                     # disconnected meanwhile
+    prev = link.get("knock_error")
+    if err and err.startswith("Jimmy is not taking"):
+        err = "Jimmy is not taking new turtles right now; Turtle tries again later."
+    elif err:
+        err = f"Jimmy's turtle could not be reached ({err[:120]}); Turtle tries again later."
+    if err:
+        link["knock_error"] = err
+    else:
+        link.pop("knock_error", None)
+    if err != prev or not err:     # a run of failed retries is one record entry, not one per try
+        st.log("jimmy", "out", "knock", "not delivered" if err else "sent", **({"note": err} if err else {}))
+
+
+def _door_count(st: Store, key: str) -> int:
+    d = st.consent.setdefault("jimmy_door", {})
+    if d.get("day") != today():
+        d.clear()
+        d["day"] = today()
+    return d.get(key, 0)
+
+
+def _door_bump(st: Store, key: str):
+    _door_count(st, key)
+    st.consent["jimmy_door"][key] = st.consent["jimmy_door"].get(key, 0) + 1
+
+
+def jimmy_take(st: Store, frm, knock):
+    """Jimmy's side: one knock handed over by turtle-net. Data only: it can add, refresh or remove one joined turtle,
+    nothing else. Refused knocks are counted, not logged one by one (strangers can knock)."""
+    if not is_me_jimmy(st) or not st.consent.get("on") or st.consent.get("paused") or not agreed_ok(st, internet=True):
+        return
+    try:                          # the caller saves once per pass
+        kind = knock.get("kind") if isinstance(knock, dict) else None
+        if kind == "turtle-jimmy-knock":
+            _jimmy_join(st, frm, knock)
+        elif kind == "turtle-jimmy-bye":
+            _jimmy_bye(st, knock)
+        else:
+            raise Refused("unknown knock")
+    except (Refused, ValueError, TypeError, KeyError):
+        _door_bump(st, "refused")
+
+
+def _jimmy_join(st: Store, frm, knock):
+    if set(knock) != {"kind", "v", "card", "seq"} or knock["v"] != 1 or type(knock["seq"]) is not int \
+            or not 0 <= knock["seq"] < 10 ** 9 or not _hex(frm, 64):
+        raise Refused("bad knock")
+    c = check_ping_card(knock["card"], with_secret=True)
+    if c["net"]["endpoint"] != frm:
+        raise Refused("knock from another address than its card")
+    if c["pub"] == st.identity()["pub"]:
+        raise Refused("own key")
+    if any(l.get("peer_pub") == c["pub"] and l.get("state") == "blocked" for l in st.links.values()):
+        raise Refused("you paused this turtle")      # never replaced or refreshed behind the owner's back
+    tag = tag_of(bytes.fromhex(c["secret"]))
+    same = next((l for l in st.links.values() if l.get("tag") == tag), None)
+    if same:
+        if not (same.get("via_jimmy") and same.get("peer_pub") == c["pub"]):
+            raise Refused("tag in use")
+        same.update(net_peer=c["net"], name=c["name"], knock_at=int(now()),
+                    out_seq=max(int(same.get("out_seq", 0)), knock["seq"]))
+        return
+    for lid, l in list(st.links.items()):          # the same turtle with an older link (lost goodbye): replaced
+        if l.get("via_jimmy") and l.get("peer_pub") == c["pub"]:
+            remove_own_notes(l)
+            del st.links[lid]
+            st.log(lid, "local", "jimmy", "replaced", note="the same turtle joined again")
+    if _door_count(st, "joins") >= JOINS_DAY:
+        raise Refused("too many today")
+    if sum(1 for l in st.links.values() if l.get("via_jimmy")) >= JOINED_MAX:
+        out = _evictable(st.links, int(now()))
+        if not out:
+            raise Refused("full")
+        remove_own_notes(st.links[out])
+        del st.links[out]
+        st.log(out, "local", "jimmy", "made room", note="never reached Jimmy, or offline for a week")
+    _door_bump(st, "joins")
+    lid = new_id(st)
+    # live at once: the knock came over a connection to its own endpoint, whose binding its key signed, so its key is
+    # known; its hello must carry the same key or the link pauses (as on every link)
+    st.links[lid] = {"id": lid, "role": "b", "secret": c["secret"], "tag": tag, "carrier": "internet", "state": "live",
+                     "peer_pub": c["pub"], "fingerprint": fingerprint(c["pub"]), "name": c["name"],
+                     "net_peer": c["net"], "via_jimmy": True, "created_at": iso(), "knock_at": int(now()),
+                     "out_seq": knock["seq"]}
+    st.save()
+    st.log(lid, "in", "knock", "joined", name=c["name"], fingerprint=fingerprint(c["pub"]))
+    send_hello(st, lid)
+
+
+def _jimmy_bye(st: Store, b):
+    if not isinstance(b, dict) or set(b) != {"kind", "v", "pub", "tag", "at", "sig"} or b["v"] != 1 \
+            or not (_hex(b["pub"], 64) and _hex(b["tag"], 24) and _hex(b["sig"], 128)) or type(b["at"]) is not int:
+        raise Refused("bad goodbye")
+    lid = next((i for i, l in st.links.items() if l.get("via_jimmy") and l.get("tag") == b["tag"]
+                and l.get("peer_pub") == b["pub"]), None)
+    if not lid:
+        raise Refused("no such turtle")
+    body = {k: b[k] for k in b if k != "sig"}
+    if not ed25519.verify(bytes.fromhex(b["pub"]), JIMMY_BYE_CTX + _canon(body), bytes.fromhex(b["sig"])):
+        raise Refused("goodbye signature does not check out")
+    remove_own_notes(st.links[lid])
+    del st.links[lid]
+    st.log(lid, "in", "knock", "left", note="the turtle disconnected from Jimmy")
+
+
+def jimmy_seen(st: Store, seen: dict):
+    """Jimmy's side: when each joined turtle last reached Jimmy (from turtle-net); forget those silent for 30 days."""
+    t = int(now())
+    for lid, l in list(st.links.items()):
+        if not l.get("via_jimmy") or l.get("state") == "blocked":
+            continue      # a turtle Jimmy's owner paused stays paused (never forgotten, so it cannot rejoin live)
+        ep = (l.get("net_peer") or {}).get("endpoint")
+        v = seen.get(ep) if isinstance(seen, dict) else None
+        if type(v) is int and v > int(l.get("net_seen") or 0):
+            l["net_seen"] = min(v, t)
+        act = _activity(l)
+        if (act and t - act > JOINED_FORGET) or (not act and t - _ts(l.get("created_at")) > NEVER_ONLINE_FORGET):
+            remove_own_notes(l)
+            del st.links[lid]
+            st.log(lid, "local", "jimmy", "forgotten",
+                   note="no word for 30 days" if act else "never reached Jimmy in 2 days")
+    st.save()
+
+
+def jimmy_status(st: Store) -> dict:
+    j = jimmy_card()
+    if is_me_jimmy(st):
+        return {"is_me": True, "door": jimmy_door(st.root) if st.root.is_dir() else False,
+                "joined": sum(1 for l in st.links.values() if l.get("via_jimmy")),
+                "refused_today": (st.consent.get("jimmy_door") or {}).get("refused", 0)
+                if (st.consent.get("jimmy_door") or {}).get("day") == today() else 0,
+                "test_card": bool(j and j.get("test"))}
+    agreed = (st.consent.get("jimmy_link") or {}).get("agreed") == JIMMY_VERSION
+    link = st.links.get("jimmy") or {}
+    joined = bool(link.get("jimmy_joined"))
+    why = None
+    if not (j and j["pub"]):
+        why = "Jimmy's card is missing from this copy of Turtle."
+    elif not j.get("net"):
+        why = "This copy of Turtle doesn't have Jimmy's internet address yet."
+    if joined and link.get("state") == "live":
+        state, label = "connected", "Connected to Jimmy"
+    elif joined and link.get("state") == "waiting":
+        state, label = "waiting", "Waiting for Jimmy"
+        if not link.get("knock_error") and int(link.get("knock_tries") or 0) >= 2:
+            why = "Jimmy hasn't answered yet. It may be offline or not taking new turtles; Turtle keeps trying."
+    else:
+        state, label = "off", "Not connected"
+        if joined and link.get("note"):
+            why = link["note"]
+        elif agreed and (not st.consent.get("on") or st.consent.get("paused")):
+            why = "Turtle mesh is off; turning it on reconnects."
+    return {"is_me": False, "available": bool(j and j.get("net")), "agreed": agreed, "state": state,
+            "label": label, "why": why, "version": JIMMY_VERSION, "lines": JIMMY_LINES,
+            "fingerprint": (j or {}).get("fingerprint"), "test_card": bool(j and j.get("test")),
+            "last_knock": iso(link["knocked_at"]) if link.get("knocked_at") else None,
+            "knock_problem": link.get("knock_error") if joined and link.get("state") != "blocked" else None}
+
+
+def cmd_jimmy(st: Store, args) -> dict:
+    sub = args[0] if args and not args[0].startswith("--") else "show"
+    if sub == "show":
+        return jimmy_status(st)
+    if sub == "connect":
+        need_current(st, internet=True)
+        if not consent_current(st):
+            raise Refused("turn the mesh on first (one Agree covers it)")
+        if arg(args, "--agree", "") != JIMMY_VERSION:
+            raise Refused(f"read `organism mesh jimmy show` first; agree with --agree {JIMMY_VERSION}")
+        if is_me_jimmy(st):
+            raise Refused("this turtle is Jimmy")
+        j = jimmy_card()
+        if not (j and j.get("net")):
+            raise Refused(jimmy_status(st)["why"] or "Jimmy can't be reached from this copy of Turtle")
+        if "jimmy" not in st.links:                 # removed earlier: this explicit yes adds the contact back
+            st.links["jimmy"] = {"id": "jimmy", "state": "contact", "name": "Jimmy", "subtitle": j["subtitle"],
+                                 "peer_pub": j["pub"], "fingerprint": j["fingerprint"], "created_at": iso()}
+            st.consent.pop("jimmy_removed", None)
+        st.consent["jimmy_link"] = {"agreed": JIMMY_VERSION, "at": iso()}
+        st.save()
+        st.log("jimmy", "local", "jimmy", "agreed", version=JIMMY_VERSION)
+        _net().jimmy_upkeep(st, force=True)
+        AFTER["settle"] = True
+        return jimmy_status(st)
+    if sub == "disconnect":
+        st.consent.pop("jimmy_link", None)
+        st.save()
+        st.log("jimmy", "local", "jimmy", "withdrawn")
+        jimmy_after(st)
+        AFTER["settle"] = True
+        return jimmy_status(st)
+    if sub == "export":
+        return _net().jimmy_export(st)
+    raise Refused("jimmy show | jimmy connect --agree V | jimmy disconnect | jimmy export")
 
 
 USAGE = """usage: organism mesh <command>   (opt-in turtle-to-turtle pings and projects; off until you agree)
@@ -1485,6 +1907,9 @@ USAGE = """usage: organism mesh <command>   (opt-in turtle-to-turtle pings and p
   messages ID [--peek]                  the messages with one turtle (marks them read unless --peek)
   invite-to ID --project P --part NAME  send a linked turtle a one-time code for a part of your internet project
   shared ID                             what this link carries and which of your projects that turtle is in
+  jimmy show | connect --agree V | disconnect   connect your turtle to Jimmy (its own yes; Jimmy sees your
+                                        turtle's name, online state and ability card if shared, nothing else)
+  jimmy export                          this turtle's public card with its internet binding (for jimmy.json)
   ability show|on --agree V [--presence]|off|presence on|off|refresh   the opt-in ability card (what your
                                         turtle can do, shared only with turtles you link with, off by default)
   plan new --describe TEXT [--internet|--folder DIR] | show ID | list | retry ID | confirm ID [--edits F] | drop ID
@@ -1544,15 +1969,23 @@ def main(argv):
             return 0
         with Store(home(), create=cmd == "on") as st:
             if cmd == "on" and "--agree-all" in args:
-                out = cmd_on_all(st, arg(args, "--agree-all", ""), arg(args, "--name", ""))
+                cmd_on_all(st, arg(args, "--agree-all", ""), arg(args, "--name", ""))
+                jimmy_after(st)
+                out = cmd_status(st)
             elif cmd == "on" and "--agree" not in args:
-                out = cmd_switch(st, True)
+                cmd_switch(st, True)
+                jimmy_after(st)              # reconnects to Jimmy if you said yes to that before
+                out = cmd_status(st)
             elif cmd == "on":
                 cmd_on(st, arg(args, "--agree", ""), arg(args, "--name", ""))
                 out = cmd_status(st)
             elif cmd == "off":
                 out = cmd_switch(st, False)
-                _net().settle()
+                jimmy_after(st)              # a goodbye to Jimmy, and the link is cut here either way
+                out = cmd_status(st)
+                AFTER["settle"] = True
+            elif cmd == "jimmy":
+                out = cmd_jimmy(st, args)
             elif cmd == "connect":
                 sub = args[0] if args else ""
                 if sub == "invite":
@@ -1592,9 +2025,15 @@ def main(argv):
                     out["internet"] = {"error": err}
             elif cmd in ("block", "resume", "remove"):
                 need_on(st)
+                if cmd == "remove" and args and args[0] == "jimmy":
+                    st.consent.pop("jimmy_link", None)     # Remove Jimmy = disconnect (goodbye) + forget the contact
+                    st.save()
+                    jimmy_after(st)
                 {"block": cmd_block, "resume": cmd_resume, "remove": cmd_remove}[cmd](st, args[0] if args else "")
+                if cmd in ("block", "resume") and args and args[0] == "jimmy":
+                    jimmy_after(st)          # pausing Jimmy says goodbye; resuming joins again
                 out = cmd_status(st)
-                _net().settle()            # a cut or removed internet link is dropped from turtle-net at once
+                AFTER["settle"] = True     # a cut or removed internet link is dropped from turtle-net at once
             elif cmd == "ledger":
                 rows, ok = ledger_rows(st.root)
                 lim = int(arg(args, "--limit", "200"))
@@ -1606,16 +2045,26 @@ def main(argv):
                 st.consent["paused"] = cmd == "pause"
                 st.save()
                 st.log(None, "local", cmd, "done")
+                jimmy_after(st)
                 out = cmd_status(st)
-                _net().settle()
+                AFTER["settle"] = True
             elif cmd == "leave":
                 if "--delete" not in args:
                     raise Refused("leaving deletes your mesh keys, links and record; add --delete to confirm")
+                st.consent.pop("jimmy_link", None)
+                jimmy_after(st)              # goodbye to Jimmy first (best effort)
+                for j in AFTER["jobs"]:
+                    j["quiet"] = True          # nothing is recorded after leaving
                 cmd_leave(st)
                 out = {"on": False, "deleted": True}
-                _net().settle()
+                AFTER["settle"] = True
             else:
                 raise Refused(f"unknown command {cmd}")
+        if AFTER["jobs"] or AFTER["settle"]:
+            _net().run_after()           # knocks and goodbyes travel outside the mesh lock, then turtle-net settles
+            if cmd == "jimmy" and out and "state" in out:
+                with Store(home()) as st:
+                    out = jimmy_status(st)
     except Exception as e:  # noqa: BLE001  (a refusal is one sentence; anything else too, never a traceback)
         if os.environ.get("MESH_DEBUG") == "1":
             raise
@@ -1634,4 +2083,6 @@ def main(argv):
 
 
 if __name__ == "__main__":
+    # net.py imports `mesh`: let it be this very module, so the queue in AFTER (and every other state) is one
+    sys.modules.setdefault("mesh", sys.modules[__name__])
     sys.exit(main(sys.argv[1:]))

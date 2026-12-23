@@ -4,8 +4,9 @@ import TurtleCore
 
 // 0.1.8-test.1 (owner 2026-12-21): "People can use their existing subscriptions/keys for the hardest tasks if they want
 // to, while free users get as much power and value as possible." Local stays the default. Settings > Frontier models
-// connects a provider with the person's own API key (kept in the Keychain by the toolkit), sets the spend caps and the
-// prices; the ask window shows exactly what one send would take out of this Mac and sends it only on their yes (one
+// connects a provider with the person's own API key (kept in the Keychain by the toolkit) and sets the spend caps;
+// prices are read from the providers by the toolkit and shown read-only (owner 2026-12-23: nobody types a price); the
+// ask window shows exactly what one send would take out of this Mac and sends it only on their yes (one
 // yes = one send). Every button runs one toolkit command (`organism router ... --json`, core/router/router.py;
 // RouterCommands in TurtleCore); every rule and refusal is the toolkit's, shown in its own words.
 
@@ -60,20 +61,23 @@ final class RouterModel: ObservableObject {
     }
 
     /// One change: nil when it worked, else the toolkit's sentence (also kept in `note`).
-    private func change<T: Decodable>(_ t: Toolkit, _ args: [String], as: T.Type, input: Data? = nil) async -> String? {
+    private func change<T: Decodable>(_ t: Toolkit, _ args: [String], as: T.Type, input: Data? = nil,
+                                      timeout: TimeInterval = 60) async -> String? {
         guard !preview else { return nil }
         busy = true
         defer { busy = false }
-        let (_, e) = await RouterModel.call(t, args, as: T.self, input: input)
+        let (_, e) = await RouterModel.call(t, args, as: T.self, timeout: timeout, input: input)
         note = e
         await load(t)
         await loadAsks(t)          // an open ask window shows the new caps, price or connection at once
         return e
     }
 
-    /// The key goes to the toolkit on stdin only (never in the arguments, never logged).
+    /// The key goes to the toolkit on stdin only (never in the arguments, never logged). The toolkit checks it by
+    /// reading the provider's model list (and prices) before keeping it, so this can take a while.
     func connect(_ t: Toolkit, provider: String, key: String) async -> String? {
-        await change(t, RouterCommands.connect(provider), as: RouterConnected.self, input: Router.keyInput(key))
+        await change(t, RouterCommands.connect(provider), as: RouterConnected.self, input: Router.keyInput(key),
+                     timeout: RouterCommands.pricesTimeout)
     }
 
     func revoke(_ t: Toolkit, provider: String) async {
@@ -85,9 +89,24 @@ final class RouterModel: ObservableObject {
         await change(t, RouterCommands.cap(job: job, week: week), as: RouterCaps.self)
     }
 
-    func setPrice(_ t: Toolkit, provider: String, model: String, inPerM: Double, outPerM: Double) async -> String? {
-        await change(t, RouterCommands.price(provider: provider, model: model, inPerM: inPerM, outPerM: outPerM),
-                     as: RouterPriceSet.self)
+    /// Read prices again from the providers. ifOlder (the settings view opening): only lists over a day old, quietly
+    /// (no busy state; a provider that could not be read shows its own line). Otherwise: Check Prices Now.
+    func checkPrices(_ t: Toolkit, ifOlder: Bool = false) async {
+        guard !preview else { return }
+        if ifOlder {
+            let (_, e) = await RouterModel.call(t, RouterCommands.pricesRefresh(ifOlder: true),
+                                                as: RouterPricesChecked.self, timeout: RouterCommands.pricesTimeout)
+            if let e = e { note = e }
+            await load(t, quiet: true)
+            return
+        }
+        busy = true
+        defer { busy = false }
+        let (_, e) = await RouterModel.call(t, RouterCommands.pricesRefresh(), as: RouterPricesChecked.self,
+                                            timeout: RouterCommands.pricesTimeout)
+        note = e
+        await load(t)
+        await loadAsks(t)
     }
 
     func forget(_ t: Toolkit, root: String, provider: String) async {
@@ -137,12 +156,6 @@ struct FrontierModelsSection: View {
     var body: some View { FrontierModelsBody(rm: m.router) }
 }
 
-/// sheet(item:) for Add Price... (row nil) and a price's Change... (row set).
-struct PriceSheetBox: Identifiable {
-    let id = UUID()
-    let row: RouterPriceRow?
-}
-
 struct FrontierModelsBody: View {
     @EnvironmentObject var m: AppModel
     @ObservedObject var rm: RouterModel
@@ -152,7 +165,6 @@ struct FrontierModelsBody: View {
     @State var capsSaved: String?
     @State var connecting: RouterProvider?
     @State var revoking: RouterProvider?
-    @State var priceSheet: PriceSheetBox?
 
     static let intro = "Optional. Turtle works locally. Connect a provider only if you want to send a hard part of a "
         + "job to a bigger model, paid from your own account. Nothing is sent without your yes for each send."
@@ -173,14 +185,11 @@ struct FrontierModelsBody: View {
         .task {
             await rm.load(m.toolkit)
             fillCaps()
+            await rm.checkPrices(m.toolkit, ifOlder: true)       // prices over a day old are read again
         }
         .onChangeOf(rm.status) { _ in fillCaps() }
         .sheet(item: $connecting) { p in
             RouterConnectSheet(rm: rm, provider: p) { connecting = nil }.environmentObject(m)
-        }
-        .sheet(item: $priceSheet) { box in
-            RouterPriceSheet(rm: rm, providers: rm.status?.providers ?? [], start: box.row) { priceSheet = nil }
-                .environmentObject(m)
         }
         .confirmationDialog(revokeTitle,
                             isPresented: Binding(get: { revoking != nil }, set: { if !$0 { revoking = nil } }),
@@ -314,25 +323,49 @@ struct FrontierModelsBody: View {
     }
 
     @ViewBuilder var prices: some View {
+        let sources = rm.status.map(Router.priceSourceRows) ?? []
         let rows = rm.status.map(Router.priceRows) ?? []
         VStack(alignment: .leading, spacing: 4) {
             Text("Prices").font(.caption.weight(.semibold)).foregroundColor(.secondary)
-            if rows.isEmpty {
-                Text("A model can be sent to only after you add its price from the provider's price page.")
-                    .font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+            Text("Turtle reads each model's price when you connect a provider and checks again every day. Where a "
+                 + "provider does not give prices to apps, Turtle uses the prices listed with this version of the app.")
+                .font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+            ForEach(sources) { r in sourceRow(r) }
+            ForEach(rows) { r in priceRow(r) }
+            HStack {
+                Spacer()
+                Button("Check Prices Now") { Task { await rm.checkPrices(m.toolkit) } }
+                    .controlSize(.small).disabled(rm.busy || sources.isEmpty)
             }
-            ForEach(rows) { r in
-                HStack(alignment: .center) {
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(verbatim: (rm.status?.providerName(r.provider) ?? r.provider) + " · " + r.model)
-                            .font(.callout).lineLimit(1).truncationMode(.middle)
-                        Text(Router.priceLine(r.price)).font(.caption).foregroundColor(.secondary)
-                    }
-                    Spacer()
-                    Button("Change...") { priceSheet = PriceSheetBox(row: r) }.controlSize(.small).disabled(rm.busy)
-                }
+        }
+    }
+
+    func sourceRow(_ r: RouterPriceSourceRow) -> some View {
+        let name = rm.status?.providerName(r.provider) ?? r.provider
+        return VStack(alignment: .leading, spacing: 1) {
+            Text(verbatim: name).font(.callout)
+            Text(verbatim: Router.sourceLine(r.source, providerName: name)).font(.caption).foregroundColor(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if let e = r.source.error, !e.isEmpty {
+                Text(verbatim: "The last check did not work: " + Router.plain(e)).font(.caption).foregroundColor(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            Button("Add Price...") { priceSheet = PriceSheetBox(row: nil) }.controlSize(.small).disabled(rm.busy)
+        }
+    }
+
+    /// A model in an ask or a remembered list: its price, read-only, and where it comes from.
+    func priceRow(_ r: RouterPriceRow) -> some View {
+        let name = rm.status?.providerName(r.provider) ?? r.provider
+        return VStack(alignment: .leading, spacing: 1) {
+            Text(verbatim: name + " · " + r.model).font(.callout).lineLimit(1).truncationMode(.middle)
+            Text(verbatim: Router.priceLine(r.price)).font(.caption).foregroundColor(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if let src = Router.priceSourceLine(r.price, providerName: name) {
+                Text(verbatim: src).font(.caption).foregroundColor(.secondary)
+            }
+            if let next = Router.nextChangeLine(r.price) {
+                Text(verbatim: next).font(.caption).foregroundColor(.secondary)
+            }
         }
     }
 
@@ -409,82 +442,7 @@ struct RouterConnectSheet: View {
         Task {
             let e = await rm.connect(m.toolkit, provider: provider.id, key: typed)
             working = false
-            if let e = e { problem = e + " Type the key again." } else { close() }
-        }
-    }
-}
-
-// MARK: - Add Price... / Change...
-
-struct RouterPriceSheet: View {
-    @EnvironmentObject var m: AppModel
-    @ObservedObject var rm: RouterModel
-    let providers: [RouterProvider]
-    let close: () -> Void
-    @State var provider: String
-    @State var model: String
-    @State var inText: String
-    @State var outText: String
-    @State var problem: String? = nil
-    @State var working = false
-
-    init(rm: RouterModel, providers: [RouterProvider], start: RouterPriceRow?, close: @escaping () -> Void) {
-        _rm = ObservedObject(wrappedValue: rm)
-        self.providers = providers
-        self.close = close
-        _provider = State(initialValue: start?.provider ?? providers.first?.id ?? "")
-        _model = State(initialValue: start?.model ?? "")
-        _inText = State(initialValue: start.map { RouterCommands.number($0.price.inPerM) } ?? "")
-        _outText = State(initialValue: start.map { RouterCommands.number($0.price.outPerM) } ?? "")
-    }
-
-    var ready: Bool {
-        !provider.isEmpty && !model.trimmingCharacters(in: .whitespaces).isEmpty
-            && Router.parseUSD(inText) != nil && Router.parseUSD(outText) != nil
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Add a price").font(.headline)
-            Text("Copy the model's name and its two prices from the provider's price page. Adding a model again "
-                 + "changes its price.")
-                .font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
-            Picker("Provider", selection: $provider) {
-                ForEach(providers) { p in Text(verbatim: p.name).tag(p.id) }
-            }
-            labelled("Model", $model, "for example anthropic/claude-sonnet-4.5")
-            labelled("Input, USD per million", $inText, "the input price on the page")
-            labelled("Output, USD per million", $outText, "the output price on the page")
-            if let p = problem {
-                Text(p).font(.caption).foregroundColor(.red).fixedSize(horizontal: false, vertical: true)
-            }
-            HStack {
-                if working { ProgressView().controlSize(.small) }
-                Spacer()
-                Button("Cancel") { close() }.keyboardShortcut(.cancelAction)
-                Button("Save") { save() }.keyboardShortcut(.defaultAction).disabled(working || !ready)
-            }
-        }
-        .padding(20).frame(width: 440)
-    }
-
-    func labelled(_ title: String, _ text: Binding<String>, _ hint: String) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(title).font(.caption).foregroundColor(.secondary)
-            TextField(title, text: text, prompt: Text(hint)).textFieldStyle(.roundedBorder).labelsHidden()
-        }
-    }
-
-    func save() {
-        guard let pin = Router.parseUSD(inText), let pout = Router.parseUSD(outText) else { return }
-        let id = model.trimmingCharacters(in: .whitespaces)
-        let prov = provider
-        problem = nil
-        working = true
-        Task {
-            let e = await rm.setPrice(m.toolkit, provider: prov, model: id, inPerM: pin, outPerM: pout)
-            working = false
-            if let e = e { problem = e } else { close() }
+            if let e = e { problem = e + (e.hasSuffix(".") ? "" : ".") + " Type the key again." } else { close() }
         }
     }
 }
@@ -693,6 +651,13 @@ struct RouterAskView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(Router.mostLine(live)).font(.callout.weight(.semibold))
                 Text(Router.leftLine(live)).font(.callout).foregroundColor(.secondary)
+                if let p = live.price {
+                    Text(verbatim: Router.priceLine(p)).font(.caption).foregroundColor(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if let src = Router.priceSourceLine(p, providerName: ask.providerName) {
+                        Text(verbatim: src).font(.caption).foregroundColor(.secondary)
+                    }
+                }
             }
         }
         if let b = Router.blockedLine(ask) {
@@ -783,7 +748,10 @@ enum RouterSamples {
      "not_offered":{"claude subscription":"Anthropic does not allow other apps to use Claude plan sign-ins",
                     "gemini subscription":"Google does not allow other apps to use Gemini app sign-ins"},
      "caps":{"job_usd":0.4,"week_usd":2.4},"spent":{"week_usd":0.0312,"job_usd":0.0,"damaged":false},
-     "prices":{"openrouter/anthropic/claude-sonnet-4.5":{"in":2.75,"out":13.75}},
+     "prices":{"openrouter/anthropic/claude-sonnet-4.5":{"in":2.75,"out":13.75,"long":[],"source":"api",
+                                                         "checked_at":"2026-12-23T09:12:00Z"}},
+     "price_sources":{"openrouter":{"source":"api","checked_at":"2026-12-23T09:12:00Z","models":488,"priced":479,
+                                    "error":null}},
      "standing":{"/Users/you/Projects/snake|openrouter":{"ask_sha":"0a8e2eaefc187ec5a8fc1a0e","list_id":"34fef7905fe4cdad",
                  "model":"anthropic/claude-sonnet-4.5","owns":["src/test_a.py"],"files":["src/a.py"],
                  "at":"2026-12-21T19:02:00Z"}},

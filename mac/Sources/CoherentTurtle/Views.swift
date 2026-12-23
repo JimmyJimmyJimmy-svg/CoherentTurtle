@@ -265,6 +265,7 @@ struct PanelView: View {
         Card(tint: m.mood == .problem ? .red : m.mood == .waiting ? .orange : .clear) {
             Text(Presenter.headline(m.state, error: nil)).font(.subheadline)
                 .fixedSize(horizontal: false, vertical: true)
+            ActivityDetails(items: Presenter.activityItems(m.state))
             if let n = m.state?.now {
                 CrawlingTurtle()
                 HStack {
@@ -537,7 +538,8 @@ struct ResultRow: View {
                 Text(r.title ?? r.asked ?? "").font(.callout).lineLimit(2)
                 Text(meta).font(.caption).foregroundColor(.secondary)
                 if r.failed {
-                    FailureDetails(reason: r.reason, details: r.details, log: r.log, again: r.asked,
+                    FailureDetails(reason: r.reason, details: r.details, log: r.log,
+                                   again: r.kind == "image" ? r.asked : r.again,
                                    reasonKind: r.reasonKind, needsFolder: r.needsFolder)
                 } else if let f = Presenter.wantedFolder(r.needsFolder) {
                     FailureDetails(reason: nil, details: nil, log: nil, again: nil, needsFolder: f, finished: true)
@@ -920,6 +922,25 @@ struct CrawlingTurtle: View {
     }
 }
 
+/// The other things the running step is doing, by what they are (the task it serves, notes it reads): folded under
+/// "Details" so the headline stays one line (owner 2026-12-23: name the work, never "+1 more").
+struct ActivityDetails: View {
+    let items: [String]
+    var body: some View {
+        if !items.isEmpty {
+            DisclosureGroup("Details") {
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(items, id: \.self) { line in
+                        Text(line).font(.caption).foregroundColor(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+            .font(.caption)
+        }
+    }
+}
+
 /// What Turtle is doing right now, step by step, and how long since it last did anything.
 struct LiveView: View {
     @EnvironmentObject var m: AppModel
@@ -927,7 +948,8 @@ struct LiveView: View {
         VStack(alignment: .leading, spacing: 12) {
             if let l = m.live, l.running == true {
                 Text(Presenter.liveTitle(l)).font(.headline).lineLimit(3)
-                    .help(l.asked ?? "")
+                    .help(l.activity?.task ?? l.request ?? "")
+                ActivityDetails(items: (l.activity?.items ?? []).filter { !$0.isEmpty })
                 CrawlingTurtle()
                 let act = Presenter.activity(l, name: m.turtleName)
                 Text(Presenter.liveMeta(l)).font(.caption).foregroundColor(.secondary)

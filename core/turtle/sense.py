@@ -158,13 +158,14 @@ def candidates(root: Path, cfg: dict, stats: dict) -> tuple[list[dict], list[str
     c: dict[str, dict] = {}
     stuck: list[str] = []
 
-    def add(mid, kind, since, text, urgency=None, ref=None, pin=False):
+    def add(mid, kind, since, text, urgency=None, ref=None, pin=False, src=None):
         if mid not in members:
             return
-        e = c.setdefault(mid, {"member": mid, "reasons": [], "kinds": set(), "oldest": now, "never_offered_since": None,
+        e = c.setdefault(mid, {"member": mid, "reasons": [], "items": [], "kinds": set(), "oldest": now, "never_offered_since": None,
                                "urgency": None, "senders": set(), "refs": [], "pin": False, "reports": 0,
                                "oldest_report": now})
         e["reasons"].append(text)
+        e["items"].append({"kind": kind, "text": text, "ref": ref, "src": src})    # activity.py words them (0.1.8)
         e["kinds"].add(kind)
         last = offered.get(ref) if ref else None
         t = max(since or now, last or 0) if last else (since or now)
@@ -195,15 +196,15 @@ def candidates(root: Path, cfg: dict, stats: dict) -> tuple[list[dict], list[str
         typ = str(w.get("type", "")).upper()
         if src == "owner" and _by_owner(root, rel, w):
             what = "your answer" if "RESPONSE" in typ else "your message"
-            add(dst, "owner", since, f"{what} is waiting", urg, rel, pin=bool(pl.get("now") or pl.get("pin")))
+            add(dst, "owner", since, f"{what} is waiting", urg, rel, pin=bool(pl.get("now") or pl.get("pin")), src="owner")
         elif any(t in typ for t in REPORT_TYPES):
-            add(dst, "reports", since, f"a report from {src}", urg, rel)
+            add(dst, "reports", since, f"a report from {src}", urg, rel, src=src)
             e = c[dst]
             e["reports"] += 1
             e["oldest_report"] = min(e["oldest_report"], since or now)
         else:
             who = "someone who says they are the owner (not verified)" if src == "owner" else src
-            add(dst, "inbox", since, f"a message from {who}", urg, rel)
+            add(dst, "inbox", since, f"a message from {who}", urg, rel, src=src)
             c[dst]["senders"].add(src)
 
     waiting = open_decisions(root)
@@ -260,7 +261,7 @@ def candidates(root: Path, cfg: dict, stats: dict) -> tuple[list[dict], list[str
                 "score": round(score, 2), "parts": {"base": base, "unblock": unblock, "urgency": urg,
                                                     "age": round(age, 1), "cost": round(cost, 2), "streak": streak},
                 "oldest_age_h": round(age_h, 2), "never_offered_age_h": round((now - never) / 3600, 2) if never else 0,
-                "reasons": e["reasons"], "only_if_idle": idle_only, "minutes": mins}
+                "reasons": e["reasons"], "items": e["items"], "only_if_idle": idle_only, "minutes": mins}
         cand["why"] = explain(cand)
         out.append(cand)
     out.sort(key=lambda x: (-x["score"], -x["oldest_age_h"]))

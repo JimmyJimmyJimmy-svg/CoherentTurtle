@@ -53,7 +53,7 @@ usage: organism <command> [args]   (every command takes --help)
   confine run|selftest|profile|attack
                                     run someone else's code (a returned part's check) confined: no network, no
                                     private files, writes only to a scratch copy; nothing runs if the self-test fails
-  router status|connect|revoke|cap|price|files|forget|asks|show|ask|agree|cancel|send
+  router status|connect|revoke|cap|prices|files|forget|asks|show|ask|agree|cancel|send
                                     opt-in: one part of a job to a frontier model you connected (asks first)
   sensors drift|host                discipline-drift sensor / host watchdog (file surprises)
   cron print|install [--yes]        the generic crontab for this organism
