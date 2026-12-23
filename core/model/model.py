@@ -43,6 +43,8 @@
                                            the engine's last problem (its own error line, kind, fix) or nothing
   organism model unsloth [--json]          Unsloth Studio's model server when it runs on this Mac (port, model);
                                            'organism model use unsloth' makes the turtle use it (nothing else started)
+  organism model use lmstudio              the turtle uses the model loaded in LM Studio (GGUF or MLX) through LM Studio's
+                                           own server; several loaded: 'use lmstudio:<id>' (organism model found)
 
 Engines (lib/install/engines.lock, sha256-pinned, never self-updating): llama.cpp llama-server for GGUF (Metal on
 Apple silicon), mlx-lm for safetensors on Apple silicon (own Python from tools.lock, pip --require-hashes mlx.lock).
@@ -89,6 +91,8 @@ import lamq  # noqa: E402  (LookAtMyQuant models and their engine)
 
 EP = "engine"                      # the endpoint name in the organism's open_endpoints.json
 KEY_ENV = "ORGANISM_ENGINE_KEY"
+# another app's own model server on this Mac: used as it is, never started, stopped or changed by Turtle
+SERVER_ENGINES = {"unsloth": "Unsloth Studio", "lmstudio": "LM Studio"}
 PORT0 = 8481                       # first port tried for an organism's engine (a free one is picked from here)
 UA = "organism-model"
 GGUF_MAGIC = b"GGUF"
@@ -627,7 +631,8 @@ def mlx_cannot_run(d: Path) -> str | None:
         inner = tc.get("model_type")
         more = f" (its text part is '{inner}')" if isinstance(inner, str) and inner and inner != t else ""
         return (f"this copy is model type '{t}'{more}, which Turtle's MLX engine (mlx-lm {ver}) cannot run yet "
-                "(\"Model type " + t + " not supported\"); a GGUF copy of the same model runs on llama.cpp")
+                "(\"Model type " + t + " not supported\"); a GGUF copy of the same model runs on llama.cpp; or, if LM "
+                "Studio runs this copy, load it there and start its server: Turtle can use it from there")
     return None
 
 
@@ -968,7 +973,7 @@ def refit(root: Path, ch: dict | None = None, say=print) -> dict | None:
     the memory guard's cap (context_cap, set by downshift). Rewrites the choice and the endpoint when it changes
     (0.1.5 choices on 8 GB Macs carried 32k). Returns the choice."""
     ch = ch or choice(root)
-    if not ch or ch.get("engine") in ("unsloth", None) or ch.get("context_by") == "you":
+    if not ch or ch.get("engine") in (*SERVER_ENGINES, None) or ch.get("context_by") == "you":
         return ch
     cat = {c["id"]: c for c in catalog()}
     want = int(ch.get("context_want") or (cat.get(ch.get("model")) or {}).get("context") or ch.get("context")
@@ -1017,7 +1022,7 @@ def downshift(root: Path, why: str) -> int | None:
     (never below MIN_CTX); the next start uses it. None when it is already at the smallest: a smaller model is the
     fix (engine problem out_of_memory, choose_model)."""
     ch = choice(root)
-    if not ch or ch.get("engine") in ("unsloth", None):
+    if not ch or ch.get("engine") in (*SERVER_ENGINES, None):
         return None
     cur = int(ch.get("context") or fitmod.LAUNCH_CTX)
     lower = [s for s in fitmod.CTX_STEPS if s < cur and s >= fitmod.MIN_CTX]
@@ -1262,7 +1267,7 @@ def leftovers_on_port(root: Path, ch: dict) -> list[int]:
     are not this organism's engine now: one left by an earlier setup or another Turtle folder, idle (no turn of
     theirs running). Turtle owns their lifecycle, so the start stops them instead of calling the port 'held by
     another program' (U2 D2). A server of any other program is never touched."""
-    if ch.get("engine") == "unsloth" or not ch.get("port"):
+    if ch.get("engine") in SERVER_ENGINES or not ch.get("port"):
         return []
     _, others = holders(root, ch)
     out = []
@@ -1279,7 +1284,7 @@ def foreign_holder(root: Path) -> str | None:
     """A sentence when the port of this organism's engine is held by a program that is not its engine (the turtle
     then neither uses nor stops it), else None."""
     ch = choice(root)
-    if not ch or ch.get("engine") == "unsloth":      # Unsloth Studio's server is used as it is, never ours
+    if not ch or ch.get("engine") in SERVER_ENGINES:      # another app's server is used as it is, never ours
         return None
     ours, others = holders(root, ch)
     if ours:
@@ -1317,9 +1322,10 @@ def _stop_pids(pids: list[int], root: Path, ch: dict, by: str = "organism model"
 
 def cmd_use(root: Path, mid: str, context: int | None, port: int | None) -> int:
     owner_only("use")
-    activate(root, mid, context, port)
-    roster_add(root, mid, None, context, front=True)   # the model you choose is the main one (first in the roster)
-    print("  the turtle starts it before the next turn on the open pipe; to start it now: organism model start")
+    ch = activate(root, mid, context, port)
+    roster_add(root, ch["model"], None, context, front=True)   # the model you choose is the main one (first in the roster)
+    if ch["engine"] not in SERVER_ENGINES:
+        print("  the turtle starts it before the next turn on the open pipe; to start it now: organism model start")
     return 0
 
 
@@ -1328,6 +1334,8 @@ def activate(root: Path, mid: str, context: int | None = None, port: int | None 
     `organism model use` and by the turtle when the next step needs another model from the roster."""
     if mid == UNSLOTH_ID:
         return activate_unsloth(root, say=say)
+    if mid.split(":")[0] == LMSTUDIO_ID:
+        return activate_lmstudio(root, mid, say=say)
     have = present()
     cat = {c["id"]: c for c in catalog()}
     if mid in have and model_kind(have[mid]) != "chat":
@@ -1366,6 +1374,8 @@ def activate(root: Path, mid: str, context: int | None = None, port: int | None 
     if not other:
         install_engine(eng)
     old = choice(root) or {}
+    if old.get("engine") in SERVER_ENGINES:
+        old = {}                  # that port is the other app's: never taken over by Turtle's engine
     busy = set(proc.listening_ports())
     if port and port in busy and not (old.get("port") == port and holders(root, old)[0]):
         raise SystemExit(f"port {port} is in use by another program; pick a free one (or leave --port out)")
@@ -1546,7 +1556,8 @@ def cmd_roster(root: Path, a: list[str], context: int | None, as_json: bool) -> 
     rows = []
     for m in r["models"]:
         e = have.get(m["id"]) or {}
-        rows.append(dict(m, present=bool(e) or m.get("role") == "image", path=e.get("path"),
+        rows.append(dict(m, present=bool(e) or m.get("role") == "image" or m["id"].split(":")[0] in SERVER_ENGINES,
+                         path=e.get("path"),
                          mem_mb=mem_need_mb(e.get("path"), m.get("context") or e.get("context"))
                          if m.get("role") != "image" else None, loaded=m["id"] == loaded,
                          engine=engine_label(Path(e["path"])) if e.get("format") == "gguf" and e.get("path") else ""))
@@ -1659,9 +1670,10 @@ def serve_argv(root: Path, ch: dict) -> list[str]:
     eng = ch["engine"]
     kf = _key_file(root)
     extra = shlex.split(os.environ.get("SEEDLING_ENGINE_ARGS", ""))
-    if eng == "unsloth":
-        raise SystemExit(f"model: {ch.get('model')} is Unsloth Studio's server; Turtle does not start it (start the "
-                         "model in Unsloth Studio)")
+    if eng in SERVER_ENGINES:
+        app = SERVER_ENGINES[eng]
+        raise SystemExit(f"model: {ch.get('model')} is {app}'s server; Turtle does not start it (start the "
+                         f"model in {app})")
     if eng == "llama.cpp":
         b = choice_bin(ch)
         # how llama.cpp loads big models (engine fit 2): with --fit it puts as many layers / experts on the GPU as fit
@@ -1700,7 +1712,7 @@ def _need_choice(root: Path) -> dict:
     ch = choice(root)
     if not ch:
         raise SystemExit("this organism has no model of its own yet: organism model recommend, then organism model use <id>")
-    if ch.get("engine") == "unsloth":
+    if ch.get("engine") in SERVER_ENGINES:
         return ch
     if not Path(ch["path"]).exists():
         raise SystemExit(f"the model file is gone: {ch['path']} (organism model use <id> picks another)")
@@ -1730,7 +1742,7 @@ def metal_guard(root: Path, ch: dict, apple: bool | None = None, ram_mb: int | N
     Metal's working-set limit is started at the largest context that stays under it, or not at all (engine problem
     out_of_memory, choose a smaller model). The owner's 32 GB M1 Max went down loading a 21 GB model (2026-12-21)."""
     apple = (sys.platform == "darwin" and platform.machine() == "arm64") if apple is None else apple
-    if not apple or ch.get("engine") == "unsloth":
+    if not apple or ch.get("engine") in SERVER_ENGINES:
         return ch
     p = Path(ch.get("path") or "")
     if ch.get("format") in ("lamq", "safetensors") or ch.get("engine") in ("mlx-lm", "lamq"):
@@ -1785,7 +1797,7 @@ def _key(root: Path, ch: dict) -> str | None:
 
 
 def engine_pids(root: Path, ch: dict) -> list[int]:
-    if ch.get("engine") == "unsloth":
+    if ch.get("engine") in SERVER_ENGINES:
         return []                   # not Turtle's process: never waited on as loading, never stopped
     return holders(root, ch)[0]
 
@@ -1867,10 +1879,10 @@ WHY_STATES = ("answering", "not_running", "starting", "port_held", "key_refused"
 def engine_why(root: Path, probe: bool = True) -> dict | None:
     """Why the organism's own engine is or is not answering, in plain words: {state, text[, pct, pid, holder, line]}.
     state: answering | not_running | starting | port_held | key_refused | crashed | out_of_memory |
-    waiting_on_memory | unsupported_model. None when the organism has no engine of its own (or uses Unsloth's server).
+    waiting_on_memory | unsupported_model. None when the organism has no engine of its own (or uses another app's server).
     """
     ch = choice(root)
-    if not ch or ch.get("engine") == "unsloth" or not ch.get("port"):
+    if not ch or ch.get("engine") in SERVER_ENGINES or not ch.get("port"):
         return None
     port = int(ch["port"])
     ours, others = holders(root, ch)
@@ -1975,7 +1987,7 @@ def set_engine_problem(root: Path, *, model: str | None = None, engine: str | No
     if fix not in FIXES:
         fix = "free_memory" if kind == "out_of_memory" else (
             "use_unsloth" if kind == "unsupported_model" and unsloth_servers(reachable=True) else "choose_model")
-    if engine not in ("llama.cpp", "mlx-lm", "lamq", "unsloth"):
+    if engine not in ("llama.cpp", "mlx-lm", "lamq", *SERVER_ENGINES):
         engine = "llama.cpp"
     j = {"at": oc.utc_now(), "model": model, "engine": engine, "line": line, "kind": kind, "fix": fix}
     oc.atomic_write(problem_path(root), json.dumps(j, indent=1) + "\n")
@@ -2067,6 +2079,8 @@ def endpoint_of(root: Path, ch: dict) -> tuple[str, str | None, str]:
     """(base URL, key, model name requests carry) of the organism's engine choice."""
     if ch.get("engine") == "unsloth":
         return ch["base_url"], unsloth_key(ch), ch.get("api_model") or ch["model"]
+    if ch.get("engine") == "lmstudio":
+        return ch["base_url"], None, ch["api_model"]
     return f"http://127.0.0.1:{ch['port']}/v1", _key(root, ch), ch.get("api_model") or ch["model"]
 
 
@@ -2080,6 +2094,8 @@ def check_ready(root: Path, timeout: float = 120.0, poll: float = 2.0, started=N
     eng = ch.get("engine") or "llama.cpp"
     if eng == "unsloth":
         ch = refresh_unsloth(root, ch) or ch
+    elif eng == "lmstudio":
+        ch = refresh_lmstudio(root, ch)
     base, key, api = endpoint_of(root, ch)
     log = root / "logs" / f"model-{EP}.log"
     end = time.time() + timeout
@@ -2093,16 +2109,20 @@ def check_ready(root: Path, timeout: float = 120.0, poll: float = 2.0, started=N
             return None
         if st in (401, 403):
             return set_engine_problem(root, model=ch.get("model"), engine=eng, kind="not_ready", fix="choose_model",
-                                      line=f"the model server refused the key ({msg})")
+                                      line=LMSTUDIO_TOKEN if eng == "lmstudio" else
+                                      f"the model server refused the key ({msg})")
         loading = st in (0, 503)
         if loading and eng == "unsloth" and not unsloth_servers(reachable=False):
             return set_engine_problem(root, model=ch.get("model"), engine=eng, kind="not_ready", fix="choose_model",
                                       line="Unsloth Studio's model server is not running (start the model in Unsloth "
                                            "Studio, or choose another model)")
-        gone = loading and eng != "unsloth" and (
+        if loading and eng == "lmstudio" and not lmstudio_models()[0]:
+            return set_engine_problem(root, model=ch.get("model"), engine=eng, kind="not_ready", fix="choose_model",
+                                      line=LMSTUDIO_OFF)
+        gone = loading and eng not in SERVER_ENGINES and (
             (started is not None and started.poll() is not None) or (started is None and not engine_pids(root, ch)))
         if not loading or gone or time.time() >= end:
-            line = (engine_error_line(log) if eng != "unsloth" else None) or (
+            line = (engine_error_line(log) if eng not in SERVER_ENGINES else None) or (
                 msg if not loading else None)
             if gone and not line:
                 line = "the model engine stopped while loading"
@@ -2137,12 +2157,12 @@ def stale_engine(root: Path, ch: dict) -> list[int]:
 
 def cmd_start(root: Path, timeout: float) -> int:
     ch = _need_choice(root)
-    if ch.get("engine") == "unsloth":
+    if ch.get("engine") in SERVER_ENGINES:
         prob = check_ready(root, timeout=min(timeout, 60))
         if prob:
             print(f"model: {prob['line']}", file=sys.stderr)
             return 1
-        print(f"model: {ch['model']} answers at {ch['base_url']} (Unsloth Studio's server)")
+        print(f"model: {ch['model']} answers at {ch['base_url']} ({SERVER_ENGINES[ch['engine']]}'s server)")
         return 0
     ch = restart_if_refit(root, ch)
     base = f"http://127.0.0.1:{ch['port']}/v1"
@@ -2346,6 +2366,78 @@ def cmd_unsloth(as_json: bool) -> int:
     return 0
 
 
+# ------------------------------------------------------------------ LM Studio's own running server
+# LM Studio runs GGUF and MLX models on engines of its own, updated apart from Turtle's pinned ones. When the owner has a
+# model loaded there and its server on (Developer > Start server), Turtle can use it as it is: engine 'lmstudio',
+# nothing started, stopped or changed by Turtle. What is loaded comes from LM Studio's REST API (GET /api/v1/models,
+# LM Studio 0.4.0 or newer: https://lmstudio.ai/docs/developer/rest/list).
+LMSTUDIO_ID = "lmstudio"
+LMSTUDIO_OFF = ("LM Studio's model server is not running (in LM Studio, load a model and switch on Developer > Start "
+                "server, or choose another model)")
+LMSTUDIO_TOKEN = "LM Studio's server requires an API token, which Turtle cannot send yet; choose another model"
+
+
+def lmstudio_models() -> tuple[int, list[dict]]:
+    """(HTTP status, 0 = no server; [{id, format, context, port, base_url}] for each language model loaded there)."""
+    home = Path.home() / ".lmstudio"
+    if not home.is_dir():
+        return 0, []
+    try:          # the port set in LM Studio; its usual one when that file (not documented) is not there or not read
+        port = int(json.loads((home / ".internal" / "http-server-config.json").read_text())["port"])
+    except (OSError, ValueError, TypeError, KeyError):
+        port = 1234
+    st, _, j = model_probe.get(f"http://127.0.0.1:{port}/api/v1/models", ua=UA)
+    out = []
+    for m in (j.get("models") if st == 200 and isinstance(j, dict) else None) or []:
+        if isinstance(m, dict) and m.get("type") == "llm":
+            out += [{"id": i["id"], "format": m.get("format"), "context": (i.get("config") or {}).get("context_length"),
+                     "port": port, "base_url": f"http://127.0.0.1:{port}/v1"} for i in m.get("loaded_instances") or []]
+    return st, out
+
+
+def lmstudio_note(s: dict) -> str:
+    """What to change in LM Studio when a model is loaded there with too little context for a turn."""
+    c = s.get("context")
+    return (f"loaded with only {c} tokens of context; reload it in LM Studio with {fitmod.LAUNCH_CTX} or more"
+            if c and c < fitmod.MIN_CTX else "")
+
+
+def refresh_lmstudio(root: Path, ch: dict) -> dict:
+    """Follow the chosen model when LM Studio's port or the context it is loaded with changed. A model LM Studio has
+    unloaded is still asked for: LM Studio loads it on request, or its own error says why not."""
+    s = next((x for x in lmstudio_models()[1] if x["id"] == ch["api_model"]), None)
+    if not s or (s["base_url"], s["context"] or ch["context"]) == (ch["base_url"], ch["context"]):
+        return ch
+    return _write_lmstudio_choice(root, s)
+
+
+def _write_lmstudio_choice(root: Path, s: dict) -> dict:
+    ctx = int(s["context"] or fitmod.LAUNCH_CTX)
+    local_model.write(root, EP, s["base_url"], s["id"], ctx, None,
+                      where="LM Studio's own model server on this Mac (" + s["id"] + "); Turtle does not start or stop it")
+    ch = {"model": f"{LMSTUDIO_ID}:{s['id']}", "api_model": s["id"], "path": "", "format": s["format"],
+          "engine": "lmstudio", "port": s["port"], "base_url": s["base_url"], "context": ctx, "set_at": oc.utc_now()}
+    oc.atomic_write(choice_path(root), json.dumps(ch, indent=1) + "\n")
+    return ch
+
+
+def activate_lmstudio(root: Path, mid: str, say=print) -> dict:
+    st, sv = lmstudio_models()
+    want = mid.partition(":")[2]
+    s = next((x for x in sv if not want or x["id"] == want), None)
+    if not s:
+        raise SystemExit("model: " + (LMSTUDIO_OFF if not st else LMSTUDIO_TOKEN if st in (401, 403) else
+                                      f"LM Studio's server answered HTTP {st}; Turtle needs LM Studio 0.4.0 or newer"
+                                      if st != 200 else f"{want or 'no language model'} is "
+                                      f"{'not ' if want else ''}loaded in LM Studio (load it there first)"))
+    stop_ours(root)                 # one model at a time: Turtle's own engine gives its memory back
+    ch = _write_lmstudio_choice(root, s)
+    turtle_set_start(root, None)    # nothing for the turtle to start
+    say(f"model: {root.name} now uses LM Studio's server ({s['id']}) at {s['base_url']}; Turtle does not start, stop "
+        "or change it" + (f"\nmodel: note: {lmstudio_note(s)}" if lmstudio_note(s) else ""))
+    return ch
+
+
 def cmd_stop(root: Path | None, port: int | None) -> int:
     owner_only("stop")
     if not root:
@@ -2406,7 +2498,7 @@ def cmd_restart(root: Path, timeout: float) -> int:
     copy of Turtle's engine holding its port, forget the last engine problem, start it and wait for a real answer."""
     owner_only("restart")
     ch = _need_choice(root)
-    if ch.get("engine") == "unsloth":
+    if ch.get("engine") in SERVER_ENGINES:
         return cmd_start(root, timeout)
     ours, _ = holders(root, ch)
     if ours:
@@ -2419,16 +2511,17 @@ def cmd_restart(root: Path, timeout: float) -> int:
 def cmd_status(root: Path | None, as_json: bool) -> int:
     out: dict = {"engines": {e: engine_ok(e) for e in ("llama.cpp", "mlx-lm", "lamq", SD)}, "data_home": str(data_home())}
     ch = choice(root) if root else None
-    if ch and ch.get("engine") == "unsloth":
-        sv = unsloth_servers(reachable=True)
-        out.update({"organism": str(root), "model": ch["api_model"], "engine": "unsloth", "base_url": ch["base_url"],
+    if ch and ch.get("engine") in SERVER_ENGINES:
+        app = SERVER_ENGINES[ch["engine"]]
+        sv = unsloth_servers(reachable=True) if ch["engine"] == "unsloth" else lmstudio_models()[0] == 200
+        out.update({"organism": str(root), "model": ch["api_model"], "engine": ch["engine"], "base_url": ch["base_url"],
                     "state": "answering" if sv else "not running", "pids": [], "model_path": ch.get("path"),
-                    "context": ch.get("context"), "engine_version": "Unsloth Studio", "engine_bin": ""})
+                    "context": ch.get("context"), "engine_version": app, "engine_bin": ""})
         out["engine_problem"] = engine_problem(root)
         if as_json:
             print(json.dumps(out, indent=1))
         else:
-            print(f"model: {ch['api_model']} on Unsloth Studio's server at {ch['base_url']}: {out['state']}")
+            print(f"model: {ch['api_model']} on {app}'s server at {ch['base_url']}: {out['state']}")
         return 0
     if ch:
         base = f"http://127.0.0.1:{ch['port']}/v1"
@@ -2588,9 +2681,9 @@ def cmd_list(root: Path | None, as_json: bool) -> int:
             rows.append({"id": mid, "name": e.get("name"), "format": e["format"], "here": True, "imported": True,
                          "path": e["path"], "runs_here": not why, "why": why or "", "kind": kind,
                          "engine": "" if why or e["format"] != "gguf" else engine_label(Path(e["path"]))})
-    if ch and ch.get("engine") == "unsloth":
-        rows.append({"id": UNSLOTH_ID, "name": ch.get("api_model"), "format": "server", "here": True, "kind": "chat",
-                     "engine": "unsloth", "runs_here": True, "why": "", "path": ch.get("path")})
+    if ch and ch.get("engine") in SERVER_ENGINES:
+        rows.append({"id": ch["model"], "name": ch.get("api_model"), "format": "server", "here": True, "kind": "chat",
+                     "engine": ch["engine"], "runs_here": True, "why": "", "path": ch.get("path")})
     for r in rows:
         r["in_use"] = bool(ch and ch.get("model") == r["id"])
     if as_json:
@@ -2616,6 +2709,11 @@ def cmd_found(extra: str | None, as_json: bool) -> int:
                         "name": s["alias"] or Path(s["model_path"] or "").name, "engine": "unsloth", "kind": "chat",
                         "size_bytes": 0, "size_gb": 0, "runs_here": True, "why": "", "use_id": UNSLOTH_ID,
                         "model_path": s["model_path"], "base_url": s["base_url"]})
+    for s in lmstudio_models()[1]:                   # the models loaded in LM Studio right now
+        rows.insert(0, {"path": f"{LMSTUDIO_ID}:{s['id']}", "format": "server", "source": "LM Studio (running)",
+                        "name": s["id"], "engine": "lmstudio", "kind": "chat", "size_bytes": 0, "size_gb": 0,
+                        "runs_here": True, "why": "", "note": lmstudio_note(s), "use_id": f"{LMSTUDIO_ID}:{s['id']}",
+                        "base_url": s["base_url"]})
     for e in rows:
         if e.get("runs_here") and e.get("format") == "gguf":
             e["engine"] = engine_label(Path(e["path"]))

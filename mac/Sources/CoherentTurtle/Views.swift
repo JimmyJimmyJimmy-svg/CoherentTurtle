@@ -843,7 +843,8 @@ struct SetupView: View {
                 Text("\(r.model.name ?? r.model.id)").font(.title3)
                 Text(recommendationLine(r)).font(.caption).foregroundColor(.secondary)
                 Button("Download and Use") { Task { await m.setupModel(r.model.id) } }
-                    .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(m.modelPathDraft.isEmpty ? .defaultAction : nil)      // Return uses the typed path
             }
         } else {
             ProgressView().controlSize(.small)
@@ -851,8 +852,9 @@ struct SetupView: View {
         FoundModelsList(useLabel: "Use", expanded: m.previewFoundExpanded) { f in Task { await m.setupFound(f) } }
         HStack(spacing: 14) {
             Button("Look in a Folder...") { Task { await m.lookInFolder() } }.buttonStyle(.link)
-            Button("Choose a File...") { Task { await m.setupImport() } }.buttonStyle(.link)
+            Button("Choose a File...") { Task { await m.setupImport(m.chooseModelFile()) } }.buttonStyle(.link)
         }
+        ModelPathField { Task { await m.setupImport(m.typedModel()) } }
         if let n = m.modelsNote { Text(n).font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true) }
         if let e = m.error { Text(e).font(.caption).foregroundColor(.red).fixedSize(horizontal: false, vertical: true) }
     }
@@ -1140,7 +1142,7 @@ struct FoundModelsList: View {
                         }
                         .help(f.rawName)
                         Spacer()
-                        if f.inUse(m.state?.model?.model) || (f.isServer && m.state?.model?.engine == "unsloth") {
+                        if f.inUse(m.state?.model?.model) {
                             Text("In use").font(.caption).foregroundColor(.secondary)
                         } else {
                             Button(useLabel) { use(f) }.controlSize(.small)
@@ -1153,6 +1155,22 @@ struct FoundModelsList: View {
                         .buttonStyle(.link).font(.callout)
                 }
             }
+        }
+    }
+}
+
+/// Type or paste where a model is, instead of finding it in Choose a File...
+struct ModelPathField: View {
+    @EnvironmentObject var m: AppModel
+    let use: () -> Void
+
+    var body: some View {
+        HStack {
+            TextField("Model path", text: $m.modelPathDraft, prompt: Text("Or type a path: ~/models/model.gguf or a model folder"))
+                .labelsHidden().textFieldStyle(.roundedBorder)
+            Button("Use Path", action: use).controlSize(.small)
+                .keyboardShortcut(m.modelPathDraft.isEmpty ? nil : .defaultAction)
+                .disabled(m.modelPathDraft.isEmpty || m.downloadCancel != nil)
         }
     }
 }
@@ -1621,6 +1639,12 @@ extension AppModel {
     func importOrPick() async -> Bool {
         guard let u = chooseModelFile() else { return false }
         return await importModel(u)
+    }
+
+    func importTyped() async -> Bool {
+        guard let u = typedModel(), await importModel(u) else { return false }
+        modelPathDraft = ""
+        return true
     }
 }
 

@@ -377,7 +377,7 @@ public struct FoundModel: Decodable, Equatable, Identifiable {
     public var note: String?
     /// the path of a copy of the same model that runs here, for a copy that cannot
     public var alternative: String?
-    /// set on a model server already running (Unsloth Studio's): `organism model use <useId>` instead of importing
+    /// set on a model server already running (Unsloth Studio's, LM Studio's): `organism model use <useId>` instead of importing
     public var useId: String?
     public var id: String { path }
     enum CodingKeys: String, CodingKey {
@@ -401,9 +401,12 @@ public struct FoundModel: Decodable, Equatable, Identifiable {
     /// "4.7 GB · from Ollama" or, when this Mac cannot run it, why (which names a copy that can, when there is one).
     public var detail: String {
         if runsHere == false, let w = why, !w.isEmpty { return w }
-        if isServer { return "running now in " + source.replacingOccurrences(of: " (running)", with: "") }
-        let eng: String? = (engine ?? "").isEmpty ? nil : "runs on " + (engine ?? "")
         let n: String? = (note ?? "").isEmpty ? nil : note
+        if isServer {
+            return ["running now in " + source.replacingOccurrences(of: " (running)", with: ""), n]
+                .compactMap { $0 }.joined(separator: " · ")
+        }
+        let eng: String? = (engine ?? "").isEmpty ? nil : "runs on " + (engine ?? "")
         return ([sizeGb.map { String(format: "%.1f GB", $0) }, "from " + source, eng, n] as [String?])
             .compactMap { $0 }.joined(separator: " · ")
     }
@@ -417,7 +420,21 @@ public struct FoundModel: Decodable, Equatable, Identifiable {
         return all.first { $0.path == a && $0.runsHere != false }
     }
 
-    public func inUse(_ modelId: String?) -> Bool { importedAs != nil && importedAs == modelId }
+    public func inUse(_ modelId: String?) -> Bool { modelId != nil && (importedAs == modelId || useId == modelId) }
+
+    /// The file or folder a typed or pasted path names: ~ is the home folder; quotes, "\ " (as Terminal writes a space)
+    /// and file:// are understood. nil when it is not a whole path.
+    public static func typedPath(_ text: String, home: String = NSHomeDirectory()) -> URL? {
+        var s = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if s.hasPrefix("file://") { return URL(string: s) }
+        if s.count > 1, let q = s.first, q == s.last, q == "'" || q == "\"" {
+            s = String(s.dropFirst().dropLast())
+        } else {
+            s = s.replacingOccurrences(of: #"\\(.)"#, with: "$1", options: .regularExpression)
+        }
+        if s == "~" || s.hasPrefix("~/") { s = home + s.dropFirst() }
+        return s.hasPrefix("/") ? URL(fileURLWithPath: s) : nil
+    }
 
     /// Grouped by where they came from, in the order the toolkit listed the places.
     public static func grouped(_ all: [FoundModel]) -> [(source: String, models: [FoundModel])] {

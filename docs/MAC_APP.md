@@ -44,7 +44,10 @@ Turtle. From Terminal: `organism turtle set name "Shelly"` (only you, not a task
 (where Unsloth, TensorFold, mlx-lm and transformers download), LM Studio, Ollama, Jan, GPT4All and llama.cpp's cache,
 with a readable name, their size, where they came from and whether this Mac can run them. **Use** runs one where it is:
 nothing is copied and the other app's folder is not changed. **Look in a Folder...** searches a folder you choose;
-**Choose a File...** takes any GGUF file or MLX model folder. From Terminal: `organism model found`. Not yet checked
+**Choose a File...** takes any GGUF file or MLX model folder, and the field below it takes the same as a typed or pasted
+path. A model loaded in LM Studio while its server is on (Developer > Start server) is listed as running now; **Use**
+runs it there, which also covers MLX models Turtle's own MLX engine does not know yet. From Terminal: `organism model
+found`. Not yet checked
 on a real Mac: where TensorFold keeps models outside the Hugging Face cache (the app also looks in ~/.tensorfold and
 ~/Library/Application Support/TensorFold). A model newer than Turtle's engine says so before it is used; if Unsloth is
 installed and its own engine knows the model, the row reads "runs on Unsloth's engine <version>" and Turtle runs that

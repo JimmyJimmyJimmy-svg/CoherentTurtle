@@ -59,9 +59,10 @@ def _endpoint(root: Path, pipe: str, e: dict) -> tuple[str, dict]:
     return name, (reg.get("endpoints") or {}).get(name, {}) or {}
 
 
-def engine_context(base: str, key: str | None, timeout: float = 1.0) -> tuple[int | None, str]:
+def engine_context(base: str, key: str | None, timeout: float = 1.0, model: str | None = None) -> tuple[int | None, str]:
     """The context a running model server loaded, as it reports it (None when it does not say). A server that does
-    not answer the first probe is not asked again (a busy or stopped engine costs at most one timeout)."""
+    not answer the first probe is not asked again (a busy or stopped engine costs at most one timeout). model: the one
+    asked for, when LM Studio has several loaded."""
     b = base.rstrip("/")
     srv = re.sub(r"/v1$", "", b)
     st, _, j = model_probe.get(srv + "/props", key, timeout)
@@ -73,9 +74,10 @@ def engine_context(base: str, key: str | None, timeout: float = 1.0) -> tuple[in
             return n, "llama.cpp /props n_ctx"
     st, _, j = model_probe.get(srv + "/api/v0/models", key, timeout)
     if st == 200 and isinstance(j, dict):
-        for m in j.get("data") or []:
-            if isinstance(m, dict) and m.get("state") == "loaded" and isinstance(m.get("loaded_context_length"), int):
-                return m["loaded_context_length"], "LM Studio loaded_context_length"
+        on = [m for m in j.get("data") or []
+              if isinstance(m, dict) and m.get("state") == "loaded" and isinstance(m.get("loaded_context_length"), int)]
+        for m in [x for x in on if x.get("id") == model] + on:
+            return m["loaded_context_length"], "LM Studio loaded_context_length"
     st, _, j = model_probe.get(b + "/models", key, timeout)
     if st == 200 and isinstance(j, dict):
         for m in j.get("data") or []:
@@ -125,7 +127,7 @@ def window(root: Path, pipe: str | None, env: dict | None = None, model: str | N
 
 def _open_window(e: dict, name: str, url: str, conf: int, ep: dict, hand, hand_note: str) -> dict:
     if url and LOCAL.match(url) and "@" not in url:
-        n, how = engine_context(url, model_probe.endpoint_key(ep, e) or None)
+        n, how = engine_context(url, model_probe.endpoint_key(ep, e) or None, model=ep.get("model"))
         if n:
             if hand and hand < n:        # by hand smaller than what the engine holds: taken; never larger
                 return {"tokens": hand, "source": "set by hand",

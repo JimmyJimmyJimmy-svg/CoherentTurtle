@@ -249,7 +249,7 @@ struct ModelFinderSheet: View {
             HStack {
                 Text("Find models").font(.headline)
                 Spacer()
-                Button("Done") { shown = false }.keyboardShortcut(.defaultAction)
+                Button("Done") { shown = false }.keyboardShortcut(m.modelPathDraft.isEmpty ? .defaultAction : nil)
             }
             TextField("Search by name or family", text: $search).textFieldStyle(.roundedBorder)
             HStack {
@@ -289,6 +289,8 @@ struct ModelFinderSheet: View {
                 Button("Look in a Folder...") { Task { await m.lookInFolder() } }
             }
             .controlSize(.small)
+            ModelPathField { Task { if await m.importTyped() { shown = false } } }
+            if let e = m.error { Text(e).font(.caption).foregroundColor(.red).fixedSize(horizontal: false, vertical: true) }
             Text("Models from other apps and files you choose are used where they are and are not tested by Turtle.")
                 .font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
         }
