@@ -283,7 +283,7 @@ struct PanelView: View {
             } else if Presenter.ownEngineDown(m.state?.waitingOn) {
                 ModelDownButtons()
             } else if Presenter.needsModel(m.state?.waitingOn) {
-                Button("Choose a Model...") { m.windows.showSettings() }.buttonStyle(.borderedProminent).controlSize(.small)
+                Button("Choose a Model...") { m.chooseModel() }.buttonStyle(.borderedProminent).controlSize(.small)
             }
             if m.needsApproval {
                 HStack {
@@ -484,7 +484,7 @@ struct FailureDetails: View {
                     if working { ProgressView().controlSize(.small) }
                 }
                 if reasonKind == "engine_problem" {       // the model engine could not run the model (C3)
-                    Button(Presenter.engineFixLabel(.chooseModel)) { m.windows.showSettings() }
+                    Button(Presenter.engineFixLabel(.chooseModel)) { m.chooseModel() }
                 }
                 if !(details ?? []).isEmpty {
                     Button(open ? "Hide Details" : "Show Details") { open.toggle() }
@@ -1165,8 +1165,8 @@ struct SettingsView: View {
     @State private var cap = ""
     @State private var confirmRemove = false
     @State private var confirmFresh = false
-    @State private var finderShown = false
-    @State private var deletePlan: DeletePlan?
+    /// the one model picker (ModelPickerSheet), for the model in use or for "Models for each step"
+    @State private var picker: PickerMode?
 
     var body: some View {
         Form {
@@ -1189,10 +1189,9 @@ struct SettingsView: View {
             AppsSection()
             MeshSection()
             ProjectsSection()
-            ModelSection(finderShown: $finderShown)
-            DownloadedModelsSection(finderShown: $finderShown, plan: $deletePlan)
+            ModelSection(picker: $picker)
             Section("Models for each step") {
-                RosterList()
+                RosterList(picker: $picker)
             }
             FrontierModelsSection()
             PicturesSection()
@@ -1240,14 +1239,13 @@ struct SettingsView: View {
         .formStyle(.grouped)
         .frame(width: 480, height: 680)
         .task { await m.loadName(reset: true); await m.loadAccess(); await m.loadModels() }
+        .onAppear { openPickerIfAsked(m.showPicker) }
+        .onChangeOf(m.showPicker) { v in openPickerIfAsked(v) }
         .sheet(isPresented: $confirmFresh) {
             StartFreshSheet(shown: $confirmFresh).environmentObject(m)
         }
-        .sheet(isPresented: $finderShown) {
-            ModelFinderSheet(shown: $finderShown).environmentObject(m)
-        }
-        .sheet(item: Binding(get: { deletePlan.map { PlanBox(plan: $0) } }, set: { deletePlan = $0?.plan })) { box in
-            DeleteModelSheet(plan: box.plan) { deletePlan = nil }.environmentObject(m)
+        .sheet(item: $picker) { mode in
+            ModelPickerSheet(mode: mode, close: { picker = nil }).environmentObject(m)
         }
         .confirmationDialog("Remove Coherent Turtle?", isPresented: $confirmRemove) {
             Button("Remove App, Keep Models and Folder") { Task { await m.remove(deleteModels: false, deleteOrganism: false) } }
@@ -1263,11 +1261,20 @@ struct SettingsView: View {
             Text("\(m.turtleName) stops and no longer starts when you log in. Then drag the app to the Trash.")
         }
     }
+
+    /// Choose a Model... in the panel (AppModel.chooseModel): show the picker once, then clear the request.
+    func openPickerIfAsked(_ asked: Bool) {
+        guard asked else { return }
+        m.showPicker = false
+        picker = .use
+    }
 }
 
 /// The text models Turtle may use, each with what it is for; Turtle picks one per step and switches between steps.
 struct RosterList: View {
     @EnvironmentObject var m: AppModel
+    /// Add a Model... opens the one model picker in its "add" mode (it shows why a model can't run here)
+    @Binding var picker: PickerMode?
     var body: some View {
         let rows = m.roster?.textModels ?? []
         VStack(alignment: .leading, spacing: 6) {
@@ -1302,29 +1309,7 @@ struct RosterList: View {
                     }
                 }
             }
-            // chat models that run here (C4); a chat model that cannot run is listed with why, not offered
-            let addable = m.models.filter { $0.offerable && !(m.roster?.has($0.id) ?? false) }
-            let cannot = m.models.filter { $0.here == true && $0.isChat && $0.runsHere == false && !(m.roster?.has($0.id) ?? false) }
-            Menu("Add a Model") {
-                if !addable.isEmpty {
-                    Section("On this Mac") {
-                        ForEach(addable) { x in
-                            Button(Presenter.friendlyName(x.name ?? x.id)) { Task { await m.addToRoster(x.id) } }
-                        }
-                    }
-                }
-                if !cannot.isEmpty {
-                    Section("Can't run here") {
-                        ForEach(cannot) { x in
-                            Button(Presenter.friendlyName(x.name ?? x.id) + ": " + (x.why ?? "not on this Mac's engine")) {}
-                                .disabled(true)
-                        }
-                    }
-                }
-                Button("Choose a File...") { Task { _ = await m.importOrPick() } }
-                Button("Look in a Folder...") { Task { await m.lookInFolder() } }
-            }
-            .controlSize(.small).fixedSize()
+            Button("Add a Model...") { picker = .addToRoster }.controlSize(.small)
             Text(RosterList.note(count: rows.count, switchSec: m.roster?.swaps?.medianSec, name: m.turtleName))
                 .font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
         }
@@ -1509,7 +1494,7 @@ struct ModelDownButtons: View {
             HStack(spacing: 8) {
                 Button("Restart the Model") { Task { await m.restartModel() } }
                     .buttonStyle(.borderedProminent).disabled(m.busy != nil)
-                Button(Presenter.engineFixLabel(.chooseModel)) { m.windows.showSettings() }
+                Button(Presenter.engineFixLabel(.chooseModel)) { m.chooseModel() }
                 Button("Try Now") { Task { await m.tryModelNow() } }.disabled(m.busy != nil)
             }
             .controlSize(.small)

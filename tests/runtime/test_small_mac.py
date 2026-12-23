@@ -2,7 +2,7 @@
 """test_small_mac.py: 8 GB Macs (owner 2026-12-17: the recommended model froze an 8 GB Mac and a user uninstalled).
   - fit: the KV cache is read from the GGUF header (Qwen3.5 hybrid: attention layers only); the model budget is at most
     55% of memory on 8 GB, 60% on 16 GB; small machines start at most 16k, and 8 GB at 8k once the measured engine overhead is added (0.1.6)
-  - recommend: 8 GB -> Qwen3.5 4B at 8k; 16 GB -> 9B at 64k; 48 GB -> 35B-A3B
+  - recommend: 8 GB -> Qwen3.5 4B at 8k; 16 GB -> 9B at 128k; 48 GB -> 35B-A3B at 256k (0.1.8-test.4 catalog contexts)
   - refit: a 0.1.5 choice that carried 32k on an 8 GB Mac starts at 8k (choice and endpoint), a context you set stays
   - memory guard: critical pressure for 10 s, or warn + 1 GB of swap growth, stops the engine and lowers the context
     one step; at the smallest context it records an engine problem that says to choose a smaller model
@@ -92,7 +92,7 @@ check("review 1: a model's own 64k is kept where it fits (16 GB, 64 GB)",
 check("review 1: gguf_fit passes the model's own context through", F.gguf_fit(g9, g9.stat().st_size, 65536, 65536)["context"] == 65536)
 
 print("2. recommend")
-for ram, mid, ctx in ((8192, "qwen3.5-4b", 8192), (16384, "qwen3.5-9b", 65536), (49152, "qwen3.5-35b-a3b", 65536)):
+for ram, mid, ctx in ((8192, "qwen3.5-4b", 8192), (16384, "qwen3.5-9b", 131072), (49152, "qwen3.5-35b-a3b", 262144)):
     r = M.recommend({"ram_mb": ram, "gpus": [{"unified": True}]})
     check(f"{ram // 1024} GB -> {mid} at {ctx // 1024}k", r["model"]["id"] == mid and r["context"] == ctx, r)
 

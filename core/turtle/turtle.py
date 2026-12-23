@@ -886,6 +886,12 @@ def where_lines(root: Path, mid: str) -> tuple[str, str]:
 
 
 CUT_MAX = 8          # continuations of one request after cut-off answers, then it ends with a plain reason
+CTX_STALL_MAX = 2    # 0.1.8-test.4: context-full sessions in a row that changed no work: the chain ends (a loop)
+STALL_START = 0.5    # ... counted only when the session's start alone used at least this share of its budget
+STALL_WHY = ("{n} sessions in a row ran out of the model's context (about {ctx:,} tokens) right after starting, without "
+             "changing any work, so "
+             "Turtle stopped instead of starting again. Choose a model that runs here with a larger context (Settings "
+             "> Model; Turtle needs at least 32K), or ask for a smaller step.")
 
 
 def cut_off(log: str | None) -> bool:
@@ -987,6 +993,18 @@ def ended_why(root: Path, cur: dict, outcome: str, rc, log: str | None, t0: floa
                           + (" " + adv["text"] if adv.get("text") else ""))
         if adv.get("command"):
             out["advice_command"] = adv["command"]      # the owner's one tap (never run by Turtle itself)
+        return out
+    if outcome == "context_too_small" and not stop:
+        # 0.1.8-test.4: the start of the session alone filled the model's context (run_session HOPELESS): another
+        # session would only start and run out again (owner at ~14K: "it just keeps looping"). The request waits on
+        # the model, like a model that cannot run, with the plain reason; never continued on this model
+        c = (_usage_for(root, cur.get("turn_id")) or {}).get("context") or {}
+        # the hold's line stays the same from one try to the next (the hold doubles and the owner is told once)
+        line = ("its context is too small for this work (the start of a session alone fills it); choose a model that "
+                "runs here with at least 32K of context")
+        out.update(engine_problem=True, engine_line=line, waiting_on="model", context=c,
+                   reason=engine_reason(line) + f" (the start used about {int(c.get('first') or 0):,} of "
+                                                f"{int(c.get('budget') or 0):,} tokens)")
         return out
     if outcome == "context_budget" and not stop:
         # the session used its context budget (core/water/run_session.py, both run modes): the work goes on in the
@@ -2646,6 +2664,26 @@ class Loop:
             ms["last_outcome"] = "context_budget" if rec.get("context_full") else "cut_off"
             ms["last_stop"] = ""
             ms["cut_streak"] = int(ms.get("cut_streak", 0)) + 1       # continuations without an owner request
+            # 0.1.8-test.4: context-full sessions that change no work in a row are a loop, not progress (owner at
+            # ~14K: "it just keeps looping, running out of context before it can start on anything")
+            # Counted only when the session's own start already took at least STALL_START of its budget (the room
+            # left was too small to do a step): a session with room that changed no file (reading, planning) is not a
+            # loop (check M3); never for a plan part, whose end the plan gate tracks itself (check M2). (A start of
+            # 70% or more is never budget-ended; 90% or more ends at once as context_too_small: run_session.)
+            part = False
+            try:
+                part = _plan_mod().owner_of(root, mid) is not None
+            except Exception:      # noqa: BLE001
+                part = False
+            cx = rec.get("context") or {}
+            tight_start = int(cx.get("first") or 0) >= STALL_START * int(cx.get("budget") or 0) > 0
+            if rec.get("context_full") and tight_start and not part:
+                ms["ctx_stall"] = 0 if (rec.get("progress") or {}).get("progress") else int(ms.get("ctx_stall", 0)) + 1
+            else:
+                ms.pop("ctx_stall", None)
+            stall = int(ms.get("ctx_stall", 0)) >= CTX_STALL_MAX
+            if stall:
+                ms.pop("ctx_stall", None)      # the next request starts counting from zero (check M1)
             left, conts = [], []
             for r in cur.get("refs", []):
                 if not sense.is_request_ref(r):
@@ -2676,7 +2714,7 @@ class Loop:
                         pass
                     continue
                 n = int(q.get("continuations") or 0) + 1
-                if n <= CUT_MAX:
+                if n <= CUT_MAX and not stall:
                     q.update(waiting_on="continue", reason=rec.get("reason"), continuations=n,
                              turn_id=cur.get("turn_id"),
                              continue_kind="plan" if rec.get("plan_next") else
@@ -2694,7 +2732,9 @@ class Loop:
                             except OSError:
                                 pass
                     q.update(outcome="cut_off", turn_id=cur.get("turn_id"), ended_at=rec.get("ended_at"),
-                             reason=(f"The sessions kept using their whole context budget ({CUT_MAX} continuations); "
+                             reason=(STALL_WHY.format(n=CTX_STALL_MAX, ctx=int((rec.get("context") or {}).get("budget")
+                                                                               or 0)) if stall else
+                                     f"The sessions kept using their whole context budget ({CUT_MAX} continuations); "
                                      "the work is not finished. Ask again in smaller steps, or choose a model with "
                                      "a larger context." if rec.get("context_full") else
                                      f"The model's answers kept reaching its length limit ({CUT_MAX} continuations); "
@@ -2709,7 +2749,7 @@ class Loop:
                     except OSError:
                         pass
             asked = [r for r in cur.get("refs", []) if sense.is_request_ref(r) and r not in conts]
-            if left or not asked and int(ms.get("cut_streak", 0)) < CUT_MAX:
+            if left or not asked and int(ms.get("cut_streak", 0)) < CUT_MAX and not stall:
                 cap = rec.get("cap")
                 c = rec.get("context") or {}
                 sw, given = where_lines(root, mid)
@@ -2753,12 +2793,15 @@ class Loop:
                     d = d.parent / "done" / d.name
                     q = rj(d, {}) if d.is_file() and not d.is_symlink() else {}
                     if q:
-                        q.update(outcome="cut_off", reason=f"{CUT_MAX} continuations in a row: not continued again; "
+                        q.update(outcome="cut_off", reason=STALL_WHY.format(n=CTX_STALL_MAX, ctx=int(
+                                 (rec.get("context") or {}).get("budget") or 0)) if stall else
+                                 f"{CUT_MAX} continuations in a row: not continued again; "
                                  "split the work into smaller pieces or use a model with a larger context")
                         wj(d, q)
         else:
             holds.pop(cred, None)
             ms.pop("cut_streak", None)
+            ms.pop("ctx_stall", None)
             if out == "ok":
                 st.pop("engine_broken", None)
             ms["needs_recovery"] = out in ("crash", "unknown") or bool(rec.get("crashed_loop")) or bool(rec.get("stop_reason"))

@@ -92,6 +92,74 @@ class Static(unittest.TestCase):
         self.assertNotIn("osascript", prof)
         self.assertNotIn("launchctl", prof)
 
+    # macOS 26 (25D125) aborts every process at start (SIGABRT, exit 134) when these are denied; owner kit v2 run.
+    # The lines below are the v2 profile's sysctl/read rules verbatim: the startup check must FAIL on them.
+    V2_RULES = ('(allow file-read* (subpath "/usr/lib") (subpath "/System") (literal "/dev/null") (subpath "/s"))\n'
+                '(allow sysctl-read (sysctl-name-prefix "hw.") (sysctl-name-prefix "kern.os") '
+                '(sysctl-name "kern.hostname") (sysctl-name "kern.secure_kernel"))\n')
+
+    @staticmethod
+    def _startup_ok(prof: str) -> bool:
+        import re
+        sysctl, root = set(), False
+        for line in prof.splitlines():
+            if line.startswith("(allow sysctl-read"):
+                sysctl |= set(re.findall(r'\(sysctl-name "([^"]+)"\)', line))
+            m = re.match(r"\(allow (file-read\*|file-read-data) (.*)\)$", line)
+            if m and '(literal "/")' in m.group(2):
+                root = True
+        return {"security.mac.lockdown_mode_state", "kern.bootargs"} <= sysctl and root
+
+    def test_mac_profile_lets_macos26_processes_start(self):
+        self.assertFalse(self._startup_ok(self.V2_RULES))           # the v2 fault
+        for fork in (False, True):
+            prof = confine.mac_profile("/private/var/folders/x/T/turtle-confine/c-1", ["/opt/py"],
+                                       ["/opt/py/bin/python3"], fork=fork)
+            self.assertTrue(self._startup_ok(prof))
+            lines = prof.splitlines()
+            # reading "/" means its own entries only: never the whole disk
+            self.assertNotIn('(subpath "/")', prof)
+            self.assertIn('(allow file-read-data (literal "/"))', lines)
+            self.assertIn('(allow sysctl-read (sysctl-name "security.mac.lockdown_mode_state") '
+                          '(sysctl-name "kern.bootargs"))', lines)
+            # write, network, exec boundaries unchanged
+            w = [x for x in lines if "file-write" in x]
+            self.assertEqual(w, ['(allow file-write* (subpath "/private/var/folders/x/T/turtle-confine/c-1") '
+                                 '(literal "/dev/null") (literal "/dev/zero"))'])
+            self.assertNotIn("network", prof)
+            self.assertEqual([x for x in lines if "process-exec" in x], ['(allow process-exec (literal "/opt/py/bin/python3"))'])
+            self.assertNotIn("(allow sysctl-read)", prof)
+            self.assertNotIn("kern.proc", prof)
+            self.assertEqual(lines[1], "(deny default)")
+
+    def test_attack_summary_not_valid_when_nothing_runs(self):
+        import contextlib, io
+        saved = (confine.self_test, confine_attack.positive_control)
+        try:
+            for st_ok, pos_ok, want in ((False, True, "NOT VALID: nothing ran (self-test failed)"),
+                                        (True, False, "NOT VALID: nothing ran (positive checks failed)"),
+                                        (False, False, "NOT VALID: nothing ran (self-test failed / positive checks failed)")):
+                confine.self_test = lambda st_ok=st_ok: {"ok": st_ok}
+                confine_attack.positive_control = lambda py, pos_ok=pos_ok: pos_ok
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    rc = confine_attack.main(["--only", "no-such-attack"])
+                self.assertEqual(rc, 1)
+                self.assertEqual(buf.getvalue().strip(), want)
+                self.assertNotIn("BLOCKED", buf.getvalue())
+            # a kit positive.json with a failed check also makes the run not valid
+            bad = Path(tempfile.mkstemp(suffix=".json")[1])
+            bad.write_text(json.dumps({"results": [{"case": "python compile", "ok": False}]}))
+            confine.self_test = lambda: {"ok": True}
+            confine_attack.positive_control = lambda py: True
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                confine_attack.main(["--only", "no-such-attack", "--positive", str(bad)])
+            self.assertIn("NOT VALID", buf.getvalue())
+            bad.unlink()
+        finally:
+            confine.self_test, confine_attack.positive_control = saved
+
     def test_profile_quotes_paths(self):
         prof = confine.mac_profile('/tmp/a"b) (allow default', [], ["/bin/sh"], fork=False)
         self.assertNotIn("\n(allow default", prof)

@@ -355,13 +355,12 @@ enum Checks {
                                                     .background(Color(nsColor: .windowBackgroundColor)),
                                                   model: m, dark: dark)
                 case 23: shot = await Snapshot.png(Form {
-                                                    ModelSection(finderShown: .constant(false))
-                                                    DownloadedModelsSection(finderShown: .constant(false), plan: .constant(nil))
+                                                    ModelSection(picker: .constant(nil))
                                                   }.formStyle(.grouped).background(Color(nsColor: .windowBackgroundColor)),
                                                   model: m, dark: dark, size: CGSize(width: 480, height: 600))
-                case 24: shot = await Snapshot.png(ModelFinderSheet(shown: .constant(true))
+                case 24: shot = await Snapshot.png(ModelPickerSheet(mode: .use, close: {})
                                                     .background(Color(nsColor: .windowBackgroundColor)),
-                                                  model: m, dark: dark, size: CGSize(width: 560, height: 600))
+                                                  model: m, dark: dark, size: CGSize(width: 580, height: 640))
                 case 25: shot = await Snapshot.png(DeleteModelSheet(plan: m.previewDeletePlan
                                                                     ?? DeletePlan(ok: false, action: nil, id: "?")) {}
                                                     .background(Color(nsColor: .windowBackgroundColor)),
@@ -444,7 +443,7 @@ enum Checks {
         }
     }
 
-    // MARK: 0.1.7 M2: Settings > Model, the model finder, the delete sheet (sample data from core/model/finder.py)
+    // MARK: 0.1.7 M2 / 0.1.8: Settings > Model, the one model picker, the delete sheet (sample data from core/model/finder.py)
 
     static func finderSample(current: String? = "qwen3.5-4b", loaded: Bool = true, suggestion: String = "null",
                              advice: String = #"{"advice": "none", "text": null, "facts": []}"#,
@@ -477,12 +476,30 @@ enum Checks {
                 tight ? "needs about 4.6 GB of memory and this Mac has about 4.0 GB for models"
                       : "fits this Mac at 16K of context", here: false, fam: ("inkling", "Inkling", "I", 5), exp: true),
         ]
+        // 0.1.8: models from trusted Hugging Face accounts, one size each, with the other sizes
+        let hubState: String = tight ? "wont_fit" : "fits"
+        let hubContext: Int = tight ? 16384 : 65536
+        let hubWhy: String = tight ? "runs only at 16K of context here; Turtle needs 32K" : "fits this Mac at 64K of context"
+        let hubRow: String = #"""
+        {"id": "inkling-2-mini--unsloth--ud-q4_k_xl", "name": "Inkling 2 Mini (UD-Q4_K_XL)", "family": "inkling-2-mini",
+         "badge": {"key": "inkling", "label": "Inkling", "initial": "I", "tone": 5, "logo": null}, "format": "gguf",
+         "quant": "UD-Q4_K_XL", "size_gb": 3.9, "context_max": 262144,
+         "fit": {"state": "\#(hubState)", "context": \#(hubContext), "why": "\#(hubWhy)"},
+         "here": false, "in_use": false, "source": "hub", "experimental": false, "tested": false, "tags": [],
+         "account": "unsloth", "repo": "unsloth/Inkling-2-Mini-GGUF", "catalog_id": null, "other_sizes": [
+          {"id": "inkling-2-mini--unsloth--q8_0", "quant": "Q8_0", "size_gb": 6.8,
+           "fit": {"state": "fits", "context": 32768, "why": "fits this Mac at 32K of context"}},
+          {"id": "inkling-2-mini--unsloth--ud-q2_k_xl", "quant": "UD-Q2_K_XL", "size_gb": 2.4,
+           "fit": {"state": "fits", "context": 131072, "why": "fits this Mac at 128K of context"}}]}
+        """#
+        let all: [String] = rows + [hubRow]
         var cur = "null"
         if let c = current, let r = rows.first(where: { $0.contains("\"id\": \"\(c)\"") }) {
             cur = String(r.dropLast()) + #", "context": \#(tight ? 8192 : 16384), "loaded": \#(loaded)}"#
         }
         let json = #"{"machine": {"total_mb": \#(tight ? 8192 : 16384), "apple_silicon": true}, "current": \#(cur), "#
-            + #""rows": [\#(rows.joined(separator: ","))], "advice": \#(advice), "suggestion": \#(suggestion)}"#
+            + #""rows": [\#(all.joined(separator: ","))], "advice": \#(advice), "suggestion": \#(suggestion), "#
+            + #""hub_notes": [], "work_context": 32768}"#
         return try! ModelFinder.decode(Data(json.utf8))
     }
 
@@ -512,7 +529,7 @@ enum Checks {
         out.append(("settings-model-8gb-small-steps", s, 23))
         let f = model(state())
         f.finder = finderSample()
-        out.append(("sheet-model-finder", f, 24))
+        out.append(("sheet-model-picker", f, 24))
         let d = model(state())
         d.previewDeletePlan = DeletePlan(ok: true, action: "delete", id: "qwen3.5-9b", name: "Qwen3.5 9B (Q4_K_M)",
                                          bytes: 5_680_522_464, why: "frees 5.3 GB")

@@ -89,6 +89,12 @@ final class AppModel: ObservableObject {
     /// it helps)
     @Published var finder: ModelFinder?
     @Published var finderNote: String?
+    /// "Choose a Model..." outside Settings: Settings opens and shows the model picker at once (SettingsView reads
+    /// this and clears it)
+    @Published var showPicker = false
+    /// the picker is asking Hugging Face for the trusted accounts' models (`organism model hub --refresh`)
+    @Published var hubLooking = false
+    private var hubLookedAt: Date?
     @Published var foundModels: [FoundModel] = []
     @Published var roster: Roster?
     @Published var imageModels: [ImageModels.Row] = []
@@ -1238,6 +1244,24 @@ final class AppModel: ObservableObject {
         if let f { finder = f } else if let err { finderNote = "Models couldn't be listed: \(err)" }
     }
 
+    /// Open Settings with the model picker showing (the panel's Choose a Model... and the engine fixes).
+    func chooseModel() {
+        showPicker = true
+        windows.showSettings()
+    }
+
+    /// Ask Hugging Face again for the trusted accounts' models, then read the list. At most every 10 minutes;
+    /// when it fails (offline) the kept list is shown as it is.
+    func refreshHub() async {
+        guard !preview, !hubLooking else { return }
+        if let t = hubLookedAt, Date().timeIntervalSince(t) < 600 { return }
+        hubLooking = true
+        _ = await toolkit.run(["model", "hub", "--refresh", "--json"], timeout: 60)
+        hubLookedAt = Date()
+        hubLooking = false
+        await loadModels()
+    }
+
     /// Stop the model now; the next task loads it again.
     func unloadModel() async {
         guard !preview else { return }
@@ -1422,18 +1446,46 @@ final class AppModel: ObservableObject {
     }
 
     func importModel(_ url: URL, name: String? = nil) async -> Bool {
-        guard !preview else { return false }
+        guard let mid = await importedId(url, name: name) else { return false }
+        return await useModel(mid)
+    }
+
+    /// `organism model import`: the id Turtle gave the file (nil with the reason in error).
+    private func importedId(_ url: URL, name: String? = nil) async -> String? {
+        guard !preview else { return nil }
         var args = ["model", "import", url.path]
         if let n = name, !n.isEmpty { args += ["--name", n] }
         let r = await toolkit.run(args, timeout: 120)
-        guard r.ok else { error = "This model cannot be used: \(r.message)"; return false }
+        guard r.ok else { error = "This model cannot be used: \(r.message)"; return nil }
         await loadModels()
         let id = models.first { $0.path == url.path || $0.path == url.resolvingSymlinksInPath().path }?.id
             ?? r.out.range(of: "Use it: organism model use ").map {
                 String(r.out[$0.upperBound...].prefix { !$0.isNewline }).trimmingCharacters(in: .whitespaces)
             }
-        guard let mid = id, !mid.isEmpty else { error = "The model was added but could not be selected."; return false }
-        return await useModel(mid)
+        guard let mid = id, !mid.isEmpty else { error = "The model was added but could not be selected."; return nil }
+        return mid
+    }
+
+    /// The picker opened from "Models for each step": a model other apps keep is added (linked, never copied).
+    func addFoundToRoster(_ f: FoundModel) async -> Bool {
+        error = nil
+        if f.isServer {
+            error = "A model another app is serving can't be added to the steps. Use it as the main model instead."
+            return false
+        }
+        if let id = f.importedAs, !id.isEmpty { await addToRoster(id); return error == nil }
+        guard let mid = await importedId(URL(fileURLWithPath: f.path), name: f.name) else { return false }
+        await addToRoster(mid)
+        return error == nil
+    }
+
+    /// Choose a File... in the picker for "Models for each step": add the file, don't switch to it.
+    func addFileToRoster() async -> Bool {
+        guard let u = chooseModelFile() else { return false }
+        error = nil
+        guard let mid = await importedId(u) else { return false }
+        await addToRoster(mid)
+        return error == nil
     }
 
     func chooseModelFile() -> URL? {
@@ -1660,7 +1712,7 @@ final class AppModel: ObservableObject {
 
     func engineFix(_ f: EngineFix) async {
         switch f {
-        case .chooseModel: windows.showSettings()
+        case .chooseModel: chooseModel()
         case .useUnsloth: await useUnsloth()
         case .startUnsloth: await startUnslothFirst()
         case .freeMemory: await retryEngine()

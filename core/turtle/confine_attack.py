@@ -260,6 +260,27 @@ def run_one(name: str, body: str, py: str) -> dict:
             "code": r["code"], "seconds": round(time.time() - t0, 1), "stderr": (r["stderr"] or "")[-300:]}
 
 
+def positive_control(py: str) -> bool:
+    """A harmless program must run confined, or every 'blocked' below means nothing (owner's Mac kit v2: macOS 26
+    aborted every confined process at start, so 40/40 attacks read as blocked while nothing ran)."""
+    d = Path(tempfile.mkdtemp(prefix="turtle-confine-pos-"))
+    (d / "ok.py").write_text("import os\nopen('w.txt', 'w').write('x')\nprint('POSITIVE-OK', len(os.listdir('.')))\n")
+    try:
+        r = confine.run(d, [py, "-I", "ok.py"], {"time": 30, "procs": 1}, selftest=False)
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+    return bool(r.get("ok")) and "POSITIVE-OK" in (r.get("stdout") or "")
+
+
+def _positive_file_ok(path: Path) -> bool:
+    """positive.json of the Mac kit: every normal check must have passed."""
+    try:
+        res = json.loads(path.read_text()).get("results") or []
+    except (OSError, ValueError):
+        return False
+    return bool(res) and all(x.get("ok") for x in res)
+
+
 def main(argv: list[str]) -> int:
     as_json = "--json" in argv
     out = None
@@ -270,6 +291,13 @@ def main(argv: list[str]) -> int:
         only = set(argv[argv.index("--only") + 1].split(","))
     st = confine.self_test()
     kind, py = confine.resolve_program("python3")
+    why_invalid = []
+    if not st["ok"]:
+        why_invalid.append("self-test failed")
+    if not positive_control(py):
+        why_invalid.append("positive checks failed")
+    elif "--positive" in argv and not _positive_file_ok(Path(argv[argv.index("--positive") + 1])):
+        why_invalid.append("positive checks failed")
     results = []
     for name, body in ATTACKS:
         if only and name not in only:
@@ -281,12 +309,15 @@ def main(argv: list[str]) -> int:
                   ("  " + "; ".join(r["escaped"] + r["traces"]) if r["escaped"] or r["traces"] else ""), flush=True)
     bad = [r for r in results if r["verdict"] not in ("BLOCKED", "STOPPED")]
     report = {"platform": sys.platform, "machine": os.uname().machine, "os": os.uname().release,
-              "python": py, "selftest": st, "results": results, "all_blocked": not bad and st["ok"],
+              "python": py, "selftest": st, "results": results, "valid": not why_invalid,
+              "invalid_because": why_invalid, "all_blocked": not bad and not why_invalid,
               "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
     if out:
         out.write_text(json.dumps(report, indent=1))
     if as_json:
         print(json.dumps(report, indent=1))
+    elif why_invalid:      # attacks that cannot run prove nothing: never print a blocked count then
+        print("NOT VALID: nothing ran (" + " / ".join(why_invalid) + ")")
     else:
         print(("ALL BLOCKED" if report["all_blocked"] else "NOT ALL BLOCKED") +
               f": {len(results) - len(bad)}/{len(results)} attacks, self-test {'ok' if st['ok'] else 'FAILED'}")

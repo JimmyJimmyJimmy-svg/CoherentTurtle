@@ -262,6 +262,14 @@ MAC_SYSCTL_PREFIX = ("hw.", "machdep.cpu.", "kern.os", "sysctl.proc_translated",
 MAC_SYSCTL_NAMES = ("kern.hostname", "kern.version", "kern.boottime", "kern.argmax", "kern.maxfilesperproc",
                     "kern.maxfiles", "kern.secure_kernel", "kern.usrstack64", "kern.ngroups", "kern.maxproc",
                     "kern.maxprocperuid", "vm.memory_pressure", "vm.loadavg")
+# macOS 26 (25D125): every process (python3.12, sh) aborts with SIGABRT at start when these two sysctls or reading
+# the "/" directory itself are denied (owner's confine kit v2: 5/5 positive checks died, exit 134, empty stderr).
+# Read-only, by exact name; "/" as a literal (its own entries), never subpath "/" (that would open every file).
+MAC_STARTUP_SYSCTLS = ("security.mac.lockdown_mode_state", "kern.bootargs")
+MAC_STARTUP_RULES = (
+    "(allow sysctl-read " + " ".join(f'(sysctl-name "{n}")' for n in MAC_STARTUP_SYSCTLS) + ")",
+    '(allow file-read-data (literal "/"))',
+)
 
 
 def mac_profile(scratch: str, reads: list[str], execs: list[str], fork: bool) -> str:
@@ -281,6 +289,7 @@ def mac_profile(scratch: str, reads: list[str], execs: list[str], fork: bool) ->
         # loading the program's own libraries (Python's lib-dynload, node's addons) needs this under deny-default
         f"(allow file-map-executable {r} {ex})",
         f"(allow sysctl-read {sy})",
+        *MAC_STARTUP_RULES,
         "(allow signal (target same-sandbox))",
         "(allow process-info* (target self))",
         "(allow process-info-pidinfo (target same-sandbox))",

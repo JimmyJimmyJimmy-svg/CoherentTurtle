@@ -222,6 +222,11 @@ def _budget_watch(root: Path, member: str, pipe: str, log_p: Path, child, stop: 
                 if ctx["marks"]["too_small"]:
                     events.emit(root, "context_too_small", member=member, first=ctx["marks"]["first"],
                                 budget=b["budget"], by=member, via="water")
+                    if ctx["marks"].get("hopeless") and not ctx["ended"]:
+                        # 0.1.8-test.4: no room for one step of work: end now, say why, never continue (it would loop)
+                        ctx["hopeless"] = True
+                        end_now()
+                        continue
             mk = ctx["marks"]
             if mk["too_small"] or ctx["ended"]:
                 continue
@@ -463,7 +468,14 @@ def main(argv: list[str]) -> int:
         stopped = stop_mark.is_file() and float(json.loads(stop_mark.read_text()).get("t") or 0) >= t0 - 1
     except (OSError, ValueError):
         stopped = False
-    if b and not stopped and (ctx["ended"] or (ctx["warned"] and outcome["kind"] == "ok")):
+    if b and not stopped and ctx.get("hopeless"):
+        first = int((ctx["marks"] or {}).get("first") or 0)
+        outcome = {"kind": "context_too_small", "detail": outcome.get("detail", ""),
+                   "text": f"the model's context is too small for this work: the start of the session alone used "
+                           f"about {first:,} of its {b['budget']:,} tokens",
+                   "next": "choose a model that runs here with at least 32K of context (Settings > Model); not "
+                           "continued (it would only start again and run out)"}
+    elif b and not stopped and (ctx["ended"] or (ctx["warned"] and outcome["kind"] == "ok")):
         outcome = {"kind": "context_budget", "detail": outcome.get("detail", ""),
                    "text": f"the session used its context budget (about {ctx['peak']:,} of {b['budget']:,} tokens)"
                            + (" and was ended between two steps" if ctx["ended"] else " and wrapped up"),

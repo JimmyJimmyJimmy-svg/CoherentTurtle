@@ -67,10 +67,11 @@ def quant(*names: str | None) -> str | None:
 
 # ------------------------------------------------------------------ fit badge
 def fit_badge(fit, size_bytes: int, kv1k: float | None, want: int | None, ram_mb: int,
-              path: Path | None = None) -> dict:
+              path: Path | None = None, expert_mb: float = 0) -> dict:
     """{state: fits|tight|wont_fit|unknown, context, why} for a GGUF text model on this machine. fits = it runs at the
     context small jobs need (16K, or its own smaller default); tight = only at a smaller context (Turtle then works in
-    smaller steps); wont_fit = not even at 8K. fit = the found module (one rule for every caller)."""
+    smaller steps); wont_fit = not even at 8K, or (0.1.8-test.4) below WORK_CTX on a Mac above SMALL_MAC_MB (context
+    then says what it would get). fit = the found module (one rule for every caller)."""
     if not ram_mb:
         return {"state": "unknown", "context": None, "why": "this Mac's memory could not be read"}
     if path is not None and path.is_file():
@@ -79,12 +80,14 @@ def fit_badge(fit, size_bytes: int, kv1k: float | None, want: int | None, ram_mb
         if not cx:
             return {"state": "wont_fit", "context": None, "why": g.get("why") or "too big for this Mac"}
     else:
-        cx, note = fit.fit_context(size_bytes / (1 << 20), kv1k, ram_mb, want), ""
+        cx, note = fit.fit_context(size_bytes / (1 << 20), kv1k, ram_mb, want, expert_mb), ""
         if not cx:
             need = fit.need_mb(size_bytes / (1 << 20), kv1k, fit.MIN_CTX)
             return {"state": "wont_fit", "context": None,
                     "why": f"needs about {need / 1024:.1f} GB of memory and this Mac has about "
                            f"{fit.model_budget_mb(ram_mb) / 1024:.1f} GB for models"}
+    if fit.below_floor(cx, ram_mb):        # 0.1.8-test.4: not offered as the working model (owner: 32K minimum)
+        return {"state": "wont_fit", "context": cx, "why": fit.floor_why(cx)}
     enough = min(fit.SMALL_CTX, int(want or fit.SMALL_CTX))
     if cx >= enough:
         return {"state": "fits", "context": cx, "why": note or f"fits this Mac at {cx // 1024}K of context"}
@@ -92,10 +95,14 @@ def fit_badge(fit, size_bytes: int, kv1k: float | None, want: int | None, ram_mb
             "why": note or f"fits only at {cx // 1024}K of context here: Turtle works in smaller steps (slower)"}
 
 
-def lamq_badge(lamq, c: dict, ram_mb: int, apple: bool) -> dict:
+def lamq_badge(lamq, c: dict, ram_mb: int, apple: bool, fit=None) -> dict:
     f = lamq.fit(c.get("resident_mb") or 0, ram_mb, apple, c.get("streams", False))
     if not f["ok"]:
         return {"state": "wont_fit", "context": None, "why": f["why"]}
+    if fit is not None and fit.below_floor(c.get("context"), ram_mb):
+        return {"state": "wont_fit", "context": c.get("context"),
+                "why": f"this build runs at {int(c.get('context')) // 1024}K of context; Turtle needs at least "
+                       f"{fit.WORK_CTX // 1024}K to plan and work on this Mac. Choose another model"}
     if c.get("streams"):
         return {"state": "tight", "context": c.get("context"), "why": f["note"] or "part of it is read from the disk"}
     return {"state": "fits", "context": c.get("context"), "why": f"fits this Mac at {int(c.get('context') or 0) // 1024}K"
@@ -121,8 +128,9 @@ def rows(mm, ram_mb: int, apple: bool, ch: dict | None) -> list[dict]:
         lam = c.get("format") == "lamq"
         e = have.get(c["id"])
         p = Path(e["path"]) if e and not lam else None
-        fb = (lamq_badge(mm.lamq, c, ram_mb, apple) if lam
-              else fit_badge(fit, c["size"], c.get("kv_mb_per_1k"), c.get("context"), ram_mb, p))
+        fb = (lamq_badge(mm.lamq, c, ram_mb, apple, fit) if lam
+              else fit_badge(fit, c["size"], c.get("kv_mb_per_1k"), c.get("context"), ram_mb, p,
+                             c["size"] * float(c.get("expert_share") or 0) / (1 << 20)))
         out.append({"id": c["id"], "name": c["name"], "badge": badge(c["name"], c.get("file"), c.get("repo")),
                     "format": c["format"], "quant": quant(c.get("file"), c["name"]) if not lam else "LookAtMyQuant",
                     "size_gb": round(c["size"] / (1 << 30), 1), "context_max": c.get("context"),
@@ -136,11 +144,11 @@ def rows(mm, ram_mb: int, apple: bool, ch: dict | None) -> list[dict]:
         size = 0
         if e.get("format") == "gguf" and p.is_file():
             size = sum(x.stat().st_size for x in fit.split_parts(p) if x.is_file())
-            fb = fit_badge(fit, size, None, e.get("context"), ram_mb, p)
+            fb = fit_badge(fit, size, None, e.get("context") or fit.native_context(p), ram_mb, p)
         elif e.get("format") == "lamq":
             li = mm.lamq.info(p) or {}
             fb = lamq_badge(mm.lamq, {"resident_mb": li.get("resident_mb") or 0, "context": e.get("context")},
-                            ram_mb, apple) if li else {"state": "unknown", "context": None,
+                            ram_mb, apple, fit) if li else {"state": "unknown", "context": None,
                                                        "why": "not a LookAtMyQuant folder this version can read"}
         else:
             why = mm.mlx_cannot_run(p) if p.is_dir() else "not found"
@@ -150,8 +158,9 @@ def rows(mm, ram_mb: int, apple: bool, ch: dict | None) -> list[dict]:
         out.append({"id": mid, "name": name, "badge": badge(name, p.name), "format": e.get("format"),
                     "quant": quant(p.name, name), "size_gb": round(size / (1 << 30), 1) if size else None,
                     "context_max": e.get("context"), "fit": fb, "here": True, "in_use": mid == cur,
-                    "source": "imported", "experimental": False, "tested": False, "licence": None,
-                    "for": None, "tags": tags(name, size)})
+                    "source": "hub" if e.get("source") == "hub" else "imported", "experimental": False,
+                    "tested": False, "licence": e.get("licence"), "account": (e.get("repo") or "").split("/")[0]
+                    or None, "for": None, "tags": tags(name, size)})
     return out
 
 
@@ -217,6 +226,23 @@ def finder(mm, root: Path | None, search: str | None = None, fits_only: bool = F
             adv = advmod.for_root(root, ram_mb=ram)
         except Exception as e:       # noqa: BLE001  (the finder works without the advisor; said, not hidden)
             adv = {"advice": "none", "text": None, "facts": [], "error": str(e)[:200]}
+    hub_notes: list = []
+    try:          # 0.1.8-test.4: one picker. Models from trusted Hugging Face accounts (kept list; the app refreshes
+        import hub as hubmod      # it with `organism model hub --refresh` when the picker opens): one quant per model
+        hrows, hub_notes = hubmod.rows(mm, ram)
+        here_ids = {r["id"] for r in rs}
+        for h in hrows:
+            if h["id"] in here_ids:
+                continue                  # downloaded already: listed as a model on this Mac
+            cid = h.get("catalog_id")
+            crow = next((r for r in rs if r["id"] == cid), None) if cid else None
+            if crow is not None and (crow["here"] or crow["in_use"]):
+                continue                  # the tested catalog copy is here: it stays the one shown
+            if crow is not None:
+                rs.remove(crow)           # the per-Mac quant replaces the fixed catalog file in the list
+            rs.append(h)
+    except Exception as e:    # noqa: BLE001  (the picker works without the Hugging Face list; said, not hidden)
+        hub_notes = [f"the Hugging Face list could not be read: {str(e)[:160]}"]
     cur = next((x for x in rs if x["in_use"]), None)
     if cur is None and ch and ch.get("engine") == "unsloth":
         cur = {"id": ch.get("model"), "name": ch.get("api_model") or "Unsloth Studio", "badge": badge(
@@ -228,7 +254,8 @@ def finder(mm, root: Path | None, search: str | None = None, fits_only: bool = F
     return {"machine": {"total_mb": ram, "budget_mb": mm.fitmod.model_budget_mb(ram) if ram else None,
                         "apple_silicon": apple},
             "current": cur, "rows": select(rs, search, fits_only, tag), "count_all": len(rs),
-            "advice": adv, "suggestion": suggestion(mm, rs, ch, adv)}
+            "advice": adv, "suggestion": suggestion(mm, rs, ch, adv), "hub_notes": hub_notes,
+            "work_context": mm.fitmod.WORK_CTX}
 
 
 # ------------------------------------------------------------------ delete
@@ -303,6 +330,15 @@ def delete_plan(mm, root: Path | None, mid: str) -> dict:
         mp = eng.get("model_path")
         if mp and (mm._same_file(mp, str(p)) or (p.is_dir() and _inside(Path(mp), p))):
             return dict(out, ok=False, action=None, why="a running Turtle engine has this model loaded: unload it first")
+    ie = mm.index().get("models", {}).get(mid) or {}
+    if ie.get("source") == "hub" and ie.get("dir"):
+        # 0.1.8-test.4: a quant Turtle downloaded from Hugging Face: its own folder (all parts) inside the model folder
+        d = Path(ie["dir"])
+        if not _inside(d, mm.models_dir()) or d.is_symlink() or not d.is_dir():
+            return dict(out, ok=False, action=None, why="its folder is not inside Turtle's model folder: Turtle never "
+                                                        "deletes it")
+        size = _tree_bytes(d)
+        return dict(out, action="delete", path=str(d), bytes=size, why=f"frees {size / (1 << 30):.1f} GB")
     if mid in mm.index().get("models", {}) and not any(c["id"] == mid for c in mm.catalog()):
         # anything added from the owner's own files (whatever its entry says) is forgotten, never deleted
         return dict(out, action="forget", why="a model you added from your own files: Turtle forgets it; your file "
@@ -326,6 +362,14 @@ def do_delete(mm, root: Path | None, mid: str) -> dict:
         ix = mm.index()
         ix["models"].pop(mid, None)
         mm.save_index(ix)
+    elif (mm.index().get("models", {}).get(mid) or {}).get("source") == "hub":
+        free0 = shutil.disk_usage(mm.models_dir()).free
+        shutil.rmtree(pl["path"])
+        ix = mm.index()
+        ix["models"].pop(mid, None)
+        mm.save_index(ix)
+        measured = shutil.disk_usage(mm.models_dir()).free - free0
+        pl["freed_bytes"] = measured if measured > 0 else pl["bytes"]
     else:
         p = Path(pl["path"])
         free0 = shutil.disk_usage(mm.models_dir()).free
