@@ -222,12 +222,10 @@ def pad(b: bytes) -> bytes:
 # ---------------------------------------------------------------- the store
 
 def home() -> Path:
-    env = os.environ.get("MESH_HOME")
-    if env:
-        return Path(env) / "projects"
-    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "lib"))
-    from organism_common import org_root
-    return org_root() / ".organism" / "mesh" / "projects"
+    """<mesh home>/projects (mesh.home(): private state since 0.1.8-test.6, moved there once from the turtle folder)."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import mesh as _mesh           # noqa: E402
+    return _mesh.home() / "projects"
 
 
 class Home:

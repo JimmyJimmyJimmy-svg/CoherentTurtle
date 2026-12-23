@@ -65,6 +65,9 @@ public final class Toolkit {
         env["PATH"] = [kit.appendingPathComponent(".tools/bin").path, kit.appendingPathComponent("bin").path,
                        "/usr/bin", "/bin", "/usr/sbin", "/sbin"].joined(separator: ":")
         env["PYTHONDONTWRITEBYTECODE"] = "1"
+        // the frontier keys are this app's own Keychain items, handed to a command on stdin; the toolkit never reads
+        // the Keychain itself when the app runs it (core/router/router.py app_keys; 0.1.8-test.6)
+        env["TURTLE_KEYS"] = "app"
         if let o = organism { env["ORGANISM_ROOT"] = o.path }
         for (k, v) in extraEnvironment { env[k] = v }
         for (k, v) in extra { env[k] = v }

@@ -159,12 +159,17 @@ def pid_path() -> Path:
 def stop_stale():
     """F7: a turtle-net that no longer answers (hung, or left from an earlier run) is stopped before a new one starts.
     Only a process whose program name is turtle-net is signalled."""
+    stop_pidfile(pid_path())
+
+
+def stop_pidfile(pf: Path):
+    """Stop the turtle-net named by this pid file (also the one of the pre-test.6 mesh folder, mesh._move_old)."""
     try:
-        pid = int(pid_path().read_text().strip())
+        pid = int(pf.read_text().strip())
     except (OSError, ValueError):
         return
     try:
-        name = subprocess.run(["ps", "-p", str(pid), "-o", "comm="], capture_output=True, text=True,
+        name = subprocess.run(["ps", "-ww", "-p", str(pid), "-o", "comm="], capture_output=True, text=True,
                               timeout=5).stdout.strip()
     except (OSError, subprocess.SubprocessError):
         return
@@ -180,7 +185,7 @@ def stop_stale():
                 break
             time.sleep(0.1)
     try:
-        pid_path().unlink()
+        pf.unlink()
     except OSError:
         pass
 

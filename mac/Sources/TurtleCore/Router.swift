@@ -23,7 +23,8 @@ public enum RouterCommands {
     /// Read the model lists and prices from the providers again (nobody types a price). nil = every connected
     /// provider; ifOlder = only those read more than a day ago (the settings view opening).
     public static func pricesRefresh(provider: String? = nil, ifOlder: Bool = false) -> [String] {
-        ["router", "prices", "refresh"] + (provider.map { [$0] } ?? []) + (ifOlder ? ["--if-older"] : []) + ["--json"]
+        ["router", "prices", "refresh"] + (provider.map { [$0] } ?? []) + (ifOlder ? ["--if-older"] : [])
+            + ["--keys-stdin", "--json"]
     }
     /// above the toolkit's own worst case for reading four providers' lists (30 s per request, a few pages each)
     public static let pricesTimeout: TimeInterval = 300
@@ -35,7 +36,11 @@ public enum RouterCommands {
     public static func agree(_ job: String, askSha: String, remember: Bool = false) -> [String] {
         ["router", "agree", job, "--ask-sha", askSha] + (remember ? ["--remember"] : []) + ["--json"]
     }
-    public static func send(_ job: String) -> [String] { ["router", "send", job, "--json"] }
+    /// send and prices refresh get the key(s) on stdin from the app's own Keychain items (KeyStore.input)
+    public static func send(_ job: String) -> [String] { ["router", "send", job, "--keys-stdin", "--json"] }
+    /// keys kept by builds before 0.1.8-test.6 (/usr/bin/security items): handed to the app once, then forgotten
+    public static let legacyKeys = ["router", "keys", "legacy", "--json"]
+    public static let forgetLegacyKeys = ["router", "keys", "legacy", "--forget", "--json"]
     public static func cancel(_ job: String) -> [String] { ["router", "cancel", job, "--json"] }
 
     /// above the router's own worst case (git per repository + provider wait 630 s + staging), so the app never

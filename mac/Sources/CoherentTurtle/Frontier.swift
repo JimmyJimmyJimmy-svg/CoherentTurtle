@@ -4,8 +4,8 @@ import TurtleCore
 
 // 0.1.8-test.1 (owner 2026-12-21): "People can use their existing subscriptions/keys for the hardest tasks if they want
 // to, while free users get as much power and value as possible." Local stays the default. Settings > Frontier models
-// connects a provider with the person's own API key (kept in the Keychain by the toolkit) and sets the spend caps;
-// prices are read from the providers by the toolkit and shown read-only (owner 2026-12-23: nobody types a price); the
+// connects a provider with the person's own API key (kept in the Keychain by this app, KeyStore; 0.1.8-test.6) and
+// sets the spend caps; prices are read from the providers by the toolkit and shown read-only (owner 2026-12-23: nobody types a price); the
 // ask window shows exactly what one send would take out of this Mac and sends it only on their yes (one
 // yes = one send). Every button runs one toolkit command (`organism router ... --json`, core/router/router.py;
 // RouterCommands in TurtleCore); every rule and refusal is the toolkit's, shown in its own words.
@@ -26,6 +26,10 @@ final class RouterModel: ObservableObject {
     @Published var shownJob: String?
     var preview = false
     private var reading = false
+    /// keys kept by builds before 0.1.8-test.6 were looked at in this run of the app (adoptLegacyKeys)
+    private var legacyDone = false
+    private var legacyRunning = false
+    static let allProviders = ["openrouter", "openai", "anthropic", "google"]
 
     static func call<T: Decodable>(_ t: Toolkit, _ args: [String], as: T.Type, timeout: TimeInterval = 60,
                                    input: Data? = nil) async -> (T?, String?) {
@@ -41,6 +45,7 @@ final class RouterModel: ObservableObject {
         if quiet && reading { return status }
         reading = true
         defer { reading = false }
+        await adoptLegacyKeys(t)
         let (s, e) = await RouterModel.call(t, RouterCommands.status, as: RouterStatus.self)
         if let s = s {
             if s != status { status = s }
@@ -75,15 +80,59 @@ final class RouterModel: ObservableObject {
 
     /// The key goes to the toolkit on stdin only (never in the arguments, never logged). The toolkit checks it by
     /// reading the provider's model list (and prices) before keeping it, so this can take a while.
+    /// 0.1.8-test.6: the key is kept by this app (KeyStore: its own Keychain item) only after the toolkit says the
+    /// provider accepted it; if the Keychain does not keep it, the connection is undone at once.
     func connect(_ t: Toolkit, provider: String, key: String) async -> String? {
-        await change(t, RouterCommands.connect(provider), as: RouterConnected.self, input: Router.keyInput(key),
-                     timeout: RouterCommands.pricesTimeout)
+        guard !preview else { return nil }
+        await adoptLegacyKeys(t)
+        if let e = await change(t, RouterCommands.connect(provider), as: RouterConnected.self,
+                                input: Router.keyInput(key), timeout: RouterCommands.pricesTimeout) {
+            return e
+        }
+        guard KeyStore.put(provider, key) else {
+            _ = await change(t, RouterCommands.revoke(provider), as: RouterRevoked.self)
+            let e = "The key works, but your Mac's Keychain did not keep it, so nothing was connected. Try again."
+            note = e
+            return e
+        }
+        return nil
     }
 
+    /// The kill switch: this app's key item goes first (a send already running keeps only what it was given), then the
+    /// toolkit refuses new sends and stops one in progress.
     func revoke(_ t: Toolkit, provider: String) async {
+        guard !preview else { return }
+        KeyStore.delete(provider)
         _ = await change(t, RouterCommands.revoke(provider), as: RouterRevoked.self)
         await loadAsks(t)
     }
+
+    /// Keys connected with builds before 0.1.8-test.6 were /usr/bin/security items (readable by any program of the
+    /// user's without asking). Once per run of the app: the toolkit hands them over, this app keeps each as its own
+    /// item, and only when every one is kept are the old items deleted. A failure leaves the old items in place and is
+    /// tried again on the next run.
+    func adoptLegacyKeys(_ t: Toolkit) async {
+        guard !preview, !legacyDone, !legacyRunning else { return }
+        legacyRunning = true
+        defer { legacyRunning = false }
+        legacyDone = true          // one try per run of the app (never a Keychain read on every poll)
+        let (k, e) = await RouterModel.call(t, RouterCommands.legacyKeys, as: RouterLegacyKeys.self)
+        guard e == nil, let keys = k?.keys, !keys.isEmpty else { return }
+        var kept = true
+        for (p, v) in keys {
+            switch KeyStore.has(p) {
+            case .some(true): continue                 // a key this app already keeps is newer: it stays
+            case .some(false): if !KeyStore.put(p, v) { kept = false }
+            case .none: kept = false                   // macOS did not answer: keep the old item, try next run
+            }
+        }
+        if kept {
+            _ = await RouterModel.call(t, RouterCommands.forgetLegacyKeys, as: RouterLegacyForgotten.self)
+        }
+    }
+
+    /// The stdin line with the keys for these providers (this app's items).
+    private func keys(_ providers: [String]) -> Data { KeyStore.input(providers) }
 
     func setCaps(_ t: Toolkit, job: Double?, week: Double?) async -> String? {
         await change(t, RouterCommands.cap(job: job, week: week), as: RouterCaps.self)
@@ -93,9 +142,14 @@ final class RouterModel: ObservableObject {
     /// (no busy state; a provider that could not be read shows its own line). Otherwise: Check Prices Now.
     func checkPrices(_ t: Toolkit, ifOlder: Bool = false) async {
         guard !preview else { return }
+        await adoptLegacyKeys(t)
+        // only the connected providers' items are read (each read of an item may show a macOS prompt)
+        let connected = status?.providers.filter { $0.connected }.map { $0.id } ?? RouterModel.allProviders
+        let input = keys(connected)
         if ifOlder {
             let (_, e) = await RouterModel.call(t, RouterCommands.pricesRefresh(ifOlder: true),
-                                                as: RouterPricesChecked.self, timeout: RouterCommands.pricesTimeout)
+                                                as: RouterPricesChecked.self, timeout: RouterCommands.pricesTimeout,
+                                                input: input)
             if let e = e { note = e }
             await load(t, quiet: true)
             return
@@ -103,7 +157,7 @@ final class RouterModel: ObservableObject {
         busy = true
         defer { busy = false }
         let (_, e) = await RouterModel.call(t, RouterCommands.pricesRefresh(), as: RouterPricesChecked.self,
-                                            timeout: RouterCommands.pricesTimeout)
+                                            timeout: RouterCommands.pricesTimeout, input: input)
         note = e
         await load(t)
         await loadAsks(t)
@@ -129,8 +183,9 @@ final class RouterModel: ObservableObject {
             await load(t, quiet: true)
             return
         }
+        await adoptLegacyKeys(t)
         let (_, se) = await RouterModel.call(t, RouterCommands.send(a.job), as: RouterResult.self,
-                                             timeout: RouterCommands.sendTimeout)
+                                             timeout: RouterCommands.sendTimeout, input: keys([a.provider]))
         await loadAsks(t)
         await load(t, quiet: true)
         // the outcome is kept on the ask (result.files or result.error); a send refused before it left has none

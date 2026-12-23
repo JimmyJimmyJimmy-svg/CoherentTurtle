@@ -21,6 +21,7 @@ projects and internet connections behind them; `mesh on --agree-all V` agrees to
 """
 import base64
 import calendar
+import contextlib
 import fcntl
 import hashlib
 import hmac
@@ -178,12 +179,126 @@ class Refused(Exception):
 # ---------------------------------------------------------------- store
 
 def home() -> Path:
+    """The mesh folder: the turtle's identity seed, link secrets, links, ledgers, projects and turtle-net's folder.
+    0.1.8-test.6: private, ~/.local/state/organism/<id>/mesh, OUTSIDE the turtle folder tasks work in; on a Mac the
+    turn sandbox denies reading and writing it (core/turtle/access.py), so a task can neither read the keys nor change
+    the links. Before test.6 it was <turtle folder>/.organism/mesh: moved here once, by the first mesh command run
+    outside a task (the app's), see _move_old. MESH_HOME (tests, a person's own setup) is used as given."""
     env = os.environ.get("MESH_HOME")
     if env:
         return Path(env)
     sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "lib"))
     from organism_common import org_root
-    return org_root() / ".organism" / "mesh"
+    root = org_root()
+    new = private_home(root)
+    old = root / ".organism" / "mesh"
+    if os.path.lexists(old):
+        if _in_task() and not os.path.lexists(new):
+            # never let a task start a fresh mesh (a new identity) while the real one waits to be moved
+            raise Refused("the mesh is being moved to Turtle's private folder; open the app (not from a task)")
+        _move_old(old, new)
+    return new
+
+
+def private_home(root: Path) -> Path:
+    """~/.local/state/organism/<organism id>/mesh (next to the turtle's private state, core/turtle/slot.py)."""
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "core" / "turtle"))
+    import slot                    # noqa: E402
+    return slot.state_base() / slot.org_id(root) / "mesh"
+
+
+def _in_task() -> bool:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "lib"))
+    import organism_common as oc   # noqa: E402
+    return bool(os.environ.get("ORGANISM_TURN")) or oc.member_session()
+
+
+def _move_old(old: Path, new: Path) -> None:
+    """Move the pre-test.6 mesh folder into private state, keeping every key and link (the same identity, the same link
+    secrets, turtle-net's transport key: linked turtles see no change). Never from inside a task (a task never moves
+    keys; on a Mac it could not write the private folder anyway), never through a link planted in the turtle folder.
+    The old folder was writable by tasks, so it is COPIED, not renamed: only regular files and folders, each file into
+    a new inode (a hard link a task left in the turtle folder does not follow the key), no symbolic links (a planted
+    net -> <turtle folder>/x would have put turtle-net's transport key back in reach), no sockets; the old folder is
+    removed only after the copy is complete in place. A turtle-net still running from the old folder is stopped first
+    (the app starts it again from the new one). If a private mesh folder already exists, what is in the turtle folder
+    is NOT merged into it (it may be something a task wrote): it is set aside in private state as mesh.old-<UTC>."""
+    if old.is_symlink() or not old.is_dir() or _in_task():
+        return
+    base = new.parent
+    try:
+        base.mkdir(mode=0o700, parents=True, exist_ok=True)
+        lf = open(base / ".mesh_move.lock", "a")
+    except OSError:
+        return
+    try:
+        fcntl.flock(lf, fcntl.LOCK_EX)
+        if old.is_symlink() or not old.is_dir():
+            return                 # another process moved it meanwhile
+        import net                 # noqa: E402  (the only module that stops turtle-net)
+        net.stop_pidfile(old / "net" / "turtle-net.pid")
+        for t in base.glob(".mesh_copy.*"):          # a copy an earlier, interrupted move left
+            shutil.rmtree(t, ignore_errors=True)
+        dest = new
+        if os.path.lexists(new):
+            dest = base / ("mesh.old-" + time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + "-" + secrets.token_hex(3))
+        tmp = base / (".mesh_copy." + secrets.token_hex(4))
+        try:
+            skipped = _copy_plain(old, tmp)
+            os.rename(tmp, dest)
+            for d in (dest, base):             # the new folder is on disk before the old one goes
+                dfd = os.open(d, os.O_RDONLY)
+                try:
+                    os.fsync(dfd)
+                finally:
+                    os.close(dfd)
+        except OSError as e:       # never carry on with an empty mesh while the links are still in the old folder
+            shutil.rmtree(tmp, ignore_errors=True)
+            raise Refused(f"the mesh folder could not be moved out of the Turtle folder ({e.strerror or e}); "
+                          f"nothing was changed in {old}")
+        if skipped:
+            with contextlib.suppress(OSError):
+                _write(dest / "moved_skipped.json", {"at": iso(), "skipped": skipped[:200]}, private=True)
+        shutil.rmtree(old, ignore_errors=True)
+        if os.path.lexists(old):           # could not be removed (a folder without write permission): never copied
+            with contextlib.suppress(OSError):           # again; set aside where turns may not read it either
+                os.rename(old, old.with_name("mesh.moved-" + time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())))
+    finally:
+        fcntl.flock(lf, fcntl.LOCK_UN)
+        lf.close()
+
+
+def _copy_plain(src: Path, dst: Path) -> list:
+    """Copy folders and regular files only, never following a link, each file into a new inode (mode 0600, folders
+    0700). Returns what was left out (links, sockets, other special files) relative to src."""
+    skipped = []
+    os.mkdir(dst, 0o700)
+    def refuse(e):
+        raise e                    # a folder that cannot be read: refuse the move instead of leaving keys behind
+    for dirpath, dirnames, filenames in os.walk(src, followlinks=False, onerror=refuse):
+        rel = os.path.relpath(dirpath, src)
+        out = dst if rel == "." else dst / rel
+        rel = "" if rel == "." else rel
+        for n in list(dirnames):
+            st = os.lstat(os.path.join(dirpath, n))
+            if stat.S_ISDIR(st.st_mode):
+                os.mkdir(out / n, 0o700)
+            else:                  # a link to a folder: not entered, not copied
+                dirnames.remove(n)
+                skipped.append(os.path.join(rel, n))
+        for n in filenames:
+            sp = os.path.join(dirpath, n)
+            st = os.lstat(sp)
+            if not stat.S_ISREG(st.st_mode):
+                skipped.append(os.path.join(rel, n))
+                continue
+            fd = os.open(sp, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+            with os.fdopen(fd, "rb") as fi, open(os.open(out / n, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600),
+                                                 "wb") as fo:
+                shutil.copyfileobj(fi, fo)
+                fo.flush()
+                os.fsync(fo.fileno())
+    return skipped
 
 
 def now() -> float:

@@ -234,9 +234,11 @@ final class RouterTests: XCTestCase {
         XCTAssertEqual(RouterCommands.revoke("openai"), ["router", "revoke", "openai", "--json"])
         XCTAssertEqual(RouterCommands.cap(job: 0.4, week: 7), ["router", "cap", "--job", "0.4", "--week", "7", "--json"])
         XCTAssertEqual(RouterCommands.cap(job: nil, week: 9), ["router", "cap", "--week", "9", "--json"])
-        XCTAssertEqual(RouterCommands.pricesRefresh(), ["router", "prices", "refresh", "--json"])
-        XCTAssertEqual(RouterCommands.pricesRefresh(provider: "openai"), ["router", "prices", "refresh", "openai", "--json"])
-        XCTAssertEqual(RouterCommands.pricesRefresh(ifOlder: true), ["router", "prices", "refresh", "--if-older", "--json"])
+        XCTAssertEqual(RouterCommands.pricesRefresh(), ["router", "prices", "refresh", "--keys-stdin", "--json"])
+        XCTAssertEqual(RouterCommands.pricesRefresh(provider: "openai"),
+                       ["router", "prices", "refresh", "openai", "--keys-stdin", "--json"])
+        XCTAssertEqual(RouterCommands.pricesRefresh(ifOlder: true),
+                       ["router", "prices", "refresh", "--if-older", "--keys-stdin", "--json"])
         XCTAssertEqual(RouterCommands.number(0.000001), "0.000001")
         XCTAssertEqual(RouterCommands.number(0.075), "0.075")
         XCTAssertEqual(RouterCommands.forget(root: "/Users/you/Projects/snake", provider: "openrouter"),
@@ -245,7 +247,9 @@ final class RouterTests: XCTestCase {
                        ["router", "agree", "part-ui-1", "--ask-sha", "484e245bf187b27c4cb8ed48", "--json"])
         XCTAssertEqual(RouterCommands.agree("part-ui-1", askSha: "abc", remember: true),
                        ["router", "agree", "part-ui-1", "--ask-sha", "abc", "--remember", "--json"])
-        XCTAssertEqual(RouterCommands.send("part-ui-1"), ["router", "send", "part-ui-1", "--json"])
+        XCTAssertEqual(RouterCommands.send("part-ui-1"), ["router", "send", "part-ui-1", "--keys-stdin", "--json"])
+        XCTAssertEqual(RouterCommands.legacyKeys, ["router", "keys", "legacy", "--json"])
+        XCTAssertEqual(RouterCommands.forgetLegacyKeys, ["router", "keys", "legacy", "--forget", "--json"])
         XCTAssertEqual(RouterCommands.cancel("part-ui-1"), ["router", "cancel", "part-ui-1", "--json"])
         XCTAssertGreaterThan(RouterCommands.sendTimeout, 600)
     }
@@ -383,5 +387,24 @@ final class RouterTests: XCTestCase {
         XCTAssertEqual(Router.plain("no price set for x: set it first (organism router price ...)"),
                        "No price set for x: set it first")
         XCTAssertEqual(Router.plain("router: that is all"), "That is all")
+    }
+}
+
+/// 0.1.8-test.6: the keys reach a command only on stdin, as one JSON line, and only the providers asked for.
+final class KeyStoreInputTests: XCTestCase {
+    func testInputLineHoldsOnlyAskedProvidersWithAKey() throws {
+        let held = ["openai": "sk-abc123", "openrouter": "sk-or-xyz"]
+        let d = KeyStore.input(["openai", "google"], lookup: { held[$0] })
+        XCTAssertEqual(d.last, 0x0A)
+        let o = try JSONSerialization.jsonObject(with: d.dropLast()) as? [String: [String: String]]
+        XCTAssertEqual(o?["keys"], ["openai": "sk-abc123"])
+        XCTAssertEqual(String(decoding: KeyStore.input([], lookup: { held[$0] }), as: UTF8.self), "{\"keys\":{}}\n")
+    }
+
+    func testLegacyRepliesDecode() throws {
+        let k = try JSONDecoder().decode(RouterLegacyKeys.self, from: Data(#"{"keys": {"openai": "sk-1"}}"#.utf8))
+        XCTAssertEqual(k.keys, ["openai": "sk-1"])
+        let f = try JSONDecoder().decode(RouterLegacyForgotten.self, from: Data(#"{"forgotten": ["openai"]}"#.utf8))
+        XCTAssertEqual(f.forgotten, ["openai"])
     }
 }

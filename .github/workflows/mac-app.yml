@@ -244,6 +244,19 @@ jobs:
           for c in j["checks"]: print(("- ok: " if c["ok"] else "- FAIL: ") + c["check"])' "$RUNNER_TEMP/checks/update-test.json" || echo "no report"; } >> "$GITHUB_STEP_SUMMARY"
           exit $rc
 
+      - name: Keys out of a task's reach - real sandbox attacks on the mesh keys and the Keychain (fails the job)
+        # 0.1.8-test.6, no continue-on-error: a task run under the turn sandbox must fail to read or change the mesh
+        # keys, to reach them by renaming a folder above them, and to run /usr/bin/security (tests/runtime/test_keys_018.py)
+        run: |
+          S="$RUNNER_TEMP/keys"; mkdir -p "$S"
+          ditto "$RUNNER_TEMP/out/Coherent Turtle.app" "$S/Coherent Turtle.app"
+          T="$S/Coherent Turtle.app/Contents/Resources/toolkit"
+          cp -R tests "$T/tests"
+          cd "$T"
+          rc=0; env PATH="$T/.tools/bin:$T/bin:$BASE_PATH" PYTHONDONTWRITEBYTECODE=1 python3 -B tests/runtime/test_keys_018.py -v \
+            > "$RUNNER_TEMP/checks/test_keys_018.log" 2>&1 || rc=$?
+          grep -E " \.\.\. |^Ran |^OK|^FAILED" "$RUNNER_TEMP/checks/test_keys_018.log" | tail -40; exit $rc
+
       - name: macOS's own check of the app (expected to refuse, not notarized yet)
         continue-on-error: true
         run: spctl -a -vv -t exec "$RUNNER_TEMP/out/Coherent Turtle.app" 2>&1 | tee "$RUNNER_TEMP/checks/app-check.txt" || true

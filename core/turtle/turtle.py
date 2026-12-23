@@ -213,6 +213,20 @@ def sdir(root: Path) -> Path:
     return slotmod.state_dir(root)
 
 
+def move_mesh_home(root: Path) -> None:
+    """A mesh folder still in the turtle folder (made before 0.1.8-test.6) moves into private state (core/mesh/mesh.py
+    _move_old; the same identity and links). Best effort: the turn's sandbox also denies the old place."""
+    old = root / ".organism" / "mesh"
+    if not os.path.lexists(old):
+        return
+    try:
+        sys.path.insert(0, str(KIT / "core" / "mesh"))
+        import mesh as meshmod  # noqa: E402
+        meshmod._move_old(old, meshmod.private_home(root))
+    except Exception as e:     # noqa: BLE001
+        print(f"turtle: {oc.utc_now()} mesh folder not moved yet: {e}", file=sys.stderr)
+
+
 def rj(p: Path, default):
     try:
         v = json.loads(Path(p).read_text())
@@ -2171,7 +2185,13 @@ class Loop:
                     "ORGANISM_ACTOR": "turtle", "ORGANISM_TURTLE_LIMITS": f"{limits['minutes']:.0f}m/{limits['steps']}",
                     "PATH": f"{KIT / 'core' / 'turtle' / 'shims'}:{env.get('PATH', '')}"})
         cmd = [str(KIT / "bin" / "organism"), "water", mid, "--task-file", str(tf), "--wait"]
-        sbx = access.sandbox_prefix(self.s, root, KIT, str(cfg.get("sandbox", "on")) != "off")
+        move_mesh_home(root)       # 0.1.8-test.6: the mesh keys leave the turtle folder before any task runs there
+        # Claude Code signed in with an account keeps that sign-in in the Keychain: only those sessions may reach it
+        # (every other turn, a Claude API-key one too: no Keychain at all, so no program a task runs can read a saved
+        # key; 0.1.8-test.6). Known gap, said in the release notes: such a session can reach the app's saved keys too.
+        sbx = access.sandbox_prefix(self.s, root, KIT, str(cfg.get("sandbox", "on")) != "off",
+                                    keychain=str(c.get("pipe") or "").split(":")[0] == "claude"
+                                    and c.get("billing") != "api")
         if sbx:                    # macOS: the turn only writes in its folders; Chromium runs inside this sandbox
             cmd = sbx + cmd
             env["BROWSER_NO_SANDBOX"] = "1"

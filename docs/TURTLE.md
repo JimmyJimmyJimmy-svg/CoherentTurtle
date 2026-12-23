@@ -489,7 +489,14 @@ a hello (name, Turtle version, public key, fingerprint), "are you there" and "ye
   writes only in the mesh folders.
 - **What it sends**: only the ping fields; 100 notes per link per day, counted before a note is written; each turtle keeps
   only its newest 20 notes in a shared folder.
-- **Your record**: `.organism/mesh/ledger.jsonl`, append-only, each row chained to the one before (`organism mesh
+- **Where the keys live**: the mesh folder (your turtle's identity, link codes, links, record, projects) is private
+  state outside the Turtle folder, `~/.local/state/organism/<id>/mesh` (since 0.1.8-test.6; an older
+  `.organism/mesh` moves there once, keeping every link). On a Mac a task can neither read nor change it, nor connect
+  to turtle-net's control socket; tasks get no Keychain access at all (so `gh`, git's saved passwords and other Keychain
+  sign-ins do not work inside a task), except sessions run by Claude Code signed in with an account, which keeps its
+  sign-in there and could therefore also reach the app's saved keys; frontier-model API keys are the app's own
+  Keychain items, handed to a command only on stdin.
+- **Your record**: `ledger.jsonl` in the mesh folder, append-only, each row chained to the one before (`organism mesh
   ledger` says whether it is intact). Each turtle records its own side only; there is no score.
 - **Control**: `block`, `resume`, `remove` (Jimmy too), `pause`/`unpause`, `leave --delete` (deletes keys, links,
   record and your notes in shared folders). The app reads new notes about once a minute while it runs.

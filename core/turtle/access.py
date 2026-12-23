@@ -273,9 +273,31 @@ def _q(s: str) -> str:
     return '"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
-def sandbox_profile(state_dir: Path, org_root: Path, kit: Path) -> str:
+def mesh_dirs(state_dir: Path, org_root: Path) -> list[str]:
+    """The mesh folder a task may not touch: <private state>/mesh (core/mesh/mesh.py home) and the pre-test.6
+    <turtle folder>/.organism/mesh, each as resolved and as typed (the sandbox checks real paths)."""
+    out: list[str] = []
+    for p in (state_dir.parent / "mesh", org_root / ".organism" / "mesh"):
+        for f in (str(p.absolute()), str(p.resolve())):
+            if f not in out:
+                out.append(f)
+    return out
+
+
+# the Keychain's daemons (file keychains: SecurityServer; data-protection keychain: securityd.xpc). Denied to a turn
+# (0.1.8-test.6): no program a task runs, however it was copied or built, can read or prompt for a Keychain item.
+KEYCHAIN_SERVICES = ("com.apple.SecurityServer", "com.apple.securityd.xpc")
+
+
+def _rx(p: str) -> str:
+    """A path as a literal inside an SBPL regex."""
+    return "".join("\\" + c if c in ".^$*+?()[]{}|\\" else c for c in p)
+
+
+def sandbox_profile(state_dir: Path, org_root: Path, kit: Path, keychain: bool = False) -> str:
     """Seatbelt profile (SBPL) for a turn. Everything is allowed except: writing outside the allowed folders and the
-    tools' own data folders; reading private folders that were not granted."""
+    tools' own data folders; reading private folders that were not granted; the turtle's keys (mesh folders, app access
+    codes) and the Keychain. keychain=True only for a session whose own sign-in lives in the Keychain (Claude Code)."""
     home = HOME.resolve()
     granted = [Path(f["path"]) for f in folders(state_dir)]
     writable = allowed_roots(state_dir, org_root) + tool_dirs() + [Path("/dev")]
@@ -303,6 +325,30 @@ def sandbox_profile(state_dir: Path, org_root: Path, kit: Path) -> str:
              f"(deny file-write* (subpath {_q(str(own_state))}))",
              # the access codes of the apps Turtle serves (core/runtime): a task may read the private state, not these
              f"(deny file-read* (subpath {_q(str(state_dir.resolve() / 'runtime' / 'keys'))}))"]
+    # the mesh folder (identity seed, link secrets, links, project keys, turtle-net's transport key): neither read nor
+    # written by a task (0.1.8-test.6). Its private home next to the turtle state, and the turtle-folder place it had
+    # before test.6 (until the app's first mesh command moves it; and so a task cannot plant one there to be read)
+    for m in mesh_dirs(state_dir, org_root):
+        lines.append(f"(deny file-read* file-write* (subpath {_q(m)}))")
+        # turtle-net's control socket lives there: connecting to a unix socket is checked as network-outbound
+        lines.append(f"(deny network-outbound (subpath {_q(m)}))")
+    # every organism's mesh folder and app access codes on this Mac (other turtles; a loop with another XDG_STATE_HOME)
+    bases = []
+    for b in (own_state, Path(os.environ.get("ORGANISM_MACHINE_DIR") or home / ".local" / "state" / "organism")):
+        for f in (str(b), str(b.resolve())):
+            if f not in bases:
+                bases.append(f)
+    for b in bases:
+        if '"' in b:
+            continue               # (cannot be written inside an SBPL string; the subpath rules above still hold)
+        rx = _rx(b) + "/[^/]+/(mesh|mesh\\.old-[^/]*|turtle/runtime/keys)(/|$)"
+        lines.append(f'(deny file-read* file-write* (regex #"^{rx}"))')
+        lines.append(f'(deny network-outbound (regex #"^{rx}"))')
+    o = str(org_root.resolve() / ".organism")
+    if '"' not in o:               # a pre-test.6 folder that could not be removed after the move (mesh._move_old)
+        lines.append(f'(deny file-read* file-write* (regex #"^{_rx(o)}/mesh\\.moved-"))')
+    if not keychain:
+        lines.append("(deny mach-lookup " + " ".join(f'(global-name "{n}")' for n in KEYCHAIN_SERVICES) + ")")
     # the machine dir (slot lock, the pinned organism ids that name the private state) is fixed from HOME and can
     # differ from the state base when XDG_STATE_HOME is set: denied too (review M10 recheck B1)
     mdir = Path(os.environ.get("ORGANISM_MACHINE_DIR") or home / ".local" / "state" / "organism").resolve()
@@ -310,14 +356,26 @@ def sandbox_profile(state_dir: Path, org_root: Path, kit: Path) -> str:
         lines.append(f"(deny file-write* (subpath {_q(str(mdir))}))")
     # a program started through launchd, Launch Services or AppleScript runs outside this sandbox and without the
     # task's markers, so it could act as the owner (M10 recheck 2): the usual tools for that are not run from a task
+    # /usr/bin/security reads Keychain items whose access list trusts it (0.1.8-test.6): never from a task
     lines.append('(deny process-exec (require-any (literal "/bin/launchctl") (literal "/usr/bin/open") '
-                 '(literal "/usr/bin/osascript") (literal "/usr/bin/at") (literal "/usr/bin/crontab")))')
+                 '(literal "/usr/bin/osascript") (literal "/usr/bin/at") (literal "/usr/bin/crontab") '
+                 '(literal "/usr/bin/security")))')
     if priv:
         lines.append(f"(deny file-read* file-write* (require-any {' '.join(priv)}))")
+    # a denied folder must not be reachable under another name: a task that renames a WRITABLE ancestor (~/.local/state
+    # is a tool folder) would read <new name>/organism/<id>/mesh. So no folder above a protected one may be renamed,
+    # removed or replaced (writing inside it stays allowed: that checks the new file's own path). 0.1.8-test.6
+    guarded = [own_state, state_dir.resolve() / "runtime" / "keys", *map(Path, mesh_dirs(state_dir, org_root))]
+    anc: list[str] = []
+    for g in guarded:
+        for a in [g, *g.parents]:
+            if str(a) != "/" and str(a) not in anc:
+                anc.append(str(a))
+    lines.append(f"(deny file-write* (require-any {' '.join(f'(literal {_q(a)})' for a in anc)}))")
     return "\n".join(lines) + "\n"
 
 
-def sandbox_prefix(state_dir: Path, org_root: Path, kit: Path, enabled: bool) -> list[str]:
+def sandbox_prefix(state_dir: Path, org_root: Path, kit: Path, enabled: bool, keychain: bool = False) -> list[str]:
     """['sandbox-exec', '-f', <profile>] on macOS when enabled and available, else []."""
     if not enabled or sys.platform != "darwin" or not shutil.which("sandbox-exec"):
         return []
@@ -327,7 +385,7 @@ def sandbox_prefix(state_dir: Path, org_root: Path, kit: Path, enabled: bool) ->
     tmp = p.with_suffix(".tmp")
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w") as f:
-        f.write(sandbox_profile(state_dir, org_root, kit))
+        f.write(sandbox_profile(state_dir, org_root, kit, keychain=keychain))
     os.replace(tmp, p)
     return [shutil.which("sandbox-exec"), "-f", str(p)]
 

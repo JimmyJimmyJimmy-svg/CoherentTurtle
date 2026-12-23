@@ -23,7 +23,8 @@ Rules (privacy review 2026-12-21, R1-R6):
 Prices (owner 2026-12-23): never typed. Connect checks the key by reading the provider's model list; OpenRouter's
 list carries prices, the others' prices come from lib/install/model_prices.json (dated, updated each release). Lists
 are read again after PRICE_MAX_AGE (on an ask, or `prices refresh`); a model with no known price is not sent.
-Keys live in the macOS Keychain (service "Coherent Turtle router"), never in files, logs or command lines.
+Keys live in the macOS Keychain, never in files, logs or command lines: with the Mac app as the app's own items (handed to a
+command on stdin, --keys-stdin; 0.1.8-test.6), with the toolkit alone as items of service "Coherent Turtle router".
 """
 from __future__ import annotations
 
@@ -51,7 +52,8 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-KEYCHAIN_SERVICE = "Coherent Turtle router"
+KEYCHAIN_SERVICE = "Coherent Turtle router"   # the /usr/bin/security items (toolkit alone; before 0.1.8-test.6)
+Toolkit_INPUT_MAX = 8192      # the most stdin bytes the app passes (TurtleCore Toolkit.inputMax)
 # OpenAI-compatible chat endpoints. Nobody types a price (owner 2026-12-23): on connect the key is checked by reading
 # the provider's model list. OpenRouter's list carries its prices ("api"); OpenAI, Anthropic and Google list models
 # without prices, so their prices come from the table shipped with each release (lib/install/model_prices.json,
@@ -775,6 +777,43 @@ def _fake(update=None) -> dict:
     return d
 
 
+# 0.1.8-test.6 (keys out of a task's reach): with the Mac app the keys are the APP's Keychain items, made by the signed
+# app itself (only it may read them without asking the person); the app hands a command the one key it needs on stdin
+# (--keys-stdin) and this module never runs /usr/bin/security (whose own items any process of the user could read, and
+# which a task's sandbox may not run). Without the app (the toolkit alone on a Mac) the older /usr/bin/security items
+# are used, never from inside a task. `router keys legacy` gives the app those older items once, then forgets them.
+_SUPPLIED: dict = {}
+
+
+def app_keys() -> bool:
+    """The Mac app runs this command (Toolkit sets TURTLE_KEYS=app): the app holds the keys."""
+    return os.environ.get("TURTLE_KEYS") == "app"
+
+
+def _in_task() -> bool:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "turtle"))
+    import owner_seal              # noqa: E402
+    return owner_seal.in_session()
+
+
+def supply_keys(raw: str) -> None:
+    """--keys-stdin: one JSON line {"keys": {"<provider>": "<key>"}} from the app (never an argument or a file)."""
+    try:
+        d = json.loads(raw or "{}")
+    except ValueError:
+        raise Refused("the keys from the app could not be read")
+    keys = d.get("keys") if isinstance(d, dict) else None
+    if not isinstance(keys, dict):
+        raise Refused("the keys from the app could not be read")
+    for prov, k in keys.items():
+        if prov in PROVIDERS and isinstance(k, str):
+            _SUPPLIED[prov] = _clean_key(k)
+
+
+def _security_ok() -> bool:
+    return sys.platform == "darwin" and not app_keys() and not _in_task()
+
+
 def key_put(provider: str, secret: str):
     if provider not in PROVIDERS:
         raise Refused(f"unknown provider {provider}")
@@ -782,6 +821,10 @@ def key_put(provider: str, secret: str):
     if _test_mode():
         _fake(lambda d: d.__setitem__(provider, secret))
         return
+    if sys.platform == "darwin" and _in_task():
+        raise Refused("keys are connected by you in Settings, not by a task")
+    if app_keys():
+        return                     # the app keeps it in its own Keychain item after this command says it is good
     if sys.platform != "darwin":
         raise Refused("keys are kept in the macOS Keychain; this is not a Mac")
     # `security -i` reads its command from stdin, so the key is never on a command line (ps shows argv); the key
@@ -793,13 +836,11 @@ def key_put(provider: str, secret: str):
 
 
 def key_get(provider: str) -> str | None:
+    if provider in _SUPPLIED:
+        return _SUPPLIED[provider]
     if _test_mode():
         return _fake().get(provider)
-    if sys.platform != "darwin":
-        return None
-    r = subprocess.run(["/usr/bin/security", "find-generic-password", "-s", KEYCHAIN_SERVICE, "-a", provider, "-w"],
-                       capture_output=True, text=True, timeout=30)
-    return (r.stdout.strip() or None) if r.returncode == 0 else None
+    return _legacy_get(provider) if _security_ok() else None
 
 
 def key_delete(provider: str) -> bool:
@@ -807,6 +848,44 @@ def key_delete(provider: str) -> bool:
         had = provider in _fake()
         _fake(lambda d: d.pop(provider, None))
         return had
+    if sys.platform != "darwin" or _in_task():
+        return False
+    if app_keys():                 # the app deletes its own item; an older /usr/bin/security one goes too
+        _legacy_delete(provider)
+        return True
+    return _legacy_delete(provider)
+
+
+def _legacy_get(provider: str) -> str | None:
+    r = subprocess.run(["/usr/bin/security", "find-generic-password", "-s", KEYCHAIN_SERVICE, "-a", provider, "-w"],
+                       capture_output=True, text=True, timeout=30)
+    return (r.stdout.strip() or None) if r.returncode == 0 else None
+
+
+def legacy_keys(forget: bool = False) -> dict:
+    """`router keys legacy`: the keys kept by builds before 0.1.8-test.6 (/usr/bin/security items), for the app to keep
+    as its own items; --forget then deletes them. Only for the app, on a Mac, never from inside a task."""
+    if _in_task():
+        raise Refused("keys are handed over by the app, not by a task")
+    if _test_mode():
+        d = dict(_fake())
+        if forget:
+            _fake(lambda x: x.clear())
+            return {"forgotten": sorted(d)}
+        return {"keys": d}
+    if sys.platform != "darwin":
+        return {"forgotten": []} if forget else {"keys": {}}
+    if forget:
+        return {"forgotten": [p for p in sorted(PROVIDERS) if _legacy_delete(p)]}
+    out = {}
+    for p in sorted(PROVIDERS):
+        k = _legacy_get(p)
+        if k:
+            out[p] = k
+    return {"keys": out}
+
+
+def _legacy_delete(provider: str) -> bool:
     if sys.platform != "darwin":
         return False
     r = subprocess.run(["/usr/bin/security", "delete-generic-password", "-s", KEYCHAIN_SERVICE, "-a", provider],
@@ -840,7 +919,7 @@ def connect(provider: str, secret: str) -> dict:
         wj("providers.json", st)
         _keep_models(provider, models)
     record("connect", provider=provider, models=len(models))
-    return {"connected": provider, "models": len(models)}
+    return {"connected": provider, "models": len(models), "key_kept_by": "app" if app_keys() else "toolkit"}
 
 
 # ------------------------------------------------------------------ reading model lists (the key only in headers)
@@ -1694,6 +1773,11 @@ def main(argv=None):
     cn.add_argument("job")
     sd = sub.add_parser("send", help="send an agreed ask once; the reply's files are staged, not written")
     sd.add_argument("job")
+    sd.add_argument("--keys-stdin", action="store_true", help="the app hands the key on stdin (one JSON line)")
+    pp.add_argument("--keys-stdin", action="store_true", help="the app hands the keys on stdin (one JSON line)")
+    kl = sub.add_parser("keys", help="(the app) keys kept by builds before 0.1.8-test.6")
+    kl.add_argument("action", choices=["legacy"])
+    kl.add_argument("--forget", action="store_true")
     argv = list(sys.argv[1:] if argv is None else argv)
     want_json = bool(argv) and (argv[0] == "--json" or argv[-1] == "--json")   # first or last (the app puts it last)
     if want_json:
@@ -1701,6 +1785,8 @@ def main(argv=None):
     a = ap.parse_args(argv)
     a.json = want_json
     try:
+        if getattr(a, "keys_stdin", False):
+            supply_keys(sys.stdin.readline(Toolkit_INPUT_MAX))
         if a.cmd == "status":
             out = status()
         elif a.cmd == "connect":
@@ -1729,6 +1815,8 @@ def main(argv=None):
             out = agree(a.job, a.ask_sha, a.remember)
         elif a.cmd == "cancel":
             out = {"cancelled": cancel(a.job)}
+        elif a.cmd == "keys":
+            out = legacy_keys(a.forget)
         else:
             out = send_and_stage(a.job)
     except Refused as e:
