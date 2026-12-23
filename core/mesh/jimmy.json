@@ -1,7 +1,13 @@
 {
- "note": "Jimmy, the Originator turtle: public contact card (public key + fingerprint only), exported from the originator turtle with `organism mesh card --json`.",
+ "note": "Jimmy, the Originator turtle: public contact card (public key, fingerprint and internet binding only), exported from the originator turtle with `organism mesh jimmy export`.",
  "name": "Jimmy",
  "subtitle": "Originator turtle",
  "public_key": "d4dce66322795e4df3476bc0b225df41369b94322287ec5acdf913412d15bcfa",
- "fingerprint": "944D-DAA6-46CC-4E8B"
+ "fingerprint": "944D-DAA6-46CC-4E8B",
+ "net": {
+  "endpoint": "a1090baade15b5bf6c5d36432c50547c4a72d66d7f76a906c8706217bed50e28",
+  "relay": "https://relay.turtle.metatron.to/",
+  "not_after": 1829577251,
+  "sig": "0fc69efd7daf53752aba84fcc0938220000f0a889472b38ec0e7d00f055700ffd45fa266ad2f7854ee1548bf18e4d12cd4f0e37feeb5487f4a3547d0909c350b"
+ }
 }

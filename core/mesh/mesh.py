@@ -958,9 +958,26 @@ def jimmy_card():
 def fill_jimmy(st) -> None:
     """0.1.4.1: a turtle that turned the mesh on while Jimmy's card was a placeholder gets the key filled in. Only the
     'jimmy' contact that is still a placeholder (no key) changes; a removed Jimmy is never re-added and a key already
-    set is never replaced."""
+    set is never replaced.
+
+    0.1.8: Jimmy's internet binding comes with an update the same way. A contact reads it from the card when the person
+    says yes (jimmy_link_open), so nothing is stored for it here; a link already joined to Jimmy takes a newer binding
+    from the card (Jimmy re-exported it) only when the card's key is the key it joined, and never an older one."""
     link = st.links.get("jimmy")
-    if not link or link.get("peer_pub") or link.get("state") != "contact":
+    if not link:
+        return
+    if link.get("jimmy_joined") and link.get("peer_pub"):
+        j = jimmy_card()
+        net, old = (j or {}).get("net"), link.get("net_peer") or {}
+        if net and j["pub"] == link["peer_pub"] and net != old \
+                and int(net["not_after"]) > int(old.get("not_after") or 0):
+            link["net_peer"] = dict(net)
+            link["knocked_at"] = 0         # knock at the new address on the next pass, not a day later
+            st.save()
+            st.log("jimmy", "local", "jimmy", "address updated", fingerprint=j["fingerprint"],
+                   note="Jimmy's newer internet address arrived with an update; nothing sent")
+        return
+    if link.get("peer_pub") or link.get("state") != "contact":
         return
     j = jimmy_card()
     if not (j and j["pub"]):

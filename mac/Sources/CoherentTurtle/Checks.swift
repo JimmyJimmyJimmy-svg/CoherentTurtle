@@ -805,6 +805,13 @@ enum Checks {
 
     // MARK: --smoke REPORT
 
+    /// The first button with this title inside a view (the Abandon question's sheet, smoke check).
+    static func button(_ title: String, in v: NSView) -> NSButton? {
+        if let b = v as? NSButton, b.title == title { return b }
+        for s in v.subviews { if let b = button(title, in: s) { return b } }
+        return nil
+    }
+
     static func smoke(report: URL) async -> Bool {
         var steps: [[String: Any]] = []
         var allOK = true
@@ -872,6 +879,57 @@ enum Checks {
         let paused = m.state?.paused == true
         await m.togglePause()
         rec("pause and resume", paused && m.state?.paused == false, "paused \(paused) then \(String(describing: m.state?.paused))")
+
+        // Abandon Task clicked through (owner, test.7: the question could not be clicked and the window went away).
+        // As from a menu-bar row: the Turtle window must show the question as a sheet; Cancel is clicked like a person
+        // would (task kept, window open), then Abandon Task (task abandoned, window open, question gone).
+        var target: AppState.Request? = nil
+        for _ in 0..<30 where target == nil {          // the task just sent may still be the unread "pending" row
+            await m.poll()
+            target = (m.state?.requests ?? []).first { Presenter.canAbandon($0) }
+            if target == nil { try? await Task.sleep(nanoseconds: 1_000_000_000) }
+        }
+        if let rq = target {
+            func clickInQuestion(_ title: String) async -> (NSWindow?, Bool) {
+                m.askAbandon(rq)
+                var host: NSWindow? = nil
+                var button: NSButton? = nil
+                for _ in 0..<40 where button == nil {
+                    try? await Task.sleep(nanoseconds: 250_000_000)
+                    host = NSApp.windows.first { $0.isVisible && $0.attachedSheet != nil }
+                    if let sheet = host?.attachedSheet?.contentView { button = Checks.button(title, in: sheet) }
+                }
+                button?.performClick(nil)
+                for _ in 0..<20 where host?.attachedSheet != nil || m.abandonAsk != nil {
+                    try? await Task.sleep(nanoseconds: 250_000_000)
+                }
+                return (host, button != nil)
+            }
+            func stateNow() async -> String {
+                await m.poll()
+                return (m.state?.requests ?? []).first { $0.id == rq.id }?.state ?? "-"
+            }
+            let (h1, b1) = await clickInQuestion("Cancel")
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            let kept = await stateNow()
+            let open1 = h1.map { $0.isVisible && !$0.isMiniaturized } ?? false
+            rec("abandon: Cancel in the question keeps the task and the window",
+                b1 && kept != "abandoned" && kept != "-" && open1 && m.abandonAsk == nil,
+                "sheet button \(b1), window \(h1?.title ?? "-") open \(open1), state \(kept)")
+            let (h2, b2) = await clickInQuestion("Abandon Task")
+            var state = "-"
+            for _ in 0..<40 where state != "abandoned" {
+                try? await Task.sleep(nanoseconds: 500_000_000)
+                state = await stateNow()
+            }
+            let open2 = h2.map { $0.isVisible && !$0.isMiniaturized } ?? false
+            rec("abandon: the question is clickable and the window stays open",
+                b2 && state == "abandoned" && open2 && h2?.attachedSheet == nil && m.abandonAsk == nil,
+                "sheet button \(b2), window \(h2?.title ?? "-") open \(open2), state \(state), error \(m.error ?? "-")")
+        } else {
+            rec("abandon: the question is clickable and the window stays open", false,
+                "no task to abandon in the feed: \((m.state?.requests ?? []).map { "\($0.id):\($0.state ?? "-")" })")
+        }
 
         let (live, _) = await Snapshot.png(PanelView().background(Color(nsColor: .windowBackgroundColor)), model: m, dark: false)
         if let d = live {

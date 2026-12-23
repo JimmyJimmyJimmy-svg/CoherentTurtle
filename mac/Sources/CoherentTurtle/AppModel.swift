@@ -508,6 +508,7 @@ final class AppModel: ObservableObject {
 
     func askAbandon(_ r: AppState.Request, from: String = "panel") {
         abandonAsk = AbandonAsk(id: r.id, asked: r.asked ?? "", typed: nil, from: from)
+        if from == "panel" { windows.showPanel() }     // asked in the menu-bar window: the Turtle window asks it
     }
 
     func abandon(_ a: AbandonAsk) async {
@@ -535,6 +536,7 @@ final class AppModel: ObservableObject {
         // "stop working on X" / "don't finish X" naming one clear task: ask whether to abandon it (owner 2026-12-23)
         if Presenter.mayBeStop(t), let mm = await toolkit.matchAbandon(t), let hit = mm.match {
             abandonAsk = AbandonAsk(id: hit.id, asked: hit.asked ?? "", typed: t, from: "panel")
+            windows.showPanel()                        // never asked in the menu-bar window (AbandonConfirm)
             return
         }
         await submit(t)

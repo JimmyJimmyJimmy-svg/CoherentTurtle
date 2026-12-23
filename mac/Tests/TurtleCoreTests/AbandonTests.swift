@@ -21,6 +21,15 @@ final class AbandonTests: XCTestCase {
         XCTAssertFalse(Presenter.canAbandon(AppState.Request(id: "pending", asked: "x", state: "waiting")))   // not read yet
     }
 
+    func testTheQuestionIsNeverShownByTheMenuBarWindow() {
+        // owner, test.7: asked in the menu-bar window, the question closed with it and could not be clicked
+        XCTAssertFalse(Presenter.showsAbandonQuestion(asked: "panel", here: "panel", menuBarWindow: true))
+        XCTAssertTrue(Presenter.showsAbandonQuestion(asked: "panel", here: "panel", menuBarWindow: false))
+        XCTAssertTrue(Presenter.showsAbandonQuestion(asked: "watch", here: "watch", menuBarWindow: false))
+        XCTAssertFalse(Presenter.showsAbandonQuestion(asked: "watch", here: "panel", menuBarWindow: false))
+        XCTAssertFalse(Presenter.showsAbandonQuestion(asked: nil, here: "panel", menuBarWindow: false))
+    }
+
     func testCommandArguments() {
         XCTAssertEqual(Toolkit.abandonArguments(id: "r1", reason: nil), ["turtle", "abandon", "r1"])
         XCTAssertEqual(Toolkit.abandonArguments(id: "r1", reason: "  "), ["turtle", "abandon", "r1"])

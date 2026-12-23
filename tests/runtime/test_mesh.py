@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -191,6 +192,55 @@ class Consent(Pair):
             self.assertNotIn("jimmy", s.links)
         with self.st("c") as s:
             self.assertEqual(s.links["jimmy"]["peer_pub"], "ab" * 32)
+
+
+    def test_real_jimmy_card_carries_a_binding_signed_by_jimmys_key(self):
+        # 0.1.8-test.8: the owner's export from Jimmy's Mac; jimmy_card() verifies it with check_binding (live)
+        card = json.loads(mesh.JIMMY.read_text())
+        j = mesh.jimmy_card()
+        self.assertIsNotNone(j["net"], "Jimmy's binding is missing, bad or expired")
+        self.assertEqual(j["net"], card["net"])
+        self.assertTrue(card["net"]["relay"].startswith("https://"))
+        self.assertGreater(card["net"]["not_after"], time.time() + 14 * 86400,
+                           "Jimmy's binding expires within two weeks: ask the owner for a fresh export")
+        bad = dict(card["net"], endpoint="00" * 32)
+        self.assertRaises(mesh._project().Refused, mesh._project().check_binding, bad, card["public_key"])
+
+    def test_0_1_8_existing_jimmy_contact_picks_up_the_binding_never_a_key(self):
+        card = json.loads(mesh.JIMMY.read_text())
+        for who in ("a", "b", "c", "d", "e"):
+            self.on(who, who.upper())
+        st = json.loads(subprocess.run([sys.executable, "-B", str(KIT / "core/mesh/mesh.py"), "jimmy", "show", "--json"],
+                                       env={**os.environ, "MESH_HOME": str(self.w / "a")}, capture_output=True,
+                                       text=True, stdin=subprocess.DEVNULL).stdout)
+        self.assertTrue(st["available"], st)              # a test.7 contact (key, no binding) can connect now
+        self.assertIsNone(st["why"], st)
+        with self.st("a") as s:
+            self.assertEqual(s.links["jimmy"]["state"], "contact")
+            self.assertNotIn("net_peer", s.links["jimmy"])   # contacts read the binding from the card on yes
+        older = dict(card["net"], not_after=card["net"]["not_after"] - 86400, endpoint="11" * 32)
+        newer = dict(card["net"], not_after=card["net"]["not_after"] + 86400, endpoint="22" * 32)
+        setups = {"b": (card["public_key"], older), "c": ("ab" * 32, older), "d": (card["public_key"], newer)}
+        for who, (pub, net) in setups.items():
+            with self.st(who) as s:     # a link that joined Jimmy before this card arrived
+                s.links["jimmy"].update(jimmy_joined=True, state="live", carrier="internet", peer_pub=pub,
+                                        net_peer=dict(net))
+                s.save()
+        with self.st("e") as s:
+            mesh.cmd_remove(s, "jimmy")
+        with self.st("b") as s:         # same key, older binding: takes Jimmy's newer one, once
+            self.assertEqual(s.links["jimmy"]["net_peer"], card["net"])
+            self.assertEqual(s.links["jimmy"]["peer_pub"], card["public_key"])
+        with self.st("b") as s:
+            pass
+        rows = mesh.ledger_rows(self.w / "b")[0]
+        self.assertEqual(sum(r["result"] == "address updated" for r in rows), 1)
+        with self.st("c") as s:         # another key: nothing changes, the key is never replaced
+            self.assertEqual((s.links["jimmy"]["peer_pub"], s.links["jimmy"]["net_peer"]), ("ab" * 32, older))
+        with self.st("d") as s:         # a newer binding than the card's is never rolled back
+            self.assertEqual(s.links["jimmy"]["net_peer"], newer)
+        with self.st("e") as s:         # removed Jimmy never comes back
+            self.assertNotIn("jimmy", s.links)
 
 
 class Flow(Pair):

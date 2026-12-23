@@ -1013,14 +1013,19 @@ struct LiveView: View {
 }
 
 /// Abandon Task's question (0.1.8-test.7): abandon for good, or (when the words came from the task box) send them as
-/// a new task after all. Shown only in the window that asked.
+/// a new task after all. Shown only in the window that asked, and never in the menu-bar window: that window closes as
+/// soon as the question takes the keyboard, taking the question with it, so its buttons could not be clicked (owner,
+/// test.7). A question asked there is shown by the Turtle window instead (AppModel.askAbandon opens it).
 struct AbandonConfirm: ViewModifier {
     @EnvironmentObject var m: AppModel
+    @Environment(\.inPanelWindow) var inPanelWindow
     let from: String
 
     func body(content: Content) -> some View {
-        let shown = Binding<Bool>(get: { m.abandonAsk?.from == from },
-                                  set: { if !$0 && m.abandonAsk?.from == from { m.abandonAsk = nil } })
+        let menuBar = from == "panel" && !inPanelWindow
+        let shown = Binding<Bool>(get: { Presenter.showsAbandonQuestion(asked: m.abandonAsk?.from, here: from,
+                                                                        menuBarWindow: menuBar) },
+                                  set: { if !$0 && !menuBar && m.abandonAsk?.from == from { m.abandonAsk = nil } })
         return content.alert("Abandon this task?", isPresented: shown, presenting: m.abandonAsk) { a in
             Button("Abandon Task", role: .destructive) { Task { await m.abandon(a) } }
             if let typed = a.typed {

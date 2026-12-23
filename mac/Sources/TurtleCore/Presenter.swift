@@ -134,7 +134,13 @@ public enum Presenter {
         }
     }
 
-    /// The line under a request in the feed: its state in plain words, why it waits, and when.
+    /// Whether this window shows the Abandon question: only the window it was asked for ("panel" = the Turtle window,
+    /// "watch"), and never the menu-bar window, which closes when the question takes the keyboard (owner, test.7: the
+    /// question could not be clicked and the window went away).
+    public static func showsAbandonQuestion(asked: String?, here: String, menuBarWindow: Bool) -> Bool {
+        asked == here && !menuBarWindow
+    }
+
     /// Could these words be "stop working on X"? A cheap check before the toolkit's own match (core/turtle/abandon.py
     /// STOP_RX decides); ordinary tasks are sent without the extra call.
     public static func mayBeStop(_ text: String) -> Bool {
@@ -151,6 +157,7 @@ public enum Presenter {
         r.id != "pending" && ["working", "waiting", "failed", "stopped"].contains(r.state ?? "")
     }
 
+    /// The line under a request in the feed: its state in plain words, why it waits, and when.
     public static func requestMeta(_ r: AppState.Request, waitingOn: AppState.WaitingOn?, now: Date = Date(),
                                    name: String = defaultName) -> String {
         var parts: [String] = []
