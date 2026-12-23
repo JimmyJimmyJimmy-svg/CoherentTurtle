@@ -255,7 +255,8 @@ echo "the owner's first real Mac run, replayed: a keyed model server (Unsloth on
 KEY='sk-unsloth_T3st#a$b=c/d'
 KPORT="$(freeport)"
 FAKE_MODEL_KEY="$KEY" "$HOSTPY" -B "$SRC/tests/install/fake_openai_server.py" "$KPORT" keyed plain >/dev/null 2>&1 &
-echo $! >> "$T/pids"; for _ in $(seq 50); do curl -s "http://127.0.0.1:$KPORT/v1/models" >/dev/null 2>&1 && break; sleep 0.1; done
+echo $! >> "$T/pids"; disown $!   # the EXIT trap kills it: no 'Terminated' job notice after the summary line
+for _ in $(seq 50); do curl -s "http://127.0.0.1:$KPORT/v1/models" >/dev/null 2>&1 && break; sleep 0.1; done
 KURL="http://127.0.0.1:$KPORT/v1"; KO="$T/hk/my-org"
 out="$(inst "$T/hk" "$KIT" --yes --no-git --org "$KO" --name mine --binder "Owner replay." --endpoint "$KURL")"
 ck "$out" "wants an access key (the server was started with one)" "keyed server: asks for its key instead of a dead end"

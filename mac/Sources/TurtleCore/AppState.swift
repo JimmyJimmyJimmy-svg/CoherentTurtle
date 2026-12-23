@@ -57,7 +57,7 @@ public struct AppState: Decodable, Equatable {
         public var id: String
         public var asked: String?
         public var at: String?
-        public var state: String?          // waiting | working | done | failed (with reason) | stopped (by you)
+        public var state: String?          // waiting | working | done | failed (with reason) | stopped (by you) | abandoned
         public var reasonKind: String?
         public var reason: String?         // why it did not finish, in plain words
         public var outcome: String?

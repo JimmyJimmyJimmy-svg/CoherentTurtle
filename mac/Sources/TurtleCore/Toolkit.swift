@@ -248,6 +248,28 @@ public final class Toolkit {
     public func resume() async -> CommandResult { await run(["turtle", "resume"], timeout: 30) }
     public func stopTurn() async -> CommandResult { await run(["turtle", "stop-turn"], timeout: 30) }
 
+    /// Abandon Task (0.1.8-test.7): a task stops for good; nothing of it is resumed until `resumeTask`.
+    public static func abandonArguments(id: String, reason: String?) -> [String] {
+        var a = ["turtle", "abandon", id]
+        if let r = reason?.trimmingCharacters(in: .whitespacesAndNewlines), !r.isEmpty { a.append("--reason=" + r) }
+        return a
+    }
+    public func abandon(_ id: String, reason: String? = nil) async -> CommandResult {
+        await run(Toolkit.abandonArguments(id: id, reason: reason), timeout: 60)
+    }
+    public func resumeTask(_ id: String) async -> CommandResult { await run(["turtle", "resume-task", id], timeout: 60) }
+
+    /// Is a message typed in the task box "stop working on X" for one clear task X? (the app asks before abandoning)
+    public struct AbandonMatch: Decodable, Equatable {
+        public var phrase: Bool
+        public var match: AppState.Request?
+    }
+    public func matchAbandon(_ text: String) async -> AbandonMatch? {
+        let r = await run(["turtle", "match-abandon", text], timeout: 30)
+        guard r.ok else { return nil }
+        return try? JSONDecoder().decode(AbandonMatch.self, from: Data(r.out.utf8))
+    }
+
     /// Answer a decision. Returns nil when the decision's type needs more than a button (answer it in the console).
     public static func decideArguments(path: String, inputType: String?, optionId: String) -> [String]? {
         switch inputType ?? "single-select" {

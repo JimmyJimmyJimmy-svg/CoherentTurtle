@@ -165,6 +165,7 @@ struct PanelView: View {
         }
         .padding(16)
         .frame(width: 380)
+        .modifier(AbandonConfirm(from: "panel"))
         // whether the panel is on screen is asked of its window (review M9), not counted from appear/disappear
         .background(WindowReader { w in m.watchPanel(w) })
         .onAppear {
@@ -273,6 +274,10 @@ struct PanelView: View {
                     Spacer()
                     Button("Watch") { m.windows.showLive() }.controlSize(.small)
                     Button("Stop Task") { Task { await m.stopTask() } }.controlSize(.small)
+                    if let rq = m.runningRequest {
+                        Button("Abandon") { m.askAbandon(rq) }.controlSize(.small)
+                            .help("Stop this task for good: \(m.turtleName) will not go back to it")
+                    }
                 }
             } else if m.mood == .problem && m.state?.loopRunning == false {
                 Button("Start \(m.turtleName)") { Task { await m.startTurtle() } }.buttonStyle(.borderedProminent).controlSize(.small)
@@ -364,6 +369,7 @@ struct RequestRow: View {
         case "working": return ("tortoise.fill", .green)
         case "done": return ("checkmark.circle.fill", .green)
         case "stopped": return ("minus.circle.fill", .secondary)
+        case "abandoned": return ("xmark.circle", .secondary)
         case "failed": return ("exclamationmark.circle.fill", .orange)
         default: return ("clock", m.state?.waitingOn != nil ? .orange : .secondary)
         }
@@ -409,6 +415,14 @@ struct RequestRow: View {
             if r.state == "working" {
                 Button { m.windows.showLive() } label: { Image(systemName: "eye") }
                     .buttonStyle(.borderless).help("Watch \(m.turtleName) at work").accessibilityLabel("Watch \(m.turtleName) at work")
+            }
+            if Presenter.canAbandon(r) {
+                Button { m.askAbandon(r) } label: { Image(systemName: "xmark.bin") }
+                    .buttonStyle(.borderless).help("Abandon: \(m.turtleName) will not go back to this task")
+                    .accessibilityLabel("Abandon task: \(r.asked ?? "")")
+            } else if r.state == "abandoned" {
+                Button("Resume") { Task { await m.resumeTask(r) } }.buttonStyle(.borderless).font(.caption)
+                    .help("Bring this task back: \(m.turtleName) picks it up again")
             }
             if let t = r.turnId, let res = m.state?.results?.first(where: { $0.turnId == t }), let o = res.open {
                 Button { m.open(path: o) } label: { Image(systemName: "arrow.up.forward.square") }
@@ -979,6 +993,10 @@ struct LiveView: View {
                 Spacer(minLength: 0)
                 HStack {
                     Spacer()
+                    if let rq = m.runningRequest {
+                        Button("Abandon Task") { m.askAbandon(rq, from: "watch") }
+                            .help("Stop this task for good: \(m.turtleName) will not go back to it")
+                    }
                     Button("Stop Task") { Task { await m.stopTask() } }
                 }
             } else {
@@ -989,7 +1007,30 @@ struct LiveView: View {
         }
         .padding(20)
         .frame(width: 480, height: 460, alignment: .topLeading)
+        .modifier(AbandonConfirm(from: "watch"))
         .onDisappear { m.stopLive() }
+    }
+}
+
+/// Abandon Task's question (0.1.8-test.7): abandon for good, or (when the words came from the task box) send them as
+/// a new task after all. Shown only in the window that asked.
+struct AbandonConfirm: ViewModifier {
+    @EnvironmentObject var m: AppModel
+    let from: String
+
+    func body(content: Content) -> some View {
+        let shown = Binding<Bool>(get: { m.abandonAsk?.from == from },
+                                  set: { if !$0 && m.abandonAsk?.from == from { m.abandonAsk = nil } })
+        return content.alert("Abandon this task?", isPresented: shown, presenting: m.abandonAsk) { a in
+            Button("Abandon Task", role: .destructive) { Task { await m.abandon(a) } }
+            if let typed = a.typed {
+                Button("Send as a New Task") { m.abandonAsk = nil; Task { await m.submit(typed) } }
+            }
+            Button("Cancel", role: .cancel) { m.abandonAsk = nil }
+        } message: { a in
+            Text("\"\(Presenter.oneLine(a.asked, max: 120))\"\n\n\(m.turtleName) stops it now and will not go back to it, "
+                 + "even after a restart. You can bring it back with Resume.")
+        }
     }
 }
 

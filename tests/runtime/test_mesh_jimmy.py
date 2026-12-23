@@ -33,7 +33,9 @@ PEOPLE = ("j", "a", "b", "f")
 @unittest.skipIf(M._in_app(), "the test Jimmy card is never honoured inside the app")
 class JimmyDoor(unittest.TestCase):
     def setUp(self):
-        self.w = Path(tempfile.mkdtemp(prefix="test-jimmy-"))
+        # short base on macOS: <w>/state/organism/<id>/mesh/net/ctl.sock under TMPDIR is ~103 bytes, at the 104-byte
+        # unix-socket limit (test_keys_018 JimmyAfterMove; mac-app run 51270978697)
+        self.w = Path(tempfile.mkdtemp(prefix="tj-", dir="/tmp" if sys.platform == "darwin" else None))
         self.relay = subprocess.Popen([str(BIN), "relay", "--http", "127.0.0.1:0", "--bind", "127.0.0.1:0",
                                        "--key", str(self.w / "relay")],
                                       stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)

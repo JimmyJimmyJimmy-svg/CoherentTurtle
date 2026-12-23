@@ -817,6 +817,9 @@ def ask(root: Path, prompt: str, mid: str | None, given: dict, name: str | None)
          "model": e["id"], "prompt": prompt, "given": {k: v for k, v in given.items() if v is not None},
          "name": slug(name or prompt), "for_requests": _running_owner_requests(root), "created_at": oc.utc_now(),
          "attempts": 0}
+    t = os.environ.get("ORGANISM_TURN") or os.environ.get("ORGANISM_FROM_TURN") or ""
+    if t:                  # the turn that asked (Abandon Task closes the pictures of an abandoned task's turns)
+        j["turn"] = t.split("/", 1)[-1]
     f = jobs_dir(root) / f"{j['id']}.json"
     save_job(f, j)
     if turtle_active(root):

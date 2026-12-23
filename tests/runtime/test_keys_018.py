@@ -39,7 +39,9 @@ MAC_SANDBOX = sys.platform == "darwin" and shutil.which("sandbox-exec")
 
 class Base(unittest.TestCase):
     def setUp(self):
-        self.w = Path(tempfile.mkdtemp(prefix="test-keys-018-")).resolve()
+        # a short base on macOS: TMPDIR (/private/var/folders/../T/) plus home/.local/state/organism/<id>/mesh/net/ctl.sock
+        # passes the 104-byte unix-socket path limit (mac-app run 51270978697: "AF_UNIX path too long")
+        self.w = Path(tempfile.mkdtemp(prefix="tk018-", dir="/tmp" if sys.platform == "darwin" else None)).resolve()
         self.home = self.w / "home"
         (self.home / ".local" / "state").mkdir(parents=True)
         self.share = self.w / "share"
@@ -335,6 +337,7 @@ class Profile(Base):
         (new / "net").mkdir(exist_ok=True)
         srv = socket.socket(socket.AF_UNIX)
         sock_path = str(new / "net" / "ctl.sock")
+        self.assertLess(len(os.fsencode(sock_path)), 104, f"test folder too deep for a unix socket: {sock_path}")
         srv.bind(sock_path)
         srv.listen(4)
         self.addCleanup(srv.close)
@@ -527,6 +530,8 @@ if True:
         def env(self, who, card=True, **extra):
             old = extra.pop("_old", False)
             e = super().env(who, card=card, **extra)
+            for k in MARKERS + ("ORGANISM_TURN",):  # run from inside a session the move would wait (as in Base)
+                e.pop(k, None)
             if who == "a":
                 e.update(ORGANISM_ROOT=str(self.ann), XDG_STATE_HOME=str(self.st),
                          ORGANISM_MACHINE_DIR=str(self.st / "organism"))

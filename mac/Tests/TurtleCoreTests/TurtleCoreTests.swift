@@ -69,7 +69,10 @@ final class TurtleCoreTests: XCTestCase {
         XCTAssertTrue(Presenter.headline(s, error: nil).contains("isn't running"))
         XCTAssertEqual(Presenter.headline(nil, error: "oops"), "oops")
         s.loopRunning = true
-        XCTAssertFalse(Presenter.headline(s, error: nil).contains("Waiting for your answer"))   // the card itself asks
+        // 0.1.8-test.5 (owner test.4 feedback, plain-language activity): an open question is said in the headline too
+        XCTAssertEqual(Presenter.headline(s, error: nil), "Waiting for your answer: Which name?")
+        s.decisions![0].error = "boom"                                     // an error row is not a question
+        XCTAssertFalse(Presenter.headline(s, error: nil).contains("Waiting for your answer"))
         var w = AppState()
         w.mode = "turtle"; w.loopRunning = true
         w.waitingOn = .init(kind: "model_down", why: "the local model server for 'unsloth' is not answering", retryInSec: 540)

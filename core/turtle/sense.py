@@ -157,6 +157,8 @@ def candidates(root: Path, cfg: dict, stats: dict) -> tuple[list[dict], list[str
     age_cap_h = float(cfg.get("age_cap_hours", 4))
     c: dict[str, dict] = {}
     stuck: list[str] = []
+    import abandon        # the owner's Abandon Task: a hard gate on every path that could resume it (0.1.8-test.7)
+    gone = abandon.gate(root)
 
     def add(mid, kind, since, text, urgency=None, ref=None, pin=False, src=None):
         if mid not in members:
@@ -184,7 +186,7 @@ def candidates(root: Path, cfg: dict, stats: dict) -> tuple[list[dict], list[str
         if not isinstance(w, dict) or w.get("status") not in ("PENDING", "RETRY"):
             continue
         src, _, dst = ch.partition("-to-")
-        if dst not in members:
+        if dst not in members or gone.wall(w):
             continue
         rel = str(f.relative_to(root))
         if given.get(wall_key(rel, w), 0) >= max_gives:
@@ -211,6 +213,8 @@ def candidates(root: Path, cfg: dict, stats: dict) -> tuple[list[dict], list[str
     for f, q in open_requests(root):
         mid, kind = q.get("member"), q.get("kind", "request")
         rel = ref(root, f)
+        if gone.request(rel, q):
+            continue      # abandoned by the owner (or queued by a turn of an abandoned task): never runs again
         if kind == "again" and waiting.get(mid):
             ids = {x for w in waiting[mid] for x in ((w.get("payload") or {}).get("blocked_requests") or [])}
             if not ids or f.stem in ids or rel in ids:
@@ -222,7 +226,7 @@ def candidates(root: Path, cfg: dict, stats: dict) -> tuple[list[dict], list[str
             q.get("urgency"), rel, pin=bool(q.get("pin")))
 
     for mid, s in (stats.get("members") or {}).items():
-        if s.get("needs_recovery") and mid in members:
+        if s.get("needs_recovery") and mid in members and not gone.turn(s.get("last_turn_id")):
             add(mid, "recover", _ts(s.get("last_ended_at")), "its last session ended before it finished")
 
     fired = stats.get("loops_fired") or {}

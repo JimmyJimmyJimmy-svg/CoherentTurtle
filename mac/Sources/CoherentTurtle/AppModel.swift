@@ -494,9 +494,54 @@ final class AppModel: ObservableObject {
         Task { try? await Task.sleep(nanoseconds: 5_000_000_000); self.flash = nil }
     }
 
+    /// Abandon Task: the confirmation the panel or Watch shows (typed: the message that asked for it, if any).
+    struct AbandonAsk: Identifiable, Equatable {
+        let id: String
+        let asked: String
+        let typed: String?
+        let from: String          // "panel" | "watch": only that window shows the question
+    }
+    @Published var abandonAsk: AbandonAsk?
+
+    /// The task running now, as a feed row (to abandon it from the panel or Watch).
+    var runningRequest: AppState.Request? { (state?.requests ?? []).first { $0.state == "working" && $0.id != "pending" } }
+
+    func askAbandon(_ r: AppState.Request, from: String = "panel") {
+        abandonAsk = AbandonAsk(id: r.id, asked: r.asked ?? "", typed: nil, from: from)
+    }
+
+    func abandon(_ a: AbandonAsk) async {
+        abandonAsk = nil
+        let r = await toolkit.abandon(a.id, reason: a.typed ?? "you abandoned it")
+        if r.ok {
+            error = nil
+            if a.typed != nil { taskText = "" }
+            flash = "Abandoned. \(turtleName) will not go back to it."
+        } else { error = "That didn't work: \(r.message)" }
+        Task { try? await Task.sleep(nanoseconds: 5_000_000_000); self.flash = nil }
+        await poll()
+    }
+
+    func resumeTask(_ r: AppState.Request) async {
+        let res = await toolkit.resumeTask(r.id)
+        if res.ok { error = nil; flash = "Resumed. \(turtleName) picks it up again." } else { error = "That didn't work: \(res.message)" }
+        Task { try? await Task.sleep(nanoseconds: 5_000_000_000); self.flash = nil }
+        await poll()
+    }
+
     func send() async {
         let t = taskText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { return }
+        // "stop working on X" / "don't finish X" naming one clear task: ask whether to abandon it (owner 2026-12-23)
+        if Presenter.mayBeStop(t), let mm = await toolkit.matchAbandon(t), let hit = mm.match {
+            abandonAsk = AbandonAsk(id: hit.id, asked: hit.asked ?? "", typed: t, from: "panel")
+            return
+        }
+        await submit(t)
+    }
+
+    /// Send the task box's words as a task (also "Send as a New Task" when they looked like a stop).
+    func submit(_ t: String) async {
         busy = "Sending..."
         sendFailed = false
         let r = await toolkit.ask(t)

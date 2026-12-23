@@ -135,6 +135,22 @@ public enum Presenter {
     }
 
     /// The line under a request in the feed: its state in plain words, why it waits, and when.
+    /// Could these words be "stop working on X"? A cheap check before the toolkit's own match (core/turtle/abandon.py
+    /// STOP_RX decides); ordinary tasks are sent without the extra call.
+    public static func mayBeStop(_ text: String) -> Bool {
+        var t = text.lowercased().trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "\u{2019}", with: "'")
+        for p in ["please ", "ok, ", "okay, ", "ok ", "okay ", "hey, ", "hey "] where t.hasPrefix(p) {
+            t = String(t.dropFirst(p.count)); break
+        }
+        return ["stop ", "quit ", "don't ", "dont ", "do not ", "never ", "no need to ", "you don't need to ",
+                "abandon ", "give up on ", "forget about ", "never mind", "nevermind"].contains { t.hasPrefix($0) }
+    }
+
+    /// Rows you can abandon: a task not finished and not already abandoned (never the row shown before the first read).
+    public static func canAbandon(_ r: AppState.Request) -> Bool {
+        r.id != "pending" && ["working", "waiting", "failed", "stopped"].contains(r.state ?? "")
+    }
+
     public static func requestMeta(_ r: AppState.Request, waitingOn: AppState.WaitingOn?, now: Date = Date(),
                                    name: String = defaultName) -> String {
         var parts: [String] = []
@@ -147,6 +163,7 @@ public enum Presenter {
             if r.image != nil { parts.append("Picture ready") }     // done is the tick; only extras are said
             if let d = r.detail, !d.isEmpty { parts.append(d) }     // e.g. "Design checked in 3 rounds: improved ..."
         case "stopped": parts.append("Stopped")                // only when you stopped it
+        case "abandoned": parts.append("Abandoned: \(name) will not go back to it")   // Resume brings it back
         case "failed": parts.append("Did not finish")           // the reason is shown on its own line
         default:
             if r.waitingOn == "continue" {        // it goes on in the next session (Snake; context budget)

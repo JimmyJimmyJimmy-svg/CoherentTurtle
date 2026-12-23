@@ -15,6 +15,9 @@
   organism turtle pause|resume|stop-turn   owner controls (a running turn finishes / is wound down)
   organism turtle pin|hold|release <member>
   organism turtle urgent "<message>" [--now]   owner input to root, run next (--now: wind the current turn down)
+  organism turtle abandon <task id> [--reason T] [--json]   owner: stop a task for good; nothing of it resumes
+  organism turtle resume-task <task id> [--json]            owner: undo abandon (the only way back)
+  organism turtle abandoned [--json] | match-abandon "<message>"   the abandoned tasks | is it "stop working on X"?
   organism turtle set KEY VALUE            owner settings (keys listed by `organism turtle set`)
   organism turtle set name "<name>"        what you call your turtle (the app, notices, status); `none` = Turtle
   organism turtle retry-pipe [credential]  lift a provider hold
@@ -72,6 +75,7 @@ import loops as owner_loops  # noqa: E402
 import owner_seal  # noqa: E402
 import model_live  # noqa: E402
 import activity  # noqa: E402
+import abandon  # noqa: E402
 
 DEFAULTS = {
     "turn_minutes": 45, "turn_minutes_local": 90, "turn_steps": 120, "turn_steps_local": 80,
@@ -978,7 +982,7 @@ def ended_why(root: Path, cur: dict, outcome: str, rc, log: str | None, t0: floa
     that says why, not 'Stopped'), whether the owner stopped it, and the last log lines (owner's report 2026-12: turns
     ended after ~5 s as 'Stopped' / 'Did not finish' with no reason and no way to look)."""
     stop = cur.get("stop_reason")
-    by_you = stop in ("stopped by you", "you sent urgent input")      # m8: urgent input is your stop, not a failure
+    by_you = stop in ("stopped by you", "you sent urgent input", "abandoned by you")   # m8: your stop, not a failure
     out: dict = {"stopped_by_you": by_you, "log_tail": _tail_lines(log, root=root)}
     if outcome != "ok" and _app_update_turn(root, cur.get("turn_id")):
         # the Mac app was replaced while this turn ran (app_update.py): like a restart of the Mac, not the member's
@@ -1044,7 +1048,8 @@ def ended_why(root: Path, cur: dict, outcome: str, rc, log: str | None, t0: floa
     if stop and not by_you:
         reason = stop[0].upper() + stop[1:]
     elif stop:
-        reason = "You stopped it." if stop == "stopped by you" else "You sent urgent input, so it wrapped up early."
+        reason = ("You stopped it." if stop == "stopped by you" else "You abandoned it." if stop == "abandoned by you"
+                  else "You sent urgent input, so it wrapped up early.")
     pipe = str(cur.get("pipe") or "")
     eline = engine_failure(root, cur, outcome, log, t0)
     if eline:     # the engine / its model is broken: its own line is the reason, the request waits on the model (C3)
@@ -1636,6 +1641,10 @@ class Loop:
         self.save_stats(st)
 
     def recover(self) -> None:
+        try:
+            abandon.sweep(self.root, sys.modules[__name__])     # what an abandoned task's turns queued late
+        except Exception:      # noqa: BLE001 -- the gate in sense.candidates still skips it
+            pass
         ic = rj(self.s / "image_current.json", {})
         if ic.get("status") == "RUNNING":       # the loop stopped while a picture was being made: ask for it again
             pid = ic.get("pid")
@@ -1912,6 +1921,8 @@ class Loop:
         Otherwise steps on the loaded model go first (fewer loads)."""
         try:
             pend = _imagemod().jobs(self.root, "PENDING")
+            g = abandon.gate(self.root)
+            pend = [(f, j) for f, j in pend if not abandon.picture_gone(g, j)]     # an abandoned task's: never
         except (Exception, SystemExit):     # noqa: BLE001
             return None
         if not pend:
@@ -2068,6 +2079,8 @@ class Loop:
              "text_model_unloaded": bool(unloaded)}]
         self.save_stats(st)
         events.emit(root, "image_done", member=member, job=j["id"], ok=bool(res.get("ok")), by="turtle", via="turtle")
+        # the follow-up belongs to the task whose turn asked for the picture (Abandon Task closes it with that task)
+        pic_from = {"from_turn": j["turn"]} if j.get("turn") else None
         if res.get("ok"):
             try:           # the Files tab: a picture is a file the turtle made (for the request it was asked for)
                 reqs = list(j.get("for_requests") or [])
@@ -2079,14 +2092,14 @@ class Loop:
                 pass
             notice(root, f"picture made for {member}: {res['path']}", "result")
             enqueue(root, member, "again", by="turtle", why=f"the picture you asked for is ready: {res['path']} "
-                    f"(prompt: {_short(j.get('prompt'), 200)}); use it and finish the task")
+                    f"(prompt: {_short(j.get('prompt'), 200)}); use it and finish the task", extra=pic_from)
         elif res.get("stopped"):
             enqueue(root, member, "again", by="turtle", why="the owner stopped the picture you asked for; finish the "
-                    "task without it, or ask again only if it is still needed")
+                    "task without it, or ask again only if it is still needed", extra=pic_from)
         elif not retry:
             notice(root, f"a picture for {member} could not be made: {err}", "error")
             enqueue(root, member, "again", by="turtle", why=f"the picture you asked for could not be made "
-                    f"({_short(err, 240)}); finish the task without it or say what is needed")
+                    f"({_short(err, 240)}); finish the task without it or say what is needed", extra=pic_from)
 
     def limits(self, c: dict, cfg: dict, ph: str) -> dict:
         local = bool(c.get("local"))
@@ -2321,7 +2334,9 @@ class Loop:
             ctl = control(root)
             usd, _src = meter.usd()
             why = None
-            if ctl.get("stop_turn") in (cur["turn_id"], "current"):
+            if ctl.get("abandon_turn") == cur["turn_id"]:      # Abandon Task: stop now, no wind-down, no handoff
+                why = "abandoned by you"
+            elif ctl.get("stop_turn") in (cur["turn_id"], "current"):
                 why = "stopped by you"
             elif ctl.get("wrap_now") in (cur["turn_id"], True):
                 why = "you sent urgent input"
@@ -2352,16 +2367,20 @@ class Loop:
                     ctl.pop("wrap_now", None)
                     save_control(root, ctl)
                 self.set_state(**{**self.state, "status": "stopping", "stop_reason": why})
-                grace = (300 if why.startswith("you sent") else 30 if "spending limit" in why
+                grace = (300 if why.startswith("you sent") else 3 if why == "abandoned by you"
+                         else 30 if "spending limit" in why
                          else 20 if why.startswith("this Mac ran short")
                          else 60 if why == "the turtle is stopping" else float(cfg["stop_grace_sec"]))
                 kill_after = (90 if why == "the turtle is stopping" else 60 if why.startswith("this Mac ran short")
+                              else 10 if why == "abandoned by you"
                               else float(cfg["stop_grace_sec"]) + 330)    # the model is gone: no slow wind-down
                 threading.Thread(target=lambda: subprocess.run(
                     [str(KIT / "bin" / "organism"), "stop", mid, "--grace", str(grace), "--from", "root", "--message",
-                     f"Turn ending ({why}): finish the current step, write {where_lines(root, mid)[0]}/HANDOFF.md, "
-                     f"update {where_lines(root, mid)[0]}/state.json, then end the session. "
-                     f"{where_lines(root, mid)[1]}".strip()], capture_output=True,
+                     ("The owner abandoned this task: end the session now. Do not continue it and do not write a "
+                      "handoff or next steps for it." if why == "abandoned by you" else
+                      f"Turn ending ({why}): finish the current step, write {where_lines(root, mid)[0]}/HANDOFF.md, "
+                      f"update {where_lines(root, mid)[0]}/state.json, then end the session. "
+                      f"{where_lines(root, mid)[1]}".strip())], capture_output=True,
                     env={**os.environ, "ORGANISM_ROOT": str(root)}), daemon=True).start()
             elif not warned and not stopping and (el > cap_s * float(cfg["wrap_up_at"])
                                                   or meter.sleeps >= int(cfg["sleep_polls"])
@@ -2522,7 +2541,7 @@ class Loop:
         quarantined = prog.get("walls_unparseable", []) + quarantined
         loop_ids = sorted({rj(sense.ref_file(root, r), {}).get("loop_id") for r in cur.get("refs", [])
                            if isinstance(r, str) and r.startswith(sense.OWNER_REF)} - {None})
-        rec = {"turn_id": tid, "member": mid, "loop_ids": loop_ids, "pipe": cur.get("pipe"), "credential": cur.get("credential"),
+        rec = {"turn_id": tid, "member": mid, "refs": cur.get("refs") or [], "loop_ids": loop_ids, "pipe": cur.get("pipe"), "credential": cur.get("credential"),
                "billing": cur.get("billing"), "kinds": cur.get("kinds"), "why": cur.get("why"),
                "activity": cur.get("activity"), "score": cur.get("score"), "parts": cur.get("parts"), "alternatives": cur.get("alternatives"),
                "phase": cur.get("phase"), "limits": cur.get("limits"), "started_at": cur.get("started_at"),
@@ -2554,6 +2573,9 @@ class Loop:
         dirty = False
         if ctl.get("stop_turn") in (tid, "current"):
             ctl.pop("stop_turn", None)
+            dirty = True
+        if ctl.get("abandon_turn") == tid:
+            ctl.pop("abandon_turn", None)
             dirty = True
         if ctl.get("pin") == mid:
             ctl.pop("pin", None)
@@ -2622,6 +2644,8 @@ class Loop:
             self.save_stats(st)
             return
         ms = st.setdefault("members", {}).setdefault(mid, {})
+        ms["last_turn_id"] = rec.get("turn_id")
+        gone = abandon.gate(root).turn(rec.get("turn_id"))     # the owner abandoned this turn's task while it ran
         out = rec["outcome"]
         cred = rec.get("credential") or rec.get("pipe") or "claude"
         pipe = str(rec.get("pipe") or "claude")
@@ -2809,9 +2833,10 @@ class Loop:
                        f"where it stopped: look at what was written (files, {sw}/HANDOFF.md), then go on. " + given +
                        "Write long "
                        "files in parts: create with the first part, then add the rest with further edits.")
-                enqueue(root, mid, "again", by="turtle", why=why,
-                        extra={"turn": cur.get("turn_id"), "continuation": True,
-                               **({"plan_join": True} if rec.get("plan_wait") else {})})
+                if not gone:
+                    enqueue(root, mid, "again", by="turtle", why=why,
+                            extra={"turn": cur.get("turn_id"), "continuation": True,
+                                   **({"plan_join": True} if rec.get("plan_wait") else {})})
             elif conts and not asked:      # a member's own chain reached CUT_MAX: its last note ends with the reason
                 for r in conts:
                     d = sense.ref_file(root, r)
@@ -2829,7 +2854,11 @@ class Loop:
             ms.pop("ctx_stall", None)
             if out == "ok":
                 st.pop("engine_broken", None)
-            ms["needs_recovery"] = out in ("crash", "unknown") or bool(rec.get("crashed_loop")) or bool(rec.get("stop_reason"))
+            # a turn you stopped (Stop) is not resumed by a recovery turn: you stopped it (owner 2026-12-23: "turtle is
+            # trying to go back and finish old tasks even when I asked it not to"); Try Again starts it anew
+            ms["needs_recovery"] = (out in ("crash", "unknown") or bool(rec.get("crashed_loop"))
+                                    or bool(rec.get("stop_reason"))) \
+                and rec.get("stop_reason") not in ("stopped by you", "abandoned by you")
             ms["last_outcome"] = out
             ms["last_stop"] = rec.get("stop_reason") or ""
             ms["quarantined"] = rec.get("quarantined") or []
@@ -2897,6 +2926,12 @@ class Loop:
             notice(root, f"root wrote its handover near your limit; {turtle_name(root)} is parked until you raise the limit, "
                          "move the end date or the period rolls over", "budget")
         self._circles(st, rec)
+        if gone:      # nothing of an abandoned task is resumed: no recovery turn, no continuation (above), and
+            ms["needs_recovery"] = False      # whatever the turn queued while it was being stopped is closed
+            try:
+                abandon.after_turn(root, rec.get("turn_id"), sys.modules[__name__])
+            except Exception:      # noqa: BLE001 -- the gate in sense.candidates still skips it
+                pass
         st["accounted"] = (st.get("accounted", []) + [rec.get("turn_id")])[-50:]
         self.save_stats(st)
 
@@ -3243,6 +3278,9 @@ def enqueue(root: Path, member: str, kind: str, task: str = "", why: str = "", b
         return f
     q = {"member": member, "kind": kind, "task": task, "why": why, "by": "owner" if owner else by,
          "created_at": oc.utc_now(), "urgency": urgency, "pin": pin, **(extra or {})}
+    t = abandon.turn_from_env()
+    if t and not owner and not q.get("from_turn"):
+        q["from_turn"] = t     # the turn that queued it: Abandon Task closes what an abandoned task's turns queued
     p = d / f"{oc.utc_stamp()}_{kind}_{member}_{key}.json"
     wj(p, q)
     kick(root)
@@ -4048,6 +4086,9 @@ def feed(root: Path, st: dict, wait: dict | None, limit: int = 10) -> list[dict]
                             pp = activity.plan_progress(root, q.get("member"))
                             if pp:
                                 row["detail"] = pp["line"]
+            elif q.get("outcome") == "abandoned":       # Abandon Task: closed for good until you resume it
+                row.update({"state": "abandoned", "outcome": "abandoned", "reason": q.get("reason"),
+                            "ended_at": q.get("abandoned_at") or q.get("ended_at"), "turn_id": q.get("turn_id")})
             else:
                 ok = q.get("outcome") in ("ok", None)       # answered before turns were recorded here: done
                 tr = ended.get(q.get("turn_id")) or {}
@@ -4063,7 +4104,7 @@ def feed(root: Path, st: dict, wait: dict | None, limit: int = 10) -> list[dict]
                         row["reason"] = (f"It wanted to use {tr['needs_folder']}, which {turtle_name(root)} may not "
                                          "use yet.")
             pj = pics.get(f.stem)
-            if pj:
+            if pj and row.get("state") != "abandoned":
                 if pj.get("status") in ("PENDING", "RUNNING"):
                     row["state"], row["detail"] = "working", "making the picture"
                 elif pj.get("status") == "DONE" and (pj.get("result") or {}).get("path"):
@@ -4518,6 +4559,44 @@ def main(argv: list[str]) -> int:
                   f"progress={(t.get('progress') or {}).get('progress')}, ${t.get('cost_usd')} ({t.get('cost_source')})"
                   f" — {t.get('why')}")
         return 0
+    if cmd in ("abandon", "resume-task"):      # Abandon Task (owner 2026-12-23): a hard state, see core/turtle/abandon.py
+        _owner_only(f"turtle {cmd}")
+        if not a or a[0].startswith("--"):
+            oc.die(f"usage: organism turtle {cmd} <task id> [--reason TEXT] [--json]", 2)
+        try:
+            out = (abandon.abandon_task(root, a[0], _flag(a, "--reason") or "", sys.modules[__name__])
+                   if cmd == "abandon" else abandon.resume_task(root, a[0], sys.modules[__name__]))
+        except LookupError as e:
+            oc.die(f"turtle: {e}", 1)
+        if "--json" in a:
+            print(json.dumps(out))
+        elif cmd == "abandon":
+            print(f"turtle: abandoned {out['id']}" + (" (stopped it)" if out["stopped"] else "")
+                  + f"; closed {len(out['closed'])} queued step(s)"
+                  + (f", dropped the plan of {', '.join(out['plans'])}" if out["plans"] else "")
+                  + (f", set aside {', '.join(out['set_aside'])}" if out["set_aside"] else "")
+                  + f". It will not be resumed. Undo: organism turtle resume-task {out['id']}")
+        else:
+            print(f"turtle: resumed {out['id']}; reopened {len(out['reopened'])} step(s)"
+                  + (f", restored {', '.join(out['restored'])}" if out["restored"] else "")
+                  + (f"; the old handoff is next to the newer one: {', '.join(out['kept_next_to'])}"
+                     if out["kept_next_to"] else ""))
+        return 0
+    if cmd == "abandoned":
+        rows = [{"id": k, **{x: v.get(x) for x in ("at", "reason", "asked")}, "turns": len(v.get("turns") or [])}
+                for k, v in abandon.active(root).items()]
+        if "--json" in a:
+            print(json.dumps(rows))
+        else:
+            for r in rows or [{"id": "(none)", "at": "", "reason": "", "asked": ""}]:
+                print(f"{r['id']}  {r.get('at') or ''}  {(r.get('asked') or '')[:60]}  {r.get('reason') or ''}")
+        return 0
+    if cmd == "match-abandon":     # the app asks before sending: is this message "stop working on X"?
+        if not a:
+            oc.die('usage: organism turtle match-abandon "<message>"', 2)
+        st = status(root)
+        print(json.dumps(abandon.match(feed(root, st, None, limit=30), a[0])))
+        return 0
     if cmd in ("pause", "resume", "stop-turn", "pin", "hold", "release", "set", "retry-pipe", "urgent"):
         _owner_only(f"turtle {cmd}")
         ctl = control(root)
@@ -4537,6 +4616,16 @@ def main(argv: list[str]) -> int:
         elif cmd == "urgent":
             if not a or a[0].startswith("--"):
                 oc.die('usage: organism turtle urgent "<message>" [--now]', 2)
+            if "--as-task" not in a and sys.stdin.isatty():
+                mm = abandon.match(feed(root, status(root), None, limit=30), a[0])
+                if mm.get("match"):
+                    t = mm["match"]
+                    ans = input(f"Abandon the task \"{(t.get('asked') or '')[:80]}\" for good instead of sending "
+                                "this as a new task? [y/N] ").strip().lower()
+                    if ans in ("y", "yes"):
+                        out = abandon.abandon_task(root, t["id"], a[0], sys.modules[__name__])
+                        print(f"turtle: abandoned {out['id']}. Undo: organism turtle resume-task {out['id']}")
+                        return 0
             enqueue(root, "root", "owner_input", why=a[0], by="owner", urgency="critical", pin=True)
             cur = cur_of(root)
             if "--now" in a and cur.get("status") == "RUNNING":

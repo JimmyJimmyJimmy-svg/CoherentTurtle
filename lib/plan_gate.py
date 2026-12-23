@@ -390,6 +390,8 @@ def snapshot(root: Path, globs: list[str]) -> dict:
 def _organism(root: Path, *args: str, timeout: float = 60) -> subprocess.CompletedProcess:
     env = {k: v for k, v in os.environ.items() if k not in ("ORGANISM_TURN", "TURTLE_TICKET", "ORGANISM_SLOT_FD")}
     env["ORGANISM_ROOT"] = str(root)
+    if os.environ.get("ORGANISM_TURN"):     # not a session of its own, but what it queues belongs to that turn's task
+        env["ORGANISM_FROM_TURN"] = os.environ["ORGANISM_TURN"]      # (Abandon Task: core/turtle/abandon.py)
     return subprocess.run([str(KIT / "bin" / "organism"), *args], env=env, capture_output=True, text=True,
                           timeout=timeout, stdin=subprocess.DEVNULL)
 
@@ -772,6 +774,9 @@ def _own_plan(root: Path, mid: str, ho_text: str | None, outcome: str, rm: dict 
     if not plan or outcome == "stopped" or rm is None:
         return res
     joined = res["action"] == "joined"
+    if rec.get("status") == "abandoned" and (plan["hash"] == rec.get("hash") or plan["kind"] == "parts" and {
+            slug(p["name"]) for p in plan["parts"]} == {p["member"] for p in rec.get("parts", [])}):
+        return res          # the owner abandoned this plan's task: the same plan left in HANDOFF.md is never re-applied
     if plan["hash"] == rec.get("hash") and rec.get("status") in ("parts", "join", "joined", "one", "fallback"):
         res["takes_over"] = rec.get("status") == "parts"
         return res

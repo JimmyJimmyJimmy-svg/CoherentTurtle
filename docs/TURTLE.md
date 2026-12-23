@@ -209,7 +209,8 @@ Every finished turn is one line in `logs/turns.jsonl`: who, why, what it changed
 | You want | Command (or the console button) |
 |---|---|
 | stop starting new turns / start again | `organism turtle pause` / `resume` |
-| end the turn that is running now | `organism turtle stop-turn` |
+| end the turn that is running now | `organism turtle stop-turn` (a turn you stop is not picked up again by itself; Try Again starts it anew) |
+| drop a task for good: nothing of it is resumed, even after a restart | `organism turtle abandon <task id> [--reason "..."]`; undo: `organism turtle resume-task <task id>`; list: `organism turtle abandoned` |
 | a swarm to go next | `organism turtle pin <swarm>` |
 | a swarm to wait / stop waiting | `organism turtle hold <swarm>` / `release <swarm>` |
 | tell root something now | `organism turtle urgent "..." [--now]` (`--now` winds the current turn down first) |
@@ -225,6 +226,17 @@ swarm wraps up and writes its handover), **do next** and **hold** on each waitin
 terminal once the turtle is installed.
 
 Only you can use these: inside a swarm's session they refuse.
+
+**Abandon Task** (0.1.8): every task in the app's list, the running task in the panel and the Watch window have
+Abandon. It stops the task if it is running (at once, without a handover) and closes everything that could bring it
+back: its queued continuations, the steps its turns queued for other swarms, the walls they wrote, its plan and the
+plan's next step, its waiting pictures, a recovery turn, and the handover and open loops (`HANDOFF.md`,
+`active_loops` in `state.json`) it was the last to write, which are kept aside in Turtle's private state. Turtle
+records the task and every turn of it in its private state (a task cannot change that record) and skips all of it from
+then on: this is a check in the loop, not an instruction to the model. Typing "stop working on the snake game" or
+"don't finish the haiku" in the task box asks whether to abandon that task (or send the words as a new task). **Resume**
+on the abandoned row (`organism turtle resume-task`) reopens what was closed and puts the handover back (next to a newer
+one if one was written since).
 
 To watch it work before installing the service, run `organism turtle run` in a terminal (Ctrl-C stops it; the turn that
 is running is wound down first).

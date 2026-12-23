@@ -197,7 +197,7 @@ jobs:
           cd "$T"
           E=(env PATH="$T/.tools/bin:$T/bin:$BASE_PATH" PYTHONDONTWRITEBYTECODE=1)
           rc=0
-          for t in tests/runtime/test_no_shadowed_defs.py tests/runtime/test_app_surface.py tests/runtime/test_model.py tests/runtime/test_turtle.py tests/runtime/test_turtle_m10.py tests/runtime/test_live_progress.py tests/runtime/test_turtle_parity.py tests/runtime/test_context_budget.py tests/runtime/test_parity_gaps.py tests/runtime/test_app_runtime.py tests/runtime/test_mesh.py tests/runtime/test_mesh2.py tests/runtime/test_ability.py tests/runtime/test_project_draft.py; do
+          for t in tests/runtime/test_no_shadowed_defs.py tests/runtime/test_app_surface.py tests/runtime/test_model.py tests/runtime/test_turtle.py tests/runtime/test_turtle_m10.py tests/runtime/test_live_progress.py tests/runtime/test_turtle_parity.py tests/runtime/test_context_budget.py tests/runtime/test_parity_gaps.py tests/runtime/test_app_runtime.py tests/runtime/test_mesh.py tests/runtime/test_mesh2.py tests/runtime/test_ability.py tests/runtime/test_project_draft.py tests/runtime/test_abandon_018.py; do
             "${E[@]}" python3 -B "$t" > "$RUNNER_TEMP/checks/$(basename "$t").log" 2>&1 || rc=1
             echo "$t: $(tail -1 "$RUNNER_TEMP/checks/$(basename "$t").log")"
           done
@@ -255,7 +255,21 @@ jobs:
           cd "$T"
           rc=0; env PATH="$T/.tools/bin:$T/bin:$BASE_PATH" PYTHONDONTWRITEBYTECODE=1 python3 -B tests/runtime/test_keys_018.py -v \
             > "$RUNNER_TEMP/checks/test_keys_018.log" 2>&1 || rc=$?
-          grep -E " \.\.\. |^Ran |^OK|^FAILED" "$RUNNER_TEMP/checks/test_keys_018.log" | tail -40; exit $rc
+          grep -E " \.\.\. |^Ran |^OK|^FAILED" "$RUNNER_TEMP/checks/test_keys_018.log" | tail -40
+          # the 2 'Jimmy connect after the move' tests need turtle-net with the relay feature and never run inside the
+          # app (a test Jimmy card is refused there): run them from the checkout, as test_mesh3 above; they must RUN
+          cd "$GITHUB_WORKSPACE"
+          B="$TURTLE_NET_TARGET-relay/debug/turtle-net"
+          [ -x "$B" ] || CARGO_TARGET_DIR="$TURTLE_NET_TARGET-relay" cargo build --locked --features relay --manifest-path core/mesh/turtle-net/Cargo.toml > "$RUNNER_TEMP/checks/turtle-net-relay-build-keys.log" 2>&1 || rc=1
+          env TURTLE_NET_BIN="$B" PYTHONDONTWRITEBYTECODE=1 "$T/.tools/bin/python3" -B tests/runtime/test_keys_018.py -v \
+            JimmyAfterMove.test_opt_in_appears_with_name_online_and_card_and_every_way_out_removes_it \
+            JimmyAfterMove.test_pause_and_pausing_jimmy_say_goodbye_and_resume_rejoins \
+            > "$RUNNER_TEMP/checks/test_keys_018_jimmy.log" 2>&1 || rc=1
+          grep -E " \.\.\. |^Ran |^OK|^FAILED" "$RUNNER_TEMP/checks/test_keys_018_jimmy.log" | tail -10
+          if grep -q "skipped" "$RUNNER_TEMP/checks/test_keys_018_jimmy.log" || ! grep -q "^Ran 2 tests" "$RUNNER_TEMP/checks/test_keys_018_jimmy.log"; then
+            echo "the 2 Jimmy tests did not both run"; rc=1
+          fi
+          exit $rc
 
       - name: macOS's own check of the app (expected to refuse, not notarized yet)
         continue-on-error: true
