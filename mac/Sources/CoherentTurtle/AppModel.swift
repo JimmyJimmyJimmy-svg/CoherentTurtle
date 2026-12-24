@@ -265,6 +265,20 @@ final class AppModel: ObservableObject {
     @Published var safetyPaused: String?
     /// the stopped-checks notice is decided from one read to the next, in memory only
     var safetyLateWatch = SafetyLateWatch()
+    // 0.2 M5: snapshots, password, move to another Mac (SnapshotViews.swift; the rules are TurtleCore DNA.swift)
+    /// the Turtle window shows Snapshots instead of Now / Loops / Artifacts (Safety, when shown, comes first)
+    @Published var snapshotsShown = false
+    /// what the last snapshot action did, or why it did not work (shown at the top of Snapshots)
+    @Published var dnaNote: String?
+    @Published var dnaNoteIsError = false
+    /// what a snapshot command is running for ("take", a snapshot id, "export", ...)
+    @Published var dnaBusy: String?
+    /// the snapshot to point at (a safety alert's "Restore a snapshot from before this")
+    @Published var dnaHighlight: String?
+    /// a transfer code not yet shown (kept here, not in the view: leaving Snapshots mid-export must not lose it)
+    @Published var dnaPendingCode: DNAPendingCode?
+    /// when `dna auto` was last tried (at launch, then hourly: DNARules.autoDue)
+    var dnaAutoTried: Date?
     let appStarted = Date()
     lazy var windows = Windows(model: self)
     private var timer: Timer?
@@ -522,6 +536,11 @@ final class AppModel: ObservableObject {
         // 0.2 M4: one notice when the safety checks stop running (alerts themselves come through the notices)
         if safetyLateWatch.update(s == nil ? nil : safetyHealth), config.firstRunDone {
             Notifier.shared.postSafetyStopped()
+        }
+        // 0.2 M5: an automatic snapshot at launch and hourly (silent; the toolkit takes one only when something changed)
+        if DNARules.autoDue(lastTried: dnaAutoTried, setUp: config.firstRunDone, dna: s?.dna) {
+            dnaAutoTried = Date()
+            Task { await self.dnaAuto() }
         }
         if let s = s {
             var seen = config.seen
@@ -2225,6 +2244,10 @@ final class AppModel: ObservableObject {
         needsApproval = false
         serviceNote = ""
         tab = .now
+        snapshotsShown = false
+        dnaNote = nil
+        dnaHighlight = nil
+        dnaAutoTried = nil         // the next turtle gets its first snapshot when it is set up
         saveConfig()
         freshDone = out.outcome(home: homeURL)
         freshPlan = nil

@@ -148,8 +148,12 @@ struct PanelView: View {
                 } else if !m.safetyShown {
                     SafetyStoppedBanner(compact: true)
                 }
+                // 0.2 M5: snapshots (window only, like Safety): moved to another Mac, and the Snapshots place
+                if inPanelWindow { MovedBanner() }
                 if inPanelWindow && m.safetyShown {
                     SafetyView()
+                } else if inPanelWindow && m.snapshotsShown {
+                    SnapshotsView()
                 } else {
                     tabSwitch
                     tabContent
@@ -215,7 +219,10 @@ struct PanelView: View {
                 if let n = m.state?.name, n != "Turtle", n != m.turtleName { Text(n).font(.caption).foregroundColor(.secondary) }
             }
             Spacer()
-            if inPanelWindow { SafetyShield() }       // 0.2 M4: the Safety place, with the open alerts' count
+            if inPanelWindow {
+                SnapshotsButton()                     // 0.2 M5: Snapshots
+                SafetyShield()                        // 0.2 M4: the Safety place, with the open alerts' count
+            }
             MoodPill(mood: m.mood, paused: m.state?.paused == true)
         }
     }
@@ -698,6 +705,7 @@ struct FlowButtons: View {
 struct SetupView: View {
     @EnvironmentObject var m: AppModel
     @State private var confirmFresh = false
+    @State private var bringTurtle = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
@@ -727,7 +735,15 @@ struct SetupView: View {
                  + "Nothing you write leaves your Mac unless you connect an online AI yourself.")
                 .fixedSize(horizontal: false, vertical: true)
             Spacer()
-            HStack { Spacer(); Button("Continue") { Task { await m.createFresh() } }.keyboardShortcut(.defaultAction) }
+            HStack {
+                // 0.2 M5: a turtle saved on another Mac (Snapshots > Save a copy / Move) instead of a new one
+                Button("Bring a Turtle from Another Mac...") { bringTurtle = true }
+                Spacer()
+                Button("Continue") { Task { await m.createFresh() } }.keyboardShortcut(.defaultAction)
+            }
+            .sheet(isPresented: $bringTurtle) {
+                ImportTurtleSheet(shown: $bringTurtle).environmentObject(m)
+            }
         case .existing(let orgs):
             Text("Turtle is already set up on this Mac.").font(.headline)
             Text("Keep it: your folder, tasks and settings stay exactly as they are, and this app keeps Turtle running. "
@@ -752,6 +768,8 @@ struct SetupView: View {
             if let n = m.freshNote, !confirmFresh {
                 Text(n).font(.callout).foregroundColor(.red).fixedSize(horizontal: false, vertical: true)
             }
+            Text(DNAWords.bringAfterFresh).font(.caption).foregroundColor(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
             Spacer()
             HStack {
                 Spacer()
@@ -1316,6 +1334,8 @@ struct SettingsView: View {
                 Button("Start Fresh...") { confirmFresh = true }
                 Text("Moves \(m.turtleName)'s folder, tasks, history and this app's settings into one backup folder "
                      + "(nothing is deleted), then setup starts as on a new Mac.")
+                    .font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+                Text(DNAWords.bringAfterFresh)          // 0.2 M5: a turtle from another Mac comes in through setup
                     .font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
                 if let n = m.freshNote, !confirmFresh {
                     Text(n).font(.caption).foregroundColor(.red).fixedSize(horizontal: false, vertical: true)

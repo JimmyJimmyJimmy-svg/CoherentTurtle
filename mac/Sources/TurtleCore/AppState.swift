@@ -36,6 +36,8 @@ public struct AppState: Decodable, Equatable {
     public var engineProblem: EngineProblem?
     /// 0.2 M4: Turtle's safety checks (core/turtle/immune.py app_state; null when they cannot be read). Safety.swift.
     public var safety: Safety?
+    /// 0.2 M5: snapshots, password, moved to another Mac (core/turtle/dna.py app_state; null when unreadable). DNA.swift.
+    public var dna: DNA?
 
     enum CodingKeys: String, CodingKey {
         case v, at, organism, name, mode, now, waiting, spend, results, decisions, notices, model, paused, roster
@@ -43,7 +45,7 @@ public struct AppState: Decodable, Equatable {
         case defaultPipe = "default_pipe"
         case waitingOn = "waiting_on", requests, imagesWaiting = "images_waiting", turtleName = "turtle_name"
         case loopsOn = "loops_on", artifactsTotal = "artifacts_total", engineProblem = "engine_problem"
-        case safety
+        case safety, dna
     }
 
     /// A model Turtle may use (organism model roster), as app-state lists it.

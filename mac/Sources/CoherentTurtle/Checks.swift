@@ -351,6 +351,21 @@ enum Checks {
             sm.safetyShown = place
             shots.append((name, sm, window ? 6 : 0))
         }
+        // 0.2 M5: Snapshots in the Turtle window (one row pointed at from a safety alert), the moved banner, the
+        // password warning sheet, the transfer-code sheet, bringing a turtle from another Mac (its fingerprint)
+        let dnaShots: [(String, Int, Bool, Bool)] = [("window-snapshots", 6, false, true),
+                                                     ("window-moved-banner", 6, true, false),
+                                                     ("sheet-password-warning", 60, false, false),
+                                                     ("sheet-transfer-code", 61, false, false),
+                                                     ("sheet-import-confirm", 62, false, false)]
+        for (name, kind, moved, place) in dnaShots {
+            var st = state()
+            st.dna = DNASamples.dna(moved: moved)
+            let dm = model(st)
+            dm.snapshotsShown = place
+            if place { dm.dnaHighlight = st.dna?.snapshots.dropFirst().first?.id }
+            shots.append((name, dm, kind))
+        }
         var index: [[String: Any]] = []
         for (name, m, kind) in shots {
             for dark in [false, true] {
@@ -527,6 +542,18 @@ enum Checks {
                     }
                 case 47:
                     shot = await Snapshot.png(ShareStatusSheet(a: ShareSamples.artifact, close: {}, sample: ShareSamples.list)
+                                                .background(Color(nsColor: .windowBackgroundColor)),
+                                              model: m, dark: dark)
+                case 60:
+                    shot = await Snapshot.png(DNASecretSheet(purpose: .set, close: {})
+                                                .background(Color(nsColor: .windowBackgroundColor)),
+                                              model: m, dark: dark)
+                case 61:
+                    shot = await Snapshot.png(TransferCodeSheet(code: DNASamples.code, fingerprint: DNASamples.fingerprint) {}
+                                                .background(Color(nsColor: .windowBackgroundColor)),
+                                              model: m, dark: dark)
+                case 62:
+                    shot = await Snapshot.png(ImportTurtleSheet(shown: .constant(true), sample: DNASamples.peek)
                                                 .background(Color(nsColor: .windowBackgroundColor)),
                                               model: m, dark: dark)
                 default: shot = await Snapshot.png(PanelView().background(Color(nsColor: .windowBackgroundColor)),
@@ -1203,5 +1230,50 @@ enum SafetySamples {
          "unasked_day": {"total": \(alerts ? 14 : 0), "by_member": {"coder": 9, "writer": 5}, "alert_at": 12}}
         """
         return try? JSONDecoder().decode(Safety.self, from: Data(json.utf8))
+    }
+}
+
+/// 0.2 M5: sample snapshot data for the screenshots (dna.py app_state's shape; the warning and the sentences as the
+/// toolkit writes them).
+@MainActor
+enum DNASamples {
+    static let code = "K7Q-M3X-PWE-9RT-HC4-ZNB-2VD"
+    static let fingerprint = "9fb0 0ee3 51bd e2a2"
+
+    static func id(_ seq: Int, _ minutesFromNow: Double) -> (String, String) {
+        let d = Date().addingTimeInterval(minutesFromNow * 60)
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = TimeZone(identifier: "UTC")
+        f.dateFormat = "yyyyMMdd'T'HHmmss'Z'"
+        return (String(format: "%06d", seq) + "-" + f.string(from: d), Checks.iso(minutesFromNow))
+    }
+
+    static func dna(moved: Bool) -> DNA? {
+        let rows: [(Int, Double, String, Int, String)] = [(14, -35.0, "auto", 52, "keychain"), (13, -95.0, "manual", 52, "keychain"),
+                    (12, -1500.0, "before restore", 51, "keychain"), (11, -2900.0, "auto", 49, "password")]
+        let list = rows.map { r -> String in
+            let (i, at) = id(r.0, r.1)
+            return "{\"id\": \"\(i)\", \"seq\": \(r.0), \"created_at\": \"\(at)\", \"reason\": \"\(r.2)\", "
+                + "\"files\": \(r.3), \"bytes\": 182000, \"skipped\": 0, \"lock\": \"\(r.4)\", \"size\": 61000}"
+        }.joined(separator: ", ")
+        let movedJSON = moved ? "{\"at\": \"" + Checks.iso(-20) + "\", \"seq\": 15}" : "null"
+        let json = """
+        {"org_id": "c0ffee12", "snapshots": [\(list)], "password": false,
+         "moved": \(movedJSON), "seq": 14, "last_at": null,
+         "keys": "app", "imported": null,
+         "sentence": "I understand that if I lose this password my turtle cannot be recovered",
+         "warning": "If you lose this password, nobody can open your turtle's snapshots or exports: not you, not us, not anyone. There is no reset and no back door. Your turtle on this Mac keeps working; its saved copies become useless.",
+         "undo_sentence": "This turtle did not move to another Mac", "keep": 10}
+        """
+        return try? JSONDecoder().decode(DNA.self, from: Data(json.utf8))
+    }
+
+    static var peek: DNAAnswer? {
+        let json = """
+        {"kind": "export", "name": "Shelly", "created_at": "\(Checks.iso(-30))", "lock": "code", "files": 52,
+         "fingerprint": "\(fingerprint)", "signature_ok": true}
+        """
+        return try? JSONDecoder().decode(DNAAnswer.self, from: Data(json.utf8))
     }
 }

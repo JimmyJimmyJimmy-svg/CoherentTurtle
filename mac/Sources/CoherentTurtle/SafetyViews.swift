@@ -132,7 +132,10 @@ struct SafetyShield: View {
     var stopped: Bool { m.safetyHealth == .late || m.safetyHealth == .unreadable }
 
     var body: some View {
-        Button { m.safetyShown.toggle() } label: {
+        Button {
+            m.safetyShown.toggle()
+            if m.safetyShown { m.snapshotsShown = false }     // one place at a time (0.2 M5)
+        } label: {
             HStack(spacing: 3) {
                 Image(systemName: badge != nil || stopped ? "exclamationmark.shield" : "checkmark.shield")
                     .font(.system(size: 16))
@@ -373,6 +376,11 @@ struct SafetyAlertCard: View {
                 if b == .putBack { askPutBack() } else { Task { await m.safetyAct(b, a) } }
             }
             .disabled(m.safetyBusy != nil)
+            // 0.2 M5: the files that make the turtle itself changed: offer the newest snapshot from before
+            if let s = DNARules.restoreOffer(a, dna: m.state?.dna) {
+                Button(DNAWords.restoreFromAlert + "...") { m.showSnapshots(highlight: s.id) }
+                    .controlSize(.small)
+            }
         }
     }
 }

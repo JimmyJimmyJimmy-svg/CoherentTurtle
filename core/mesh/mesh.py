@@ -224,6 +224,18 @@ def private_home(root: Path) -> Path:
     return slot.state_base() / slot.org_id(root) / "mesh"
 
 
+def _moved_away() -> bool:
+    """0.2 M5: exported for a move (core/turtle/dna.py): two Macs must never speak as the same turtle."""
+    try:
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "core" / "turtle"))
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "lib"))
+        import dna                    # noqa: E402
+        from organism_common import org_root
+        return dna.moved(org_root()) is not None
+    except (Exception, SystemExit):      # noqa: BLE001
+        return False
+
+
 def _in_task() -> bool:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "lib"))
     import organism_common as oc   # noqa: E402
@@ -364,6 +376,9 @@ class Store:
         fcntl.flock(self.lockf, fcntl.LOCK_EX)
         self.consent = _read(self.root / "consent.json", {"on": False})
         self.links = _read(self.root / "links.json", {})
+        if self.consent.get("on") and not self.consent.get("paused") and _moved_away():
+            self.consent["paused"] = True     # 0.2 M5: moved to another Mac; one gate for every verb (red-team M2)
+            _write(self.root / "consent.json", self.consent)
         fill_jimmy(self)
         return self
 
@@ -373,6 +388,8 @@ class Store:
             self.lockf.close()
 
     def save(self):
+        if self.consent.get("on") and not self.consent.get("paused") and _moved_away():
+            self.consent["paused"] = True     # 0.2 M5: unpause / on --agree-all / on cannot wake a moved turtle
         _write(self.root / "consent.json", self.consent)
         _write(self.root / "links.json", self.links, private=True)
 
@@ -1040,6 +1057,8 @@ def fill_jimmy(st) -> None:
 
 
 def cmd_on(st: Store, agree: str, name: str):
+    if _moved_away():
+        raise Refused("this turtle was moved to another Mac: the turtle there uses this identity now")
     if agree != EXPLAIN_VERSION:
         raise Refused("please read the current explanation first (`organism mesh explain`); "
                       f"agree with --agree {EXPLAIN_VERSION}")
@@ -1600,6 +1619,8 @@ def consent_current(st: Store) -> bool:
 def cmd_on_all(st: Store, agree: str, name: str):
     """The one consent: pings, projects and internet connections, each recording its own version."""
     P = _project()
+    if _moved_away():
+        raise Refused("this turtle was moved to another Mac: the turtle there uses this identity now")
     if agree != consent_version():
         raise Refused(f"read `organism mesh consent` first; agree with --agree-all {consent_version()}")
     name = clean_name(name or "") or st.consent.get("name") or project_consent(st.root).get("name") or ""
@@ -1624,6 +1645,8 @@ def cmd_switch(st: Store, on: bool):
     when everything is still agreed. Keys, links and records stay."""
     P = _project()
     need_on(st)
+    if on and _moved_away():
+        raise Refused("this turtle was moved to another Mac: the turtle there uses this identity now")
     if on and not agreed_ok(st):
         raise Refused("the explanation changed; agree again first")
     st.consent["paused"] = not on
@@ -1753,7 +1776,7 @@ def net_links(root: Path = None):
     root = root or home()
     consent = _read(root / "consent.json", {"on": False})
     links = _read(root / "links.json", {})
-    if not consent.get("on") or consent.get("paused") or consent.get("agreed") != EXPLAIN_VERSION:
+    if not consent.get("on") or consent.get("paused") or consent.get("agreed") != EXPLAIN_VERSION or _moved_away():
         return {}, False
     tags, waiting = {}, False
     for link in links.values():

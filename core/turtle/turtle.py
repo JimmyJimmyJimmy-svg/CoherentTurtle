@@ -26,6 +26,8 @@
   organism turtle grant <share|deliver|browser_risky> '<subject json>'   owner: a one-use yes for one exact action
   organism turtle taint [--json] | clear-taint <member|all>        tainted members (read received/browser content) | owner lifts it
   organism turtle immune [app-state|alerts|ack ID|all|put-back ID|check]   owner: Turtle's safety checks (0.2 M4)
+  organism turtle dna [app-state|snapshot|auto|list|verify|restore|export|peek|import|password|moved --undo]
+                                           owner: Turtle's DNA snapshots, restore, move to another Mac (0.2 M5)
   organism turtle set KEY VALUE            owner settings (keys listed by `organism turtle set`)
   organism turtle set name "<name>"        what you call your turtle (the app, notices, status); `none` = Turtle
   organism turtle retry-pipe [credential]  lift a provider hold
@@ -4337,6 +4339,15 @@ def _safety(root: Path) -> dict | None:
         return None
 
 
+def _dna_state(root: Path) -> dict | None:
+    """0.2 M5: snapshots, password set or not, moved to another Mac (core/turtle/dna.py app_state)."""
+    try:
+        import dna
+        return dna.app_state(root)
+    except Exception:      # noqa: BLE001
+        return None
+
+
 def app_state(root: Path) -> dict:
     """Everything the Mac app shows, in one read (it polls this every few seconds)."""
     st = status(root)
@@ -4404,7 +4415,7 @@ def app_state(root: Path) -> dict:
                     "steps": (cur.get("live") or {}).get("steps")} if cur else None,
             "waiting": len(st["next"]), "default_pipe": reg.default_pipe(r),
             "spend": {"spent_usd": st["spent_usd"], "cap_usd": st["spend_cap_usd"], "period": st["spend_period"]},
-            "safety": _safety(root),
+            "safety": _safety(root), "dna": _dna_state(root),
             "results": results(root, 10), "decisions": decisions, "notices": notices, "model": model,
             "engine_problem": engine_problem(root)}
 
@@ -4756,6 +4767,13 @@ def ensure(root: Path) -> int:
             immune.tick(root)
     except Exception as e:      # noqa: BLE001 -- the app shows "checks stopped" when this keeps failing
         print(f"turtle: {oc.utc_now()} safety checks failed: {e}", file=sys.stderr)
+    try:                 # 0.2 M5: without the app (Linux, a terminal setup) the service keeps the DNA snapshots;
+        # on a Mac the app does it (it holds the keys in its Keychain)
+        if is_turtle(root) and os.environ.get("TURTLE_KEYS") != "app" and proc.backend() == "linux":
+            import dna
+            dna.auto(root, dna.file_keys(dna.base(root)))
+    except Exception as e:      # noqa: BLE001
+        print(f"turtle: {oc.utc_now()} DNA snapshot failed: {e}", file=sys.stderr)
     return rc
 
 
@@ -4839,6 +4857,9 @@ def main(argv: list[str]) -> int:
     if cmd in ("start-fresh", "engines"):     # also outside any organism (the Mac app's Start Fresh)
         import fresh
         return fresh.main(argv)
+    if cmd == "dna" and a[:1] and a[0] in ("import", "peek"):   # 0.2 M5: another Mac, before any turtle exists here
+        import dna
+        return dna.cli(None, a)
     if cmd == "app-update":       # the Mac app replaces itself: nothing may run from inside it meanwhile
         import app_update
         try:
@@ -5005,6 +5026,9 @@ def main(argv: list[str]) -> int:
         return 0
     if cmd == "immune":         # 0.2 M4 safety checks (core/turtle/immune.py); the person's, never a task's
         return immune.cli(root, a)
+    if cmd == "dna":            # 0.2 M5 DNA snapshots, restore, move, password (core/turtle/dna.py); the person's
+        import dna
+        return dna.cli(root, a)
     if cmd in ("taint", "clear-taint"):        # 0.2 M0 G0.5 capability taint (core/turtle/taint.py)
         if cmd == "clear-taint":
             _owner_only("turtle clear-taint")

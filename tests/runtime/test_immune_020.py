@@ -252,7 +252,7 @@ class Profile(Base):
         p = access.sandbox_profile(self.sd, self.a, KIT)
         q = str(self.base / "quarantine.noindex")
         self.assertIn(f'(deny file-read* file-write* (subpath "{q}"))', p)
-        self.assertIn("quarantine\\.noindex|immune\\.noindex|received)(/|$)", p)
+        self.assertIn("quarantine\\.noindex|immune\\.noindex|dna\\.noindex|received)(/|$)", p)
         self.assertNotIn("(deny network-outbound)", p)
 
     def test_tainted_profile_adds_loopback_network_first_and_charter_settings_denies(self):

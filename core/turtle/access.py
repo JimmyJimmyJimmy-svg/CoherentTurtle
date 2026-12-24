@@ -329,7 +329,7 @@ def _rx(p: str) -> str:
 
 # private-state folders a task may neither read nor write, next to the mesh folder (0.2 M0 G0.1): received items wait
 # in quarantine (M2) until the person promotes them; denied before M2 exists so a task cannot pre-plant or read them
-SEALED = ("quarantine.noindex", "immune.noindex")      # immune: 0.2 M4 safety checks (core/turtle/immune.py)
+SEALED = ("quarantine.noindex", "immune.noindex", "dna.noindex")   # immune: 0.2 M4 checks; dna: 0.2 M5 snapshots
 
 
 def received_dirs(state_dir: Path) -> list[str]:
@@ -408,7 +408,7 @@ def sandbox_profile(state_dir: Path, org_root: Path, kit: Path, keychain: bool =
     for b in bases:
         if '"' in b:
             continue               # (cannot be written inside an SBPL string; the subpath rules above still hold)
-        rx = _rx(b) + "/[^/]+/(mesh|mesh\\.old-[^/]*|turtle/runtime/keys|quarantine\\.noindex|immune\\.noindex|received)(/|$)"
+        rx = _rx(b) + "/[^/]+/(mesh|mesh\\.old-[^/]*|turtle/runtime/keys|quarantine\\.noindex|immune\\.noindex|dna\\.noindex|received)(/|$)"
         lines.append(f'(deny file-read* file-write* (regex #"^{rx}"))')
         lines.append(f'(deny network-outbound (regex #"^{rx}"))')
     o = str(org_root.resolve() / ".organism")

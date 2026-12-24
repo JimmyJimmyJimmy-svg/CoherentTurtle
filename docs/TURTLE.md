@@ -298,6 +298,29 @@ swarm continue. Your answer is run next.
   lets Claude use your browser too, with Claude's own web search off; the pages it reads go to Anthropic, and Turtle
   cannot see inside that connection, so a page could trick the task into sending what it read to someone else's
   Anthropic account. Leave it off for banking, email and similar sites. Codex and Gemini: not yet.
+- **Snapshots, password and moving to another Mac (0.2)**: Turtle keeps snapshots of what makes your turtle itself
+  (charters, the helper roster, settings, rules, your settings in Turtle's private folder, its identity and
+  connections to other turtles), never your work files, models, logs or API keys (`core/turtle/dna.py`; the app's
+  Snapshots place; `organism turtle dna ...`). Each one is encrypted and signed with keys the Mac app keeps in your
+  Keychain. One is taken within the hour after something changed, never while a task runs or a safety alert about
+  these files is open; Turtle keeps the ten newest, plus one for each day of the last week and each week of the last
+  month. **Restore** puts them back as they were: Turtle first takes a snapshot of now (so you can undo), files added
+  since are moved aside (never deleted), and files too big for a snapshot and the append-only records stay as they are
+  now. An older snapshot, or one when a newer one is missing, needs your explicit yes. **Save a copy for another Mac**
+  writes one file that is always encrypted: with your password if you set one, otherwise with a transfer code shown
+  once; anyone with the file and its code or password can act as this turtle, so keep it like a key. **Move this
+  turtle** does the same and switches its connections to other turtles off here for good, so two Macs never speak as
+  the same turtle. On the other Mac, **Bring a turtle from another Mac** shows a warning and a fingerprint to compare,
+  then opens it paused, with its connections paused and its shared folders, abilities, loops and the settings of its
+  AI tools (hooks, plugins, tool servers) held back until you choose **Put them back**; you connect your API keys
+  again. **Password** (optional) covers snapshots and copies only: with it, opening one needs the password; taking one
+  does not. If you lose it, nobody can open them: there is no reset and no back door (you type a sentence saying so
+  before it is set and before every copy). Limits: a program of your user outside the sandbox can delete the snapshot
+  files; the safety checks do not watch CANON.md or the router's provider list, so a change there is snapshotted
+  without an alert (the daily and weekly snapshots keep an older version); a turtle moved away keeps its link codes
+  (the other turtles are not told to change them yet), and one copy opened on two Macs gives two paused turtles with
+  the same identity: turn the connections on in only one; without the app (Linux, a terminal setup) the keys sit next
+  to the snapshots in a file only your user can read.
 
 ## Memory
 

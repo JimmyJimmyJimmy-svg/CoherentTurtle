@@ -451,7 +451,7 @@ def profile() -> None:
     check("sandbox: and never write them (no write allow anywhere for them)",
           f'(allow file-write* (subpath "{rec}"))' not in tainted and "file-write*" not in tainted.split(allow)[1])
     check("sandbox: every organism's received folder in the shared deny",
-          "quarantine\\.noindex|immune\\.noindex|received)" in plain)
+          "quarantine\\.noindex|immune\\.noindex|dna\\.noindex|received)" in plain)
     check("sandbox: the quarantine stays denied in safe mode too",
           f'(deny file-read* file-write* (subpath "{(sd.parent / "quarantine.noindex").absolute()}"))' in tainted)
 

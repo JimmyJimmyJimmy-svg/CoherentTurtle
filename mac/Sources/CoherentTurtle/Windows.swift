@@ -95,9 +95,11 @@ final class Windows {
     }
 
     /// safety: open on the Safety place (0.2 M4); any other opening shows Now / Loops / Artifacts.
-    func showPanel(focusTask: Bool = false, safety: Bool = false) {
+    /// snapshots: open on Snapshots (0.2 M5).
+    func showPanel(focusTask: Bool = false, safety: Bool = false, snapshots: Bool = false) {
         if !model.config.firstRunDone { showSetup(); return }
         model.safetyShown = safety
+        model.snapshotsShown = snapshots && !safety
         // an ordinary window: Quick Look may take the keyboard here without closing it (review M9)
         if panel == nil { panel = make("", PanelView().environment(\.inPanelWindow, true)) }
         panel?.title = model.turtleName
