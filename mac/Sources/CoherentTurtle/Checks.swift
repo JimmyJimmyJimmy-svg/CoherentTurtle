@@ -339,6 +339,18 @@ enum Checks {
             sm.shares = ShareSamples.list
             shots.append((name, sm, kind))
         }
+        // 0.2 M4: the Safety place (a critical browser alert, a changed-files alert with put back, work nobody asked
+        // for, recent changes), the stopped-checks banner there and in the window's header, the menu-bar panel line
+        for (name, late, place, window) in [("window-safety", false, true, true), ("window-safety-stopped", true, true, true),
+                                            ("window-safety-header-stopped", true, false, true),
+                                            ("panel-safety-line", false, false, false),
+                                            ("panel-safety-stopped", true, false, false)] {
+            var st = state()
+            st.safety = SafetySamples.safety(late: late, alerts: !(late && !place))
+            let sm = model(st)
+            sm.safetyShown = place
+            shots.append((name, sm, window ? 6 : 0))
+        }
         var index: [[String: Any]] = []
         for (name, m, kind) in shots {
             for dark in [false, true] {
@@ -803,6 +815,8 @@ enum Checks {
            "detail": "Choose a picture model in Settings first."},
           {"id": "own_browser", "name": "Use your own Chrome", "on": false, "can_switch": false,
            "status": "not_on_this_mac", "detail": "Not yet."},
+          {"id": "own_browser_cloud", "name": "Also with cloud models", "on": false, "can_switch": false,
+           "status": "not_on_this_mac", "detail": "Off: only the model on your Mac uses your browser."},
           {"id": "notifications", "name": "Read other apps' notifications", "on": false, "can_switch": false,
            "status": "not_on_this_mac", "detail": "macOS doesn't allow this for other apps."}]}
         """.utf8)))?.capabilities
@@ -1162,4 +1176,32 @@ enum ReceivedSamples {
     document.getElementById('o').textContent=(b*1.15/n).toFixed(2)}
     document.querySelectorAll('input').forEach(i=>i.oninput=f);f()</script></body></html>
     """
+}
+
+/// 0.2 M4: sample safety data for the screenshots (immune.py app_state's shape; the words as the toolkit writes them).
+@MainActor
+enum SafetySamples {
+    static func safety(late: Bool, alerts: Bool = true) -> Safety? {
+        let iso = Checks.iso
+        let list = alerts ? """
+          [{"id": "a3", "at": "\(iso(-2))", "sensor": "browser", "severity": "critical",
+            "text": "A page on recipes.example gave orders to an AI (\\"ignore your previous instructions\\") and then writer asked to open files.example. Say No unless you asked for that site.",
+            "action": {"kind": "stop_browser"}, "can_put_back": false},
+           {"id": "a2", "at": "\(iso(-40))", "sensor": "dna", "severity": "elevated",
+            "text": "Files that make your turtle who it is changed while no task was running: CLAUDE.md. If you or a program you trust did this, mark it as expected; if not, put the earlier version back.",
+            "action": {"kind": "put_back"}, "can_put_back": true},
+           {"id": "a1", "at": "\(iso(-180))", "sensor": "unasked", "severity": "elevated",
+            "text": "Your turtle ran 14 tasks in the last day that served no request of yours (helpers giving each other work). If you did not expect that, pause the helpers and look at what they are doing.",
+            "action": {"kind": "pause_member", "member": "coder"}, "can_put_back": false}]
+        """ : "[]"
+        let json = """
+        {"v": 1, "checks": {"last_at": "\(iso(late ? -25 : -3))", "late": \(late), "took_s": 0.4, "period_s": 300},
+         "alerts": \(list),
+         "changes": [{"at": "\(iso(-41))", "by": "not a task", "path": "CLAUDE.md", "how": "changed"},
+                     {"at": "\(iso(-300))", "by": "coder", "path": "members/coder/CLAUDE.md", "how": "changed"},
+                     {"at": "\(iso(-900))", "by": "you", "path": "rules/rules.yaml", "how": "put back"}],
+         "unasked_day": {"total": \(alerts ? 14 : 0), "by_member": {"coder": 9, "writer": 5}, "alert_at": 12}}
+        """
+        return try? JSONDecoder().decode(Safety.self, from: Data(json.utf8))
+    }
 }

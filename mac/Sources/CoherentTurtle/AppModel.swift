@@ -251,6 +251,21 @@ final class AppModel: ObservableObject {
     @Published var routerWaiting = 0
     @Published var ownBrowser: OwnBrowserState?          // 0.2 B: the person's Chrome (indicator, asks, activity)
     @Published var ownBrowserNote: String?
+    // 0.2 M4: Turtle's safety checks (SafetyViews.swift; the rules are TurtleCore Safety.swift)
+    /// the Turtle window shows the Safety place instead of Now / Loops / Artifacts
+    @Published var safetyShown = false
+    /// what the last safety action did, or why it did not work (shown at the top of the Safety place)
+    @Published var safetyNote: String?
+    @Published var safetyNoteIsError = false
+    /// the alert (or "check") a command is running for
+    @Published var safetyBusy: String?
+    /// alerts the person acted on (pause / stop): their card then shows what was done and Dismiss
+    @Published var safetyActed: [String: String] = [:]
+    /// a helper paused from an alert, for "Let <helper> work again"
+    @Published var safetyPaused: String?
+    /// the stopped-checks notice is decided from one read to the next, in memory only
+    var safetyLateWatch = SafetyLateWatch()
+    let appStarted = Date()
     lazy var windows = Windows(model: self)
     private var timer: Timer?
     private var polling = false
@@ -503,6 +518,10 @@ final class AppModel: ObservableObject {
         }
         if let free = freeDiskGB(), free < 3 {
             problems.append(("disk", "Your disk is almost full (\(Int(free)) GB free). \(turtleName) may stop."))
+        }
+        // 0.2 M4: one notice when the safety checks stop running (alerts themselves come through the notices)
+        if safetyLateWatch.update(s == nil ? nil : safetyHealth), config.firstRunDone {
+            Notifier.shared.postSafetyStopped()
         }
         if let s = s {
             var seen = config.seen

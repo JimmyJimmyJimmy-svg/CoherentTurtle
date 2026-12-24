@@ -91,6 +91,20 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         }
     }
 
+    /// 0.2 M4: the safety checks stopped running (SafetyLateWatch decides when). Open shows the Safety place.
+    func postSafetyStopped() {
+        let c = UNMutableNotificationContent()
+        c.title = SafetyWords.notifyTitle
+        c.body = SafetyWords.help
+        c.sound = .default
+        c.categoryIdentifier = "problem"
+        c.userInfo = ["kind": "safety"]
+        let req = UNNotificationRequest(identifier: "safety-stopped", content: c, trigger: nil)
+        center.add(req) { err in
+            if let e = err { NSLog("%@", "Coherent Turtle: notification not shown: \(e.localizedDescription)") }
+        }
+    }
+
     /// The same id for the same decision in every launch (hashValue changes per launch).
     static func stableId(_ s: String) -> String {
         var h: UInt64 = 1469598103934665603
@@ -118,6 +132,10 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
                 if let o = info["open"] as? String, !o.isEmpty { m.open(path: o) } else { m.windows.showPanel() }
             case ("shared", _):
                 m.showSharedWithMe()
+            case ("safety", _):
+                m.showSafety()
+            case ("problem", _) where (info["cause"] as? String ?? "").hasPrefix("alert:"):
+                m.showSafety()            // 0.2 M4: a safety alert's notice opens the Safety place
             case ("decision", let a) where a.hasPrefix("opt:"):
                 let path = info["path"] as? String ?? ""
                 let input = info["input"] as? String

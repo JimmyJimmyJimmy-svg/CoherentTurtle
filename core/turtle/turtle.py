@@ -25,6 +25,7 @@
   organism turtle abandoned [--json] | match-abandon "<message>"   the abandoned tasks | is it "stop working on X"?
   organism turtle grant <share|deliver|browser_risky> '<subject json>'   owner: a one-use yes for one exact action
   organism turtle taint [--json] | clear-taint <member|all>        tainted members (read received/browser content) | owner lifts it
+  organism turtle immune [app-state|alerts|ack ID|all|put-back ID|check]   owner: Turtle's safety checks (0.2 M4)
   organism turtle set KEY VALUE            owner settings (keys listed by `organism turtle set`)
   organism turtle set name "<name>"        what you call your turtle (the app, notices, status); `none` = Turtle
   organism turtle retry-pipe [credential]  lift a provider hold
@@ -51,6 +52,7 @@ import os
 import re
 import secrets
 import shutil
+import urllib.parse
 import signal
 import socket
 import statistics
@@ -86,6 +88,8 @@ import model_live  # noqa: E402
 import activity  # noqa: E402
 import abandon  # noqa: E402
 import taint  # noqa: E402
+import immune  # noqa: E402
+import netproxy  # noqa: E402
 
 DEFAULTS = {
     "turn_minutes": 45, "turn_minutes_local": 90, "turn_steps": 120, "turn_steps_local": 80,
@@ -693,8 +697,10 @@ def build_task(root: Path, c: dict, cfg: dict, stats: dict, limits: dict) -> str
                      "what is on this Mac; if it needs more, say so in your report.")
     try:
         beat = rj(slotmod.state_dir(root) / "own_browser_beat.json", {})
-        own_on = sys.platform == "darwin" and c.get("billing") == "local" and \
-            bool(access.caps_on(slotmod.state_dir(root)).get("own_browser")) and \
+        caps = access.caps_on(slotmod.state_dir(root))
+        own_on = sys.platform == "darwin" and (c.get("billing") == "local" or (
+            bool(caps.get("own_browser_cloud")) and str(c.get("pipe") or "").split(":")[0] == "claude")) \
+            and bool(caps.get("own_browser")) and \
             str(cfg.get("sandbox", "on")) != "off" and beat.get("pid") == os.getpid()   # this loop runs the broker
     except Exception:      # noqa: BLE001
         own_on = False
@@ -1480,6 +1486,7 @@ class Loop:
         self.subreaper = False
         self.lineage = None     # per turn, only where there is no subreaper (macOS): proc.Lineage of the turn
         self.browser = None     # 0.2 B own-browser broker (start_own_browser), None where it cannot run
+        self.proxy = None       # 0.2 M4 the loopback proxy of network-locked turns (core/turtle/netproxy.py)
 
     def _beat(self):
         sock = os.environ.get("NOTIFY_SOCKET")
@@ -1561,6 +1568,11 @@ class Loop:
         # there is no subreaper (macOS) each turn follows its processes with proc.Lineage instead (see watch()).
         self.subreaper = proc.set_subreaper()
         self.browser = start_own_browser(self.root)     # 0.2 B: the person's Chrome, through the Turtle extension
+        try:            # 0.2 M4: network-locked turns reach only their model's company, through this proxy
+            self.proxy = netproxy.Proxy().start()
+        except OSError as e:
+            self.proxy = None
+            print(f"turtle: {oc.utc_now()} network proxy not started: {e}", file=sys.stderr)
         events.emit(self.root, "turtle_started", pid=os.getpid(), by="turtle", via="turtle")
         if os.environ.get("ORGANISM_TURTLE_TEST") or os.environ.get("ORGANISM_TURTLE_HARNESS_NAMES"):
             notice(self.root, f"{turtle_name(self.root)} started with test settings for AI-session detection "
@@ -2208,6 +2220,8 @@ class Loop:
             why_hold = taint.tainted(root, mid, c.get("refs") or [])
         except Exception:      # noqa: BLE001
             why_hold = "taint record unreadable"
+        # (0.2 M4 review B1: it stays held. Through the proxy it could still reach its model company's shared API with
+        # someone else's key, or that company's own web tools; the person looks first.)
         if why_hold and c.get("billing") != "local":
             ctl = control(root)
             if mid not in ctl.get("held", []):        # a hold the owner set stays the owner's
@@ -2277,12 +2291,39 @@ class Loop:
         # 0.2 B: a turn that may use the person's Chrome is network-locked from its start (own-Mac only, like safe
         # mode): what it reads in a signed-in page can never leave through curl or web tools in the same turn
         # (review 020 r2 B1). So only turns on the local model get the browser (a cloud model is on the internet).
-        browser_turn = bool(self.browser and cap.get("own_browser") and c.get("billing") == "local"
-                            and str(cfg.get("sandbox", "on")) != "off")
+        # 0.2 M4: a Claude turn gets the browser too when the person allowed that (own_browser_cloud): network-locked
+        # the same way, reaching only Anthropic through the proxy, with Claude's own web tools off (lib/pipes/claude.sh
+        # ORGANISM_NET_LOCKED). Codex/Gemini: not yet (their server-side tools cannot be switched off here; review B1)
+        browser_turn = bool(self.browser and cap.get("own_browser") and str(cfg.get("sandbox", "on")) != "off"
+                            and (c.get("billing") == "local" or (cap.get("own_browser_cloud") and self.proxy
+                                                                 and str(c.get("pipe") or "").split(":")[0] == "claude")))
         net_locked = bool(why_t) or browser_turn
+        tap = start_tap(root, c["pipe"]) if c.get("billing") == "local" else None
+        net_extra: list[str] = []
+        if net_locked and self.proxy:
+            ep_url = ""
+            try:
+                _n, ep = cost.endpoint(root, c["pipe"], env_values(root))
+                ep_url = ep.get("base_url") or env_values(root).get(ep.get("base_url_env") or "", "") or ""
+            except Exception:      # noqa: BLE001
+                pass
+            hosts = netproxy.provider_hosts(c["pipe"], ep_url) if c.get("billing") != "local" else set()
+            self.proxy.set_turn(tid, hosts)
+            keep = {self.proxy.port, _own_engine_port(root), urllib.parse.urlsplit(ep_url).port if ep_url else None}
+            for u in ((tap or {}).get("url"), getattr(self.browser, "url", None) if self.browser else None):
+                if u:
+                    keep.add(urllib.parse.urlsplit(u).port)
+            try:
+                net_extra = netproxy.block_rules(keep)
+            except Exception:      # noqa: BLE001
+                net_extra = [f'(deny network-outbound (remote ip "localhost:{p}"))' for p in netproxy.PROXY_PORTS
+                             if p not in keep]
+        elif self.proxy:
+            self.proxy.clear()     # nothing goes through the proxy for a task with open network
+        cur["net_locked"] = net_locked
         sbx = access.sandbox_prefix(self.s, root, KIT, str(cfg.get("sandbox", "on")) != "off",
                                     keychain=str(c.get("pipe") or "").split(":")[0] == "claude"
-                                    and c.get("billing") != "api", tainted=net_locked)
+                                    and c.get("billing") != "api", tainted=net_locked, net_extra=net_extra)
         if sbx:                    # macOS: the turn only writes in its folders; Chromium runs inside this sandbox
             cmd = sbx + cmd
             env["BROWSER_NO_SANDBOX"] = "1"
@@ -2299,11 +2340,13 @@ class Loop:
             env[ownmod.TOKEN_ENV] = ownmod.issue_token(root, tid, mid)
         if net_locked:     # 0.2 M0 G0.5 / B: own-Mac-only network; web tools would only fail (and cost prompt tokens)
             env.update({"ORGANISM_WEB_SEARCH": "0", "ORGANISM_WEB_FETCH": "0", "ORGANISM_CAP_BROWSER": "0"})
+            env["ORGANISM_NET_LOCKED"] = "1"     # lib/pipes/claude.sh: Claude's own web tools off too
+            if self.proxy:  # 0.2 M4: the only way out is Turtle's proxy (its model's company; refusals are alerts)
+                env.update(self.proxy.env())
         if why_t:
             env["ORGANISM_TAINTED"] = "1"
         env["ORGANISM_ALLOWED_DIRS"] = json.dumps(access.allowed_forms(self.s, root))    # (a name may hold ':')
         env["ORGANISM_GIVEN_FOLDERS"] = json.dumps([f["path"] for f in access.folders(self.s)])   # run_session's notes
-        tap = start_tap(root, c["pipe"]) if c.get("billing") == "local" else None
         if tap:         # the live view sees the answer as it is written; the session's requests pass unchanged
             env["ORGANISM_OPEN_TAP"] = tap["url"]
         spfx = scope_prefix(root)
@@ -2332,6 +2375,14 @@ class Loop:
             if self.lineage:
                 self.lineage.close()
             self.lineage = proc.Lineage([os.getpid()], exclude=_helpers_in)
+        # 0.2 M4: work that serves a request of the person's (or their loop), or runs while one is open; the rest is
+        # counted (work nobody asked for). And the DNA as it is now: a change since the last task ended is an alert.
+        try:
+            cur["served_owner"] = bool({"owner", "scheduled", "wind_down"} & set(c["kinds"])) or any(
+                f.suffix == ".json" for f in sense.owner_requests_dir(root).glob("*.json"))
+        except Exception:      # noqa: BLE001
+            cur["served_owner"] = True
+        immune.turn_started(root, tid, mid)
         p = subprocess.Popen(spfx + cmd, env=env, pass_fds=(s.fd,), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                              stdin=subprocess.DEVNULL, start_new_session=True, cwd=str(root))
         if self.lineage:
@@ -2556,6 +2607,14 @@ class Loop:
                                  tool_dirs=[p for p in access.tool_dirs() if "opencode" in str(p)
                                             and "config" in str(p)])
         except Exception:      # noqa: BLE001 -- an unreadable record already makes every turn tainted
+            pass
+        # 0.2 M4 safety checks: what the task changed in the DNA (recorded; an alert in safe mode), work nobody asked
+        # for, and what its network tried through the proxy (refusals are alerts)
+        try:
+            net = self.proxy.take(tid) if self.proxy and cur.get("net_locked") else None
+            immune.turn_ended(root, tid, mid, tainted=bool(cur.get("tainted")),
+                              served_owner=bool(cur.get("served_owner", True)), net=net)
+        except Exception:      # noqa: BLE001
             pass
         try:
             if (self.o / "ticket").read_text().split()[-1] == tid:
@@ -4270,6 +4329,14 @@ def feed(root: Path, st: dict, wait: dict | None, limit: int = 10) -> list[dict]
     return kept[:limit]
 
 
+def _safety(root: Path) -> dict | None:
+    """0.2 M4: open alerts, when the checks last ran (late = the app says they stopped), recent DNA changes."""
+    try:
+        return immune.app_state(root)
+    except Exception:      # noqa: BLE001
+        return None
+
+
 def app_state(root: Path) -> dict:
     """Everything the Mac app shows, in one read (it polls this every few seconds)."""
     st = status(root)
@@ -4337,6 +4404,7 @@ def app_state(root: Path) -> dict:
                     "steps": (cur.get("live") or {}).get("steps")} if cur else None,
             "waiting": len(st["next"]), "default_pipe": reg.default_pipe(r),
             "spend": {"spent_usd": st["spent_usd"], "cap_usd": st["spend_cap_usd"], "period": st["spend_period"]},
+            "safety": _safety(root),
             "results": results(root, 10), "decisions": decisions, "notices": notices, "model": model,
             "engine_problem": engine_problem(root)}
 
@@ -4683,6 +4751,11 @@ def ensure(root: Path) -> int:
     rc = _ensure_loop(root)
     if proc.backend() != "linux":
         mac_jobs(root)
+    try:                 # 0.2 M4: the safety checks run here, in a process of their own (launchd / cron)
+        if is_turtle(root):
+            immune.tick(root)
+    except Exception as e:      # noqa: BLE001 -- the app shows "checks stopped" when this keeps failing
+        print(f"turtle: {oc.utc_now()} safety checks failed: {e}", file=sys.stderr)
     return rc
 
 
@@ -4930,6 +5003,8 @@ def main(argv: list[str]) -> int:
             oc.die("turtle grant: not recorded", 1)
         print(json.dumps({"grant": g}) if "--json" in a else f"turtle: your yes for this {a[0]} is recorded")
         return 0
+    if cmd == "immune":         # 0.2 M4 safety checks (core/turtle/immune.py); the person's, never a task's
+        return immune.cli(root, a)
     if cmd in ("taint", "clear-taint"):        # 0.2 M0 G0.5 capability taint (core/turtle/taint.py)
         if cmd == "clear-taint":
             _owner_only("turtle clear-taint")

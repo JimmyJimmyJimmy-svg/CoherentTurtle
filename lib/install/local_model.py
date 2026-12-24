@@ -335,6 +335,12 @@ def write(root: Path, name: str, base: str, model: str, context: int, key_env: s
     tmp = p.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(reg, indent=2) + "\n")
     os.replace(tmp, p)
+    try:              # 0.2 M4: a model choice outside a task is the person's, not an outside change (organism_common)
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+        import organism_common
+        organism_common._settings_written(p)
+    except Exception:      # noqa: BLE001
+        pass
     return str(p)
 
 

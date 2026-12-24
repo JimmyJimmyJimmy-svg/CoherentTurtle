@@ -43,8 +43,10 @@ HARNESS_PATHS = ("logs/", ".organism/")
 # what a tainted member may not write (any file of that name, or these settings paths under the organism root).
 # Not .organism/run: the turn's own runner writes its lock, heartbeats and markers there (review 020 B1).
 CHARTER_NAMES = ("CLAUDE.md", "AGENTS.md")
+AGENT_FILES = ("CLAUDE.local.md", "GEMINI.md", ".mcp.json", "opencode.json", "opencode.jsonc")
+AGENT_DIRS = (".claude", ".opencode", ".gemini", ".agents")   # folders whose files agents load (hooks, plugins, skills)
 SETTINGS_FILES = (".organism/organism.json", ".organism/registry.json", ".organism/open_endpoints.json",
-                  ".organism/console.json")
+                  ".organism/console.json", "rules/source.json")
 SETTINGS_DIRS = (".organism/router",)
 
 
@@ -263,13 +265,54 @@ def profile_rules(org_root: Path) -> list[str]:
     lines = []
     names = "|".join(_rx(n) for n in CHARTER_NAMES)
     lines.append(f'(deny file-write* (regex #"/({names})$"))')
+    # 0.2 M4 (review 020 test.6 M4): what agents load as instructions, tools or hooks, anywhere: a page must not plant
+    # a hook that a later task with network runs
+    agent = "|".join(_rx(n) for n in AGENT_FILES)
+    lines.append(f'(deny file-write* (regex #"/({agent})$"))')
+    # a folder renamed into place is checked by its own path only (review 020 test.6 N4): the organism's settings
+    # folder itself cannot be renamed or replaced in safe mode (the .claude folder: below, in any case)
+    for p in {str(r / ".organism"), str(org_root.absolute() / ".organism")}:
+        lines.append(f"(deny file-write* (literal {_q(p)}))")
     for f in SETTINGS_FILES:
         for p in {str(r / f), str(org_root.absolute() / f)}:
             lines.append(f"(deny file-write* (literal {_q(p)}))")
     for f in SETTINGS_DIRS:
         for p in {str(r / f), str(org_root.absolute() / f)}:
             lines.append(f"(deny file-write* (subpath {_q(p)}))")
+    # macOS disks ignore case by default: Claude.md or .Claude/ open the same files the agents load, so the same
+    # denies again in any case (review 020 test.6 recheck2), and everything under a .claude folder (skills, agents,
+    # commands, hooks), not only its settings
+    names_ci = "|".join(_ci(_rx(n)) for n in (*CHARTER_NAMES, *AGENT_FILES))
+    lines.append(f'(deny file-write* (regex #"/({names_ci})$"))')
+    # (not inside node_modules: packages ship .claude folders, and copying or unpacking them is ordinary work)
+    # .opencode (plugins run at OpenCode's start, before any model call: review recheck4 S1) and .gemini the same
+    for d in AGENT_DIRS:
+        # (a package's own copy is exempt: node_modules BEFORE the folder; node_modules inside it is not: review
+        # recheck7, skills planted under .agents/skills/node_modules/ were listed by OpenCode)
+        lines.append(f'(deny file-write* (require-all (regex #"/{_ci(_rx(d))}(/|$)") '
+                     f'(require-not (regex #"/node_modules/(.*/)?{_ci(_rx(d))}(/|$)"))))')
+    for f in (".organism", *SETTINGS_FILES, *SETTINGS_DIRS):
+        for p in {str(r / f), str(org_root.absolute() / f)}:
+            if '"' not in p:
+                lines.append(f'(deny file-write* (regex #"^{_ci(_rx(p))}{"(/|$)" if f in SETTINGS_DIRS else "$"}"))')
     return lines
+
+
+def _ci(rx: str) -> str:
+    """A regex that matches in any letter case (SBPL regexes have no case-insensitive flag): a -> [aA]."""
+    out, esc = [], False
+    for ch in rx:
+        if esc:
+            out.append(ch)
+            esc = False
+        elif ch == "\\":
+            out.append(ch)
+            esc = True
+        elif ch.isalpha() and ch.lower() != ch.upper():
+            out.append(f"[{ch.lower()}{ch.upper()}]")
+        else:
+            out.append(ch)
+    return "".join(out)
 
 
 # network: this Mac only (measured on macOS 15.8.3, 2026-12-24, branch m0-measure r3): `remote ip "localhost:*"` lets

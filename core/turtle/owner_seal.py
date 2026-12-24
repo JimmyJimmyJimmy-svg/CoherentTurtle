@@ -245,6 +245,13 @@ def _alert(root: Path, kind: str, why: str) -> None:
                 f.write(line + "\n")
     except OSError:
         pass
+    try:           # 0.2 M4: the same finding in the safety checks' one alert list (skipped inside a task)
+        sys.path.insert(0, str(HERE))
+        import immune
+        immune.alert(root, "grant", f"A {kind} was attempted without your yes and was refused ({why}).",
+                     notify=False)
+    except Exception:      # noqa: BLE001
+        pass
 
 
 def require(root: Path, kind: str, subject: dict, now: float | None = None) -> bool:

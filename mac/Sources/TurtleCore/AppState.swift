@@ -34,6 +34,8 @@ public struct AppState: Decodable, Equatable {
     public var artifactsTotal: Int?
     /// The model engine could not run the chosen model (C1 engine_problem.json; null when the engine is fine).
     public var engineProblem: EngineProblem?
+    /// 0.2 M4: Turtle's safety checks (core/turtle/immune.py app_state; null when they cannot be read). Safety.swift.
+    public var safety: Safety?
 
     enum CodingKeys: String, CodingKey {
         case v, at, organism, name, mode, now, waiting, spend, results, decisions, notices, model, paused, roster
@@ -41,6 +43,7 @@ public struct AppState: Decodable, Equatable {
         case defaultPipe = "default_pipe"
         case waitingOn = "waiting_on", requests, imagesWaiting = "images_waiting", turtleName = "turtle_name"
         case loopsOn = "loops_on", artifactsTotal = "artifacts_total", engineProblem = "engine_problem"
+        case safety
     }
 
     /// A model Turtle may use (organism model roster), as app-state lists it.

@@ -13,5 +13,8 @@ build_cmd_claude() {
   DISPATCH_CMD+=("${CLAUDE_BIN:-claude}")
   [[ -n "$resume" ]] && DISPATCH_CMD+=(--resume "$resume")
   [[ -n "$model" ]] && DISPATCH_CMD+=(--model "$model")
+  # 0.2 M4 (Turtle): a network-locked task (own browser on Claude) also gets no web search/fetch run on Anthropic's
+  # side (a page could have it fetch an address carrying what it read; review 020 test.6 B1b)
+  [[ "${ORGANISM_NET_LOCKED:-0}" == 1 ]] && DISPATCH_CMD+=(--disallowedTools WebSearch WebFetch)
   DISPATCH_CMD+=(--dangerously-skip-permissions --add-dir "$root" --verbose --output-format stream-json -p "$prompt")
 }

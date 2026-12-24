@@ -135,7 +135,8 @@ def plist_data(root: Path, lbl: str, args: list[str], keep_alive: bool) -> dict:
     path = ":".join([str(tools), str(KIT / "bin"), str(Path.home() / ".local" / "bin"), "/usr/bin", "/bin", "/usr/sbin",
                      "/sbin", "/usr/local/bin", "/opt/homebrew/bin"])
     d = {"Label": lbl, "ProgramArguments": [str(KIT / "bin" / "organism")] + args,
-         "EnvironmentVariables": {"ORGANISM_ROOT": str(root), "PATH": path, "ORGANISM_TURTLE_SERVICE": "1"},
+         "EnvironmentVariables": {"ORGANISM_ROOT": str(root), "PATH": path, "ORGANISM_TURTLE_SERVICE": "1",
+                                  "PYTHONDONTWRITEBYTECODE": "1"},     # 0.2 M4: no caches in the app's files
          "WorkingDirectory": str(root),
          "StandardOutPath": str(root / "logs" / "turtle.log"), "StandardErrorPath": str(root / "logs" / "turtle.log"),
          "ProcessType": "Standard"}

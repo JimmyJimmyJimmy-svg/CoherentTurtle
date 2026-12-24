@@ -648,6 +648,8 @@ struct CapabilitiesSection: View {
                                 .labelsHidden().toggleStyle(.switch).controlSize(.small)
                         }
                     }
+                    // 0.2 M4: "Also with cloud models" belongs to "Use your own browser" (switchable only while it is on)
+                    .padding(.leading, c.id == "own_browser_cloud" ? 16 : 0)
                     if c.id == "own_browser" && c.on == true { OwnBrowserSetup().padding(.leading, 4) }
                 }
             } else if m.capabilitiesNote == nil {

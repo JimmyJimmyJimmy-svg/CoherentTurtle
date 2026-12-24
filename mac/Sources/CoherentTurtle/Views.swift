@@ -130,6 +130,7 @@ struct Card<Content: View>: View {
 
 struct PanelView: View {
     @EnvironmentObject var m: AppModel
+    @Environment(\.inPanelWindow) var inPanelWindow
     @ObservedObject private var updater = Updater.shared
     @FocusState private var taskFocused: Bool
 
@@ -140,18 +141,18 @@ struct PanelView: View {
                 meshBar
                 if m.routerWaiting > 0 { RouterWaitingButton() }
                 OwnBrowserBar()
-                tabSwitch
-                switch m.tab {
-                case .now:
-                    taskBox
-                    current
-                    ForEach(m.state.map(Presenter.openDecisions) ?? []) { d in DecisionCard(d: d) }
-                    requests
-                    results
-                case .loops:
-                    LoopsView()
-                case .artifacts:
-                    ArtifactsView()
+                // 0.2 M4: safety alerts. The menu-bar panel only shows one line that opens the Turtle window on the
+                // Safety place; the window has the shield in its header and the place itself (SafetyViews.swift)
+                if !inPanelWindow {
+                    SafetyPanelLine()
+                } else if !m.safetyShown {
+                    SafetyStoppedBanner(compact: true)
+                }
+                if inPanelWindow && m.safetyShown {
+                    SafetyView()
+                } else {
+                    tabSwitch
+                    tabContent
                 }
                 Divider()
                 footer
@@ -173,6 +174,21 @@ struct PanelView: View {
             if m.focusTask { m.tab = .now; taskFocused = true; m.focusTask = false }
         }
         .onChangeOf(m.focusTask) { v in if v { m.tab = .now; taskFocused = true; m.focusTask = false } }
+    }
+
+    @ViewBuilder var tabContent: some View {
+        switch m.tab {
+        case .now:
+            taskBox
+            current
+            ForEach(m.state.map(Presenter.openDecisions) ?? []) { d in DecisionCard(d: d) }
+            requests
+            results
+        case .loops:
+            LoopsView()
+        case .artifacts:
+            ArtifactsView()
+        }
     }
 
     /// Now · Loops · Artifacts (P2.6; 0.2 M1). Artifacts says how many are new since it was last opened.
@@ -199,6 +215,7 @@ struct PanelView: View {
                 if let n = m.state?.name, n != "Turtle", n != m.turtleName { Text(n).font(.caption).foregroundColor(.secondary) }
             }
             Spacer()
+            if inPanelWindow { SafetyShield() }       // 0.2 M4: the Safety place, with the open alerts' count
             MoodPill(mood: m.mood, paused: m.state?.paused == true)
         }
     }

@@ -1,0 +1,405 @@
+import AppKit
+import SwiftUI
+import TurtleCore
+
+// 0.2 M4: Turtle's safety checks. The toolkit runs them (every 5 minutes in the background service and around every
+// task) and keeps one list of alerts in plain words, each with one suggested action; the app shows them, runs the
+// action the person picks, and says when the checks stopped. The Safety place lives in the ordinary Turtle window
+// only: the menu-bar panel shows one line that hands over to that window (the panel closes when it loses the
+// keyboard, so it never hosts a question). The rules are TurtleCore Safety.swift (tested on Linux).
+
+extension AppModel {
+    /// How the checks are doing (nothing is said while app-state itself cannot be read: other lines say that).
+    var safetyHealth: SafetyHealth {
+        SafetyRules.health(state?.safety, stateRead: state != nil && stateError == nil, appStarted: appStarted)
+    }
+
+    /// The Turtle window on the Safety place (the panel line, a safety notice).
+    func showSafety() {
+        windows.showPanel(safety: true)
+    }
+
+    private func safetyDone(_ note: String?, error: Bool = false) {
+        safetyNote = note
+        safetyNoteIsError = error
+    }
+
+    /// Read app-state again after an action (the list and the last check come from there).
+    func refreshSafety() async {
+        guard !preview else { return }
+        let (s, _) = await toolkit.appState()
+        if let s = s { state = s }
+    }
+
+    /// Run one command for an alert; nil = it worked, else the toolkit's own words.
+    private func safetyRun(_ args: [String]?, busy: String, timeout: TimeInterval = 60) async -> (SafetyReply?, String?) {
+        guard let a = args else { return (nil, "That alert can't be acted on from here.") }
+        safetyBusy = busy
+        defer { safetyBusy = nil }
+        let r = await toolkit.run(a, timeout: timeout)
+        if a.last == "--json" { return Toolkit.decodeReply(r, as: SafetyReply.self) }
+        if r.ok { return (nil, nil) }
+        let msg = r.message
+        return (nil, msg.isEmpty ? "Turtle didn't respond. Try again in a moment." : msg)
+    }
+
+    /// A button on an alert card (Put back asks first: SafetyAlertCard calls safetyPutBack after the yes).
+    func safetyAct(_ b: SafetyButton, _ a: Safety.Alert) async {
+        guard !preview else { return }
+        switch b {
+        case .putBack:
+            await safetyPutBack(a)
+            return
+        case .pauseMember(let member):
+            let (_, e) = await safetyRun(SafetyRules.pauseMemberArgs(member), busy: a.id)
+            if let e = e { safetyDone("That didn't work: \(e)", error: true); return }
+            let who = SafetyRules.memberWords(member, turtle: turtleName)
+            safetyActed[a.id] = "\(who) is paused."
+            safetyPaused = member
+            safetyDone("\(who) is paused: it does no work until you let it work again.")
+        case .pauseLink(let link):
+            let (_, e) = await safetyRun(SafetyRules.pauseLinkArgs(link), busy: a.id)
+            if let e = e { safetyDone("That didn't work: \(e)", error: true); return }
+            safetyActed[a.id] = "This connection is paused."
+            safetyDone("Nothing more is accepted over this connection until you accept again.")
+        case .stopBrowser:
+            let (_, e) = await safetyRun(SafetyRules.stopBrowserArgs, busy: a.id, timeout: 30)
+            if let e = e { safetyDone("Stop didn't reach \(turtleName): \(e)", error: true); return }
+            safetyActed[a.id] = "\(turtleName) stopped using your browser."
+            safetyDone("\(turtleName) stopped using your browser and stays off until you resume.")
+            await readOwnBrowser()
+        case .thatWasMe, .dismiss:
+            let (_, e) = await safetyRun(SafetyRules.ackArgs(a.id, expected: b == .thatWasMe), busy: a.id)
+            if let e = e { safetyDone("That didn't work: \(e)", error: true); return }
+            safetyActed[a.id] = nil
+            safetyDone(nil)
+        }
+        await refreshSafety()
+    }
+
+    func safetyPutBack(_ a: Safety.Alert) async {
+        guard !preview else { return }
+        let (r, e) = await safetyRun(SafetyRules.putBackArgs(a.id), busy: a.id)
+        if let e = e { safetyDone("That didn't work: \(e)", error: true); return }
+        safetyDone(SafetyRules.putBackDone(r?.putBack ?? [], changedAgain: r?.changedAgain ?? [], notKept: r?.notKept ?? []))
+        await refreshSafety()
+    }
+
+    func safetyDismissAll() async {
+        guard !preview else { return }
+        guard let args = SafetyRules.ackShownArgs((state?.safety?.alerts ?? []).map { $0.id }) else { return }
+        let (_, e) = await safetyRun(args, busy: "all")
+        if let e = e { safetyDone("That didn't work: \(e)", error: true); return }
+        safetyActed = [:]
+        safetyDone(nil)
+        await refreshSafety()
+    }
+
+    func runSafetyChecks() async {
+        guard !preview else { return }
+        let (_, e) = await safetyRun(SafetyRules.checkArgs, busy: "check", timeout: 180)
+        if let e = e { safetyDone("The checks didn't run: \(e)", error: true); return }
+        safetyDone("The safety checks ran just now.")
+        await refreshSafety()
+    }
+
+    /// Undo of a pause from an alert.
+    func safetyReleasePaused() async {
+        guard !preview, let member = safetyPaused else { return }
+        let (_, e) = await safetyRun(SafetyRules.releaseMemberArgs(member), busy: "release")
+        if let e = e { safetyDone("That didn't work: \(e)", error: true); return }
+        safetyPaused = nil
+        safetyDone("\(SafetyRules.memberWords(member, turtle: turtleName)) can work again.")
+        await refreshSafety()
+    }
+}
+
+extension SafetyRules.Tone {
+    var color: Color {
+        switch self {
+        case .critical: return .red
+        case .elevated: return .orange
+        case .info: return .secondary
+        }
+    }
+}
+
+/// The shield in the Turtle window's header: opens the Safety place; a count of open alerts (red with a critical one).
+struct SafetyShield: View {
+    @EnvironmentObject var m: AppModel
+
+    var badge: (count: Int, critical: Bool)? { SafetyRules.badge(m.state?.safety) }
+    var stopped: Bool { m.safetyHealth == .late || m.safetyHealth == .unreadable }
+
+    var body: some View {
+        Button { m.safetyShown.toggle() } label: {
+            HStack(spacing: 3) {
+                Image(systemName: badge != nil || stopped ? "exclamationmark.shield" : "checkmark.shield")
+                    .font(.system(size: 16))
+                    .foregroundColor(tint)
+                if let b = badge {
+                    Text("\(b.count)")
+                        .font(.caption2.weight(.bold))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 5).padding(.vertical, 1)
+                        .background(Capsule().fill(b.critical ? Color.red : Color.orange))
+                }
+            }
+        }
+        .buttonStyle(.borderless)
+        .help(m.safetyShown ? "Back to \(m.turtleName)" : "Safety")
+        .accessibilityLabel(spoken)
+    }
+
+    var tint: Color {
+        if badge?.critical == true || stopped { return .red }
+        return badge != nil ? .orange : .secondary
+    }
+
+    var spoken: String {
+        guard let b = badge else { return "Safety" }
+        return b.count == 1 ? "Safety, 1 alert" : "Safety, \(b.count) alerts"
+    }
+}
+
+/// The menu-bar panel's one line ("2 safety alerts" / "Safety checks stopped"); opens the Turtle window on Safety.
+/// Nothing when there are no alerts and the checks are fine.
+struct SafetyPanelLine: View {
+    @EnvironmentObject var m: AppModel
+
+    var body: some View {
+        if let line = SafetyRules.panelLine(m.state?.safety, health: m.safetyHealth) {
+            let red: Bool = m.state?.safety?.hasCritical == true || m.safetyHealth != .fine
+            Button { m.showSafety() } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.shield").foregroundColor(red ? Color.red : Color.orange)
+                    Text(line).font(.callout).foregroundColor(.primary)
+                    Spacer()
+                    Image(systemName: "chevron.right").font(.caption).foregroundColor(.secondary)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Show in the \(m.turtleName) window")
+        }
+    }
+}
+
+/// The stopped-checks banner: the Safety place's top, and one line in the Turtle window's header.
+struct SafetyStoppedBanner: View {
+    @EnvironmentObject var m: AppModel
+    var compact = false
+
+    var body: some View {
+        let h = m.safetyHealth
+        if h == .late || h == .unreadable {
+            let text = h == .late ? SafetyWords.stopped : SafetyWords.unreadable
+            if compact {
+                HStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.shield").foregroundColor(.red)
+                    Text(text).font(.callout).fixedSize(horizontal: false, vertical: true)
+                    Spacer()
+                    runButton
+                }
+                .help(SafetyWords.help)
+            } else {
+                Card(tint: .red) {
+                    Text(text).font(.subheadline.weight(.semibold))
+                    Text(SafetyWords.help).font(.caption).foregroundColor(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    runButton
+                }
+            }
+        }
+    }
+
+    var runButton: some View {
+        Button(SafetyWords.runNow) { Task { await m.runSafetyChecks() } }
+            .controlSize(.small)
+            .disabled(m.safetyBusy != nil)
+    }
+}
+
+/// The Safety place in the Turtle window: status, open alerts, recent changes to who Turtle is, work nobody asked for.
+struct SafetyView: View {
+    @EnvironmentObject var m: AppModel
+    /// the alert whose Put back waits for the yes (asked here, in the ordinary window)
+    @State private var putBackAsk: Safety.Alert?
+
+    var safety: Safety? { m.state?.safety }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            top
+            SafetyStoppedBanner()
+            note
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    alertList
+                    changes
+                    unasked
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .frame(minHeight: min(scrollHeight, 460), maxHeight: 460)
+        }
+        .alert(SafetyRules.putBackTitle(), isPresented: Binding(get: { putBackAsk != nil },
+                                                                     set: { if !$0 { putBackAsk = nil } }),
+               presenting: putBackAsk) { a in
+            Button("Put Back") { Task { await m.safetyPutBack(a) } }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text(SafetyRules.putBackMessage)
+        }
+    }
+
+    /// Roughly what the list needs, so the window is not drawn with an empty scroll area.
+    var scrollHeight: CGFloat {
+        let alerts = CGFloat(max(1, safety?.alerts.count ?? 0)) * 120
+        let changes = CGFloat(safety?.changes.count ?? 0) * 22
+        let unasked: CGFloat = (safety?.unaskedDay?.total ?? 0) > 0 ? 70 : 0
+        return alerts + changes + unasked + 70
+    }
+
+    var top: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack {
+                Text("Safety").font(.headline)
+                Spacer()
+                Button("Done") { m.safetyShown = false }.controlSize(.small)
+            }
+            Text(SafetyRules.statusLine(safety, health: m.safetyHealth))
+                .font(.caption).foregroundColor(.secondary)
+        }
+    }
+
+    @ViewBuilder var note: some View {
+        if let n = m.safetyNote {
+            HStack(alignment: .top, spacing: 8) {
+                Text(verbatim: n).font(.caption).foregroundColor(m.safetyNoteIsError ? .red : .secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer()
+                if !m.safetyNoteIsError, let p = m.safetyPaused {
+                    Button("Let \(SafetyRules.memberWords(p, turtle: m.turtleName)) work again") {
+                        Task { await m.safetyReleasePaused() }
+                    }
+                    .controlSize(.small)
+                    .disabled(m.safetyBusy != nil)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder var alertList: some View {
+        let alerts = safety?.alerts ?? []
+        if alerts.isEmpty {
+            Text("No safety alerts.").font(.callout).foregroundColor(.secondary)
+        } else {
+            HStack {
+                Text(verbatim: (safety?.allShown ?? true) ? (alerts.count == 1 ? "1 alert" : "\(alerts.count) alerts")
+                                : "\(alerts.count) of \(safety?.totalOpen ?? alerts.count) alerts, most serious first")
+                    .font(.caption).foregroundColor(.secondary).textCase(.uppercase)
+                Spacer()
+                if alerts.count > 1 && (safety?.allShown ?? true) {
+                    Button("Dismiss all") { Task { await m.safetyDismissAll() } }
+                        .controlSize(.small)
+                        .disabled(m.safetyBusy != nil)
+                }
+            }
+            ForEach(alerts) { a in
+                SafetyAlertCard(a: a) { putBackAsk = a }
+            }
+        }
+    }
+
+    @ViewBuilder var changes: some View {
+        let rows = safety?.changes ?? []
+        if !rows.isEmpty {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(SafetyWords.changesTitle).font(.caption).foregroundColor(.secondary).textCase(.uppercase)
+                    .help(SafetyWords.changesHelp)
+                ForEach(Array(rows.enumerated()), id: \.offset) { _, c in
+                    Text(verbatim: SafetyRules.changeLine(c, turtle: m.turtleName))
+                        .font(.caption)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder var unasked: some View {
+        if let u = SafetyRules.unasked(safety, turtle: m.turtleName) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(u.line).font(.callout)
+                ForEach(u.helpers, id: \.self) { h in
+                    Text(verbatim: h).font(.caption).foregroundColor(.secondary)
+                }
+            }
+        }
+    }
+}
+
+/// One alert: its words as the toolkit wrote them, when, and its buttons.
+struct SafetyAlertCard: View {
+    @EnvironmentObject var m: AppModel
+    let a: Safety.Alert
+    /// Put back asks first (the question is hosted by SafetyView)
+    let askPutBack: () -> Void
+
+    var tone: SafetyRules.Tone { SafetyRules.tone(a.severity) }
+    var acted: String? { m.safetyActed[a.id] }
+    var buttons: [SafetyButton] {
+        let all = SafetyRules.buttons(a)
+        // after a pause or a stop the card says what was done; Dismiss closes it when the person is done looking
+        return acted == nil ? all : all.filter { $0 == .dismiss }
+    }
+
+    var body: some View {
+        Card(tint: tone.color) {
+            HStack(alignment: .top, spacing: 8) {
+                Circle().fill(tone.color).frame(width: 8, height: 8).padding(.top, 5)
+                Text(verbatim: a.text ?? "Something needs a look.").font(.callout)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            HStack(spacing: 6) {
+                let ago = Presenter.ago(a.at)
+                if !ago.isEmpty { Text(ago).font(.caption).foregroundColor(.secondary) }
+                if let d = acted { Text(verbatim: d).font(.caption).foregroundColor(.secondary) }
+                if m.safetyBusy == a.id { ProgressView().controlSize(.small) }
+            }
+            SafetyButtonsRow(buttons: buttons, label: { SafetyRules.label($0, turtle: m.turtleName) },
+                           prominent: acted != nil ? SafetyButton.dismiss : buttons.first) { b in
+                if b == .putBack { askPutBack() } else { Task { await m.safetyAct(b, a) } }
+            }
+            .disabled(m.safetyBusy != nil)
+        }
+    }
+}
+
+/// The card's buttons, wrapped onto a second row when they do not fit (labels can be long: "Pause <helper>").
+struct SafetyButtonsRow: View {
+    let buttons: [SafetyButton]
+    let label: (SafetyButton) -> String
+    let prominent: SafetyButton?
+    let press: (SafetyButton) -> Void
+
+    var body: some View {
+        let rows = buttons.count > 2 ? [Array(buttons.prefix(buttons.count - 2)), Array(buttons.suffix(2))] : [buttons]
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+                HStack(spacing: 6) {
+                    ForEach(row, id: \.self) { b in button(b) }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder func button(_ b: SafetyButton) -> some View {
+        if b == prominent {
+            Button(label(b)) { press(b) }.buttonStyle(.borderedProminent).controlSize(.small)
+        } else {
+            Button(label(b)) { press(b) }.controlSize(.small)
+        }
+    }
+}

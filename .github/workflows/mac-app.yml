@@ -295,6 +295,20 @@ jobs:
           if grep -q "skipped 'needs macOS sandbox-exec'" "$RUNNER_TEMP/checks/test_immune_020.log"; then echo "the real sandbox test did not run"; rc=1; fi
           exit $rc
 
+      - name: 0.2 M4 safety checks - alerts, DNA, proxy for locked tasks, local-port block; real sandbox (fails the job)
+        # 0.2-test.6: tests/runtime/test_immune_m4_020.py run from inside the built app (installed path, a space in it)
+        run: |
+          S="$RUNNER_TEMP/m4"; mkdir -p "$S"
+          ditto "$RUNNER_TEMP/out/Coherent Turtle.app" "$S/Coherent Turtle.app"
+          T="$S/Coherent Turtle.app/Contents/Resources/toolkit"
+          cp -R tests "$T/tests"
+          cd "$T"
+          rc=0; env PATH="$T/.tools/bin:$T/bin:$BASE_PATH" PYTHONDONTWRITEBYTECODE=1 python3 -B tests/runtime/test_immune_m4_020.py -v \
+            > "$RUNNER_TEMP/checks/test_immune_m4_020.log" 2>&1 || rc=$?
+          grep -E " \.\.\. |^Ran |^OK|^FAILED|Error|assert|\[node" "$RUNNER_TEMP/checks/test_immune_m4_020.log" | tail -60
+          if grep -q "skipped 'needs macOS sandbox-exec'" "$RUNNER_TEMP/checks/test_immune_m4_020.log"; then echo "the real sandbox tests did not run"; rc=1; fi
+          exit $rc
+
       - name: 0.2 B own browser - Turtle extension + native host + broker in a real Chrome (Chrome for Testing) (fails the job)
         # branded Chrome ignores --load-extension (b-measure 51508114839), so the CI browser is Chrome for Testing (same
         # engine). Prompt-injection page, fake checkout, fake message form, refused site, foreign tab, Stop

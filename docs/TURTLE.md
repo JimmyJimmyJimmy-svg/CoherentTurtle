@@ -273,6 +273,31 @@ swarm continue. Your answer is run next.
   that hung.
 - **Machine**: low memory makes it careful; a nearly full disk parks it; old session logs are compressed after 2 days
   and removed after 30.
+- **Safety checks (0.2)**: Turtle watches for something that is not you, and not Turtle doing what you asked, acting
+  on it, and tells you in plain words with one suggested action (`core/turtle/immune.py`; the app's Safety place;
+  `organism turtle immune ...`). Checked: the files that make your turtle itself (charters, the helper roster, the
+  organism settings, the rules, and what the AI programs load: `AGENTS.md` links, `.claude/settings.json` hooks,
+  `.mcp.json`, `GEMINI.md`, `CLAUDE.local.md`, `opencode.json`) changing while no task runs, changing in a task in
+  safe mode, or a helper changing another helper's or the turtle's files (put the earlier version back with one click;
+  a task's changes to its own files and your own setting changes are recorded, not alerted); Turtle's own program
+  files changing without an update; the checks' own records being damaged or removed; many tasks a day that serve no
+  request of yours; a safe-mode or own-browser task trying to reach anything but its model; bursts or many new sites
+  in your browser, and a step that needs your yes right after a page gave orders to an AI; items other turtles sent
+  that were refused. The checks run every 5 minutes in the background service and around every task; the app says so
+  when they stop running. Nothing is done for you automatically: you decide. They catch known patterns, not
+  everything: a change made from outside while a task runs is counted as that task's; an outside change to the
+  settings just before you change a setting yourself is counted as yours; a change to Turtle's program files that
+  comes with a new version number is taken as an update; and a program of your own user outside the sandbox can
+  change the checks' files too. On a Mac their files are shut to every task; on Linux there is no
+  task sandbox, so a task could reach them.
+- **Tasks that may not use the internet** (safe mode; tasks using your own browser): on a Mac they reach the internet
+  only through Turtle's own proxy, which opens connections to their model's company and nothing else (a task on the
+  model on your Mac gets none), and ports other programs already listen on (a local proxy, a tunnel, any user's) are
+  shut to them. A helper in safe mode on a cloud model still waits for you (through its model's company it could
+  still reach someone else's account there). **Also with cloud models** (off by default, under Use your own browser)
+  lets Claude use your browser too, with Claude's own web search off; the pages it reads go to Anthropic, and Turtle
+  cannot see inside that connection, so a page could trick the task into sending what it read to someone else's
+  Anthropic account. Leave it off for banking, email and similar sites. Codex and Gemini: not yet.
 
 ## Memory
 
