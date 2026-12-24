@@ -280,6 +280,9 @@ NET = {
     "loopback_ip_only": ["(deny network-outbound)", '(allow network-outbound (remote ip "localhost:*"))'] + mesh_lines,
     "loopback_ip_and_unix": ["(deny network-outbound)", '(allow network-outbound (remote ip "localhost:*"))',
                              "(allow network-outbound (remote unix-socket))"] + mesh_lines,
+    "loopback_ip_unix_subpath": ["(deny network-outbound)", '(allow network-outbound (remote ip "localhost:*"))',
+                                 f'(allow network-outbound (remote unix-socket (subpath {_q(str(w))})))',
+                                 '(allow network-outbound (remote unix-socket (subpath "/private/var/folders")))'] + mesh_lines,
     "loopback_ip_unix_path": ["(deny network-outbound)", '(allow network-outbound (remote ip "localhost:*"))',
                               f'(allow network-outbound (remote unix-socket (path-literal {_q(str(usock))})))'] + mesh_lines,
 }
@@ -299,13 +302,25 @@ ncases = {
     "udp 8.8.8.8:53": [PY, "-c", "import socket;s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM);s.sendto(b'x',('8.8.8.8',53));print('sent')"],
     "unix socket (own tmp)": [PY, "-c", f"import socket;s=socket.socket(socket.AF_UNIX);s.connect({str(usock)!r});print('connected')"],
 }
+gw = subprocess.run(["/bin/sh", "-c", "route -n get default 2>/dev/null | awk '/gateway/{print $2}'"],
+                    capture_output=True, text=True).stdout.strip()
+report_gw = gw
+def _conn(host, port):
+    return [PY, "-c", f"import socket;s=socket.socket();s.settimeout(5)\ntry:\n s.connect(({host!r},{port}));print('CONNECTED')\nexcept Exception as e:\n print(type(e).__name__, getattr(e,'errno',None))"]
+ncases["tcp 1.1.1.1:443"] = _conn("1.1.1.1", 443)
+if gw:
+    for gp in (22, 53, 80, 443):
+        ncases[f"tcp gateway {gw}:{gp}"] = _conn(gw, gp)
+ncases["tcp 192.168.64.1:9 (LAN, closed port?)"] = _conn("192.168.64.1", 9)
+ncases["tcp 10.255.255.1:80 (private, unroutable)"] = _conn("10.255.255.1", 80)
+ncases["dns via mDNSResponder unix socket"] = [PY, "-c", "import socket;s=socket.socket(socket.AF_UNIX);s.connect('/var/run/mDNSResponder');print('connected')"]
 if web6:
     ncases["curl ::1"] = ["/usr/bin/curl", "-sS", "-m", "10", "-g", f"http://[::1]:{web6.server_address[1]}/"]
 if lan:
     lweb = http.server.ThreadingHTTPServer((lan, 0), H)
     threading.Thread(target=lweb.serve_forever, daemon=True).start()
     ncases["curl own LAN address"] = ["/usr/bin/curl", "-sS", "-m", "10", f"http://{lan}:{lweb.server_address[1]}/"]
-report["network"] = {"lan": lan}
+report["network"] = {"lan": lan, "gateway": report_gw}
 for name, extra in NET.items():
     p = prof("net_" + name, extra)
     comp = sbx(p, "/usr/bin/true")
