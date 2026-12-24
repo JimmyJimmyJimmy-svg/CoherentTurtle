@@ -1,0 +1,30 @@
+# m0-measure: 0.2 M0 sandbox measurements on GitHub's macOS runner (signal rules G0.2, private-state read-deny G0.1).
+# Measurement only: runs on a push of the m0-measure test branch and by hand; never on tags. Report in the job log,
+# the job summary and the artifact m0-measure.
+name: m0-measure
+permissions:
+  contents: read
+on:
+  workflow_dispatch:
+  push:
+    branches: [m0-measure]
+jobs:
+  measure:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Machine
+        run: sw_vers; uname -m; which node && node --version || true
+      - name: Sandbox measurements (never fails the job)
+        run: |
+          python3 tests/measure/measure_m0_sandbox.py "$GITHUB_WORKSPACE" "$RUNNER_TEMP/m0.json" || echo "probe exit $?"
+          { echo '```json'; cat "$RUNNER_TEMP/m0.json" 2>/dev/null | head -c 60000; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: m0-measure
+          path: ${{ runner.temp }}/m0.json
