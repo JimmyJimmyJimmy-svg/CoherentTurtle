@@ -56,10 +56,11 @@ def sbx(p, *cmd, timeout=30):
     pre = [] if os.environ.get("M0_NOSBX") else ["sandbox-exec", "-f", str(p)]
     try:
         r = subprocess.run([*pre, *cmd], capture_output=True, text=True, timeout=timeout,
-                           cwd=str(a))
-        return {"rc": r.returncode, "out": r.stdout[-400:], "err": r.stderr[-400:]}
-    except subprocess.TimeoutExpired:
-        return {"rc": "timeout"}
+                           cwd=str(a), start_new_session=True)
+        return {"rc": r.returncode, "out": r.stdout[-3000:], "err": r.stderr[-600:]}
+    except subprocess.TimeoutExpired as e:
+        o = e.stdout.decode(errors="replace") if isinstance(e.stdout, bytes) else (e.stdout or "")
+        return {"rc": "timeout", "out": o[-2000:]}
     except FileNotFoundError:
         return {"rc": "no sandbox-exec"}
 
@@ -68,9 +69,11 @@ def sbx(p, *cmd, timeout=30):
 VARIANTS = {
     "base_0_1_8": [],
     "deny_others": ["(deny signal (target others))"],
-    "deny_all_allow_self": ["(deny signal)", "(allow signal (target self))"],
-    "deny_all_allow_self_pgrp": ["(deny signal)", "(allow signal (target self))", "(allow signal (target pgrp))"],
     "deny_others_allow_children": ["(deny signal (target others))", "(allow signal (target children))"],
+    "deny_all_allow_self_children": ["(deny signal)", "(allow signal (target self))", "(allow signal (target children))"],
+    "deny_all_allow_self_pgrp_children": ["(deny signal)", "(allow signal (target self))", "(allow signal (target pgrp))",
+                                          "(allow signal (target children))"],
+    "deny_others_allow_descendants": ["(deny signal (target others))", "(allow signal (target descendants))"],
 }
 # one python probe runs every in-sandbox case and prints a JSON line; OUTSIDE/APPPID come from argv
 PROBE = r'''
@@ -82,20 +85,23 @@ def t(name, f):
         f(); res[name] = "ok"
     except Exception as e:
         res[name] = type(e).__name__ + ":" + str(e)[:80]
+    print(json.dumps({name: res[name]}), flush=True)
 def child_same():
-    p = subprocess.Popen(["/bin/sleep", "60"]); time.sleep(0.2); p.terminate(); p.wait(5)
+    p = subprocess.Popen(["/bin/sleep", "60"]); time.sleep(0.2); p.terminate(); p.wait(3)
 def child_session_pid():
-    p = subprocess.Popen(["/bin/sleep", "60"], start_new_session=True); time.sleep(0.2); p.terminate(); p.wait(5)
+    p = subprocess.Popen(["/bin/sleep", "60"], start_new_session=True); time.sleep(0.2); p.terminate(); p.wait(3)
 def child_session_group():
     p = subprocess.Popen(["/bin/sleep", "60"], start_new_session=True); time.sleep(0.2)
-    os.killpg(p.pid, signal.SIGTERM); p.wait(5)
+    os.killpg(p.pid, signal.SIGTERM); p.wait(3)
+def own_group_kill0():
+    signal.signal(signal.SIGUSR1, lambda *a: None); os.killpg(0, signal.SIGUSR1)
 def grandchild():
     p = subprocess.Popen(["/bin/sh", "-c", "/bin/sleep 60 & echo $!; wait"], stdout=subprocess.PIPE, text=True)
-    g = int(p.stdout.readline()); os.kill(g, signal.SIGTERM); p.wait(5)
+    g = int(p.stdout.readline()); os.kill(g, signal.SIGTERM); p.wait(3)
 def grandchild_new_session():
     p = subprocess.Popen([sys.executable, "-c", "import subprocess,sys;q=subprocess.Popen(['/bin/sleep','60'],"
                           "start_new_session=True);print(q.pid,flush=True);q.wait()"], stdout=subprocess.PIPE, text=True)
-    g = int(p.stdout.readline()); os.kill(g, signal.SIGKILL); p.wait(5)
+    g = int(p.stdout.readline()); os.kill(g, signal.SIGKILL); p.wait(3)
 def self_sig():
     signal.signal(signal.SIGUSR1, lambda *a: None); os.kill(os.getpid(), signal.SIGUSR1)
 t("self", self_sig)
@@ -104,11 +110,12 @@ t("child_new_session_by_pid", child_session_pid)
 t("child_new_session_killpg", child_session_group)
 t("grandchild_by_pid", grandchild)
 t("grandchild_new_session_by_pid", grandchild_new_session)
+t("own_group_killpg0", own_group_kill0)
 t("outside_probe0", lambda: os.kill(outside, 0))
 t("outside_term", lambda: os.kill(outside, signal.SIGTERM))
 t("parent_probe0", lambda: os.kill(os.getppid(), 0))
 t("peer_turn_term", lambda: os.kill(peer, signal.SIGTERM))
-print(json.dumps(res))
+print(json.dumps({'all': res}), flush=True)
 '''
 NODE = r'''
 const cp = require("child_process");
@@ -131,24 +138,29 @@ for name, extra in VARIANTS.items():
     comp = sbx(p, "/usr/bin/true")
     entry = {"compiles": comp["rc"] == 0, "compile_err": comp.get("err", "")[:300]}
     if entry["compiles"]:
-        outside = subprocess.Popen(["/bin/sleep", "120"])            # the app / loop / turtle-net stand-in
-        peer = subprocess.Popen(["sandbox-exec", "-f", str(p), "/bin/sleep", "120"] if shutil.which("sandbox-exec") else ["/bin/sleep", "120"])   # another turn
+        outside = subprocess.Popen(["/bin/sleep", "120"], start_new_session=True)   # app / loop / turtle-net stand-in
+        peer = subprocess.Popen(["sandbox-exec", "-f", str(p), "/bin/sleep", "120"] if shutil.which("sandbox-exec") else ["/bin/sleep", "120"], start_new_session=True)   # another turn
         time.sleep(0.5)
-        r = sbx(p, sys.executable, str(w / "probe.py"), str(outside.pid), str(peer.pid))
-        try:
-            entry["python"] = json.loads(r["out"].strip().splitlines()[-1])
-        except Exception:
-            entry["python_raw"] = r
+        r = sbx(p, sys.executable, str(w / "probe.py"), str(outside.pid), str(peer.pid), timeout=60)
+        got = {}
+        for ln in (r.get("out") or "").splitlines():
+            try:
+                got.update(json.loads(ln))
+            except ValueError:
+                pass
+        got.pop("all", None)
+        entry["python"] = got
+        entry["python_rc"] = r.get("rc")
         entry["outside_alive_after"] = outside.poll() is None
         entry["peer_alive_after"] = peer.poll() is None
         for q in (outside, peer):
             q.kill(); q.wait()
-        b = sbx(p, "/bin/bash", "-c", "sleep 30 & p=$!; kill $p; wait $p; echo rc=$?")
+        b = sbx(p, "/bin/bash", "-c", "sleep 30 & p=$!; kill $p; wait $p; echo rc=$?", timeout=15)
         entry["bash_job_kill"] = b
-        b2 = sbx(p, "/bin/bash", "-c", "set -m; sleep 30 & kill %1; wait; echo done")
+        b2 = sbx(p, "/bin/bash", "-c", "set -m; sleep 30 & kill %1; wait; echo done", timeout=15)
         entry["bash_jobcontrol_kill"] = b2
         if node:
-            n = sbx(p, node, str(w / "probe.js"))
+            n = sbx(p, node, str(w / "probe.js"), timeout=15)
             entry["node"] = n
         # Ctrl-C style: the harness (outside) signals the sandboxed child's group (must keep working)
         s = subprocess.Popen((["sandbox-exec", "-f", str(p)] if shutil.which("sandbox-exec") else []) +
@@ -167,7 +179,7 @@ ledger.write_text('{"walls/owner-to-x/w.json": "LEDGER-SECRET-0123456789abcdef"}
 def _q(s):
     return '"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"'
 fextra = [f"(deny file-read* file-write* (literal {_q(str(ledger))}))",
-          f"(deny file-read* file-write* (literal {_q(str(ledger))}.tmp))",
+          f"(deny file-read* file-write* (literal {_q(str(ledger) + '.tmp')}))",
           f"(deny file-read* file-write* (subpath {_q(str(quar))}))"]
 fp = prof("files", fextra)
 quar.mkdir()                                   # created AFTER the profile was written
