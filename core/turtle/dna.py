@@ -1103,7 +1103,7 @@ def restore(root: Path, keys: Keys, sid: str, secret: dict | None = None, older_
                   and not _link_ok(root, f["path"], f["link"])]
     return {"restored": sid, "seq": pre["seq"], "restored_seq": h["seq"], "written": written,
             "links_left_out": sorted(set(links_out)), "moved_aside": aside_rows,
-            "moved_aside_to": str(aside) if aside_rows else None, "undo": pre["id"], "skipped_then": man["skipped"],
+            "moved_aside_to": str(aside) if aside_rows or links_out else None, "undo": pre["id"], "skipped_then": man["skipped"],
             "kept_as_now": kept + [f"{x.get('area')}/{x.get('path')}" for x in man.get("skipped") or []
                                    if isinstance(x, dict)]}
 
@@ -1379,20 +1379,24 @@ def _merge_back(f: dict, original: bytes, current: Path) -> bytes:
     if not isinstance(orig, dict) or not isinstance(cur, dict):
         return original
     if f["path"] == ROSTER:
-        if "default_pipe" in orig:
+        # a value comes back only where it is still what the import wrote (a choice made since stays: recheck4 C)
+        reset = json.loads(_roster_pipes_reset(original) or original)
+        if "default_pipe" in orig and cur.get("default_pipe") == reset.get("default_pipe"):
             cur["default_pipe"] = orig["default_pipe"]
         om = {m.get("id"): m for m in orig.get("members", []) if isinstance(m, dict)}
+        rm = {m.get("id"): m for m in reset.get("members", []) if isinstance(m, dict)}
         for m in cur.get("members", []) if isinstance(cur.get("members"), list) else []:
             o = om.get(m.get("id")) if isinstance(m, dict) else None
+            r = rm.get(m.get("id"), {})
             if o:
                 for k in ("pipe", "model"):
-                    if k in o:
+                    if k in o and m.get(k) == r.get(k):
                         m[k] = o[k]
         return (json.dumps(cur, indent=2) + "\n").encode()
-    if f["path"] == CONTROL:
-        if isinstance(orig.get("settings"), dict):
-            cur["settings"] = {**orig["settings"], **{k: v for k, v in (cur.get("settings") or {}).items()
-                                                       if k == "name"}}
+    if f["path"] == CONTROL:            # only the held settings come back; the person's choices since stay
+        os_ = orig.get("settings") if isinstance(orig.get("settings"), dict) else {}
+        cs = cur.get("settings") if isinstance(cur.get("settings"), dict) else {}
+        cur["settings"] = {**cs, **{k: os_[k] for k in CONTROL_HELD if k in os_ and k not in cs}}
         return (json.dumps(cur, indent=1) + "\n").encode()
     return original
 
@@ -1426,11 +1430,15 @@ def put_back_held(root: Path) -> dict:
         data = None if f.get("link") is not None else _read_nofollow(lo / f["area"] / f["path"], FILE_MAX)
         if f.get("link") is None and (data is None or (
                 f.get("sha256") and hashlib.sha256(data).hexdigest() != f["sha256"])):
-            not_done.append(name)
+            not_done.append(name + (" (missing)" if data is None else
+                                    " (changed since the import: Turtle puts back only what came in the file)"))
             keep.append(f)
             continue
         if f.get("replaces"):
             data = _merge_back(f, data, tops[f["area"]] / f["path"])
+        elif f["area"] == "private" and f["path"] in HELD_APPEND:     # rows written here since stay (recheck4 A)
+            cur = _read_nofollow(tops["private"] / f["path"], 64 * 1024 * 1024) or b""
+            data = (data or b"") + (b"" if not cur or (data or b"").endswith(b"\n") or not data else b"\n") + cur
         if _put(tops[f["area"]], f, {name: data or b""}, exec_ok=False) is False:
             not_done.append(name)
             continue
@@ -1461,6 +1469,7 @@ HELD_TREE_PATHS = (".organism/open_endpoints.json", ".organism/router/providers.
 ROSTER = ".organism/registry.json"
 HELD_PRIVATE = ("turtle/folders.json", "turtle/capabilities.json", "turtle/loops.json", "turtle/own_browser.json",
                 "turtle/artifact_ledger.jsonl", "turtle/artifacts.jsonl")      # ledgers name paths of the other Mac
+HELD_APPEND = ("turtle/artifact_ledger.jsonl", "turtle/artifacts.jsonl")    # put back adds their rows, never replaces
 CONTROL = "turtle/control.json"     # its settings can turn the sandbox off or name start commands (recheck3 R5):
 #   on import only {"paused": true, "settings": {"name"}} is written; the original is held ("replaces")
 
@@ -1506,15 +1515,25 @@ def _roster_pipes_reset(data: bytes) -> bytes | None:
     return (json.dumps(reg, indent=2) + "\n").encode() if changed else None
 
 
+CONTROL_HELD = ("sandbox", "live_tap", "model_start", "model_profile", "slot_scope")   # settings that run commands,
+#   drop the sandbox or reach outside the turtle; everything else (holds, spend cap, end date, limits) only limits it
+#   and stays (recheck4 R8)
+CONTROL_RUN = ("stop_turn", "wrap_now", "abandon_turn", "pid", "status", "started_at", "_phase", "activity", "latch")
+
+
 def _control_reset(data: bytes) -> bytes:
     try:
         c = json.loads(data)
         c = c if isinstance(c, dict) else {}
     except ValueError:
         c = {}
-    name = (c.get("settings") or {}).get("name") if isinstance(c.get("settings"), dict) else None
-    out = {"paused": True, "settings": {"name": clean_name(name)} if isinstance(name, str) else {}}
-    return (json.dumps(out, indent=1) + "\n").encode()
+    st = c.get("settings") if isinstance(c.get("settings"), dict) else {}
+    out = {k: v for k, v in c.items() if k not in CONTROL_RUN and k != "settings"}
+    out["settings"] = {k: v for k, v in st.items() if k not in CONTROL_HELD}
+    if isinstance(out["settings"].get("name"), str):
+        out["settings"]["name"] = clean_name(out["settings"]["name"])
+    out["paused"] = True
+    return (json.dumps(out, indent=1, sort_keys=True) + "\n").encode()
 
 
 def _import_transform():

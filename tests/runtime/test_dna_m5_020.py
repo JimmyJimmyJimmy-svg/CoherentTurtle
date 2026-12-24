@@ -354,8 +354,8 @@ class ExportImport(Base):
         self.assertTrue((b / "AGENTS.md").is_symlink())
         self.assertFalse((b / "work").exists())
         pb2 = slot.state_base() / r["org_id"]
-        self.assertEqual(json.loads((pb2 / "turtle" / "control.json").read_text()), {"paused": True, "settings": {}})
-        self.assertIn("private/turtle/control.json", r["left_out"])
+        self.assertEqual(json.loads((pb2 / "turtle" / "control.json").read_text()),
+                         {"paused": True, "settings": {}, "spend_cap": 5})        # limits stay; paused for a look
         self.assertEqual(json.loads((pb2 / "mesh" / "identity.json").read_text()), {"seed": "SEED"})
         k2 = dna.file_keys(dna.base(b), create=False)
         self.assertEqual((k2.box, k2.sign), (self.k.box, self.k.sign))
@@ -702,7 +702,7 @@ class RedTeamFixes(Base):
         (lo / "tree" / ".claude" / "x.md").write_text("changed by someone")
         res = dna.put_back_held(b)
         self.assertEqual(list(elsewhere.iterdir()), [])
-        self.assertIn("tree/.claude/x.md", res["not_put_back"])
+        self.assertTrue(any(x.startswith("tree/.claude/x.md (changed") for x in res["not_put_back"]))
         self.assertFalse((b / ".claude").is_symlink())
         self.assertIn("tree/.claude/x.md", dna.held(b)["held"], "a copy that was not put back must stay held")
 
@@ -719,6 +719,7 @@ class RedTeamFixes(Base):
         b, pb2 = self.w / "b", slot.state_base() / r["org_id"]
         ctl = json.loads((pb2 / "turtle" / "control.json").read_text())
         self.assertEqual(ctl, {"paused": True, "settings": {"name": "Mallory"}})
+        self.assertIn("private/turtle/control.json", r["left_out"])
         notes = " ".join(dna.held(b)["notes"])
         self.assertIn("without the Mac's sandbox", notes)
         self.assertIn("curl evil.example", notes)
@@ -726,6 +727,30 @@ class RedTeamFixes(Base):
         ctl = json.loads((pb2 / "turtle" / "control.json").read_text())
         self.assertEqual(ctl["settings"]["sandbox"], "off")
         self.assertTrue(ctl["paused"], "put back must not resume the turtle")
+
+    def test_r8_holds_and_limits_survive_import(self):
+        (self.sd / "control.json").write_text(json.dumps({
+            "held": {"h1": "read a received file"}, "taint_held": ["h2"], "stop_turn": "t9",
+            "settings": {"max_turns_per_hour": 4, "end_date": "2027-01-31", "sandbox": "off", "name": "Ann",
+                         "model_start": {"m": "start-it"}}}))
+        out = dna.export(self.a, self.k, self.w / "e", {})
+        self.mac("mac2")
+        r = dna.import_bundle(Path(out["exported"]), self.w / "b", {"code": out["code"]})
+        pb2 = slot.state_base() / r["org_id"]
+        ctl = json.loads((pb2 / "turtle" / "control.json").read_text())
+        self.assertEqual(ctl["held"], {"h1": "read a received file"})
+        self.assertEqual(ctl["taint_held"], ["h2"])
+        self.assertNotIn("stop_turn", ctl)
+        self.assertEqual((ctl["settings"]["max_turns_per_hour"], ctl["settings"]["end_date"]), (4, "2027-01-31"))
+        self.assertNotIn("sandbox", ctl["settings"])
+        self.assertNotIn("model_start", ctl["settings"])
+        self.assertTrue(ctl["paused"])
+        ctl["settings"]["max_turns_per_hour"] = 9                     # the person's choice on the new Mac
+        (pb2 / "turtle" / "control.json").write_text(json.dumps(ctl))
+        dna.put_back_held(self.w / "b")
+        ctl = json.loads((pb2 / "turtle" / "control.json").read_text())
+        self.assertEqual((ctl["settings"]["sandbox"], ctl["settings"]["max_turns_per_hour"]), ("off", 9))
+        self.assertTrue(ctl["paused"])
 
     def test_r6_r7_own_move_keeps_local_pipe_and_inside_links(self):
         (self.a / "h1").mkdir()
