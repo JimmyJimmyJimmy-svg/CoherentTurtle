@@ -355,7 +355,7 @@ class ExportImport(Base):
         self.assertFalse((b / "work").exists())
         pb2 = slot.state_base() / r["org_id"]
         self.assertEqual(json.loads((pb2 / "turtle" / "control.json").read_text()),
-                         {"paused": True, "settings": {}, "spend_cap": 5})        # limits stay; paused for a look
+                         {"paused": True, "settings": {}})       # unknown keys dropped; paused for a look
         self.assertEqual(json.loads((pb2 / "mesh" / "identity.json").read_text()), {"seed": "SEED"})
         k2 = dna.file_keys(dna.base(b), create=False)
         self.assertEqual((k2.box, k2.sign), (self.k.box, self.k.sign))
@@ -676,7 +676,7 @@ class RedTeamFixes(Base):
         self.mac("mac2")
         r = dna.import_bundle(f, self.w / "b", {"code": code})
         self.assertIn("AGENTS.md", r["links_left_out"])
-        self.assertFalse((self.w / "b" / "AGENTS.md").is_symlink())
+        self.assertEqual(os.readlink(self.w / "b" / "AGENTS.md"), "CLAUDE.md")     # the scaffold's own link again
         # a link already in the folder (planted) that a DNA link goes through: set aside on restore, not followed
         os.symlink(secret, self.a / "w")
         self.mac("home")
@@ -741,7 +741,8 @@ class RedTeamFixes(Base):
         self.assertEqual(ctl["held"], {"h1": "read a received file"})
         self.assertEqual(ctl["taint_held"], ["h2"])
         self.assertNotIn("stop_turn", ctl)
-        self.assertEqual((ctl["settings"]["max_turns_per_hour"], ctl["settings"]["end_date"]), (4, "2027-01-31"))
+        self.assertEqual(ctl["settings"]["end_date"], "2027-01-31")
+        self.assertNotIn("max_turns_per_hour", ctl["settings"])          # held until Put Back (recheck5 R9)
         self.assertNotIn("sandbox", ctl["settings"])
         self.assertNotIn("model_start", ctl["settings"])
         self.assertTrue(ctl["paused"])
@@ -751,6 +752,24 @@ class RedTeamFixes(Base):
         ctl = json.loads((pb2 / "turtle" / "control.json").read_text())
         self.assertEqual((ctl["settings"]["sandbox"], ctl["settings"]["max_turns_per_hour"]), ("off", 9))
         self.assertTrue(ctl["paused"])
+
+    def test_r9_hidden_settings_held_checked_and_prices_never(self):
+        per_minute = "usd" + "_per_minute"           # the key name only (a fixture, not a price)
+        (self.sd / "control.json").write_text(json.dumps({"settings": {
+            "prices": {"": [0, 0]}, per_minute: 0, "pipe_price": {"open": -1}, "min_free_mb": "x",
+            "breaker_failures": 1000, "slot_scope": "organism", "spend_period": "fortnight", "name": "Ann"}}))
+        out = dna.export(self.a, self.k, self.w / "e", {})
+        self.mac("mac2")
+        r = dna.import_bundle(Path(out["exported"]), self.w / "b", {"code": out["code"]})
+        pb2 = slot.state_base() / r["org_id"]
+        ctl = json.loads((pb2 / "turtle" / "control.json").read_text())
+        self.assertEqual(ctl["settings"], {"name": "Ann"})
+        self.assertIn("breaker_failures", " ".join(dna.held(self.w / "b")["notes"]))
+        dna.put_back_held(self.w / "b")
+        st = json.loads((pb2 / "turtle" / "control.json").read_text())["settings"]
+        for never in ("prices", per_minute, "pipe_price", "slot_scope", "min_free_mb", "spend_period"):
+            self.assertNotIn(never, st, never)
+        self.assertEqual(st["breaker_failures"], 1000)
 
     def test_r6_r7_own_move_keeps_local_pipe_and_inside_links(self):
         (self.a / "h1").mkdir()

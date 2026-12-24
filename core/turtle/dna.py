@@ -979,6 +979,16 @@ def _links_inside(top: Path, files: list, aside: Path | None = None) -> list[str
     return bad
 
 
+def _relink_agents(top: Path, paths: list[str]) -> None:
+    """An AGENTS.md link set aside comes back as the scaffold's own link to the folder's CLAUDE.md (recheck5 B)."""
+    for rel in paths:
+        q = Path(top) / rel
+        if q.name == "AGENTS.md" and not os.path.lexists(q) and (q.parent / "CLAUDE.md").is_file() \
+                and not (q.parent / "CLAUDE.md").is_symlink():
+            with contextlib.suppress(OSError):
+                os.symlink("CLAUDE.md", q)
+
+
 def _check_manifest(man: dict) -> None:
     for f in man.get("files") or []:
         if not isinstance(f, dict) or f.get("area") not in ("tree", "private") or not isinstance(f.get("path"), str):
@@ -1088,6 +1098,7 @@ def restore(root: Path, keys: Keys, sid: str, secret: dict | None = None, older_
                 if not same and _put(tops[f["area"]], f, members, transform=tr) is not False:
                     written.append(f"{f['area']}/{f['path']}")
         links_out = _links_inside(root, man["files"], aside)
+        _relink_agents(root, links_out)
     except OSError as e:
         raise Refused(f"restore stopped part way ({e.strerror or e}); undo with the snapshot {pre['id']}")
     except Refused as e:
@@ -1356,7 +1367,12 @@ def held(root: Path) -> dict:
         if q.is_file():
             urls += re.findall(r"https?://[^\s\"'<>]{1,200}", q.read_text(errors="replace"))
     notes = []                        # held settings that would run commands or drop the sandbox (recheck3 R5)
-    c = _rj(lo / "private" / CONTROL, {}).get("settings")
+    orig_ctl = _rj(lo / "private" / CONTROL, {})
+    hs = _held_settings(orig_ctl) if isinstance(orig_ctl, dict) else {}
+    other = sorted(k for k in hs if k not in ("sandbox", "model_start"))
+    if other:
+        notes.append("these settings would change: " + ", ".join(other))
+    c = orig_ctl.get("settings") if isinstance(orig_ctl, dict) else None
     if isinstance(c, dict):
         if str(c.get("sandbox", "on")) == "off":
             notes.append("tasks would run without the Mac's sandbox")
@@ -1388,15 +1404,17 @@ def _merge_back(f: dict, original: bytes, current: Path) -> bytes:
         for m in cur.get("members", []) if isinstance(cur.get("members"), list) else []:
             o = om.get(m.get("id")) if isinstance(m, dict) else None
             r = rm.get(m.get("id"), {})
-            if o:
+            if o and all(m.get(k) == r.get(k) for k in ("pipe", "model")):     # pipe and model as a pair
                 for k in ("pipe", "model"):
-                    if k in o and m.get(k) == r.get(k):
+                    if k in o:
                         m[k] = o[k]
+                    else:
+                        m.pop(k, None)
         return (json.dumps(cur, indent=2) + "\n").encode()
-    if f["path"] == CONTROL:            # only the held settings come back; the person's choices since stay
-        os_ = orig.get("settings") if isinstance(orig.get("settings"), dict) else {}
+    if f["path"] == CONTROL:            # only the held settings come back, checked; the person's choices since stay
+        hs = _held_settings(orig)
         cs = cur.get("settings") if isinstance(cur.get("settings"), dict) else {}
-        cur["settings"] = {**cs, **{k: os_[k] for k in CONTROL_HELD if k in os_ and k not in cs}}
+        cur["settings"] = {**cs, **{k: v for k, v in hs.items() if k not in cs}}
         return (json.dumps(cur, indent=1) + "\n").encode()
     return original
 
@@ -1515,10 +1533,30 @@ def _roster_pipes_reset(data: bytes) -> bytes | None:
     return (json.dumps(reg, indent=2) + "\n").encode() if changed else None
 
 
-CONTROL_HELD = ("sandbox", "live_tap", "model_start", "model_profile", "slot_scope")   # settings that run commands,
-#   drop the sandbox or reach outside the turtle; everything else (holds, spend cap, end date, limits) only limits it
-#   and stays (recheck4 R8)
-CONTROL_RUN = ("stop_turn", "wrap_now", "abandon_turn", "pid", "status", "started_at", "_phase", "activity", "latch")
+# An imported control.json keeps only what limits the turtle and what the person said about helpers (recheck4 R8,
+# recheck5 R9): its name, spend cap / period / end date (validated as `turtle set` does) and the helper holds. Every
+# other setting (sandbox, start commands, model profile, protection limits, prices that would hide spend) is held
+# until Put Back; the machine-wide slot scope and the price tables never come from another Mac.
+CONTROL_KEEP = ("name", "spend_cap_usd", "spend_period", "end_date")
+CONTROL_NEVER = ("slot_scope", "prices", "usd_per_minute", "pipe_price")
+CONTROL_TOP_KEEP = {"held": dict, "taint_held": (dict, list), "pin": (str, list)}
+
+
+def _setting_ok(k: str, v):
+    """The value as `organism turtle set` would accept it, else None."""
+    try:
+        if k == "name":
+            return clean_name(v) if isinstance(v, str) else None
+        if k == "spend_cap_usd":
+            x = float(v)
+            return x if x == x and 0 <= x < float("inf") else None
+        if k == "spend_period":
+            return v if v in ("day", "week", "month", "total") else None
+        if k == "end_date":
+            return v if isinstance(v, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}:\d{2}Z)?", v) else None
+    except (TypeError, ValueError):
+        return None
+    return None
 
 
 def _control_reset(data: bytes) -> bytes:
@@ -1528,12 +1566,45 @@ def _control_reset(data: bytes) -> bytes:
     except ValueError:
         c = {}
     st = c.get("settings") if isinstance(c.get("settings"), dict) else {}
-    out = {k: v for k, v in c.items() if k not in CONTROL_RUN and k != "settings"}
-    out["settings"] = {k: v for k, v in st.items() if k not in CONTROL_HELD}
-    if isinstance(out["settings"].get("name"), str):
-        out["settings"]["name"] = clean_name(out["settings"]["name"])
+    out = {k: c[k] for k, t in CONTROL_TOP_KEEP.items() if isinstance(c.get(k), t)}
+    out["settings"] = {}
+    for k in CONTROL_KEEP:
+        if k in st and _setting_ok(k, st[k]) is not None:
+            out["settings"][k] = _setting_ok(k, st[k])
     out["paused"] = True
     return (json.dumps(out, indent=1, sort_keys=True) + "\n").encode()
+
+
+def _held_settings(original: dict) -> dict:
+    """The settings an import held (what Put Back may bring), each checked like `turtle set` checks it."""
+    st = original.get("settings") if isinstance(original.get("settings"), dict) else {}
+    out = {}
+    try:
+        import turtle as T             # this kit's core/turtle/turtle.py (HERE is first on sys.path)
+        settable, minimum = T.SETTABLE, T.MINIMUM
+    except Exception:      # noqa: BLE001
+        return out
+    for k, v in st.items():
+        if k in CONTROL_KEEP or k in CONTROL_NEVER:
+            continue
+        if k == "model_start":
+            if isinstance(v, dict) and all(isinstance(a, str) and isinstance(b, str) for a, b in v.items()):
+                out[k] = v
+            continue
+        if k not in settable or isinstance(v, (dict, list)) or v is None:
+            continue
+        if k == "sandbox" and v not in ("on", "off") or k == "live_tap" and v not in ("on", "off"):
+            continue
+        try:
+            x = settable[k](v)
+        except (TypeError, ValueError):
+            continue
+        if isinstance(x, float) and not (x == x and 0 <= x < float("inf")):
+            continue
+        if isinstance(x, (int, float)) and x < minimum.get(k, 0):
+            continue
+        out[k] = x
+    return out
 
 
 def _import_transform():
@@ -1632,6 +1703,7 @@ def import_bundle(path: Path, into: Path, sec: dict) -> dict:
             if f["area"] == "tree" and f not in left_out:
                 _put(into, f, members, exec_ok=False, transform=tr)
         links_out = _links_inside(into, man["files"])
+        _relink_agents(into, links_out)
         links_out += [f["path"] for f in man["files"] if f.get("link") is not None and f["area"] == "tree"
                       and not _link_ok(into, f["path"], f["link"])]
         if _roster_links(into, roster_dirs):
