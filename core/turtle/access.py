@@ -294,10 +294,26 @@ def _rx(p: str) -> str:
     return "".join("\\" + c if c in ".^$*+?()[]{}|\\" else c for c in p)
 
 
-def sandbox_profile(state_dir: Path, org_root: Path, kit: Path, keychain: bool = False) -> str:
+# private-state folders a task may neither read nor write, next to the mesh folder (0.2 M0 G0.1): received items wait
+# in quarantine (M2) until the person promotes them; denied before M2 exists so a task cannot pre-plant or read them
+SEALED = ("quarantine.noindex",)
+
+
+def sealed_dirs(state_dir: Path) -> list[str]:
+    out: list[str] = []
+    for n in SEALED:
+        p = state_dir.parent / n
+        for f in (str(p.absolute()), str(p.resolve())):
+            if f not in out:
+                out.append(f)
+    return out
+
+
+def sandbox_profile(state_dir: Path, org_root: Path, kit: Path, keychain: bool = False, tainted: bool = False) -> str:
     """Seatbelt profile (SBPL) for a turn. Everything is allowed except: writing outside the allowed folders and the
     tools' own data folders; reading private folders that were not granted; the turtle's keys (mesh folders, app access
-    codes) and the Keychain. keychain=True only for a session whose own sign-in lives in the Keychain (Claude Code)."""
+    codes), the quarantine and the Keychain. keychain=True only for a session whose own sign-in lives in the Keychain
+    (Claude Code). tainted=True (core/turtle/taint.py): loopback-only network, no charter/roster/settings writes."""
     home = HOME.resolve()
     granted = [Path(f["path"]) for f in folders(state_dir)]
     writable = allowed_roots(state_dir, org_root) + tool_dirs() + [Path("/dev")]
@@ -320,7 +336,13 @@ def sandbox_profile(state_dir: Path, org_root: Path, kit: Path, keychain: bool =
     own_state = state_dir.resolve().parent.parent
     data = Path(os.environ.get("SEEDLING_DATA_HOME") or Path(os.environ.get("XDG_DATA_HOME") or home / ".local" /
                                                                       "share") / "seedling")
-    lines = ["(version 1)", "(allow default)",
+    import taint as taintmod
+    lines = ["(version 1)", "(allow default)"]
+    if tainted:                    # first: the later deny rules (mesh socket) still win over its loopback allow
+        # unix sockets only in the organism and the folders the person gave (not /tmp, ~/.cache or the per-user temp
+        # folder, where tmux, screen and ssh-agent listen: review 020 M5)
+        lines += taintmod.net_rules([org_root.resolve(), *[Path(f["path"]) for f in folders(state_dir)]])
+    lines += [
              f"(deny file-write* (require-not (require-any {w} (subpath {_q(str(data / 'browser'))}))))",
              f"(deny file-write* (subpath {_q(str(own_state))}))",
              # the access codes of the apps Turtle serves (core/runtime): a task may read the private state, not these
@@ -328,6 +350,8 @@ def sandbox_profile(state_dir: Path, org_root: Path, kit: Path, keychain: bool =
     # the mesh folder (identity seed, link secrets, links, project keys, turtle-net's transport key): neither read nor
     # written by a task (0.1.8-test.6). Its private home next to the turtle state, and the turtle-folder place it had
     # before test.6 (until the app's first mesh command moves it; and so a task cannot plant one there to be read)
+    for q in sealed_dirs(state_dir):
+        lines.append(f"(deny file-read* file-write* (subpath {_q(q)}))")
     for m in mesh_dirs(state_dir, org_root):
         lines.append(f"(deny file-read* file-write* (subpath {_q(m)}))")
         # turtle-net's control socket lives there: connecting to a unix socket is checked as network-outbound
@@ -341,12 +365,23 @@ def sandbox_profile(state_dir: Path, org_root: Path, kit: Path, keychain: bool =
     for b in bases:
         if '"' in b:
             continue               # (cannot be written inside an SBPL string; the subpath rules above still hold)
-        rx = _rx(b) + "/[^/]+/(mesh|mesh\\.old-[^/]*|turtle/runtime/keys)(/|$)"
+        rx = _rx(b) + "/[^/]+/(mesh|mesh\\.old-[^/]*|turtle/runtime/keys|quarantine\\.noindex)(/|$)"
         lines.append(f'(deny file-read* file-write* (regex #"^{rx}"))')
         lines.append(f'(deny network-outbound (regex #"^{rx}"))')
     o = str(org_root.resolve() / ".organism")
     if '"' not in o:               # a pre-test.6 folder that could not be removed after the move (mesh._move_old)
         lines.append(f'(deny file-read* file-write* (regex #"^{_rx(o)}/mesh\\.moved-"))')
+    # a terminal multiplexer's server runs OUTSIDE this sandbox: a task that drives it (tmux send-keys, screen -X
+    # stuff) runs commands unsandboxed. Their sockets are shut to every turn (review 020 M5; pre-existing gap)
+    lines.append('(deny network-outbound (regex #"^/private/tmp/tmux-[0-9]+/"))')
+    lines.append('(deny network-outbound (regex #"^/private/tmp/(uscreens|screens)/"))')
+    if '"' not in str(home):
+        lines.append(f'(deny network-outbound (regex #"^{_rx(str(home))}/\\.screen/"))')
+    # 0.2 M0 G0.2 (measured on macOS 15.8.3, 2026-12-24): a task may not signal anything outside itself (the app, the
+    # loop, turtle-net, another task, its parent) and may still stop its own children in any process group (agent
+    # shells start detached children; bash job control). Not covered: a grandchild in a new session, from above.
+    lines.append("(deny signal (target others))")
+    lines.append("(allow signal (target children))")
     if not keychain:
         lines.append("(deny mach-lookup " + " ".join(f'(global-name "{n}")' for n in KEYCHAIN_SERVICES) + ")")
     # the machine dir (slot lock, the pinned organism ids that name the private state) is fixed from HOME and can
@@ -365,17 +400,21 @@ def sandbox_profile(state_dir: Path, org_root: Path, kit: Path, keychain: bool =
     # a denied folder must not be reachable under another name: a task that renames a WRITABLE ancestor (~/.local/state
     # is a tool folder) would read <new name>/organism/<id>/mesh. So no folder above a protected one may be renamed,
     # removed or replaced (writing inside it stays allowed: that checks the new file's own path). 0.1.8-test.6
-    guarded = [own_state, state_dir.resolve() / "runtime" / "keys", *map(Path, mesh_dirs(state_dir, org_root))]
+    guarded = [own_state, state_dir.resolve() / "runtime" / "keys", *map(Path, mesh_dirs(state_dir, org_root)),
+               *map(Path, sealed_dirs(state_dir))]
     anc: list[str] = []
     for g in guarded:
         for a in [g, *g.parents]:
             if str(a) != "/" and str(a) not in anc:
                 anc.append(str(a))
     lines.append(f"(deny file-write* (require-any {' '.join(f'(literal {_q(a)})' for a in anc)}))")
+    if tainted:
+        lines += taintmod.profile_rules(org_root)
     return "\n".join(lines) + "\n"
 
 
-def sandbox_prefix(state_dir: Path, org_root: Path, kit: Path, enabled: bool, keychain: bool = False) -> list[str]:
+def sandbox_prefix(state_dir: Path, org_root: Path, kit: Path, enabled: bool, keychain: bool = False,
+                   tainted: bool = False) -> list[str]:
     """['sandbox-exec', '-f', <profile>] on macOS when enabled and available, else []."""
     if not enabled or sys.platform != "darwin" or not shutil.which("sandbox-exec"):
         return []
@@ -385,7 +424,7 @@ def sandbox_prefix(state_dir: Path, org_root: Path, kit: Path, enabled: bool, ke
     tmp = p.with_suffix(".tmp")
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w") as f:
-        f.write(sandbox_profile(state_dir, org_root, kit, keychain=keychain))
+        f.write(sandbox_profile(state_dir, org_root, kit, keychain=keychain, tainted=tainted))
     os.replace(tmp, p)
     return [shutil.which("sandbox-exec"), "-f", str(p)]
 

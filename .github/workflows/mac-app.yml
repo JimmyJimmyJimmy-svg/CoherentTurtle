@@ -25,7 +25,7 @@ on:
         type: choice
         options: [macos-15, macos-26, macos-14]
   push:
-    branches: [coherent-turtle]
+    branches: [coherent-turtle, immune-020]
 # one run per branch or tag: a newer push cancels the older run of the same branch, so a burst of pushes asks for one
 # Mac, not several. GitHub also replaces any run still WAITING in the same group by a newer one, whoever started it
 # (so a run started by hand on a branch waits for no later push); runs release.yml starts are on the tag, their own group.
@@ -269,6 +269,20 @@ jobs:
           if grep -q "skipped" "$RUNNER_TEMP/checks/test_keys_018_jimmy.log" || ! grep -q "^Ran 2 tests" "$RUNNER_TEMP/checks/test_keys_018_jimmy.log"; then
             echo "the 2 Jimmy tests did not both run"; rc=1
           fi
+          exit $rc
+
+      - name: 0.2 M0 gates - quarantine, signals, owner grants, capability taint; real sandbox attacks (fails the job)
+        # 0.2-test.1, no continue-on-error: tests/runtime/test_immune_020.py run from inside the built app
+        run: |
+          S="$RUNNER_TEMP/immune"; mkdir -p "$S"
+          ditto "$RUNNER_TEMP/out/Coherent Turtle.app" "$S/Coherent Turtle.app"
+          T="$S/Coherent Turtle.app/Contents/Resources/toolkit"
+          cp -R tests "$T/tests"
+          cd "$T"
+          rc=0; env PATH="$T/.tools/bin:$T/bin:$BASE_PATH" PYTHONDONTWRITEBYTECODE=1 python3 -B tests/runtime/test_immune_020.py -v \
+            > "$RUNNER_TEMP/checks/test_immune_020.log" 2>&1 || rc=$?
+          grep -E " \.\.\. |^Ran |^OK|^FAILED|Error|assert" "$RUNNER_TEMP/checks/test_immune_020.log" | tail -60
+          if grep -q "skipped 'needs macOS sandbox-exec'" "$RUNNER_TEMP/checks/test_immune_020.log"; then echo "the real sandbox test did not run"; rc=1; fi
           exit $rc
 
       - name: macOS's own check of the app (expected to refuse, not notarized yet)

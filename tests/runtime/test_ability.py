@@ -163,7 +163,7 @@ class CardConsent(Pair):
 
     def test_reads_cards(self):
         for v, want in (("0.1.6.1", False), ("0.1.7-test.3", False), ("0.1.7-test.4", True), ("0.1.7", True),
-                        ("0.1.8-test.1", True), ("0.2.0", True), (None, False)):
+                        ("0.1.8-test.1", True), ("0.2.0", True), ("0.2.0-test.1", True), ("0.2", True), (None, False)):
             self.assertEqual(mesh.reads_cards(v), want, v)
 
     def test_off_allowed_while_paused(self):

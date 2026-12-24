@@ -1065,8 +1065,10 @@ def keep_message(link: dict, item: dict):
 
 
 def version_tuple(v) -> tuple:
-    m = re.match(r"([0-9]+)\.([0-9]+)\.([0-9]+)", v or "")
-    return tuple(int(x) for x in m.groups()) if m else (0, 0, 0)
+    """(major, minor, patch); '0.2' reads as (0, 2, 0). 0.1.x turtles read only X.Y.Z (a bare '0.2' is (0, 0, 0)
+    to them), so the app itself always says three parts (0.2.0)."""
+    m = re.match(r"([0-9]+)\.([0-9]+)(?:\.([0-9]+))?", v if isinstance(v, str) else "")
+    return (int(m.group(1)), int(m.group(2)), int(m.group(3) or 0)) if m else (0, 0, 0)
 
 
 def need_messages(st: Store, lid: str) -> dict:

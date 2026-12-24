@@ -20,7 +20,7 @@ public enum Post: Equatable {
 /// (no flood of old results when the app starts); each result and decision is shown once; each problem cause at
 /// most once an hour.
 public enum NotificationPlanner {
-    public static let problemKinds: Set<String> = ["breaker", "held", "provider"]
+    public static let problemKinds: Set<String> = ["breaker", "held", "provider", "alert"]
     static let keep = 300
 
     public static func plan(_ s: AppState, seen: inout Seen, appProblems: [(cause: String, text: String)] = [],
