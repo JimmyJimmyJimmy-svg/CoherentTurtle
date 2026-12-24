@@ -95,6 +95,50 @@ enum Checks {
         return m
     }
 
+    // MARK: --jail-check FILE (0.2 M2; mac-app.yml fails the job when it does not hold)
+
+    /// Loads the probe page in the REAL jail (JailWebView.make: same switches, rules, script and guard) and reads
+    /// what the page could reach. Writes {ok, why, setters, result} to `report`.
+    static func jailCheck(report: URL) async -> Bool {
+        var out: [String: Any] = ["setters": Array(JailPrefs.available()).sorted()]
+        var ok = false
+        defer {
+            out["ok"] = ok
+            if let j = try? JSONSerialization.data(withJSONObject: out, options: [.prettyPrinted, .sortedKeys]) {
+                try? j.write(to: report)
+            }
+        }
+        guard JailPrefs.mayOpen else { out["why"] = "WebRTC cannot be switched off in this WebKit: the jail refuses"; return false }
+        guard let rules = await JailRules.compile() else { out["why"] = "the rule list did not compile"; return false }
+        let g = JailGuard(host: ReceivedJail.newHost())
+        guard let wv = JailWebView.make(data: Data(ReceivedJail.probeHTML.utf8), mime: "text/html", host: g.host,
+                                        rules: rules, delegate: g) else {
+            out["why"] = "the jail's web view was not made"
+            return false
+        }
+        // on screen but nearly transparent (as Snapshot): a view in no window may not run its timers
+        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 300), styleMask: [.borderless],
+                         backing: .buffered, defer: false)
+        w.alphaValue = 0.01
+        wv.frame = NSRect(x: 0, y: 0, width: 400, height: 300)
+        w.contentView = wv
+        w.orderFrontRegardless()
+        defer { w.orderOut(nil) }
+        var title: String?
+        for _ in 0..<60 {                                       // up to 30 s
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            let t: String? = await withCheckedContinuation { (c: CheckedContinuation<String?, Never>) in
+                wv.evaluateJavaScript("document.title") { v, _ in c.resume(returning: v as? String) }
+            }
+            if let t = t, t.hasPrefix("{") { title = t; break }
+        }
+        out["result"] = title ?? "no answer from the page"
+        let v = ReceivedJail.probeVerdict(title)
+        out["why"] = v.why
+        ok = v.ok
+        return ok
+    }
+
     // MARK: --render-states DIR
 
     static func renderStates(into dir: URL, picture: URL? = nil) async {
@@ -282,6 +326,12 @@ enum Checks {
                              ("sheet-router-ask-blocked", 40), ("sheet-router-ask-done", 41)] {
             shots.append((name, fm, kind))
         }
+        // 0.2 M2: received items: the details sheet of a shared document, Use in a Task, a shared app in its jail
+        for (name, kind) in [("sheet-received-details", 42), ("window-received-app", 43), ("sheet-received-use", 44)] {
+            let rm = model(state())
+            rm.received = ReceivedSamples.list
+            shots.append((name, rm, kind))
+        }
         var index: [[String: Any]] = []
         for (name, m, kind) in shots {
             for dark in [false, true] {
@@ -429,6 +479,22 @@ enum Checks {
                     } else {
                         shot = (nil, 0)
                     }
+                case 42:
+                    shot = await Snapshot.png(ReceivedDetailsSheet(a: ReceivedSamples.document, close: {}) { _ in }
+                                                .background(Color(nsColor: .windowBackgroundColor)),
+                                              model: m, dark: dark)
+                case 43:
+                    let rules = await JailRules.compile()
+                    shot = await Snapshot.png(ReceivedAppJail(title: "Tip splitter", sender: "Bob",
+                                                              data: Data(ReceivedSamples.appHTML.utf8),
+                                                              mime: "text/html", rules: rules)
+                                                .background(Color(nsColor: .windowBackgroundColor)),
+                                              model: m, dark: dark, size: CGSize(width: 720, height: 520))
+                case 44:
+                    shot = await Snapshot.png(ReceivedUseSheet(a: ReceivedSamples.document, close: {},
+                                                               text: "Pick three dishes that suit a vegetarian")
+                                                .background(Color(nsColor: .windowBackgroundColor)),
+                                              model: m, dark: dark)
                 default: shot = await Snapshot.png(PanelView().background(Color(nsColor: .windowBackgroundColor)),
                                                               model: m, dark: dark)
                 }
@@ -670,6 +736,21 @@ enum Checks {
         aw0.tab = .artifacts
         aw0.artifacts = artifacts
         out.append(("window-artifacts", aw0, 6))
+        // 0.2 M2: Shared with me in the Turtle window (the "i" on each card), and the refused list open with a
+        // paused connection
+        let rw = model(state())
+        rw.tab = .artifacts
+        rw.artifactFilter = .shared
+        rw.artifacts = ReceivedSamples.list.items
+        rw.received = ReceivedSamples.list
+        out.append(("window-artifacts-shared", rw, 6))
+        let rr = model(state())
+        rr.tab = .artifacts
+        rr.artifactFilter = .shared
+        rr.artifacts = ReceivedSamples.list.items
+        rr.received = ReceivedSamples.list
+        rr.refusedOpen = true
+        out.append(("panel-artifacts-refused", rr, 0))
         // Settings: Folders Turtle can use + What Turtle can do
         let am = model(state())
         am.folders = FolderList(folders: [
@@ -1006,4 +1087,49 @@ struct AccessSettings: View {
         .formStyle(.grouped)
         .frame(width: 480, height: 680)
     }
+}
+
+/// 0.2 M2 sample data: what `organism turtle received list --json` prints (core/turtle/quarantine.py).
+@MainActor
+enum ReceivedSamples {
+    static let list: ReceivedList = (try? JSONDecoder().decode(ReceivedList.self, from: Data("""
+    {"v": 1, "items": [
+      {"id": "r3", "kind": "document", "ext": "pdf", "title": "Menu for Saturday", "path": "/tmp/q/items/ab.pdf",
+       "bytes": 81234, "sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+       "made_at": "\(Checks.iso(-40))", "origin": "shared",
+       "shared_by": {"name": "Bob", "fingerprint": "7C1E02AB9F3D44E1A0B2C3D4E5F60718"}, "link": "L1",
+       "note": "Here is the menu for the party. [Click here](https://example.com) to see more!",
+       "promoted": false, "why": "received", "exists": true},
+      {"id": "r2", "kind": "app", "ext": "html", "title": "Tip splitter", "path": "/tmp/q/items/cd.html", "bytes": 4200,
+       "made_at": "\(Checks.iso(-180))", "origin": "shared", "shared_by": {"name": "Bob", "fingerprint": "7C1E02AB"},
+       "link": "L1", "promoted": false, "why": "received", "exists": true},
+      {"id": "r1", "kind": "image", "ext": "png", "title": "Harbour at dawn", "path": "/tmp/q/items/ef.png",
+       "bytes": 230000, "made_at": "\(Checks.iso(-1500))", "origin": "shared",
+       "shared_by": {"name": "Zed\\u202E from the studio", "fingerprint": "0A1B2C3D4E5F60718293A4B5C6D7E8F9"},
+       "link": "L2", "opened_at": "\(Checks.iso(-1400))", "promoted": false, "why": "received", "exists": true}],
+     "links": {"L1": {"name": "Bob", "today_bytes": 85434, "day_cap": 1073741824, "refused_today": 1, "paused": false,
+                      "stored_bytes": 85434, "store_cap": 2147483648},
+               "L2": {"name": "Zed", "today_bytes": 0, "day_cap": 1073741824, "refused_today": 0, "paused": true,
+                      "paused_why": "you paused it", "stored_bytes": 230000, "store_cap": 2147483648}},
+     "refused": [
+      {"t": "\(Checks.iso(-50))", "link": "L1", "name": "Bob", "title": "Holiday photos.dmg", "bytes": 52000000,
+       "reason": "disk images are not accepted"},
+      {"t": "\(Checks.iso(-2900))", "link": "L2", "name": "Zed", "title": "invoice.pdf",
+       "bytes": 120000, "reason": "the PDF has a script in it"}],
+     "caps": {"artifact": 104857600, "link_day": 1073741824, "link_store": 2147483648, "total": 8589934592},
+     "auto_receive": true}
+    """.utf8))) ?? ReceivedList()
+
+    static var document: Artifact { list.items.first ?? Artifact(id: "r3", kind: "document", origin: "shared") }
+
+    static let appHTML = """
+    <!doctype html><html><head><meta charset="utf-8"><title>Tip splitter</title>
+    <style>body{font:15px -apple-system,sans-serif;margin:32px;color:#222;background:#f6f3ee}
+    h1{font-size:22px}input{font-size:15px;padding:4px;width:90px}p{margin:10px 0}</style></head>
+    <body><h1>Tip splitter</h1><p>Bill <input id="b" value="84"></p><p>People <input id="n" value="3"></p>
+    <p>Tip 15%: <b id="o"></b> each</p>
+    <script>function f(){const b=+document.getElementById('b').value,n=+document.getElementById('n').value||1;
+    document.getElementById('o').textContent=(b*1.15/n).toFixed(2)}
+    document.querySelectorAll('input').forEach(i=>i.oninput=f);f()</script></body></html>
+    """
 }

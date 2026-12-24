@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import TurtleCore
+import UniformTypeIdentifiers
 
 /// One row of setup's last step: what is being done, and how far (a real percentage only when one is measured).
 struct SetupItem: Identifiable, Equatable {
@@ -150,9 +151,23 @@ final class AppModel: ObservableObject {
             guard artifactFilter != oldValue, !preview else { return }
             artifactsWanted = AppModel.artifactsPage
             artifacts = nil
-            Task { await self.loadArtifacts() }
+            Task {
+                await self.loadArtifacts()
+                if self.artifactFilter == .shared { await self.loadReceived() }      // 0.2 M2: refusals, paused
+            }
         }
     }
+    /// 0.2 M2: what other turtles shared (`received list`): refusals and paused connections. Read only when Shared
+    /// with me, the refused list or a received item's details are shown, never on a poll.
+    @Published var received: ReceivedList?
+    /// the "N items were refused" list is open
+    @Published var refusedOpen = false {
+        didSet { if refusedOpen && !oldValue && !preview { Task { await self.loadReceived() } } }
+    }
+    /// a received-item action chosen in the menu-bar window, done by the Turtle window (sheets need it)
+    @Published var receivedAction: ReceivedAction?
+    /// what an action on a received item did ("Saved to ~/Desktop/Menu.pdf"), shown under the Artifacts header
+    @Published var artifactsFlash: String?
     /// a mesh action chosen in the menu-bar window, done by the Turtle window (sheets need an ordinary window)
     @Published var meshAction: String?
     static let artifactsPage = 20
@@ -738,6 +753,7 @@ final class AppModel: ObservableObject {
             saveConfig(onlyIfChanged: true)
         }
         await refreshTab()
+        if tab == .artifacts && (artifactFilter == .shared || refusedOpen) { await loadReceived() }
     }
 
     func refreshTab() async {
@@ -956,6 +972,102 @@ final class AppModel: ObservableObject {
     /// Show in Finder: the file, else an own app's folder.
     func revealArtifact(_ a: Artifact) {
         if let p = a.path, !p.isEmpty { reveal(path: p) } else if let u = a.appAddress { reveal(path: u) }
+    }
+
+    // MARK: 0.2 M2: received items (core/turtle/quarantine.py; ReceivedViews.swift, ReceivedAppJail.swift)
+
+    func loadReceived() async {
+        guard !preview else { return }
+        let (r, _) = await toolkit.receivedList()
+        if let r = r, received != r { received = r }      // unreadable: the lines just stay as they were
+    }
+
+    /// Quick Look or the jail showed a received item (oldest unopened items make room first).
+    func receivedOpened(_ a: Artifact) {
+        guard !preview, a.isShared else { return }
+        let id = a.id
+        Task { _ = await self.toolkit.receivedOpened(id) }
+    }
+
+    /// A received single-file app, in its jail only. The app reads the bytes itself (never through a symbolic link,
+    /// only a regular file); if the rule list cannot be made, it is not opened.
+    func openReceivedApp(_ a: Artifact) async {
+        guard !preview, a.isShared, a.isThere, Received.opener(a.shownKind) == .jail, let p = a.path, !p.isEmpty
+        else { return }
+        let cantOpen = "This app can't be opened safely on this Mac."
+        let ext = (a.ext?.isEmpty == false ? a.ext : nil) ?? (p as NSString).pathExtension
+        guard let mime = ReceivedJail.mimeType(ext: ext) else {
+            artifactsNote = cantOpen
+            return
+        }
+        let read = await Task.detached(priority: .userInitiated) { ReceivedJail.readFile(p) }.value
+        guard let data = read.0 else { artifactsNote = read.1 ?? cantOpen; return }
+        guard JailPrefs.mayOpen else { artifactsNote = cantOpen; return }       // WebRTC must be switchable off
+        guard let rules = await JailRules.compile() else { artifactsNote = cantOpen; return }
+        artifactsNote = nil
+        let title = Presenter.artifactTitle(a)
+        windows.showJail(title: title, ReceivedAppJail(title: title, sender: Presenter.sharedByName(a), data: data,
+                                                      mime: mime, rules: rules))
+        receivedOpened(a)
+    }
+
+    /// "Save a Copy...": the person picks where; the toolkit copies (never over a file; the extension is the
+    /// content's own; tables made inert; the downloaded-file mark kept).
+    func saveReceived(_ a: Artifact) async {
+        guard !preview, a.isShared else { return }
+        let p = NSSavePanel()
+        p.title = "Save a Copy"
+        p.prompt = "Save"
+        p.message = "The copy keeps the downloaded-file mark: your Mac treats it as a file from the internet."
+        p.nameFieldStringValue = Received.suggestedName(title: a.title, ext: a.ext)
+        if let e = Received.cleanExt(a.ext), let t = UTType(filenameExtension: e) { p.allowedContentTypes = [t] }
+        p.canCreateDirectories = true
+        NSApp.activate(ignoringOtherApps: true)
+        guard p.runModal() == .OK, let u = p.url else { return }
+        let (r, e) = await toolkit.saveReceived(a.id, to: u.path)
+        if let e = e { artifactsNote = "The copy wasn't saved: \(e)"; return }
+        artifactsNote = nil
+        artifactsFlash = "Saved to \(Presenter.tilde(r?.path ?? u.path))"
+    }
+
+    /// "Use in a Task...": nil when it was sent, else the toolkit's sentence (shown in the sheet).
+    func useReceived(_ a: Artifact, message: String) async -> String? {
+        let words = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !words.isEmpty else { return "Say what \(turtleName) should do with it." }
+        guard !preview else { return nil }
+        let (_, e) = await toolkit.useReceived(a.id, message: words)
+        if let e = e { return e }
+        artifactsFlash = "Sent. \(turtleName) works on it in safe mode."
+        await poll()
+        return nil
+    }
+
+    /// "Delete": gone from this Mac.
+    func deleteReceived(_ a: Artifact) async {
+        guard !preview else { artifacts?.removeAll { $0.id == a.id }; return }
+        let (_, e) = await toolkit.deleteReceived(a.id)
+        if let e = e { artifactsNote = "That didn't work: \(e)"; return }
+        artifactsNote = nil
+        artifacts?.removeAll { $0.id == a.id }
+        await loadArtifacts()
+        if received != nil { await loadReceived() }
+    }
+
+    /// Stop accepting from / Accept again / Delete everything from a connection. Nil = done, else the sentence.
+    func receivedLink(_ act: ReceivedLinkAct, _ link: String, name: String) async -> String? {
+        guard !preview else { return nil }
+        let (r, e) = await toolkit.receivedLink(act, link)
+        if let e = e { return e }
+        switch act {
+        case .pause: artifactsFlash = "Not accepting anything from \(name) until you accept again."
+        case .resume: artifactsFlash = "Accepting from \(name) again."
+        case .purge:
+            let n = r?.removed ?? 0
+            artifactsFlash = "Deleted \(n) item\(n == 1 ? "" : "s") from \(name). Nothing more is accepted from them."
+        }
+        await loadReceived()
+        if act == .purge { await loadArtifacts() }
+        return nil
     }
 
 

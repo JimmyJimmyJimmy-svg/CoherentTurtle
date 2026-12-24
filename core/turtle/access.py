@@ -299,6 +299,12 @@ def _rx(p: str) -> str:
 SEALED = ("quarantine.noindex",)
 
 
+def received_dirs(state_dir: Path) -> list[str]:
+    """<private state>/<organism id>/received (core/turtle/quarantine.py use_in_task): readable by tainted turns only."""
+    p = state_dir.parent / "received"
+    return list(dict.fromkeys([str(p.absolute()), str(p.resolve())]))
+
+
 def sealed_dirs(state_dir: Path) -> list[str]:
     out: list[str] = []
     for n in SEALED:
@@ -350,7 +356,7 @@ def sandbox_profile(state_dir: Path, org_root: Path, kit: Path, keychain: bool =
     # the mesh folder (identity seed, link secrets, links, project keys, turtle-net's transport key): neither read nor
     # written by a task (0.1.8-test.6). Its private home next to the turtle state, and the turtle-folder place it had
     # before test.6 (until the app's first mesh command moves it; and so a task cannot plant one there to be read)
-    for q in sealed_dirs(state_dir):
+    for q in sealed_dirs(state_dir) + received_dirs(state_dir):     # received: re-allowed for reading in safe mode
         lines.append(f"(deny file-read* file-write* (subpath {_q(q)}))")
     for m in mesh_dirs(state_dir, org_root):
         lines.append(f"(deny file-read* file-write* (subpath {_q(m)}))")
@@ -365,7 +371,7 @@ def sandbox_profile(state_dir: Path, org_root: Path, kit: Path, keychain: bool =
     for b in bases:
         if '"' in b:
             continue               # (cannot be written inside an SBPL string; the subpath rules above still hold)
-        rx = _rx(b) + "/[^/]+/(mesh|mesh\\.old-[^/]*|turtle/runtime/keys|quarantine\\.noindex)(/|$)"
+        rx = _rx(b) + "/[^/]+/(mesh|mesh\\.old-[^/]*|turtle/runtime/keys|quarantine\\.noindex|received)(/|$)"
         lines.append(f'(deny file-read* file-write* (regex #"^{rx}"))')
         lines.append(f'(deny network-outbound (regex #"^{rx}"))')
     o = str(org_root.resolve() / ".organism")
@@ -414,6 +420,11 @@ def sandbox_profile(state_dir: Path, org_root: Path, kit: Path, keychain: bool =
     lines.append(f"(deny file-write* (require-any {' '.join(f'(literal {_q(a)})' for a in anc)}))")
     if tainted:
         lines += taintmod.profile_rules(org_root)
+        # 0.2 M2: what the person gave a task from a received item (read-only copies next to the quarantine) is
+        # readable only by a turn in safe mode, which is network-locked from its start; every other turn is denied
+        # it above (with every organism's). Last, so it wins over that deny; reading only (own_state is write-denied).
+        for f in received_dirs(state_dir):
+            lines.append(f"(allow file-read* (subpath {_q(f)}))")
     return "\n".join(lines) + "\n"
 
 

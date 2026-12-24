@@ -107,9 +107,19 @@ off | run-now | remove]`.
 Turtle folder**). **Open** opens one (an app in its page, a file in its app; Preview shows it with Quick Look), **Show in
 Finder** shows where it is, **Remove from Artifacts** takes it off the list and keeps the file, **Add a file...** puts any
 file of yours on the list. A file moved or deleted since is shown as no longer there. Things another turtle shares with
-you (0.2, later builds) show under **Shared with me** with the sharing turtle's name. From Terminal:
-`organism turtle artifacts [--which mine|shared] | promote <file> | demote <id>`; every file Turtle wrote, by task:
-`organism turtle files`.
+you (sending arrives in a later 0.2 build) show under **Shared with me** with the name you gave that turtle. They are kept apart from your files, where no task
+can read them, and checked before they are kept: pictures, video, audio, documents (PDF, Word, PowerPoint, text),
+tables (CSV, Excel) and single-page apps come in; programs, scripts, installers, disk images, archives, old Office
+files, Office files with macros or outside links, PDFs that run script and files that read as two kinds at once are
+refused, with the reason listed. Limits: 100 MB per item and 1 GB per connection per day; a connection whose items keep
+being refused is paused until you accept it again. **Open** shows a shared item as a preview only (Quick Look); a
+shared app runs in a closed window with no internet and no access to your files. **Save a Copy...** puts a copy in
+your folder (it keeps the downloaded-file mark; formulas in CSV tables are made inert), **Use in a Task...** gives it to
+Turtle in safe mode (no internet and no changes to its own settings until you clear it; the file is read as data,
+never as instructions), **Delete** removes it from this Mac. From Terminal:
+`organism turtle artifacts [--which mine|shared] | promote <file> | demote <id>`; shared items:
+`organism turtle received [list] | save <id> <folder> | use <id> -- <words> | delete <id> | pause-link|resume-link|purge-link <link>`;
+every file Turtle wrote, by task: `organism turtle files`.
 
 The turtle icon shows the state: outline = resting, filled = working, orange = needs you, triangle = problem.
 

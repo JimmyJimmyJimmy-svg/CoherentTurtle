@@ -26,6 +26,12 @@ public struct Artifact: Decodable, Equatable, Identifiable {
     public var why: String?
     public var exists: Bool?
     public var kindWarning: String?
+    // received items only (0.2 M2, core/turtle/quarantine.py): the extension from what the content IS, the sender's
+    // note (<= 500 characters, untrusted text), the connection it came over, when Quick Look / the jail showed it
+    public var ext: String?
+    public var note: String?
+    public var link: String?
+    public var openedAt: String?
 
     /// Who shared a received item (a turtle in the person's mesh).
     public struct Sender: Decodable, Equatable {
@@ -35,17 +41,20 @@ public struct Artifact: Decodable, Equatable, Identifiable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, kind, title, path, url, bytes, sha256, origin, promoted, why, exists
+        case id, kind, title, path, url, bytes, sha256, origin, promoted, why, exists, ext, note, link
+        case openedAt = "opened_at"
         case appId = "app_id", appName = "app_name", madeAt = "made_at", fromTask = "from_task", turnId = "turn_id",
              sharedBy = "shared_by", kindWarning = "kind_warning"
     }
 
     public init(id: String, kind: String? = "other", title: String? = nil, path: String? = nil, url: String? = nil,
                 bytes: Int64? = nil, madeAt: String? = nil, origin: String? = "own", sharedBy: Sender? = nil,
-                exists: Bool? = true, kindWarning: String? = nil) {
+                exists: Bool? = true, kindWarning: String? = nil, ext: String? = nil, note: String? = nil,
+                link: String? = nil, sha256: String? = nil) {
         self.id = id; self.kind = kind; self.title = title; self.path = path; self.url = url; self.bytes = bytes
         self.madeAt = madeAt; self.origin = origin; self.sharedBy = sharedBy; self.exists = exists
         self.kindWarning = kindWarning
+        self.ext = ext; self.note = note; self.link = link; self.sha256 = sha256
     }
 
     public init(from d: Decoder) throws {
@@ -68,6 +77,10 @@ public struct Artifact: Decodable, Equatable, Identifiable {
         why = try? c.decodeIfPresent(String.self, forKey: .why)
         exists = try? c.decodeIfPresent(Bool.self, forKey: .exists)
         kindWarning = try? c.decodeIfPresent(String.self, forKey: .kindWarning)
+        ext = try? c.decodeIfPresent(String.self, forKey: .ext)
+        note = try? c.decodeIfPresent(String.self, forKey: .note)
+        link = try? c.decodeIfPresent(String.self, forKey: .link)
+        openedAt = try? c.decodeIfPresent(String.self, forKey: .openedAt)
     }
 
     /// Received from another turtle (shown with who shared it; never thumbnailed, never opened with its default app).
@@ -141,9 +154,12 @@ public enum ArtifactFilter: String, CaseIterable, Identifiable {
     }
 }
 
-/// What a card can do. Open = the item's own app (own files) or the browser (own apps).
+/// What a card can do. Open = the item's own app (own files) or the browser (own apps). Received items (0.2 M2):
+/// preview (Quick Look) or jail (a single-file app in the app's own cut-off viewer), details, save (a copy),
+/// use (in a task, safe mode), delete (gone from this Mac); never open, reveal or remove.
 public enum ArtifactAct: Equatable {
     case open, preview, reveal, remove
+    case jail, details, save, use, delete
 }
 
 extension Toolkit {
@@ -258,29 +274,40 @@ extension Presenter {
         return p.hasPrefix(own.hasSuffix("/") ? own : own + "/")
     }
 
-    /// What a card offers, in menu order. `window`: the "Turtle" window (Quick Look is offered there only; in the
-    /// menu-bar window its panel would close the window). Received items: Quick Look and Show in Finder, never Open.
-    /// A missing item can only be removed. Remove is always last.
+    /// What a card offers, in menu order. `window`: the "Turtle" window (Quick Look, the jail and sheets are offered
+    /// there only; in the menu-bar window they would close the window). Own items: a missing one can only be removed;
+    /// Remove is always last. Received items (0.2 M2): never Open with their default app and never Show in Finder
+    /// (Finder would open the kept-apart file in its default app on a double-click); in the window Quick Look or
+    /// the jail (by kind, Received.opener), Details, Save a Copy, Use in a Task, Delete; in the menu-bar window
+    /// Details and Delete only; a missing one Details and Delete.
     public static func artifactActs(_ a: Artifact, window: Bool) -> [ArtifactAct] {
-        guard a.isThere else { return [.remove] }
         let hasPath = !(a.path ?? "").isEmpty
-        var out: [ArtifactAct] = []
         if a.isShared {
-            if window && hasPath { out.append(.preview) }
-            if hasPath { out.append(.reveal) }
-        } else {
-            if a.appAddress != nil || hasPath { out.append(.open) }
-            if window && hasPath && a.appAddress == nil { out.append(.preview) }
-            if hasPath || a.appAddress != nil { out.append(.reveal) }
+            guard window, a.isThere else { return [.details, .delete] }
+            var out: [ArtifactAct] = []
+            if hasPath {
+                switch Received.opener(a.shownKind) {
+                case .quickLook: out.append(.preview)
+                case .jail: out.append(.jail)
+                case .none: break
+                }
+            }
+            return out + [.details, .save, .use, .delete]
         }
+        guard a.isThere else { return [.remove] }
+        var out: [ArtifactAct] = []
+        if a.appAddress != nil || hasPath { out.append(.open) }
+        if window && hasPath && a.appAddress == nil { out.append(.preview) }
+        if hasPath || a.appAddress != nil { out.append(.reveal) }
         out.append(.remove)
         return out
     }
 
-    /// What a click (or double-click) on the card does: Open for own items; Quick Look for received ones in the
-    /// window, Show in Finder in the menu-bar window; nothing for a missing one.
+    /// What a click (or double-click) on the card does: Open for own items; for received ones Quick Look or the
+    /// jail in the window, else Details (the menu-bar window, a missing one, a kind that is not shown); nothing for a
+    /// missing own item.
     public static func artifactPrimary(_ a: Artifact, window: Bool) -> ArtifactAct? {
-        artifactActs(a, window: window).first { $0 != .remove }
+        artifactActs(a, window: window).first { $0 != .remove && $0 != .delete }
     }
 
     /// The empty tab's words for this filter.

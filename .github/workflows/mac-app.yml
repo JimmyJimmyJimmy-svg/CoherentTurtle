@@ -166,6 +166,16 @@ jobs:
           test "$(ls "$RUNNER_TEMP/checks/states"/*.png | wc -l)" -ge 30
           ! grep -q '"ok" : "no"' "$RUNNER_TEMP/checks/states/index.json"
 
+      - name: Received-app jail - no WebRTC and no network (0.2 M2, owner decision 3; fails the job)
+        run: |
+          rc=0
+          "$RUNNER_TEMP/out/Coherent Turtle.app/Contents/MacOS/CoherentTurtle" --jail-check "$RUNNER_TEMP/checks/received_jail_webrtc.json" &
+          P=$!; for i in $(seq 90); do kill -0 $P 2>/dev/null || break; sleep 1; done
+          if kill -0 $P 2>/dev/null; then kill $P; echo "the jail check did not finish in 90 s"; rc=1; else wait $P || rc=$?; fi
+          cat "$RUNNER_TEMP/checks/received_jail_webrtc.json" || rc=1
+          grep -q '"ok" : true' "$RUNNER_TEMP/checks/received_jail_webrtc.json" || rc=1
+          exit $rc
+
       - name: For the website - window states at 2x with a real picture, and the measured sizes
         continue-on-error: true
         run: |
@@ -317,6 +327,20 @@ jobs:
           rc=0; env PATH="$T/.tools/bin:$T/bin:$BASE_PATH" PYTHONDONTWRITEBYTECODE=1 python3 -B tests/runtime/test_artifacts_020.py \
             > "$RUNNER_TEMP/checks/test_artifacts_020.log" 2>&1 || rc=$?
           grep -E "FAIL|passed" "$RUNNER_TEMP/checks/test_artifacts_020.log" | tail -40
+          exit $rc
+
+      - name: 0.2 M2 Quarantine - received items checked, kept apart, caps, the person's acts only (fails the job)
+        # inside the built app: tests/runtime/test_quarantine_020.py (xattr download mark, real macOS paths)
+        run: |
+          S="$RUNNER_TEMP/quar"; mkdir -p "$S"
+          ditto "$RUNNER_TEMP/out/Coherent Turtle.app" "$S/Coherent Turtle.app"
+          T="$S/Coherent Turtle.app/Contents/Resources/toolkit"
+          cp -R tests "$T/tests"
+          cd "$T"
+          rc=0; env PATH="$T/.tools/bin:$T/bin:$BASE_PATH" PYTHONDONTWRITEBYTECODE=1 python3 -B tests/runtime/test_quarantine_020.py \
+            > "$RUNNER_TEMP/checks/test_quarantine_020.log" 2>&1 || rc=$?
+          grep -E "FAIL|passed" "$RUNNER_TEMP/checks/test_quarantine_020.log" | tail -40
+          grep -q " passed$" "$RUNNER_TEMP/checks/test_quarantine_020.log" || { tail -30 "$RUNNER_TEMP/checks/test_quarantine_020.log"; rc=1; }
           exit $rc
 
       - name: macOS's own check of the app (expected to refuse, not notarized yet)

@@ -180,18 +180,43 @@ struct LoopEditor: View {
 /// with their default app: Quick Look in the "Turtle" window, Show in Finder in the menu-bar window
 /// (Presenter.artifactActs). Quick Look is not offered in the menu-bar window (review M9: its panel takes the
 /// keyboard and the menu-bar window closes).
+///
+/// 0.2 M2: received items also get Details, Save a Copy, Use in a Task and Delete; a single-file app opens only in
+/// its jail (ReceivedAppJail.swift). Sheets and the delete question need the ordinary Turtle window: from the
+/// menu-bar window they are handed over (m.receivedAction), as MeshBar does.
 struct ArtifactsView: View {
     @EnvironmentObject var m: AppModel
     @Environment(\.inPanelWindow) var inPanelWindow
     @State var previewing: URL?
+    @State var sheet: ReceivedSheet?
+    @State var deleting: Artifact?
+    /// an action chosen in the details sheet, run once that sheet has gone (onDismiss)
+    @State var afterSheet: ReceivedAction?
 
     var body: some View {
+        framed
+            .sheet(item: $sheet, onDismiss: afterDismiss) { s in sheetView(s).environmentObject(m) }
+            .confirmationDialog(deleteTitle, isPresented: Binding(get: { deleting != nil },
+                                                                   set: { if !$0 { deleting = nil } })) {
+                Button("Delete", role: .destructive) {
+                    if let a = deleting { Task { await m.deleteReceived(a) } }
+                }
+            } message: {
+                Text("It is removed from this Mac.")
+            }
+            .onAppear { take(m.receivedAction) }
+            .onChangeOf(m.receivedAction) { x in take(x) }
+    }
+
+    @ViewBuilder var framed: some View {
         if inPanelWindow {
             content.quickLookPreview($previewing)
         } else {
             content
         }
     }
+
+    var deleteTitle: String { "Delete \(deleting.map { Presenter.artifactTitle($0) } ?? "this item")?" }
 
     var content: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -200,8 +225,86 @@ struct ArtifactsView: View {
             if let n = m.artifactsNote {
                 Text(n).font(.caption).foregroundColor(.red).fixedSize(horizontal: false, vertical: true)
             }
+            if let f = m.artifactsFlash {
+                Text(verbatim: f).font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            if m.artifactFilter == .shared || m.refusedOpen { ReceivedLines() }
             list
             workFiles
+        }
+    }
+
+    @ViewBuilder func sheetView(_ s: ReceivedSheet) -> some View {
+        switch s {
+        case .details(let a):
+            ReceivedDetailsSheet(a: a, window: true, close: { sheet = nil }) { x in
+                afterSheet = ReceivedAction(kind: Self.actName(x), item: a)     // run once this sheet has gone
+            }
+        case .use(let a):
+            ReceivedUseSheet(a: a, close: { sheet = nil })
+        }
+    }
+
+    /// Every card action. Quick Look of a received item tells the toolkit it was opened.
+    func run(_ x: ArtifactAct, _ a: Artifact) {
+        switch x {
+        case .open: m.openArtifact(a)
+        case .preview:
+            if let p = a.path, !p.isEmpty {
+                previewing = URL(fileURLWithPath: p)
+                if a.isShared { m.receivedOpened(a) }
+            }
+        case .reveal: m.revealArtifact(a)
+        case .remove: Task { await m.removeArtifact(a) }
+        case .jail: Task { await m.openReceivedApp(a) }
+        case .save: Task { await m.saveReceived(a) }
+        case .details: here("details", a) { sheet = .details(a) }
+        case .use: here("use", a) { sheet = .use(a) }
+        case .delete: here("delete", a) { deleting = a }
+        }
+    }
+
+    func afterDismiss() {
+        guard let p = afterSheet else { return }
+        afterSheet = nil
+        if let x = Self.act(p.kind) { run(x, p.item) }
+    }
+
+    static func actName(_ x: ArtifactAct) -> String {
+        switch x {
+        case .preview: return "preview"
+        case .jail: return "jail"
+        case .save: return "save"
+        case .use: return "use"
+        case .delete: return "delete"
+        default: return "details"
+        }
+    }
+
+    static func act(_ name: String) -> ArtifactAct? {
+        let byName: [String: ArtifactAct] = ["preview": .preview, "jail": .jail, "save": .save, "use": .use,
+                                             "delete": .delete]
+        return byName[name]
+    }
+
+    /// In the Turtle window: now. In the menu-bar window: the Turtle window does it.
+    func here(_ kind: String, _ a: Artifact, _ now: () -> Void) {
+        if inPanelWindow {
+            now()
+        } else {
+            m.tab = .artifacts
+            m.receivedAction = ReceivedAction(kind: kind, item: a)
+            m.windows.showPanel()
+        }
+    }
+
+    func take(_ x: ReceivedAction?) {
+        guard inPanelWindow, let x = x else { return }
+        m.receivedAction = nil
+        switch x.kind {
+        case "delete": deleting = x.item
+        case "use": sheet = .use(x.item)
+        default: sheet = .details(x.item)
         }
     }
 
@@ -255,7 +358,7 @@ struct ArtifactsView: View {
             // the end comes into view
             LazyVStack(alignment: .leading, spacing: 10) {
                 LazyVGrid(columns: Self.columns, alignment: .leading, spacing: 10) {
-                    ForEach(items) { a in ArtifactCard(a: a, previewing: $previewing) }
+                    ForEach(items) { a in ArtifactCard(a: a) { x in run(x, a) } }
                 }
                 if m.artifactsMore {
                     HStack(spacing: 6) {
@@ -287,19 +390,11 @@ struct ArtifactCard: View {
     @EnvironmentObject var m: AppModel
     @Environment(\.inPanelWindow) var inPanelWindow
     let a: Artifact
-    @Binding var previewing: URL?
+    /// does an action (ArtifactsView.run)
+    let run: (ArtifactAct) -> Void
     @State var hover = false
 
     var acts: [ArtifactAct] { Presenter.artifactActs(a, window: inPanelWindow) }
-
-    func run(_ x: ArtifactAct) {
-        switch x {
-        case .open: m.openArtifact(a)
-        case .preview: if let p = a.path, !p.isEmpty { previewing = URL(fileURLWithPath: p) }
-        case .reveal: m.revealArtifact(a)
-        case .remove: Task { await m.removeArtifact(a) }
-        }
-    }
 
     func primary() {
         if let x = Presenter.artifactPrimary(a, window: inPanelWindow) { run(x) }
@@ -308,8 +403,10 @@ struct ArtifactCard: View {
     var hint: String {
         switch Presenter.artifactPrimary(a, window: inPanelWindow) {
         case .open?: return a.appAddress != nil ? "Open the app" : "Open"
-        case .preview?: return "Preview (received files open in Quick Look only)"
-        case .reveal?: return "Show in Finder (received files are not opened here)"
+        case .preview?: return a.isShared ? "Preview (shared files open as a preview only)" : "Preview"
+        case .jail?: return "Open (a shared app runs in its own window, cut off from the internet and your files)"
+        case .details?: return "Details"
+        case .reveal?: return "Show in Finder"
         default: return "No longer there"
         }
     }
@@ -356,6 +453,18 @@ struct ArtifactCard: View {
                     .accessibilityHidden(true)
             }
         }
+        .overlay(alignment: .topTrailing) {
+            if a.isShared {
+                Button { run(.details) } label: {
+                    Image(systemName: "info.circle.fill").font(.system(size: 14)).foregroundColor(Brand.teal)
+                        .background(Circle().fill(Color(nsColor: .windowBackgroundColor)))
+                }
+                .buttonStyle(.plain)
+                .padding(5)
+                .help("Details: who shared it, when, and what you can do with it")
+                .accessibilityLabel("Details")
+            }
+        }
         .frame(maxWidth: .infinity)
         .frame(height: 96)
         .clipShape(RoundedRectangle(cornerRadius: 6))
@@ -371,6 +480,22 @@ struct ArtifactCard: View {
     }
 
     @ViewBuilder var menu: some View {
+        if a.isShared { sharedMenu } else { ownMenu }
+    }
+
+    /// Received items: Open (a preview, or the jail for an app), Details, Save a Copy, Use in a Task, Delete; in the
+    /// menu-bar window Details and Delete only.
+    @ViewBuilder var sharedMenu: some View {
+        if acts.contains(.jail) { Button("Open") { run(.jail) } }
+        if acts.contains(.preview) { Button("Open") { run(.preview) } }
+        Button("Details...") { run(.details) }
+        if acts.contains(.save) { Button("Save a Copy...") { run(.save) } }
+        if acts.contains(.use) { Button("Use in a Task...") { run(.use) } }
+        Divider()
+        Button("Delete...") { run(.delete) }
+    }
+
+    @ViewBuilder var ownMenu: some View {
         if acts.contains(.open) { Button(a.appAddress != nil ? "Open App" : "Open") { run(.open) } }
         if acts.contains(.preview) { Button("Preview") { run(.preview) } }
         if acts.contains(.reveal) { Button("Show in Finder") { run(.reveal) } }

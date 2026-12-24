@@ -33,6 +33,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 await Checks.renderStates(into: URL(fileURLWithPath: args[i + 1]), picture: picture)
                 exit(0)
             }
+            // 0.2 M2: the received-app jail: no WebRTC (page, frame element, window[0]) and no network
+            if let i = args.firstIndex(of: "--jail-check"), i + 1 < args.count {
+                let ok = await Checks.jailCheck(report: URL(fileURLWithPath: args[i + 1]))
+                exit(ok ? 0 : 1)
+            }
             if let i = args.firstIndex(of: "--smoke"), i + 1 < args.count {
                 let ok = await Checks.smoke(report: URL(fileURLWithPath: args[i + 1]))
                 exit(ok ? 0 : 1)

@@ -16,6 +16,8 @@ Record: <private state>/artifact_ledger.jsonl, append-only events, folded at rea
    "why": "main_result"|"app"|"picture"|"video"|"promoted"|"migrated", "kind_warning"?}
   {"op": "demote", "id", "t"}            the person took it off the list (the file stays where it is)
   {"op": "migrated", "t"}                old turns' main results and pictures were imported once
+  {"op": "opened"|"saved"|"used", "id", "t"}   a received item was looked at / saved out / given to a task (M2)
+Received rows (core/turtle/quarantine.py) also carry "ext", "link", "note"?, "offer_id"?; "why": "received".
 One record type serves own and received artifacts (origin "shared" is written by the quarantine in M2/M3).
 
 `organism turtle artifacts --json` (the app's only reader) prints:
@@ -312,6 +314,8 @@ def fold3(state_dir: Path) -> tuple[dict[str, dict], bool, set[str]]:
         elif op == "demote" and isinstance(i, str):
             cur.pop(i, None)
             demoted.add(i)
+        elif op == "opened" and isinstance(i, str) and i in cur:      # a received item was looked at (M2 eviction)
+            cur[i]["opened_at"] = e.get("t")
     return cur, migrated, demoted
 
 
@@ -471,9 +475,13 @@ def migrate(state_dir: Path, turns: list[dict], apps: list[dict], declared=None)
 
 
 # ------------------------------------------------------------------------------------------------ listing
-def listing(state_dir: Path, apps: list[dict], limit: int = 200, which: str = "all") -> dict:
-    """The app's view: newest first; apps resolved to their current address (a revoked app is not listed)."""
+def listing(state_dir: Path, apps: list[dict], limit: int = 200, which: str = "all", merge=None) -> dict:
+    """The app's view: newest first; apps resolved to their current address (a revoked app is not listed).
+    merge(row) -> row: the person's view adds a received item's own title and note (quarantine.peer_text); never
+    inside a task."""
     cur, _m = fold(state_dir)
+    if merge:
+        cur = {i: merge(dict(r)) for i, r in cur.items()}
     by_id = {a.get("id"): a for a in apps}
     rows = sorted(cur.values(), key=lambda r: str(r.get("made_at") or ""), reverse=True)
     if which == "mine":
@@ -491,7 +499,8 @@ def listing(state_dir: Path, apps: list[dict], limit: int = 200, which: str = "a
         if len(out) > limit:
             continue
         x = {k: r.get(k) for k in ("id", "kind", "title", "path", "app_id", "bytes", "sha256", "made_at", "from_task",
-                                   "turn_id", "origin", "shared_by", "promoted", "why", "kind_warning")
+                                   "turn_id", "origin", "shared_by", "promoted", "why", "kind_warning", "ext", "note",
+                                   "link", "opened_at")
              if r.get(k) is not None}
         x.setdefault("origin", "own")
         x.setdefault("promoted", False)

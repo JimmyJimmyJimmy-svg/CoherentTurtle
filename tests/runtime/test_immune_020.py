@@ -252,7 +252,7 @@ class Profile(Base):
         p = access.sandbox_profile(self.sd, self.a, KIT)
         q = str(self.base / "quarantine.noindex")
         self.assertIn(f'(deny file-read* file-write* (subpath "{q}"))', p)
-        self.assertIn("quarantine\\.noindex)(/|$)", p)
+        self.assertIn("quarantine\\.noindex|received)(/|$)", p)
         self.assertNotIn("(deny network-outbound)", p)
 
     def test_tainted_profile_adds_loopback_network_first_and_charter_settings_denies(self):
@@ -375,6 +375,41 @@ class Profile(Base):
                      "stdio:'ignore'});setTimeout(()=>{process.kill(-c.pid,'SIGTERM');console.log('node-ok')},300)",
                      timeout=20)
             self.assertIn("node-ok", nd.stdout, nd.stderr)
+
+
+    @unittest.skipUnless(MAC_SANDBOX, "needs macOS sandbox-exec")
+    def test_real_sandbox_received_copies(self):
+        """0.2 M2: what the person gave a task from a received item (received/) is readable ONLY by a turn in safe
+        mode (network-locked from its start), never writable; the quarantine stays shut even in safe mode."""
+        rec = self.base / "received" / "abcd"
+        prof = self.w / "turn_r.sb"
+        prof.write_text(access.sandbox_profile(self.sd, self.a, KIT))
+        tprof = self.w / "taint_r.sb"
+        tprof.write_text(access.sandbox_profile(self.sd, self.a, KIT, tainted=True))
+        rec.mkdir(parents=True)                        # made after the profiles, as use_in_task does
+        item = rec / "doc.txt"
+        item.write_text("RECEIVED-PAGE-0123456789")
+        q = self.base / "quarantine.noindex" / "items"
+        q.mkdir(parents=True, exist_ok=True)
+        (q / "x.txt").write_text("QUARANTINE-SECRET-0123456789")
+
+        def sbx(p, *cmd):
+            return subprocess.run(["sandbox-exec", "-f", str(p), *cmd], capture_output=True, text=True, timeout=40,
+                                  cwd=str(self.a), start_new_session=True)
+        r = sbx(prof, "/bin/cat", str(item))
+        self.assertNotIn("RECEIVED-PAGE", r.stdout, "a turn not in safe mode read a received item")
+        r = sbx(prof, "/bin/sh", "-c", f'ln -s "{item}" "{self.a}/l2" && cat "{self.a}/l2"')
+        self.assertNotIn("RECEIVED-PAGE", r.stdout, "through a link")
+        r = sbx(tprof, "/bin/cat", str(item))
+        self.assertIn("RECEIVED-PAGE", r.stdout, "a safe-mode turn must be able to read what it was given: "
+                      + r.stderr[:200])
+        for name, cmd in {"overwrite": f'echo x > "{item}"', "plant": f'echo x > "{rec}/new.txt"',
+                          "remove": f'rm -f "{item}"', "rename": f'mv "{rec}" "{self.a}/r2"'}.items():
+            sbx(tprof, "/bin/sh", "-c", cmd)
+        self.assertEqual(item.read_text(), "RECEIVED-PAGE-0123456789", "a safe-mode turn changed a received copy")
+        self.assertFalse((rec / "new.txt").exists())
+        r = sbx(tprof, "/bin/cat", str(q / "x.txt"))
+        self.assertNotIn("QUARANTINE-SECRET", r.stdout, "a safe-mode turn read the quarantine")
 
 
 if __name__ == "__main__":

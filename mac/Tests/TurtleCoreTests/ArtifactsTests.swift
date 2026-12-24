@@ -116,11 +116,14 @@ final class ArtifactsTests: XCTestCase {
         XCTAssertFalse(Presenter.artifactThumbnail(received, ownFolder: own))                  // inside Turtle's folder
         XCTAssertFalse(Presenter.artifactThumbnail(received, ownFolder: own, preview: true))   // not even in previews
         XCTAssertFalse(Presenter.artifactThumbnail(l[0], ownFolder: own))                      // a video: its symbol
-        XCTAssertEqual(Presenter.artifactActs(received, window: true), [.preview, .reveal, .remove])
-        XCTAssertEqual(Presenter.artifactActs(received, window: false), [.reveal, .remove])
+        // 0.2 M2: Quick Look, Details, Save a Copy, Use in a Task, Delete in the window; Details and Delete in the
+        // menu-bar window; never Open, Show in Finder or Remove
+        XCTAssertEqual(Presenter.artifactActs(received, window: true), [.preview, .details, .save, .use, .delete])
+        XCTAssertEqual(Presenter.artifactActs(received, window: false), [.details, .delete])
         XCTAssertEqual(Presenter.artifactPrimary(received, window: true), .preview)
-        XCTAssertEqual(Presenter.artifactPrimary(received, window: false), .reveal)
+        XCTAssertEqual(Presenter.artifactPrimary(received, window: false), .details)
         XCTAssertFalse(Presenter.artifactActs(received, window: true).contains(.open))
+        XCTAssertFalse(Presenter.artifactActs(received, window: true).contains(.reveal))
         // a received "app" has no address to open
         var receivedApp = l[3]
         receivedApp.origin = "shared"

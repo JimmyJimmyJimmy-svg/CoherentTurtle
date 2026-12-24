@@ -400,6 +400,7 @@ organism turtle capabilities                      # what it can do here; capabil
 organism turtle loops add --every 30m -- "check BTC price movements"   # 30m, 2h, hourly, daily@08:00, weekdays@08:00
 organism turtle loops                             # edit <id> | on|off <id> | run-now <id> | remove <id>
 organism turtle artifacts                         # finished outputs (results, apps, pictures, films); promote|demote
+organism turtle received                          # what other turtles shared, kept apart; save|use|delete|pause-link
 organism turtle files                             # every file the turtle created or edited, by task
 ```
 

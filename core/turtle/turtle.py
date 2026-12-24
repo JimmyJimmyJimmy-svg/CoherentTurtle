@@ -10,6 +10,8 @@
   organism turtle results [--limit N] [--json]   finished turns as a person reads them (asked, said, files, open)
   organism turtle app-state                 one JSON read of what the Mac app shows (status, results, decisions)
   organism turtle artifacts [--which all|mine|shared] [--json] | show ID | promote PATH | demote ID
+  organism turtle received [list] [--json] | save ID DEST | use ID -- <words> | opened|delete ID |
+                           pause-link|resume-link|purge-link L | receive FILE ...   (0.2 M2 quarantine; the person only)
                                            finished outputs (Artifacts tab); promote/demote: the person only
   organism turtle files [--json]           every file Turtle created or edited, grouped by task
   organism turtle measured                  what this machine measured: picture runs (time, peak memory), model switches
@@ -77,6 +79,7 @@ import model_probe  # noqa: E402
 import access  # noqa: E402
 import turtle_files as artifacts  # noqa: E402  (core/registry/artifacts.py is another module)
 import artifact_ledger  # noqa: E402  (0.2 M1: finished outputs, the Artifacts tab)
+import quarantine  # noqa: E402  (0.2 M2: received items wait in quarantine)
 import loops as owner_loops  # noqa: E402
 import owner_seal  # noqa: E402
 import model_live  # noqa: E402
@@ -3714,6 +3717,8 @@ def p26_cli(root: Path, cmd: str, a: list[str]) -> int:
             return 0
         if cmd == "artifacts":    # 0.2 M1: finished outputs (artifact_ledger.py)
             return _artifacts_cli(root, s, a)
+        if cmd == "received":     # 0.2 M2: what other turtles sent, in quarantine (quarantine.py)
+            return _received_cli(root, s, a, task_words)
     except (ValueError, owner_loops.LoopErrors) as e:
         oc.die(str(e), 2)
     except OSError as e:
@@ -4486,7 +4491,7 @@ def _artifacts_cli(root: Path, s: Path, a: list[str]) -> int:
         which = _flag(a, "--which") or "all"
         if which not in ("all", "mine", "shared"):
             oc.die("artifacts --which all|mine|shared", 2)
-        out = artifact_ledger.listing(s, apps, n, which)
+        out = artifact_ledger.listing(s, apps, n, which, None if _in_session() else quarantine.peer_text(s))
         if js:
             print(json.dumps(out, indent=1, ensure_ascii=False))
         else:
@@ -4500,7 +4505,7 @@ def _artifacts_cli(root: Path, s: Path, a: list[str]) -> int:
     if len(a) < 2:
         oc.die(f"usage: organism turtle artifacts {sub} <{'path' if sub == 'promote' else 'id'}>", 2)
     if sub == "show":
-        out = artifact_ledger.listing(s, apps, 100000, "all")
+        out = artifact_ledger.listing(s, apps, 100000, "all", None if _in_session() else quarantine.peer_text(s))
         row = next((r for r in out["artifacts"] if r["id"] == a[1]), None)
         if not row:
             oc.die(f"no artifact {a[1]}", 2)
@@ -4524,6 +4529,83 @@ def _artifacts_cli(root: Path, s: Path, a: list[str]) -> int:
         print(json.dumps({"ok": True}) if js else f"removed {a[1]} from Artifacts (the file is kept)")
         return 0
     oc.die("usage: organism turtle artifacts [list|show ID|promote PATH|demote ID] [--json]", 2)
+    return 2
+
+
+def _received_cli(root: Path, s: Path, a: list[str], words: str | None) -> int:
+    """organism turtle received [list] [--json] | receive FILE --link L --name N --fingerprint F --kind K [--title T]
+       [--note T] [--offer ID] | save ID DEST | use ID "<message>" (or: use ID -- <message>) | opened ID | delete ID |
+       pause-link L | resume-link L | purge-link L        (everything but list: the person only; quarantine.py)"""
+    sub = a[0] if a and not a[0].startswith("--") else "list"
+    js = "--json" in a
+    pos = [x for x in a[1:] if not x.startswith("--")]
+    sandbox_on = str(cfg_of(root).get("sandbox", "on")) != "off"
+
+    def say(obj: dict, text: str, rc: int = 0) -> int:
+        print(json.dumps(obj, ensure_ascii=False) if js else text)
+        return rc
+    if sub == "list":
+        _owner_only("turtle received list")           # the sender's words are for the person, never for a task
+        out = quarantine.overview(s, sandbox_on)
+        if js:
+            print(json.dumps(out, indent=1, ensure_ascii=False))
+            return 0
+        for r in out["items"]:
+            print(f"  {r['id']}  {r['kind']:8} {r.get('title')}  shared by {(r.get('shared_by') or {}).get('name')}"
+                  f"  {r.get('bytes', 0)} bytes")
+        if not out["items"]:
+            print("  nothing received")
+        for x in out["refused"][:10]:
+            print(f"  refused {x.get('t')}: \"{x.get('title')}\" from {x.get('name')}: {x.get('reason')}")
+        return 0
+    _owner_only(f"turtle received {sub}")
+    try:
+        if sub == "receive":
+            if not pos:
+                oc.die("usage: organism turtle received receive FILE --link L --name N --fingerprint F --kind K", 2)
+            r = quarantine.receive(s, pos[0], link=_flag(a, "--link") or "", name=_flag(a, "--name") or "",
+                                   fingerprint=_flag(a, "--fingerprint") or "", declared=_flag(a, "--kind") or "",
+                                   title=_flag(a, "--title") or Path(pos[0]).name, note=_flag(a, "--note") or "",
+                                   offer_id=_flag(a, "--offer"))
+            return say(r, (f"received {r['id']} ({r['kind']})" if r["ok"] else f"refused: {r['reason']}"),
+                       0 if r["ok"] else 3)
+        if sub == "save":
+            if len(pos) < 2:
+                oc.die("usage: organism turtle received save ID DEST", 2)
+            out = quarantine.save_copy(s, pos[0], pos[1])
+            return say({"ok": True, "path": str(out)}, f"saved a copy: {out}")
+        if sub == "use":
+            msg = words if words is not None else (pos[1] if len(pos) > 1 else "")
+            if not pos or not msg.strip():
+                oc.die('usage: organism turtle received use ID "<what to do with it>"', 2)
+
+            def mark(reason: str) -> bool:
+                return taint.mark(root, "root", None, reason)
+
+            def put(text: str) -> None:
+                enqueue(root, "root", "owner_input", why=text, by="owner", urgency="critical", pin=True)
+            out = quarantine.use_in_task(root, s, pos[0], msg, put, mark)
+            return say({"ok": True, "path": str(out), "safe_mode": True},
+                       f"sent as a task with {out}; Turtle works on it in safe mode (no internet) until you clear it")
+        if sub in ("opened", "delete"):
+            if not pos:
+                oc.die(f"usage: organism turtle received {sub} ID", 2)
+            (quarantine.opened if sub == "opened" else quarantine.delete)(s, pos[0])
+            return say({"ok": True}, "deleted" if sub == "delete" else "noted")
+        if sub in ("pause-link", "resume-link", "purge-link"):
+            if not pos:
+                oc.die(f"usage: organism turtle received {sub} LINK", 2)
+            if sub == "purge-link":
+                n = quarantine.purge_link(s, pos[0])
+                return say({"ok": True, "removed": n}, f"removed {n} item(s); sharing from it is paused")
+            quarantine.set_paused(s, pos[0], sub == "pause-link")
+            return say({"ok": True}, "paused" if sub == "pause-link" else "resumed")
+    except ValueError as e:
+        oc.die(str(e), 2)
+    except taint.Unreadable:
+        oc.die("Turtle's safe-mode record cannot be read; nothing was sent", 2)
+    oc.die("usage: organism turtle received [list|receive|save|use|opened|delete|pause-link|resume-link|purge-link]",
+           2)
     return 2
 
 
@@ -4777,7 +4859,7 @@ def main(argv: list[str]) -> int:
         if out["spend_cap_usd"]:
             print(f"spent ${out['spent_usd']:.2f} of ${out['spend_cap_usd']:.2f} this {out['spend_period']}")
         return 0
-    if cmd in ("folders", "capabilities", "loops", "artifacts", "files"):
+    if cmd in ("folders", "capabilities", "loops", "artifacts", "files", "received"):
         return p26_cli(root, cmd, a)
     if cmd == "results":
         try:

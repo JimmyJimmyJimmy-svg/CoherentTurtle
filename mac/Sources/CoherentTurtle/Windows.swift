@@ -11,6 +11,9 @@ final class Windows {
     private var panel: NSWindow?
     private var live: NSWindow?
     private var asks: NSWindow?
+    /// 0.2 M2: the window a received single-file app runs in (one at a time; a new open is a fresh window and view)
+    private var jail: NSWindow?
+    private let jailCloser = JailWindowCloser()
 
     init(model: AppModel) { self.model = model }
 
@@ -74,6 +77,21 @@ final class Windows {
         live?.title = "\(model.turtleName) at Work"        // the name the person gave their turtle (owner 2026-12)
         model.startLive()
         show(live!)
+    }
+
+    /// A received app in its jail (ReceivedAppJail.swift). The previous one is closed first: its page stops.
+    func showJail<V: View>(title: String, _ view: V) {
+        jail?.close()
+        let w = make(title, view)
+        w.styleMask.insert(.resizable)
+        w.delegate = jailCloser                     // on close the content (and its web view) is dropped
+        jail = w
+        show(w)
+    }
+
+    func closeJail() {
+        jail?.close()
+        jail = nil
     }
 
     func showPanel(focusTask: Bool = false) {
