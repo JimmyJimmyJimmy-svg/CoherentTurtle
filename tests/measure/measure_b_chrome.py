@@ -7,7 +7,7 @@
      allowed_origins = this extension id only.
   4. chrome.debugger on a tab the extension opened itself (inside a "Turtle" tab group): read the page title via CDP,
      click a button, and report back through the host.
-Writes a JSON report; never fails the job. Usage: measure_b_chrome.py <out.json>"""
+Writes a JSON report (r2: re-run, r1 got no Mac runner); never fails the job. Usage: measure_b_chrome.py <out.json>"""
 import base64
 import hashlib
 import json
