@@ -87,9 +87,12 @@ folders either.
 **What Turtle can do** (Settings): read and change files, run commands, search the web, read web pages, use its own
 browser (a headless Chromium, downloaded on first use; separate from yours, with none of your logins), make pictures.
 Web search needs no account or key: searches go to Exa's search service (the search words leave your Mac; the results
-come back). Each of these can be turned off. Listed as not available: using your own browser (not built yet; it would
-need you to start Chrome for it and macOS's Automation permission), and reading your notifications (macOS does not let
-any app read other apps' notifications).
+come back). Each of these can be turned off. Use your own browser (0.2, off until you switch it on): Turtle uses your
+Chrome, signed in as you, through the Turtle extension (you add it once: Settings shows the steps). It works only in
+its own "Turtle" tab group, asks before each new site and again before paying, sending, posting, deleting, changing
+account settings or filling passwords and codes; Chrome shows a bar while it drives, and Stop lets go. It cannot read
+your saved passwords, cookies or history, and a helper that read your pages works in safe mode until you clear it.
+Listed as not available: reading your notifications (macOS does not let any app read other apps' notifications).
 
 **Loops** (the Loops tab, or **Repeat...** next to Send): a task Turtle repeats on a schedule, for example every
 30 minutes "check BTC price movements", or every day at 8:00 "summarise the new files in my Downloads folder". Each

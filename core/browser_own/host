@@ -1,0 +1,7 @@
+#!/bin/bash
+# Coherent Turtle Native Messaging host launcher (Chrome runs this file; see host.py). bash 3.2 compatible.
+# The toolkit's own Python inside the app, else the system one.
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+KIT="$(cd "$HERE/../.." && pwd)"
+PY="$KIT/.tools/bin/python3"; [ -x "$PY" ] || PY=/usr/bin/python3
+exec "$PY" -I -B "$HERE/host.py" "$@"

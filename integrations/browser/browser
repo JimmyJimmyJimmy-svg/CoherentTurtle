@@ -8,6 +8,9 @@ set -euo pipefail
 SELF="$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || printf %s "${BASH_SOURCE[0]}")"
 [[ "$SELF" == */* ]] || SELF="./$SELF"
 HERE="$(cd "${SELF%/*}" && pwd)"
+if [[ "${1:-}" == own ]]; then         # 0.2 B: the person's own Chrome, through the turtle's broker (own switch)
+  shift; exec python3 -B "$HERE/../../core/browser_own/own.py" "$@"
+fi
 if [[ "${ORGANISM_CAP_BROWSER:-1}" == 0 ]]; then        # set by the turtle for its turns (owner's switch)
   echo "organism browser: the owner turned the browser off for the turtle (Settings > What Turtle can do)" >&2; exit 5
 fi

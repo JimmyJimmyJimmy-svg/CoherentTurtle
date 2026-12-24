@@ -1,0 +1,17 @@
+{
+ "manifest_version": 3,
+ "name": "Coherent Turtle",
+ "version": "0.2.0",
+ "description": "Lets your Coherent Turtle use this browser, only in its own Turtle tab group and only with your yes per site.",
+ "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAjFMucL1ad5OShmAXX+ZzlRonuhEHH3fpuPUMNKwoZ4CJL7o5EBPncHsdhx/uVcqtQtBsNvvStnUHv3ohvFsjKvbeY39luwfaNI1GsQvtxzC8ZqnD1CZIu1lsq5GRjM4UuTrLt2WmLQqRxKXg9qfygJT/ZyADO68dr3/vg0YwUYFOlKBua+KRVimdTdDHRtYZ42oEGDi905NT0Fdq99JDFWQ2fZpydISGyE28FnFQ33p5kObNAqyklTFi09IJb12lj5yX8Cyupebp2S+Xo8tgQltkLU197foMda4gdMwnNTBb8Pb8jMT6uhDYYMZ/DaRhzgOf33RkrvOtIoGK8tVejQIDAQAB",
+ "minimum_chrome_version": "120",
+ "permissions": [
+  "nativeMessaging",
+  "debugger",
+  "tabs",
+  "tabGroups"
+ ],
+ "background": {
+  "service_worker": "sw.js"
+ }
+}

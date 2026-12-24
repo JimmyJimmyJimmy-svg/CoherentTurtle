@@ -139,6 +139,7 @@ struct PanelView: View {
             if m.config.firstRunDone || m.preview {
                 meshBar
                 if m.routerWaiting > 0 { RouterWaitingButton() }
+                OwnBrowserBar()
                 tabSwitch
                 switch m.tab {
                 case .now:

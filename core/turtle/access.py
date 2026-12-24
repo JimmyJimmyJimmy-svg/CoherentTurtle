@@ -389,6 +389,10 @@ def sandbox_profile(state_dir: Path, org_root: Path, kit: Path, keychain: bool =
     mdir = Path(os.environ.get("ORGANISM_MACHINE_DIR") or home / ".local" / "state" / "organism").resolve()
     if mdir != own_state and own_state not in mdir.parents:
         lines.append(f"(deny file-write* (subpath {_q(str(mdir))}))")
+    # 0.2 B: the own-browser broker's socket (the native host Chrome starts connects there): no task reaches it
+    for f in {str(mdir / "browser_own"), str((mdir / "browser_own").absolute())}:
+        lines.append(f"(deny file-read* file-write* (subpath {_q(f)}))")
+        lines.append(f"(deny network-outbound (subpath {_q(f)}))")
     # a program started through launchd, Launch Services or AppleScript runs outside this sandbox and without the
     # task's markers, so it could act as the owner (M10 recheck 2): the usual tools for that are not run from a task
     # /usr/bin/security reads Keychain items whose access list trusts it (0.1.8-test.6): never from a task
@@ -438,7 +442,7 @@ def caps_on(state_dir: Path) -> dict:
 
 
 def set_cap(state_dir: Path, cap: str, on: bool) -> None:
-    if cap not in ("web_search", "web_fetch", "browser", "pictures"):
+    if cap not in ("web_search", "web_fetch", "browser", "pictures", "own_browser"):
         raise ValueError(f"'{cap}' cannot be turned on or off (organism turtle capabilities)")
     with locked(state_dir, "capabilities"):
         d = _rj(state_dir / "capabilities.json", {})
@@ -474,10 +478,12 @@ def capabilities(state_dir: Path, env: dict, browser_status: str | None = None,
                    "sandbox (instead of Chromium's own)."},
         {"id": "pictures", "name": "Make pictures", "on": on["pictures"], "can_switch": True,
          "status": image_status or "needs_setup", "detail": "With the picture model in Settings > Pictures."},
-        {"id": "own_browser", "name": "Use your own browser", "on": False, "can_switch": False,
-         "status": "not_on_this_mac",
-         "detail": "Not built yet. It would need your permission twice: you start Chrome for it (remote debugging) "
-                   "and macOS asks you to let Turtle control it (Automation)."},
+        {"id": "own_browser", "name": "Use your own browser", "on": bool(on.get("own_browser")) and mac,
+         "can_switch": mac, "status": ("works" if on.get("own_browser") else "off") if mac else "not_on_this_mac",
+         "detail": "Turtle uses your Chrome, with your logins, through the Turtle extension. It works only in its "
+                   "own \"Turtle\" tab group, asks before each new site, and asks again before paying, sending, "
+                   "posting, deleting, changing account settings or filling passwords. Chrome shows a bar while "
+                   "Turtle drives; Stop ends it. Turtle never reads your saved passwords, cookies or history."},
         {"id": "notifications", "name": "Read your notifications", "on": False, "can_switch": False,
          "status": "not_on_this_mac",
          "detail": "macOS does not let apps read other apps' notifications. Turtle can read what you give it "

@@ -208,6 +208,8 @@ final class AppModel: ObservableObject {
     let router = RouterModel()
     /// asks waiting for the person's yes (the main window's line); from `router status`
     @Published var routerWaiting = 0
+    @Published var ownBrowser: OwnBrowserState?          // 0.2 B: the person's Chrome (indicator, asks, activity)
+    @Published var ownBrowserNote: String?
     lazy var windows = Windows(model: self)
     private var timer: Timer?
     private var polling = false
@@ -412,6 +414,11 @@ final class AppModel: ObservableObject {
         // frontier models (0.1.8-test.1, opt-in): asks waiting for a yes. Every tick (5 s) while something waits;
         // about once a minute otherwise
         if routerActive || meshTick % 12 == 3 { Task { await self.readRouter() } }
+        // own browser (0.2 B, opt-in): every tick while it is on, so the indicator, Stop and asks stay current
+        let ownBrowserOn = capabilities?.first(where: { $0.id == "own_browser" })?.on == true
+        if ownBrowserOn || ownBrowser != nil || meshTick % 12 == 5 {
+            Task { await self.readOwnBrowser() }
+        }
         // an engine problem: look once per problem for Unsloth Studio's server (offered as a fix)
         if let i = Presenter.engineIssue(s) {
             if i.line != unslothCheckedFor {
@@ -1070,6 +1077,35 @@ final class AppModel: ObservableObject {
             if let u = r?.url, Presenter.isAppURL(u) { target = u }
         }
         if let u = URL(string: target) { NSWorkspace.shared.open(u) }
+    }
+
+    // MARK: own browser (0.2 milestone B)
+    func readOwnBrowser() async {
+        guard !preview else { return }
+        let r = await toolkit.run(OwnBrowser.stateArgs, timeout: 30)
+        let s = r.ok ? OwnBrowserState.decode(Data(r.out.utf8)) : nil
+        if s != ownBrowser { ownBrowser = (s?.enabled == true) ? s : nil }
+    }
+
+    func answerOwnBrowser(_ id: String, _ choice: String) async {
+        guard !preview else { return }
+        let r = await toolkit.run(OwnBrowser.answerArgs(id, choice), timeout: 30)
+        ownBrowserNote = r.ok ? nil : "That answer didn't reach \(turtleName): \(r.message)"
+        await readOwnBrowser()
+    }
+
+    func stopOwnBrowser() async {
+        guard !preview else { return }
+        let r = await toolkit.run(OwnBrowser.stopArgs, timeout: 30)
+        ownBrowserNote = r.ok ? nil : "Stop didn't reach \(turtleName): \(r.message)"
+        await readOwnBrowser()
+    }
+
+    func resumeOwnBrowser() async {
+        guard !preview else { return }
+        let r = await toolkit.run(OwnBrowser.resumeArgs, timeout: 30)
+        ownBrowserNote = r.ok ? nil : "That didn't reach \(turtleName): \(r.message)"
+        await readOwnBrowser()
     }
 
     func setCapability(_ id: String, on: Bool) async {

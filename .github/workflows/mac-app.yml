@@ -285,6 +285,27 @@ jobs:
           if grep -q "skipped 'needs macOS sandbox-exec'" "$RUNNER_TEMP/checks/test_immune_020.log"; then echo "the real sandbox test did not run"; rc=1; fi
           exit $rc
 
+      - name: 0.2 B own browser - Turtle extension + native host + broker in a real Chrome (Chrome for Testing) (fails the job)
+        # branded Chrome ignores --load-extension (b-measure 51508114839), so the CI browser is Chrome for Testing (same
+        # engine). Prompt-injection page, fake checkout, fake message form, refused site, foreign tab, Stop
+        run: |
+          S="$RUNNER_TEMP/ownb"; mkdir -p "$S"
+          ditto "$RUNNER_TEMP/out/Coherent Turtle.app" "$S/Coherent Turtle.app"
+          T="$S/Coherent Turtle.app/Contents/Resources/toolkit"
+          cp -R tests "$T/tests"
+          npx -y @puppeteer/browsers@2 install chrome@stable --path "$S/cft" > "$RUNNER_TEMP/checks/cft-install.log" 2>&1 || true
+          CFT="$(find "$S/cft" -type f -name 'Google Chrome for Testing' -perm -u+x | head -1)"
+          echo "Chrome for Testing: $CFT"
+          cd "$T"
+          rc=0
+          env PATH="$T/.tools/bin:$T/bin:$BASE_PATH" PYTHONDONTWRITEBYTECODE=1 python3 -B tests/runtime/test_own_browser_020.py -v \
+            > "$RUNNER_TEMP/checks/test_own_browser_020.log" 2>&1 || rc=1
+          env PATH="$T/.tools/bin:$T/bin:$BASE_PATH" PYTHONDONTWRITEBYTECODE=1 OWN_BROWSER_CHROME="$CFT" \
+            python3 -B tests/runtime/test_own_browser_chrome.py -v > "$RUNNER_TEMP/checks/test_own_browser_chrome.log" 2>&1 || rc=1
+          grep -E " \.\.\. |^Ran |^OK|^FAILED|Error|assert" "$RUNNER_TEMP/checks/test_own_browser_020.log" "$RUNNER_TEMP/checks/test_own_browser_chrome.log" | tail -60
+          if [ -z "$CFT" ] || grep -q "skipped 'set OWN_BROWSER_CHROME" "$RUNNER_TEMP/checks/test_own_browser_chrome.log"; then echo "the real Chrome test did not run"; rc=1; fi
+          exit $rc
+
       - name: macOS's own check of the app (expected to refuse, not notarized yet)
         continue-on-error: true
         run: spctl -a -vv -t exec "$RUNNER_TEMP/out/Coherent Turtle.app" 2>&1 | tee "$RUNNER_TEMP/checks/app-check.txt" || true

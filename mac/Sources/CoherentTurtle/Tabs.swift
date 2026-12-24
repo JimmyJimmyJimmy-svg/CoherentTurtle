@@ -409,6 +409,7 @@ struct CapabilitiesSection: View {
                                 .labelsHidden().toggleStyle(.switch).controlSize(.small)
                         }
                     }
+                    if c.id == "own_browser" && c.on == true { OwnBrowserSetup().padding(.leading, 4) }
                 }
             } else if m.capabilitiesNote == nil {
                 HStack(spacing: 6) {
