@@ -9,6 +9,9 @@
   organism turtle turns [--limit N]        finished turns (logs/turns.jsonl)
   organism turtle results [--limit N] [--json]   finished turns as a person reads them (asked, said, files, open)
   organism turtle app-state                 one JSON read of what the Mac app shows (status, results, decisions)
+  organism turtle artifacts [--which all|mine|shared] [--json] | show ID | promote PATH | demote ID
+                                           finished outputs (Artifacts tab); promote/demote: the person only
+  organism turtle files [--json]           every file Turtle created or edited, grouped by task
   organism turtle measured                  what this machine measured: picture runs (time, peak memory), model switches
   organism turtle live                      the running task as it happens (JSON: last actions, last activity)
   organism turtle adopt [--if-moved]        run this organism from this toolkit (hooks, rules, engine start command)
@@ -73,6 +76,7 @@ import machine  # noqa: E402
 import model_probe  # noqa: E402
 import access  # noqa: E402
 import turtle_files as artifacts  # noqa: E402  (core/registry/artifacts.py is another module)
+import artifact_ledger  # noqa: E402  (0.2 M1: finished outputs, the Artifacts tab)
 import loops as owner_loops  # noqa: E402
 import owner_seal  # noqa: E402
 import model_live  # noqa: E402
@@ -2114,10 +2118,14 @@ class Loop:
         if res.get("ok"):
             try:           # the Files tab: a picture is a file the turtle made (for the request it was asked for)
                 reqs = list(j.get("for_requests") or [])
+                ptitle = (next((w for w in map(lambda r: _request_words(root, r), reqs) if w), None)
+                          or "Picture: " + _short(j.get("prompt"), 100))[:120]
                 artifacts.record(self.s, [(str(res["path"]), "created")], access.allowed_roots(self.s, root),
                                  {"turn_id": j.get("id"), "member": member, "request": reqs[0] if reqs else None,
-                                  "title": (next((w for w in map(lambda r: _request_words(root, r), reqs) if w), None)
-                                            or "Picture: " + _short(j.get("prompt"), 100))[:120]})
+                                  "title": ptitle})
+                artifact_ledger.add_picture(self.s, str(res["path"]), "Picture: " + _short(j.get("name") or j.get("prompt"), 100),
+                                            {"turn_id": j.get("id"), "request": reqs[0] if reqs else None,
+                                             "from_task": ptitle})
             except Exception:      # noqa: BLE001
                 pass
             notice(root, f"picture made for {member}: {res['path']}", "result")
@@ -2706,8 +2714,11 @@ class Loop:
                 apps = [app_runtime.public(a) for a in app_runtime.load_apps(root)["apps"] if not a.get("revoked")]
             except (Exception, SystemExit):      # noqa: BLE001
                 apps = []
-            main, kind = artifacts.main_result(final_text(root, log) if log else None, files, apps, roots)
-            out.update(items=items, before=fb or None, main=main, main_kind=kind, files=files[:40])
+            ftext = final_text(root, log) if log else None
+            main, kind = artifacts.main_result(ftext, files, apps, roots)
+            dmain, dkind = artifacts.declared_main(ftext, apps, roots)     # only this one is an artifact (M1)
+            out.update(items=items, before=fb or None, main=main, main_kind=kind, files=files[:40], apps=apps,
+                       declared_main=dmain, declared_kind=dkind)
         except Exception as e:      # noqa: BLE001 -- a record of files must never fail a turn
             notice(root, f"could not list this turn's files: {type(e).__name__}", "info")
         return out
@@ -2719,9 +2730,16 @@ class Loop:
         try:
             reqs = [Path(r).stem for r in cur.get("refs", []) if isinstance(r, str) and "requests" in r]
             words = next((w for w in (_request_words(root, r) for r in reqs) if w), None)
+            title = (words or activity.label(cur, _asked(cur.get("why")))[1] or mid)[:120]
             artifacts.record(self.s, tf.get("items") or [], access.allowed_roots(self.s, root), before=tf.get("before"),
                              meta={"turn_id": cur["turn_id"], "member": mid, "request": reqs[0] if reqs else None,
-                                   "title": (words or activity.label(cur, _asked(cur.get("why")))[1] or mid)[:120]})
+                                   "title": title})
+            # 0.2 M1: the finished outputs (declared main result, apps made, rendered films), never every file written
+            artifact_ledger.from_turn(self.s, main=tf.get("declared_main"), main_kind=tf.get("declared_kind"),
+                                      items=tf.get("items") or [], before=tf.get("before"), apps=tf.get("apps") or [],
+                                      roots=access.allowed_roots(self.s, root), started_at=cur.get("started_at"),
+                                      meta={"turn_id": cur["turn_id"], "request": reqs[0] if reqs else None,
+                                            "from_task": title})
         except Exception as e:      # noqa: BLE001 -- a record of files must never fail a turn
             notice(root, f"could not record this turn's files: {type(e).__name__}", "info")
 
@@ -3679,15 +3697,12 @@ def p26_cli(root: Path, cmd: str, a: list[str]) -> int:
                 if not rows:
                     print('  no loops (organism turtle loops add --every 1h -- "<task>")')
             return 0
-        if cmd == "artifacts":
+        if cmd == "files":        # every file Turtle created or edited, grouped by task (was `artifacts` before 0.2)
             try:
                 n = int(_flag(a, "--limit") or 100)
-            except ValueError:
-                oc.die("artifacts --limit N", 2)
-            try:
                 mf = int(_flag(a, "--files")) if _flag(a, "--files") else None
             except ValueError:
-                oc.die("artifacts --files N", 2)
+                oc.die("files [--limit N] [--files N]", 2)
             groups = artifacts.listing(s, n, mf)
             if "--json" in a:
                 print(json.dumps({"groups": groups}, indent=1))
@@ -3697,6 +3712,8 @@ def p26_cli(root: Path, cmd: str, a: list[str]) -> int:
                     for f in g["files"]:
                         print(f"    {f['action']:8} {f['path']}" + ("" if f["exists"] else "  (no longer there)"))
             return 0
+        if cmd == "artifacts":    # 0.2 M1: finished outputs (artifact_ledger.py)
+            return _artifacts_cli(root, s, a)
     except (ValueError, owner_loops.LoopErrors) as e:
         oc.die(str(e), 2)
     except OSError as e:
@@ -4302,6 +4319,7 @@ def app_state(root: Path) -> dict:
             "turtle_name": turtle_name(root),
             "loops_on": sum(1 for x in owner_loops.load(sdir(root)) if x.get("on")),
             "files_total": artifacts.count(sdir(root)),
+            "artifacts_total": artifact_ledger.count(sdir(root)),
             "roster": roster, "images_waiting": images_waiting,
             "waiting_on": (wait := waiting_on(root, st)), "requests": feed(root, st, wait),
             "mode": st["mode"], "loop_running": st["loop_running"], "loop_why": st["loop_why"], "paused": st["paused"],
@@ -4417,6 +4435,96 @@ def _in_session() -> bool:
     """Inside a member session or turn (owner_seal.in_session: its variables, its session runner or an ancestor
     carrying a turn marker; review C10: clearing the environment alone is not enough)."""
     return owner_seal.in_session()
+
+
+def _ledger_apps(root: Path) -> list[dict]:
+    try:
+        sys.path.insert(0, str(KIT / "core" / "runtime"))
+        import runtime as app_runtime
+        return [app_runtime.public(x, calls=False) for x in app_runtime.load_apps(root)["apps"]]
+    except (Exception, SystemExit):      # noqa: BLE001
+        return []
+
+
+def _artifacts_cli(root: Path, s: Path, a: list[str]) -> int:
+    """organism turtle artifacts [list] [--which all|mine|shared] [--limit N] [--json]
+       organism turtle artifacts show ID | promote PATH [--title T] | demote ID   (promote/demote: the person only)"""
+    sub = a[0] if a and not a[0].startswith("--") else "list"
+    js = "--json" in a
+    apps = _ledger_apps(root)
+    if sub in ("list", "show"):
+        cur, migrated = artifact_ledger.fold(s)
+        if not migrated and not _in_session():     # once, by the person's app/CLI (old turns' results)
+            logs: dict[str, str] = {}          # turn -> its session log, from one read of the usage record
+            try:
+                up = root / "logs" / "usage.jsonl"
+                with open(up, "rb") as fh:
+                    fh.seek(max(0, up.stat().st_size - 2_000_000))
+                    for line in fh.read().decode("utf-8", "replace").splitlines():
+                        try:
+                            u = json.loads(line)
+                        except ValueError:
+                            continue
+                        if isinstance(u, dict) and isinstance(u.get("turn"), str) and isinstance(u.get("log"), str):
+                            logs[u["turn"]] = u["log"]
+            except OSError:
+                pass
+            aroots = access.allowed_roots(s, root)
+
+            def declared(t: dict) -> tuple[str | None, str | None]:     # what the old turn's session itself named
+                try:
+                    return artifacts.declared_main(final_text(root, logs.get(str(t.get("turn_id")))), apps, aroots,
+                                                   look=False)
+                except (Exception, SystemExit):      # noqa: BLE001
+                    return None, None
+            artifact_ledger.migrate(s, turns(root, 300), apps, declared)
+    if sub == "list":
+        try:
+            n = max(1, min(2000, int(_flag(a, "--limit") or 200)))
+        except ValueError:
+            oc.die("artifacts --limit N", 2)
+        which = _flag(a, "--which") or "all"
+        if which not in ("all", "mine", "shared"):
+            oc.die("artifacts --which all|mine|shared", 2)
+        out = artifact_ledger.listing(s, apps, n, which)
+        if js:
+            print(json.dumps(out, indent=1, ensure_ascii=False))
+        else:
+            for r in out["artifacts"]:
+                who = f"  shared by {(r.get('shared_by') or {}).get('name')}" if r.get("origin") == "shared" else ""
+                gone = "" if r.get("exists") is not False else "  (no longer there)"
+                print(f"  {r['id']}  {r['kind']:8} {r.get('title')}  {r.get('url') or r.get('path')}{who}{gone}")
+            if not out["artifacts"]:
+                print("  no artifacts yet")
+        return 0
+    if len(a) < 2:
+        oc.die(f"usage: organism turtle artifacts {sub} <{'path' if sub == 'promote' else 'id'}>", 2)
+    if sub == "show":
+        out = artifact_ledger.listing(s, apps, 100000, "all")
+        row = next((r for r in out["artifacts"] if r["id"] == a[1]), None)
+        if not row:
+            oc.die(f"no artifact {a[1]}", 2)
+        if row.get("path") and not row.get("sha256") and row.get("exists"):
+            row["sha256"] = artifact_ledger.sha256_of(row["path"])
+        print(json.dumps(row, indent=1, ensure_ascii=False))
+        return 0
+    if sub == "promote":
+        _owner_only("turtle artifacts promote")
+        try:
+            row = artifact_ledger.promote(s, a[1], title=_flag(a, "--title"))
+        except ValueError as e:
+            oc.die(f"not added: {e}", 2)
+        print(json.dumps({"ok": True, "artifact": {k: v for k, v in row.items() if k not in ("op", "key")}},
+                         ensure_ascii=False) if js else f"added {row['id']}: {row['title']} ({row['kind']})")
+        return 0
+    if sub == "demote":
+        _owner_only("turtle artifacts demote")
+        if not artifact_ledger.demote(s, a[1]):
+            oc.die(f"no artifact {a[1]}", 2)
+        print(json.dumps({"ok": True}) if js else f"removed {a[1]} from Artifacts (the file is kept)")
+        return 0
+    oc.die("usage: organism turtle artifacts [list|show ID|promote PATH|demote ID] [--json]", 2)
+    return 2
 
 
 def _owner_only(what: str) -> None:
@@ -4669,7 +4777,7 @@ def main(argv: list[str]) -> int:
         if out["spend_cap_usd"]:
             print(f"spent ${out['spent_usd']:.2f} of ${out['spend_cap_usd']:.2f} this {out['spend_period']}")
         return 0
-    if cmd in ("folders", "capabilities", "loops", "artifacts"):
+    if cmd in ("folders", "capabilities", "loops", "artifacts", "files"):
         return p26_cli(root, cmd, a)
     if cmd == "results":
         try:

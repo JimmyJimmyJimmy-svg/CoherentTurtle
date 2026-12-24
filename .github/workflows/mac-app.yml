@@ -306,6 +306,19 @@ jobs:
           if [ -z "$CFT" ] || grep -q "skipped 'set OWN_BROWSER_CHROME" "$RUNNER_TEMP/checks/test_own_browser_chrome.log"; then echo "the real Chrome test did not run"; rc=1; fi
           exit $rc
 
+      - name: 0.2 M1 Artifacts - finished outputs, kinds from content, promote/demote by the person, migration (fails the job)
+        # inside the built app (paths with a space, /var -> /private/var TMPDIR): tests/runtime/test_artifacts_020.py
+        run: |
+          S="$RUNNER_TEMP/artif"; mkdir -p "$S"
+          ditto "$RUNNER_TEMP/out/Coherent Turtle.app" "$S/Coherent Turtle.app"
+          T="$S/Coherent Turtle.app/Contents/Resources/toolkit"
+          cp -R tests "$T/tests"
+          cd "$T"
+          rc=0; env PATH="$T/.tools/bin:$T/bin:$BASE_PATH" PYTHONDONTWRITEBYTECODE=1 python3 -B tests/runtime/test_artifacts_020.py \
+            > "$RUNNER_TEMP/checks/test_artifacts_020.log" 2>&1 || rc=$?
+          grep -E "FAIL|passed" "$RUNNER_TEMP/checks/test_artifacts_020.log" | tail -40
+          exit $rc
+
       - name: macOS's own check of the app (expected to refuse, not notarized yet)
         continue-on-error: true
         run: spctl -a -vv -t exec "$RUNNER_TEMP/out/Coherent Turtle.app" 2>&1 | tee "$RUNNER_TEMP/checks/app-check.txt" || true

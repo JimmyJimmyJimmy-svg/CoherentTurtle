@@ -26,7 +26,7 @@ enum SetupStep: Equatable {
 
 /// The panel's three views: today's panel, the loops, the files Turtle made or changed.
 enum PanelTab: String, CaseIterable, Identifiable {
-    case now = "Now", loops = "Loops", files = "Files"
+    case now = "Now", loops = "Loops", artifacts = "Artifacts"
     var id: String { rawValue }
 }
 
@@ -135,14 +135,27 @@ final class AppModel: ObservableObject {
     @Published var loops: [TurtleLoop]?
     @Published var loopsNote: String?       // why the loops could not be read or a change did not work
     @Published var loopDraft: LoopDraft?    // the New Loop / Edit form, when open
-    @Published var fileGroups: [ArtifactList.Group]?
-    @Published var filesNote: String?
-    /// Files tab paging: how many files are asked for, and whether the list has more (owner 2026-12-17)
-    @Published var filesWanted = 20
-    @Published var filesMore = false
+    /// The Artifacts tab (0.2 M1; was Files): finished outputs, newest first
+    @Published var artifacts: [Artifact]?
+    /// why the list couldn't be read, or why Add / Remove didn't work (the toolkit's own sentence)
+    @Published var artifactsNote: String?
+    /// paging: how many are asked for, and whether the list has more (20 at a time, more on scroll)
+    @Published var artifactsWanted = 20
+    @Published var artifactsMore = false
+    /// a file being added from "Add a file..."
+    @Published var artifactAdding = false
+    /// All / Mine / Shared with me (--which); a change reads the list again from its first page
+    @Published var artifactFilter: ArtifactFilter = .all {
+        didSet {
+            guard artifactFilter != oldValue, !preview else { return }
+            artifactsWanted = AppModel.artifactsPage
+            artifacts = nil
+            Task { await self.loadArtifacts() }
+        }
+    }
     /// a mesh action chosen in the menu-bar window, done by the Turtle window (sheets need an ordinary window)
     @Published var meshAction: String?
-    static let filesPage = 20
+    static let artifactsPage = 20
     @Published var folders: FolderList?
     @Published var foldersNote: String?
     @Published var capabilities: [CapabilityList.Capability]?
@@ -428,8 +441,11 @@ final class AppModel: ObservableObject {
         } else if s != nil {
             unslothCheckedFor = nil
         }
-        if config.filesSeen == nil, let t = s?.filesTotal {
-            config.filesSeen = Presenter.seedFilesSeen(seen: config.filesSeen, total: t)     // review m9
+        if config.artifactsSeen == nil, let t = s?.artifactsTotal {
+            config.artifactsSeen = Presenter.seedArtifactsSeen(seen: config.artifactsSeen, total: t)     // review m9
+        } else if panelShowing, tab == .artifacts, let t = s?.artifactsTotal, config.artifactsSeen != t {
+            config.artifactsSeen = t          // added while the person is looking at the tab: not "new" later
+            saveConfig(onlyIfChanged: true)
         }
         panelVisibilityChanged()
         if panelShowing && tab != .now && Date().timeIntervalSince(tabReadAt) >= Self.tabPollSeconds {
@@ -711,14 +727,14 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// Files new since the Files tab was last opened (nil = nothing to say).
-    var filesNew: Int? { Presenter.filesNew(total: state?.filesTotal, seen: config.filesSeen) }
+    /// Artifacts added since the Artifacts tab was last opened (nil = nothing to say).
+    var artifactsNew: Int? { Presenter.artifactsNew(total: state?.artifactsTotal, seen: config.artifactsSeen) }
 
-    /// A tab was opened: read what it shows now, and remember the files seen.
+    /// A tab was opened: read what it shows now, and remember the artifacts seen.
     func tabOpened() async {
         guard !preview else { return }
-        if tab == .files, let t = state?.filesTotal, config.filesSeen != t {
-            config.filesSeen = t
+        if tab == .artifacts, let t = state?.artifactsTotal, config.artifactsSeen != t {
+            config.artifactsSeen = t
             saveConfig(onlyIfChanged: true)
         }
         await refreshTab()
@@ -735,7 +751,7 @@ final class AppModel: ObservableObject {
             switch tab {
             case .now: break
             case .loops: await loadLoops()
-            case .files: await loadFiles()       // files seen move on only in tabOpened, never on a poll (M9)
+            case .artifacts: await loadArtifacts()   // "seen" moves on only in tabOpened, never on a poll (M9)
             }
         } while tabAgain
     }
@@ -872,31 +888,76 @@ final class AppModel: ObservableObject {
         await poll()
     }
 
-    func loadFiles() async {
+    func loadArtifacts() async {
         guard !preview else { return }
-        let want = filesWanted
-        let (a, e) = await toolkit.artifacts(limit: 200, files: want + 1)
+        let want = artifactsWanted, which = artifactFilter
+        let (a, e) = await toolkit.artifacts(limit: want + 1, which: which)
+        // the filter or the page size changed meanwhile: that change's own read follows (a stale read never shrinks it)
+        guard which == artifactFilter, want == artifactsWanted else { return }
         if let a = a {
-            let p = ArtifactList.page(a.newestFirst, want)
-            if fileGroups != p.groups { fileGroups = p.groups }
-            if filesMore != p.more { filesMore = p.more }
-            if filesNote != nil { filesNote = nil }
+            let p = ArtifactList.page(a, want)
+            if artifacts != p.items { artifacts = p.items }
+            if artifactsMore != p.more { artifactsMore = p.more }
+            if artifactsNote != nil { artifactsNote = nil }
         } else if let e = e {
-            filesNote = "The files list couldn't be read: \(e)"
+            artifactsNote = "The list couldn't be read: \(e)"
         } else {
-            filesNote = "The files list couldn't be read. \(turtleName) will try again in a moment."      // review m1
+            artifactsNote = "The list couldn't be read. \(turtleName) will try again in a moment."      // review m1
         }
     }
 
-    /// The next page of files, when the end of the list scrolls into view.
-    func moreFiles() async {
-        guard filesMore, !loadingMoreFiles else { return }
-        loadingMoreFiles = true
-        defer { loadingMoreFiles = false }
-        filesWanted += AppModel.filesPage
-        await loadFiles()
+    /// The next page, when the end of the grid scrolls into view.
+    func moreArtifacts() async {
+        guard artifactsMore, !loadingMoreArtifacts else { return }
+        loadingMoreArtifacts = true
+        defer { loadingMoreArtifacts = false }
+        artifactsWanted += AppModel.artifactsPage
+        await loadArtifacts()
     }
-    private var loadingMoreFiles = false
+    private var loadingMoreArtifacts = false
+
+    /// "Add a file...": the person picks one file (files only) and it joins Artifacts. A refusal (a program, a
+    /// launcher, not a file) is the toolkit's sentence, shown as it is.
+    func addArtifact() async {
+        guard !preview, !artifactAdding else { return }
+        let p = NSOpenPanel()
+        p.title = "Add a file to Artifacts"
+        p.prompt = "Add"
+        p.canChooseFiles = true
+        p.canChooseDirectories = false
+        p.allowsMultipleSelection = false
+        NSApp.activate(ignoringOtherApps: true)
+        guard p.runModal() == .OK, let u = p.url else { return }
+        artifactAdding = true
+        defer { artifactAdding = false }
+        let (_, e) = await toolkit.promoteArtifact(u.path)
+        if let e = e { artifactsNote = "That file wasn't added: \(e)"; return }
+        artifactsNote = nil
+        if artifactFilter == .shared { artifactFilter = .all } else { await loadArtifacts() }
+    }
+
+    /// "Remove from Artifacts": off the list; the file stays where it is.
+    func removeArtifact(_ a: Artifact) async {
+        guard !preview else { artifacts?.removeAll { $0.id == a.id }; return }
+        let (_, e) = await toolkit.demoteArtifact(a.id)
+        if let e = e { artifactsNote = "That didn't work: \(e)"; return }
+        artifactsNote = nil
+        artifacts?.removeAll { $0.id == a.id }
+        await loadArtifacts()
+    }
+
+    /// Open: an own app at its address (as the feed's "Open app"), an own file in its own app. Never a received
+    /// item (those get Quick Look only; Presenter.artifactActs).
+    func openArtifact(_ a: Artifact) {
+        guard !a.isShared, a.isThere else { return }
+        if let u = a.appAddress { open(path: u) } else if let p = a.path, !p.isEmpty { open(path: p) }
+    }
+
+    /// Show in Finder: the file, else an own app's folder.
+    func revealArtifact(_ a: Artifact) {
+        if let p = a.path, !p.isEmpty { reveal(path: p) } else if let u = a.appAddress { reveal(path: u) }
+    }
+
 
     func loadAccess() async {
         guard !preview else { return }
@@ -1918,8 +1979,8 @@ final class AppModel: ObservableObject {
         roster = nil
         recommendation = nil
         loops = nil
-        fileGroups = nil
-        filesWanted = AppModel.filesPage; filesMore = false
+        artifacts = nil
+        artifactsWanted = AppModel.artifactsPage; artifactsMore = false
         folders = nil
         capabilities = nil
         apps = nil

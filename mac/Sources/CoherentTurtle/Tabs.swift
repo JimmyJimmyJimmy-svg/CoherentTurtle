@@ -3,8 +3,8 @@ import QuickLook
 import SwiftUI
 import TurtleCore
 
-// P2.6 (DESIGN_P2_6.md): the panel's Loops and Files views, and Settings' "Folders Turtle can use" and "What Turtle
-// can do". Views built here are constructed from other files, so their @State is not private (a private stored
+// P2.6 (DESIGN_P2_6.md): the panel's Loops and Artifacts (0.2 M1; was Files) views, and Settings' "Folders Turtle
+// can use" and "What Turtle can do". Views built here are constructed from other files, so their @State is not private (a private stored
 // property makes the memberwise initializer private).
 
 // MARK: - Loops
@@ -170,144 +170,234 @@ struct LoopEditor: View {
     }
 }
 
-// MARK: - Files
+// MARK: - Artifacts (0.2 M1; was Files)
 
-/// Everything Turtle created or edited, newest first, grouped by task: Open, Show in Finder, and Quick Look in the
-/// "Turtle" window. A file that is gone is greyed and says so.
+/// Finished outputs of Turtle's work (a video, a picture, an app, a document), newest first, as a grid of cards.
+/// Work files are not listed: they stay in the Turtle folder (a link at the bottom opens it). All / Mine /
+/// Shared with me; "Add a file..." puts any file the person picks on the list.
 ///
-/// Quick Look is not offered in the menu-bar window (review M9): its panel takes the keyboard, the menu-bar window
-/// closes when it loses it, and the preview's presenting view goes with it. There, Open (and double-click) is the way
-/// to look at a file. Unverified on a Mac; see reports/p26_swift_fixes.md.
-struct FilesView: View {
+/// Received items (shared by another turtle) carry "Shared by <name>", never get a thumbnail and are never opened
+/// with their default app: Quick Look in the "Turtle" window, Show in Finder in the menu-bar window
+/// (Presenter.artifactActs). Quick Look is not offered in the menu-bar window (review M9: its panel takes the
+/// keyboard and the menu-bar window closes).
+struct ArtifactsView: View {
     @EnvironmentObject var m: AppModel
     @Environment(\.inPanelWindow) var inPanelWindow
     @State var previewing: URL?
 
     var body: some View {
         if inPanelWindow {
-            list.quickLookPreview($previewing)
+            content.quickLookPreview($previewing)
         } else {
-            list
+            content
         }
     }
 
-    var list: some View {
+    var content: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Files \(m.turtleName) made or changed").font(.caption).foregroundColor(.secondary).textCase(.uppercase)
-            if let n = m.filesNote {
+            header
+            filter
+            if let n = m.artifactsNote {
                 Text(n).font(.caption).foregroundColor(.red).fixedSize(horizontal: false, vertical: true)
             }
-            if let groups = m.fileGroups {
-                let shown = groups.filter { !$0.files.isEmpty }
-                if shown.isEmpty {
-                    Text("When \(m.turtleName) creates or changes a file, it shows here, newest first, with the task it "
-                         + "was for.")
-                        .font(.callout).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
-                        .padding(.vertical, 4)
-                } else {
-                    let rows = shown.reduce(0) { $0 + $1.files.count + 1 }
-                    ScrollView {
-                        // Lazy: rows (and their thumbnails) are made only when scrolled into view; 20 files a page,
-                        // the next page when the end comes into view (owner 2026-12-17)
-                        LazyVStack(alignment: .leading, spacing: 12) {
-                            ForEach(shown) { g in FileGroupView(g: g, previewing: $previewing) }
-                            if m.filesMore {
-                                HStack(spacing: 6) {
-                                    ProgressView().controlSize(.small)
-                                    Text("Loading more...").font(.caption).foregroundColor(.secondary)
-                                }
-                                .padding(.horizontal, 6)
-                                .onAppear { Task { await m.moreFiles() } }
-                            }
-                        }
+            list
+            workFiles
+        }
+    }
+
+    var header: some View {
+        HStack {
+            Text("Artifacts").font(.caption).foregroundColor(.secondary).textCase(.uppercase)
+            Spacer()
+            if m.artifactAdding { ProgressView().controlSize(.small) }
+            Button { Task { await m.addArtifact() } } label: { Label("Add a file...", systemImage: "plus") }
+                .controlSize(.small)
+                .disabled(m.artifactAdding)
+                .help("Put a file you choose on this list (the file stays where it is)")
+        }
+    }
+
+    var filter: some View {
+        Picker("Show", selection: $m.artifactFilter) {
+            ForEach(ArtifactFilter.allCases) { f in Text(f.title).tag(f) }
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .accessibilityLabel("Show artifacts")
+    }
+
+    @ViewBuilder var list: some View {
+        if let items = m.artifacts {
+            if items.isEmpty {
+                Text(Presenter.artifactsEmpty(m.artifactFilter, name: m.turtleName))
+                    .font(.callout).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+                    .padding(.vertical, 4)
+            } else {
+                grid(items)
+            }
+        } else if m.artifactsNote == nil {
+            HStack(spacing: 6) {
+                ProgressView().controlSize(.small)
+                Text("Reading the list...").font(.callout).foregroundColor(.secondary)
+            }
+        }
+    }
+
+    /// Cards about 150-170 pt wide: two side by side in the panel.
+    static let cardWidth: ClosedRange<CGFloat> = 150...170
+    static let columns = [GridItem(.adaptive(minimum: cardWidth.lowerBound, maximum: cardWidth.upperBound),
+                                   spacing: 10, alignment: .top)]
+
+    func grid(_ items: [Artifact]) -> some View {
+        let rows = CGFloat((items.count + 1) / 2)
+        return ScrollView {
+            // Lazy: cards (and their pictures) are made only when scrolled into view; 20 a page, the next page when
+            // the end comes into view
+            LazyVStack(alignment: .leading, spacing: 10) {
+                LazyVGrid(columns: Self.columns, alignment: .leading, spacing: 10) {
+                    ForEach(items) { a in ArtifactCard(a: a, previewing: $previewing) }
+                }
+                if m.artifactsMore {
+                    HStack(spacing: 6) {
+                        ProgressView().controlSize(.small)
+                        Text("Loading more...").font(.caption).foregroundColor(.secondary)
                     }
-                    .frame(minHeight: min(CGFloat(rows) * 40, 420), maxHeight: 420)
-                }
-            } else if m.filesNote == nil {
-                HStack(spacing: 6) {
-                    ProgressView().controlSize(.small)
-                    Text("Reading the list...").font(.callout).foregroundColor(.secondary)
+                    .padding(.horizontal, 6)
+                    .onAppear { Task { await m.moreArtifacts() } }
                 }
             }
+        }
+        .frame(minHeight: min(rows * 190, 420), maxHeight: 420)
+    }
+
+    var workFiles: some View {
+        HStack(spacing: 4) {
+            Text("Work files are in the \(m.turtleName) folder.").font(.caption).foregroundColor(.secondary)
+            Button("Open \(m.turtleName) folder") { m.openFolder() }
+                .font(.caption).buttonStyle(.link)
+                .disabled(m.config.organismPath == nil)
         }
     }
 }
 
-struct FileGroupView: View {
-    let g: ArtifactList.Group
-    @Binding var previewing: URL?
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(Presenter.groupTitle(g)).font(.caption.weight(.semibold)).lineLimit(2)
-                Spacer(minLength: 4)
-                Text(Presenter.ago(g.t)).font(.caption).foregroundColor(.secondary)
-            }
-            .padding(.horizontal, 6)
-            ForEach(g.files) { f in FileRow(f: f, previewing: $previewing) }
-        }
-    }
-}
-
-struct FileRow: View {
+/// One artifact: its picture (own pictures in Turtle's folder) or its kind's symbol, title, one line of facts, who
+/// shared it, and a warning when its name and content disagree. Click: Open (own) or Quick Look / Show in Finder
+/// (received). Right-click: Open, Preview, Show in Finder, Remove from Artifacts.
+struct ArtifactCard: View {
     @EnvironmentObject var m: AppModel
     @Environment(\.inPanelWindow) var inPanelWindow
-    let f: ArtifactList.File
+    let a: Artifact
     @Binding var previewing: URL?
     @State var hover = false
 
-    /// A picture's own thumbnail only for files in Turtle's own folder that the listing saw (exists true): reading a
-    /// file in Documents or Desktop just to draw a list would make macOS ask the person about the app (review M2).
-    var thumbnail: Bool {
-        guard f.kind == "image", f.seenThere else { return false }
-        if m.preview { return true }
-        guard let own = m.config.organismPath else { return false }
-        return f.path.hasPrefix(own + "/")
+    var acts: [ArtifactAct] { Presenter.artifactActs(a, window: inPanelWindow) }
+
+    func run(_ x: ArtifactAct) {
+        switch x {
+        case .open: m.openArtifact(a)
+        case .preview: if let p = a.path, !p.isEmpty { previewing = URL(fileURLWithPath: p) }
+        case .reveal: m.revealArtifact(a)
+        case .remove: Task { await m.removeArtifact(a) }
+        }
     }
 
-    func show() { previewing = URL(fileURLWithPath: f.path) }
+    func primary() {
+        if let x = Presenter.artifactPrimary(a, window: inPanelWindow) { run(x) }
+    }
+
+    var hint: String {
+        switch Presenter.artifactPrimary(a, window: inPanelWindow) {
+        case .open?: return a.appAddress != nil ? "Open the app" : "Open"
+        case .preview?: return "Preview (received files open in Quick Look only)"
+        case .reveal?: return "Show in Finder (received files are not opened here)"
+        default: return "No longer there"
+        }
+    }
 
     var body: some View {
-        let name = f.displayName
-        HStack(spacing: 8) {
-            if thumbnail {
-                Thumbnail(path: f.path, size: 26)
-            } else {
-                Image(systemName: Presenter.fileIcon(f.kind)).font(.system(size: 17)).frame(width: 26, height: 26)
-                    .foregroundColor(f.isThere ? Brand.teal : .secondary)
-            }
-            VStack(alignment: .leading, spacing: 1) {
-                Text(name).font(.callout).lineLimit(1).truncationMode(.middle).help(Presenter.tilde(f.path))
-                Text(Presenter.fileMeta(f)).font(.caption).foregroundColor(.secondary)
-            }
-            Spacer(minLength: 4)
-            if f.isThere {
-                if inPanelWindow {
-                    Button { show() } label: { Image(systemName: "eye") }
-                        .help("Preview").accessibilityLabel("Preview \(name)")
-                }
-                Button { m.open(path: f.path) } label: { Image(systemName: "arrow.up.forward.square") }
-                    .help("Open").accessibilityLabel("Open \(name)")
-                Button { m.reveal(path: f.path) } label: { Image(systemName: "folder") }
-                    .help("Show in Finder").accessibilityLabel("Show \(name) in Finder")
+        VStack(alignment: .leading, spacing: 4) {
+            picture
+            Text(Presenter.artifactTitle(a)).font(.callout.weight(.medium)).lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+            Text(Presenter.artifactMeta(a)).font(.caption).foregroundColor(.secondary).lineLimit(1)
+            if a.isShared { sharedLine }
+            if let w = Presenter.artifactWarning(a) {
+                Text(w).font(.caption2).foregroundColor(.orange).lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .buttonStyle(.borderless)
-        .foregroundColor(f.isThere ? .primary : .secondary)
-        .opacity(f.isThere ? 1 : 0.6)
-        .padding(.vertical, 4).padding(.horizontal, 6)
-        .background(RoundedRectangle(cornerRadius: 7).fill(Color.primary.opacity(hover && f.isThere ? 0.06 : 0)))
+        .padding(8)
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+        .background(RoundedRectangle(cornerRadius: 9)
+            .fill(Color.primary.opacity(hover && a.isThere ? 0.09 : 0.045)))
+        .opacity(a.isThere ? 1 : 0.6)
         .contentShape(Rectangle())
         .onHover { hover = $0 }
-        .onTapGesture(count: 2) { if f.isThere { m.open(path: f.path) } }
-        .contextMenu {
-            if f.isThere {
-                if inPanelWindow { Button("Preview") { show() } }
-                Button("Open") { m.open(path: f.path) }
-                Button("Show in Finder") { m.reveal(path: f.path) }
+        .onTapGesture { primary() }        // a click (a double-click does the same; no wait for a second click)
+        .help(hint)
+        .contextMenu { menu }
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isButton)
+    }
+
+    var picture: some View {
+        ZStack(alignment: .topLeading) {
+            if Presenter.artifactThumbnail(a, ownFolder: m.config.organismPath, preview: m.preview), let p = a.path {
+                ArtifactPicture(path: p)
+            } else {
+                RoundedRectangle(cornerRadius: 6).fill(Color.secondary.opacity(0.10))
+                Image(systemName: Presenter.artifactIcon(a.shownKind)).font(.system(size: 30))
+                    .foregroundColor(a.isThere ? Brand.teal : .secondary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            if a.isShared {
+                Image(systemName: "person.2.fill").font(.system(size: 10)).foregroundColor(.white)
+                    .padding(4).background(Circle().fill(Brand.teal)).padding(5)
+                    .accessibilityHidden(true)
             }
         }
+        .frame(maxWidth: .infinity)
+        .frame(height: 96)
+        .clipShape(RoundedRectangle(cornerRadius: 6))
+    }
+
+    var sharedLine: some View {
+        HStack(spacing: 4) {
+            Image(systemName: "person.2.fill").accessibilityHidden(true)
+            Text(Presenter.sharedByLine(a)).lineLimit(1).truncationMode(.tail)
+        }
+        .font(.caption)
+        .foregroundColor(Brand.teal)
+    }
+
+    @ViewBuilder var menu: some View {
+        if acts.contains(.open) { Button(a.appAddress != nil ? "Open App" : "Open") { run(.open) } }
+        if acts.contains(.preview) { Button("Preview") { run(.preview) } }
+        if acts.contains(.reveal) { Button("Show in Finder") { run(.reveal) } }
+        Divider()
+        Button("Remove from Artifacts (the file is kept)") { run(.remove) }
+    }
+}
+
+/// A card-sized picture of an own image file, made off the main thread (ThumbnailStore) when the card is shown.
+struct ArtifactPicture: View {
+    let path: String
+    @State private var img: NSImage?
+
+    var body: some View {
+        Rectangle().fill(Color.secondary.opacity(0.12))
+            .overlay(Group {
+                if let i = img { Image(nsImage: i).resizable().aspectRatio(contentMode: .fill) }
+            })
+            .clipped()
+            .task(id: path) {
+                let p = path
+                img = await withCheckedContinuation { (c: CheckedContinuation<NSImage?, Never>) in
+                    DispatchQueue.global(qos: .userInitiated).async {
+                        c.resume(returning: ThumbnailStore.load(p, pixels: 360))
+                    }
+                }
+            }
     }
 }
 

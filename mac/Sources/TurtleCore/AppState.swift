@@ -29,8 +29,9 @@ public struct AppState: Decodable, Equatable {
     public var imagesWaiting: Int?
     /// How many loops are switched on (`organism turtle loops`).
     public var loopsOn: Int?
-    /// How many files Turtle has recorded as made or changed (the Files tab; "new" is counted by the app).
-    public var filesTotal: Int?
+    /// How many artifacts were ever added (only goes up; the Artifacts tab's badge: "new" is counted by the app).
+    /// files_total (the old Files tab's count) is still printed by the toolkit and no longer read.
+    public var artifactsTotal: Int?
     /// The model engine could not run the chosen model (C1 engine_problem.json; null when the engine is fine).
     public var engineProblem: EngineProblem?
 
@@ -39,7 +40,7 @@ public struct AppState: Decodable, Equatable {
         case loopRunning = "loop_running", loopWhy = "loop_why", parkedReason = "parked_reason"
         case defaultPipe = "default_pipe"
         case waitingOn = "waiting_on", requests, imagesWaiting = "images_waiting", turtleName = "turtle_name"
-        case loopsOn = "loops_on", filesTotal = "files_total", engineProblem = "engine_problem"
+        case loopsOn = "loops_on", artifactsTotal = "artifacts_total", engineProblem = "engine_problem"
     }
 
     /// A model Turtle may use (organism model roster), as app-state lists it.

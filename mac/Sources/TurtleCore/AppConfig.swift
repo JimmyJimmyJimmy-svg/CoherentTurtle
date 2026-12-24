@@ -15,9 +15,10 @@ public struct AppConfig: Codable, Equatable {
     /// the earlier install this organism came from (kept, never moved)
     public var migratedFrom: String?
     public var seen = Seen()
-    /// files_total when the Files tab was last opened (what is new since is counted from it); optional so an older
-    /// app.json still loads
-    public var filesSeen: Int?
+    /// artifacts_total when the Artifacts tab was last opened (what is new since is counted from it); optional so an
+    /// older app.json still loads. A new key (0.1.8 kept filesSeen, a count of files): an upgrade seeds it from the
+    /// first artifacts_total it reads instead of comparing two different counts.
+    public var artifactsSeen: Int?
     /// the app's build number when it last opened (CFBundleVersion): a different one means the app was updated, and
     /// the loop and engine are restarted from the new copy once (optional so an older app.json still loads)
     public var lastAppBuild: String?

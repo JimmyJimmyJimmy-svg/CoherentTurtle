@@ -162,86 +162,6 @@ public enum LoopSchedule: Equatable {
     }
 }
 
-/// `organism turtle artifacts --json`: what Turtle created or edited, newest first, grouped by task.
-public struct ArtifactList: Decodable, Equatable {
-    public var groups: [Group]
-
-    public struct Group: Decodable, Equatable, Identifiable {
-        public var title: String?
-        public var turnId: String?
-        public var request: String?
-        public var t: String?
-        public var files: [File]
-        public var id: String { (turnId ?? "") + "|" + (request ?? "") + "|" + (t ?? "") + "|" + (title ?? "") }
-        enum CodingKeys: String, CodingKey { case title, request, t, files; case turnId = "turn_id" }
-        public init(title: String?, turnId: String? = nil, request: String? = nil, t: String? = nil, files: [File]) {
-            self.title = title; self.turnId = turnId; self.request = request; self.t = t; self.files = files
-        }
-        public init(from d: Decoder) throws {
-            let c = try d.container(keyedBy: CodingKeys.self)
-            title = try c.decodeIfPresent(String.self, forKey: .title)
-            turnId = try c.decodeIfPresent(String.self, forKey: .turnId)
-            request = try c.decodeIfPresent(String.self, forKey: .request)
-            t = try c.decodeIfPresent(String.self, forKey: .t)
-            files = try c.decodeIfPresent([File].self, forKey: .files) ?? []
-        }
-    }
-
-    public struct File: Decodable, Equatable, Identifiable {
-        public var path: String
-        public var name: String?
-        public var action: String?        // created | edited
-        public var kind: String?          // text | image | pdf | other
-        public var bytes: Int64?
-        public var exists: Bool?
-        public var t: String?
-        public var id: String { path + "|" + (t ?? "") }
-        public init(path: String, name: String? = nil, action: String? = "created", kind: String? = "text",
-                    bytes: Int64? = nil, exists: Bool? = true, t: String? = nil) {
-            self.path = path; self.name = name; self.action = action; self.kind = kind; self.bytes = bytes
-            self.exists = exists; self.t = t
-        }
-        public var displayName: String { name.flatMap { $0.isEmpty ? nil : $0 } ?? (path as NSString).lastPathComponent }
-        /// exists null = not looked at (a file in Documents, Desktop, Downloads, iCloud Drive or another disk: looking
-        /// would make macOS ask): treated as there, buttons shown, never "No longer there".
-        public var isThere: Bool { exists != false }
-        /// The listing looked and the file is there (only then is a thumbnail read).
-        public var seenThere: Bool { exists == true }
-    }
-
-    enum CodingKeys: String, CodingKey { case groups }
-    public init(groups: [Group]) { self.groups = groups }
-    public init(from d: Decoder) throws {
-        let c = try d.container(keyedBy: CodingKeys.self)
-        groups = try c.decodeIfPresent([Group].self, forKey: .groups) ?? []
-    }
-
-    /// Newest task first (the toolkit already sends them so; kept stable for equal times).
-    public var newestFirst: [Group] {
-        groups.enumerated().sorted { a, b in
-            let ta = Presenter.date(a.element.t), tb = Presenter.date(b.element.t)
-            if let x = ta, let y = tb, x != y { return x > y }
-            return a.offset < b.offset
-        }.map { $0.element }
-    }
-
-    public var fileCount: Int { groups.reduce(0) { $0 + $1.files.count } }
-
-    /// The first n files (groups kept in order, a group cut where the page ends) and whether there are more.
-    /// The Files tab asks for n + 1 and shows n (owner 2026-12-17: 20 at a time, more on scroll).
-    public static func page(_ groups: [Group], _ n: Int) -> (groups: [Group], more: Bool) {
-        var left = max(0, n), out: [Group] = [], more = false
-        for g in groups where !g.files.isEmpty {
-            if left == 0 { more = true; break }
-            var h = g
-            if g.files.count > left { h.files = Array(g.files.prefix(left)); more = true }
-            left -= h.files.count
-            out.append(h)
-        }
-        return (out, more)
-    }
-}
-
 extension Presenter {
     /// "08:05" from an hour and minute (the toolkit's form: daily@08:00).
     public static func clock(hour: Int, minute: Int) -> String { String(format: "%02d:%02d", hour, minute) }
@@ -358,24 +278,6 @@ extension Presenter {
         return f.string(from: d) + " at " + time
     }
 
-    /// The SF Symbol for a file Turtle made, by kind.
-    public static func fileIcon(_ kind: String?) -> String {
-        switch kind ?? "" {
-        case "text": return "doc.text"
-        case "image": return "photo"
-        case "pdf": return "doc.richtext"
-        default: return "doc"
-        }
-    }
-
-    /// "Created · 2.4 KB", "Edited · 1.1 MB", "No longer there".
-    public static func fileMeta(_ f: ArtifactList.File) -> String {
-        guard f.isThere else { return "No longer there" }
-        let what = f.action == "edited" ? "Edited" : "Created"
-        guard let b = f.bytes else { return what }
-        return what + " · " + size(b)
-    }
-
     /// "812 bytes", "2.4 KB", "1.1 MB", "3.0 GB" (1 KB = 1000 bytes, as the Finder counts).
     public static func size(_ bytes: Int64) -> String {
         if bytes < 1000 { return bytes == 1 ? "1 byte" : "\(bytes) bytes" }
@@ -384,24 +286,6 @@ extension Presenter {
         while v >= 999.95 && i < units.count - 1 { v /= 1000; i += 1 }
         return String(format: "%.1f", v) + " " + units[i]
     }
-
-    /// A group's heading: the task's title, else "A task".
-    public static func groupTitle(_ g: ArtifactList.Group) -> String {
-        let t = (g.title ?? g.request ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        return t.isEmpty ? "A task" : t
-    }
-
-    /// New files since the Files tab was last opened (the toolkit counts all of them; the app remembers how many it
-    /// had seen). Nil when there is nothing new to say.
-    public static func filesNew(total: Int?, seen: Int?) -> Int? {
-        guard let t = total else { return nil }
-        let n = t - (seen ?? t)
-        return n > 0 ? n : nil
-    }
-
-    /// files_total last seen by the Files tab: an install that never opened it starts from the first count it reads,
-    /// so files made from then on are called new (nil stays nil until a count is known).
-    public static func seedFilesSeen(seen: Int?, total: Int?) -> Int? { seen ?? total }
 
     /// Run Now answered that nothing new was queued (its previous run still waits or runs).
     public static func runNowSkipped(_ reply: LoopReply?) -> Bool {

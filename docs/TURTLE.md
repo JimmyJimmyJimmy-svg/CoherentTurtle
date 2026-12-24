@@ -399,7 +399,8 @@ organism turtle folders add ~/Documents/Taxes     # a folder the turtle may use 
 organism turtle capabilities                      # what it can do here; capabilities on|off web_search|web_fetch|browser|pictures
 organism turtle loops add --every 30m -- "check BTC price movements"   # 30m, 2h, hourly, daily@08:00, weekdays@08:00
 organism turtle loops                             # edit <id> | on|off <id> | run-now <id> | remove <id>
-organism turtle artifacts                         # files the turtle created or edited, by task
+organism turtle artifacts                         # finished outputs (results, apps, pictures, films); promote|demote
+organism turtle files                             # every file the turtle created or edited, by task
 ```
 
 The turtle works in its organism folder and the folders added here. On the open pipe OpenCode's file tools refuse

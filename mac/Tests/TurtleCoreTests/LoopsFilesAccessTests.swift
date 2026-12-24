@@ -99,7 +99,7 @@ final class LoopsFilesAccessTests: XCTestCase {
 
     func testResultsCarryTheFolderTheTaskWanted() throws {
         let j = """
-        {"v": 1, "loops_on": 2, "files_total": 17,
+        {"v": 1, "loops_on": 2, "files_total": 17, "artifacts_total": 4,
          "requests": [{"id": "r1", "asked": "Sort my tax receipts", "state": "failed", "reason_kind": "folder_not_granted",
                        "needs_folder": "/Users/you/Documents/Taxes", "reason": "Turtle may not use Taxes."}],
          "results": [{"turn_id": "t1", "outcome": "crash", "reason": "Turtle may not use Taxes.",
@@ -107,7 +107,7 @@ final class LoopsFilesAccessTests: XCTestCase {
         """
         let s = try AppState.decode(Data(j.utf8))
         XCTAssertEqual(s.loopsOn, 2)
-        XCTAssertEqual(s.filesTotal, 17)
+        XCTAssertEqual(s.artifactsTotal, 4)          // files_total is no longer read (0.2 M1: the Artifacts badge)
         XCTAssertEqual(s.requests?.first?.needsFolder, "/Users/you/Documents/Taxes")
         XCTAssertEqual(s.results?.first?.reasonKind, "folder_not_granted")
         XCTAssertEqual(s.results?.first?.needsFolder, "/Users/you/Documents/Taxes")
@@ -252,41 +252,7 @@ final class LoopsFilesAccessTests: XCTestCase {
         XCTAssertEqual(Toolkit.loopEditArguments(id: "l-1", name: "  "), ["turtle", "loops", "edit", "l-1", "--name="])
     }
 
-    // MARK: files
-
-    static let artifactsJSON = """
-    {"groups": [
-      {"title": "Older task", "turn_id": "t1", "request": "r1.json", "t": "2026-12-13T09:00:00Z",
-       "files": [{"path": "/Users/you/Turtle/old.md", "name": "old.md", "action": "created", "kind": "text", "bytes": 812,
-                  "exists": false, "t": "2026-12-13T09:00:00Z"}]},
-      {"title": "Sort my tax receipts", "turn_id": "t2", "request": "r2.json", "t": "2026-12-14T09:30:00Z",
-       "files": [{"path": "/Users/you/Documents/Taxes/2026.csv", "name": "2026.csv", "action": "created", "kind": "text",
-                  "bytes": 2400, "exists": true, "t": "2026-12-14T09:30:00Z"},
-                 {"path": "/Users/you/Documents/Taxes/summary.pdf", "name": "summary.pdf", "action": "edited", "kind": "pdf",
-                  "bytes": 1100000, "exists": true, "t": "2026-12-14T09:29:00Z"},
-                 {"path": "/Users/you/Turtle/chart.png", "name": "", "action": "created", "kind": "image", "bytes": null,
-                  "exists": true, "t": "2026-12-14T09:28:00Z"}]},
-      {"title": null, "turn_id": null, "request": null, "t": null, "files": []}]}
-    """
-
-    func testDecodesArtifacts() throws {
-        let a = try JSONDecoder().decode(ArtifactList.self, from: Data(Self.artifactsJSON.utf8))
-        XCTAssertEqual(a.groups.count, 3)
-        XCTAssertEqual(a.fileCount, 4)
-        XCTAssertEqual(a.newestFirst.map { $0.turnId }, ["t2", "t1", nil])
-        let f = a.groups[1].files
-        XCTAssertEqual(f[0].bytes, 2400)
-        XCTAssertEqual(f[2].displayName, "chart.png")
-        XCTAssertEqual(Presenter.fileMeta(f[0]), "Created · 2.4 KB")
-        XCTAssertEqual(Presenter.fileMeta(f[1]), "Edited · 1.1 MB")
-        XCTAssertEqual(Presenter.fileMeta(f[2]), "Created")
-        XCTAssertEqual(Presenter.fileMeta(a.groups[0].files[0]), "No longer there")
-        XCTAssertFalse(a.groups[0].files[0].isThere)
-        XCTAssertEqual(f.map { Presenter.fileIcon($0.kind) }, ["doc.text", "doc.richtext", "photo"])
-        XCTAssertEqual(Presenter.fileIcon("other"), "doc")
-        XCTAssertEqual(Presenter.groupTitle(a.groups[2]), "A task")
-        XCTAssertNotEqual(a.groups[0].id, a.groups[1].id)
-    }
+    // MARK: files (0.2 M1: the Artifacts list itself is tested in ArtifactsTests)
 
     func testFileWordsAndNewCount() {
         XCTAssertEqual(Presenter.size(1), "1 byte")
@@ -294,45 +260,28 @@ final class LoopsFilesAccessTests: XCTestCase {
         XCTAssertEqual(Presenter.size(1000), "1.0 KB")
         XCTAssertEqual(Presenter.size(999_999), "1.0 MB")
         XCTAssertEqual(Presenter.size(3_000_000_000), "3.0 GB")
-        XCTAssertEqual(Presenter.filesNew(total: 17, seen: 12), 5)
-        XCTAssertNil(Presenter.filesNew(total: 17, seen: 17))
-        XCTAssertNil(Presenter.filesNew(total: 17, seen: nil))        // never opened: nothing called new
-        XCTAssertNil(Presenter.filesNew(total: nil, seen: 3))
-        XCTAssertNil(Presenter.filesNew(total: 2, seen: 5))           // records pruned: not negative
+        XCTAssertEqual(Presenter.artifactsNew(total: 17, seen: 12), 5)
+        XCTAssertNil(Presenter.artifactsNew(total: 17, seen: 17))
+        XCTAssertNil(Presenter.artifactsNew(total: 17, seen: nil))        // never opened: nothing called new
+        XCTAssertNil(Presenter.artifactsNew(total: nil, seen: 3))
+        XCTAssertNil(Presenter.artifactsNew(total: 2, seen: 5))           // count went down: not negative
     }
 
-    func testConfigWithoutFilesSeenStillLoads() throws {
-        // an app.json written before filesSeen existed (the key absent) still loads with everything else kept
+    func testConfigWithoutArtifactsSeenStillLoads() throws {
+        // an app.json from 0.1.8 (filesSeen, no artifactsSeen) still loads with everything else kept; artifactsSeen
+        // starts nil, so the badge is seeded from the first artifacts_total (never compared with a files count)
         var before = AppConfig()
         before.firstRunDone = true
         var obj = try JSONSerialization.jsonObject(with: JSONEncoder().encode(before)) as! [String: Any]
-        obj.removeValue(forKey: "filesSeen")
+        obj.removeValue(forKey: "artifactsSeen")
+        obj["filesSeen"] = 240
         let c = try JSONDecoder().decode(AppConfig.self, from: JSONSerialization.data(withJSONObject: obj))
-        XCTAssertNil(c.filesSeen)
+        XCTAssertNil(c.artifactsSeen)
         XCTAssertTrue(c.firstRunDone)
+        XCTAssertNil(Presenter.artifactsNew(total: 3, seen: Presenter.seedArtifactsSeen(seen: c.artifactsSeen, total: 3)))
         var after = AppConfig()
-        after.filesSeen = 9
+        after.artifactsSeen = 9
         let back = try JSONDecoder().decode(AppConfig.self, from: JSONEncoder().encode(after))
-        XCTAssertEqual(back.filesSeen, 9)
-    }
-
-    /// Files tab paging (owner 2026-12-17): 20 at a time, a group cut where the page ends, "more" only if there is more.
-    func testFilesPage() {
-        func g(_ k: String, _ n: Int) -> ArtifactList.Group {
-            ArtifactList.Group(title: k, request: k, files: (0..<n).map { ArtifactList.File(path: "/o/\(k)/\($0).png") })
-        }
-        let groups = [g("a", 14), g("empty", 0), g("b", 9), g("c", 3)]
-        let p = ArtifactList.page(groups, 20)
-        XCTAssertEqual(p.groups.map { $0.title }, ["a", "b"])
-        XCTAssertEqual(p.groups.first?.files.count, 14)          // the first group whole
-        XCTAssertEqual(p.groups.last?.files.count, 20 - 14)     // the second cut where the page ends
-        XCTAssertTrue(p.more)
-        let all = ArtifactList.page(groups, 26)
-        XCTAssertEqual(all.groups.reduce(0) { $0 + $1.files.count }, 26)
-        XCTAssertFalse(all.more)
-        let edge = ArtifactList.page(groups, 23)                 // ends exactly after b: c is more
-        XCTAssertEqual(edge.groups.map { $0.title }, ["a", "b"])
-        XCTAssertTrue(edge.more)
-        XCTAssertFalse(ArtifactList.page([], 20).more)
+        XCTAssertEqual(back.artifactsSeen, 9)
     }
 }

@@ -541,7 +541,7 @@ enum Checks {
         return out
     }
 
-    // MARK: P2.6 states: Loops, Files, the Repeat menu's form, a task stopped by a folder, Settings' new sections
+    // MARK: P2.6 states: Loops, Artifacts (was Files), the Repeat menu's form, a task stopped by a folder, Settings' new sections
 
     static func p26States(picture: URL) -> [(String, AppModel, Int)] {
         var out: [(String, AppModel, Int)] = []
@@ -584,32 +584,48 @@ enum Checks {
             lt.loopDraft = LoopDraft(first)
             out.append(("panel-loop-edit", lt, 0))
         }
-        let files = (try? JSONDecoder().decode(ArtifactList.self, from: Data("""
-        {"groups": [
-          {"title": "Sort the receipts in Downloads into a spending table", "turn_id": "t5", "t": "\(iso(-8))",
-           "files": [{"path": "\(home)/Documents/Taxes/spending-2026.csv", "name": "spending-2026.csv", "action": "created",
-                      "kind": "text", "bytes": 18400, "exists": null, "t": "\(iso(-8))"},
-                     {"path": "\(picture.path)", "name": "spending-chart.png", "action": "created", "kind": "image",
-                      "bytes": 48200, "exists": true, "t": "\(iso(-9))"},
-                     {"path": "\(home)/Documents/Taxes/summary.pdf", "name": "summary.pdf", "action": "edited", "kind": "pdf",
-                      "bytes": 1120000, "exists": null, "t": "\(iso(-10))"}]},
-          {"title": "Draft a reply to the landlord", "turn_id": "t1", "t": "\(iso(-1600))",
-           "files": [{"path": "\(home)/Turtle/letters/landlord.md", "name": "landlord.md", "action": "created",
-                      "kind": "text", "bytes": 2300, "exists": false, "t": "\(iso(-1600))"}]}]}
-        """.utf8)))?.groups ?? []
-        let fm = model(state())
-        fm.tab = .files
-        fm.fileGroups = files
-        out.append(("panel-files", fm, 0))
-        let fe = model(state())
-        fe.tab = .files
-        fe.fileGroups = []
-        out.append(("panel-files-empty", fe, 0))
+        // 0.2 M1: the Artifacts grid (was Files): an own video, an own picture (thumbnail), an app, a received
+        // picture with a long name carrying direction overrides (no thumbnail, cleaned name, badge), a missing file
+        let artifacts = (try? JSONDecoder().decode(ArtifactList.self, from: Data("""
+        {"v": 2, "total": 6, "more": false, "artifacts": [
+          {"id": "a5", "kind": "video", "title": "Sailing club highlights", "path": "\(home)/Turtle/video/out/highlights.mp4",
+           "bytes": 12400000, "made_at": "\(iso(-8))", "origin": "own", "promoted": false, "why": "video", "exists": true},
+          {"id": "a4", "kind": "image", "title": "Spending chart", "path": "\(picture.path)", "bytes": 48200,
+           "made_at": "\(iso(-30))", "origin": "own", "promoted": false, "why": "picture", "exists": true},
+          {"id": "a3", "kind": "image", "title": "Harbour at dawn \\u202Egnp.exe",
+           "path": "\(home)/Turtle/received/harbour.png", "bytes": 230000, "made_at": "\(iso(-90))", "origin": "shared",
+           "shared_by": {"name": "Shelly\\u202E the turtle from the studio upstairs\\u2066 with a very long name\\u0007",
+                         "fingerprint": "7C1E02AB"},
+           "promoted": false, "why": "promoted", "exists": true,
+           "kind_warning": "Named like a program, but it is a picture"},
+          {"id": "a2", "kind": "app", "title": "Habit log", "app_id": "habit-log", "url": "http://127.0.0.1:8123/",
+           "app_name": "Habit log", "made_at": "\(iso(-200))", "origin": "own", "promoted": false, "why": "app",
+           "exists": true},
+          {"id": "a1", "kind": "document", "title": "Reply to the landlord", "path": "\(home)/Turtle/letters/landlord.md",
+           "bytes": 2300, "made_at": "\(iso(-1600))", "origin": "own", "promoted": false, "why": "main_result",
+           "exists": false},
+          {"id": "a0", "kind": "hologram", "title": "A kind this app does not know", "path": "\(home)/Turtle/x.holo",
+           "made_at": "\(iso(-2000))", "exists": null}]}
+        """.utf8)))?.artifacts ?? []
+        let am0 = model(state())
+        am0.tab = .artifacts
+        am0.artifacts = artifacts
+        out.append(("panel-artifacts", am0, 0))
+        let ae = model(state())
+        ae.tab = .artifacts
+        ae.artifactFilter = .mine
+        ae.artifacts = []
+        out.append(("panel-artifacts-empty", ae, 0))
+        let ase = model(state())
+        ase.tab = .artifacts
+        ase.artifactFilter = .shared
+        ase.artifacts = []
+        out.append(("panel-artifacts-shared-empty", ase, 0))
         var bs = state()
-        bs.filesTotal = 17
-        let fb = model(bs)
-        fb.config.filesSeen = 12
-        out.append(("panel-files-new-badge", fb, 0))
+        bs.artifactsTotal = 17
+        let ab = model(bs)
+        ab.config.artifactsSeen = 12
+        out.append(("panel-artifacts-new-badge", ab, 0))
         // a task stopped because it needed a folder Turtle may not use: Allow <folder>
         var fs = state()
         let folderPath = home + "/Documents/Taxes"
@@ -649,11 +665,11 @@ enum Checks {
             lb.loopsBusy = [loops[0].id]
             out.append(("panel-loop-changing", lb, 0))
         }
-        // the Files view in the "Turtle" window: Quick Look (Preview) offered there only (M9)
-        let fw = model(state())
-        fw.tab = .files
-        fw.fileGroups = files
-        out.append(("window-files", fw, 6))
+        // the Artifacts view in the "Turtle" window: Quick Look (Preview) offered there only (M9)
+        let aw0 = model(state())
+        aw0.tab = .artifacts
+        aw0.artifacts = artifacts
+        out.append(("window-artifacts", aw0, 6))
         // Settings: Folders Turtle can use + What Turtle can do
         let am = model(state())
         am.folders = FolderList(folders: [

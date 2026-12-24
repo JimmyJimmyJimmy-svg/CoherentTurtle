@@ -102,10 +102,14 @@ still waiting or working the next one is skipped. Runs missed while the Mac slep
 waking, then the schedule goes on. From Terminal: `organism turtle loops [add --every 30m -- "<task>" | edit | on |
 off | run-now | remove]`.
 
-**Files** (the Files tab): every file Turtle created or edited, newest first, grouped by the task that made it, taken
-from Turtle's own record of what it wrote (not a guess from looking through folders). Click a file for a preview
-(Quick Look), **Open** opens it in its app, **Show in Finder** shows where it is. A file moved or deleted since is
-shown as no longer there. From Terminal: `organism turtle artifacts`.
+**Artifacts** (the Artifacts tab, 0.2): the finished things Turtle made, newest first: the result a task declared
+("Main result:"), apps it built, pictures and rendered films. Work files are not listed (they stay in the Turtle folder: **Open
+Turtle folder**). **Open** opens one (an app in its page, a file in its app; Preview shows it with Quick Look), **Show in
+Finder** shows where it is, **Remove from Artifacts** takes it off the list and keeps the file, **Add a file...** puts any
+file of yours on the list. A file moved or deleted since is shown as no longer there. Things another turtle shares with
+you (0.2, later builds) show under **Shared with me** with the sharing turtle's name. From Terminal:
+`organism turtle artifacts [--which mine|shared] | promote <file> | demote <id>`; every file Turtle wrote, by task:
+`organism turtle files`.
 
 The turtle icon shows the state: outline = resting, filled = working, orange = needs you, triangle = problem.
 

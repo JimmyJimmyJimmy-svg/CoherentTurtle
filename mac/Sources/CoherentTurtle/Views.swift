@@ -150,8 +150,8 @@ struct PanelView: View {
                     results
                 case .loops:
                     LoopsView()
-                case .files:
-                    FilesView()
+                case .artifacts:
+                    ArtifactsView()
                 }
                 Divider()
                 footer
@@ -175,12 +175,12 @@ struct PanelView: View {
         .onChangeOf(m.focusTask) { v in if v { m.tab = .now; taskFocused = true; m.focusTask = false } }
     }
 
-    /// Now · Loops · Files (P2.6). Files says how many are new since it was last opened.
+    /// Now · Loops · Artifacts (P2.6; 0.2 M1). Artifacts says how many are new since it was last opened.
     var tabSwitch: some View {
         Picker("Show", selection: $m.tab) {
             ForEach(PanelTab.allCases) { t in
-                if t == .files, m.tab != .files, let n = m.filesNew {
-                    Text("Files (\(n))").tag(t)
+                if t == .artifacts, m.tab != .artifacts, let n = m.artifactsNew {
+                    Text("Artifacts (\(n))").tag(t)
                 } else {
                     Text(t.rawValue).tag(t)
                 }
@@ -587,24 +587,25 @@ enum ThumbnailStore {
     /// path -> last made image, read on the main thread without touching the disk
     static let memo = NSCache<NSString, NSImage>()
     /// path + modification time: a picture Turtle changes in place gets a new thumbnail (review m11)
-    static func key(_ path: String) -> NSString {
+    /// pixels: the longest side made (96 for rows; the Artifacts cards ask for more)
+    static func key(_ path: String, _ pixels: Int = 96) -> NSString {
         let t = (try? FileManager.default.attributesOfItem(atPath: path)[.modificationDate] as? Date)?
             .timeIntervalSince1970 ?? 0
-        return "\(path)|\(t)" as NSString
+        return "\(path)|\(t)|\(pixels)" as NSString
     }
-    static func load(_ path: String) -> NSImage? {
-        let k = key(path)
+    static func load(_ path: String, pixels: Int = 96) -> NSImage? {
+        let k = key(path, pixels)
         if let i = cache.object(forKey: k) { return i }
         // a small thumbnail straight from the file (ImageIO: safe off the main thread, never decodes the full picture)
         guard let src = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil),
               let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, [
                   kCGImageSourceCreateThumbnailFromImageAlways: true,
                   kCGImageSourceCreateThumbnailWithTransform: true,
-                  kCGImageSourceThumbnailMaxPixelSize: 96,
+                  kCGImageSourceThumbnailMaxPixelSize: pixels,
               ] as CFDictionary) else { return nil }
         let t = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
         cache.setObject(t, forKey: k)
-        memo.setObject(t, forKey: path as NSString)
+        if pixels == 96 { memo.setObject(t, forKey: path as NSString) }       // what Thumbnail reads first
         return t
     }
 }
