@@ -1569,8 +1569,8 @@ def _setting_ok(k: str, v):
             if not isinstance(v, str):
                 return None
             full = v + "T00:00:00Z" if re.fullmatch(r"\d{4}-\d{2}-\d{2}", v) else v
-            time.strptime(full, "%Y-%m-%dT%H:%M:%SZ")
-            return full
+            import sense                  # the loop's own parser, as `turtle set` checks it (recheck7 M)
+            return full if sense._ts(full) else None
     except (TypeError, ValueError):
         return None
     return None
@@ -1583,7 +1583,8 @@ def _control_reset(data: bytes) -> bytes:
     except ValueError:
         c = {}
     st = c.get("settings") if isinstance(c.get("settings"), dict) else {}
-    out = {k: c[k] for k in CONTROL_TOP_KEEP if k in c and _ids_ok(c[k])}
+    out = {k: c[k] for k in CONTROL_TOP_KEEP if k in c and _ids_ok(c[k])
+           and (k == "pin" or not isinstance(c[k], str))}      # held / taint_held are lists (recheck7 L)
     out["settings"] = {}
     for k in CONTROL_KEEP:
         if k in st and _setting_ok(k, st[k]) is not None:
