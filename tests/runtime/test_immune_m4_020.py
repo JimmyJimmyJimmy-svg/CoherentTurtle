@@ -193,7 +193,9 @@ class Kit(Base):
         f = kit / "core" / "x.py"
         f.write_text("print(1)\n")
         os.environ["ORGANISM_IMMUNE_KIT"] = "1"
-        os.environ["TURTLE_APP_VERSION"] = "0.2.0 (1)"
+        ver = mock.patch.object(immune, "_app_version", return_value="0.2.0 (1)")   # inside the app: Info.plist
+        ver.start()
+        self.addCleanup(ver.stop)
         b = immune.base(self.a)
         st = {}
         self.assertEqual(immune.check_kit(self.a, b, st, kit), [])
@@ -203,7 +205,9 @@ class Kit(Base):
         ch = immune.check_kit(self.a, b, st, kit)
         self.assertEqual([c["path"] for c in ch], ["core/x.py"])
         self.assertEqual(self.open_alerts("kit")[0]["severity"], "critical")
-        os.environ["TURTLE_APP_VERSION"] = "0.2.0 (2)"            # an update: new baseline, no alert
+        ver.stop()
+        ver = mock.patch.object(immune, "_app_version", return_value="0.2.0 (2)")   # an update: new baseline
+        ver.start()
         (kit / "core" / "y.py").write_text("new\n")
         self.assertEqual(immune.check_kit(self.a, b, st, kit), [])
 
@@ -835,6 +839,8 @@ class RealSandbox(Base):
         r2 = self.sbx(prof, *curl, f"http://127.0.0.1:{after.server_address[1]}/")
         self.assertIn("LOCAL-OK", r2.stdout, r2.stderr)
         env = {**os.environ, **px.env()}
+        if os.path.exists("/etc/ssl/cert.pem"):          # what bin/organism sets for the pinned Python on macOS
+            env.setdefault("SSL_CERT_FILE", "/etc/ssl/cert.pem")
         if subprocess.run(curl + ["-o", "/dev/null", "https://example.com"], capture_output=True,
                           timeout=40).returncode == 0:     # internet on this runner
             ok = self.sbx(prof, *curl, "-o", "/dev/null", "-w", "%{http_code}", "https://example.com", env=env)
