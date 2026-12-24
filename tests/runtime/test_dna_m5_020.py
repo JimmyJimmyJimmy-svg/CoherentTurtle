@@ -730,7 +730,7 @@ class RedTeamFixes(Base):
 
     def test_r8_holds_and_limits_survive_import(self):
         (self.sd / "control.json").write_text(json.dumps({
-            "held": {"h1": "read a received file"}, "taint_held": ["h2"], "stop_turn": "t9",
+            "held": ["h1", "steward-alpha"], "taint_held": ["h2"], "stop_turn": "t9",
             "settings": {"max_turns_per_hour": 4, "end_date": "2027-01-31", "sandbox": "off", "name": "Ann",
                          "model_start": {"m": "start-it"}}}))
         out = dna.export(self.a, self.k, self.w / "e", {})
@@ -738,10 +738,10 @@ class RedTeamFixes(Base):
         r = dna.import_bundle(Path(out["exported"]), self.w / "b", {"code": out["code"]})
         pb2 = slot.state_base() / r["org_id"]
         ctl = json.loads((pb2 / "turtle" / "control.json").read_text())
-        self.assertEqual(ctl["held"], {"h1": "read a received file"})
+        self.assertEqual(ctl["held"], ["h1", "steward-alpha"])          # the list shape `turtle hold` writes (R10)
         self.assertEqual(ctl["taint_held"], ["h2"])
         self.assertNotIn("stop_turn", ctl)
-        self.assertEqual(ctl["settings"]["end_date"], "2027-01-31")
+        self.assertEqual(ctl["settings"]["end_date"], "2027-01-31T00:00:00Z")      # the form the loop reads
         self.assertNotIn("max_turns_per_hour", ctl["settings"])          # held until Put Back (recheck5 R9)
         self.assertNotIn("sandbox", ctl["settings"])
         self.assertNotIn("model_start", ctl["settings"])
@@ -770,6 +770,14 @@ class RedTeamFixes(Base):
         for never in ("prices", per_minute, "pipe_price", "slot_scope", "min_free_mb", "spend_period"):
             self.assertNotIn(never, st, never)
         self.assertEqual(st["breaker_failures"], 1000)
+
+    def test_r10_settings_checks(self):
+        self.assertEqual(dna._setting_ok("end_date", "2027-01-31"), "2027-01-31T00:00:00Z")
+        self.assertIsNone(dna._setting_ok("end_date", "2027-13-45"))
+        self.assertTrue(dna._ids_ok(["a", "b-c"]))
+        self.assertFalse(dna._ids_ok(["a", {"x": 1}]))
+        self.assertNotIn("root_cadence", dna._held_settings({"settings": {"root_cadence": "batch:abc"}}))
+        self.assertEqual(dna._held_settings({"settings": {"root_cadence": "batch:3"}})["root_cadence"], "batch:3")
 
     def test_r6_r7_own_move_keeps_local_pipe_and_inside_links(self):
         (self.a / "h1").mkdir()

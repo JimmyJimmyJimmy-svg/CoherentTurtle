@@ -1372,6 +1372,9 @@ def held(root: Path) -> dict:
     other = sorted(k for k in hs if k not in ("sandbox", "model_start"))
     if other:
         notes.append("these settings would change: " + ", ".join(other))
+    if isinstance(orig_ctl, dict) and "slot_scope" in (orig_ctl.get("settings") or {}):
+        notes.append("one setting is never taken from another Mac: how many turtles may work at once on this Mac "
+                     "(set it again in Settings if you changed it)")
     c = orig_ctl.get("settings") if isinstance(orig_ctl, dict) else None
     if isinstance(c, dict):
         if str(c.get("sandbox", "on")) == "off":
@@ -1539,7 +1542,17 @@ def _roster_pipes_reset(data: bytes) -> bytes | None:
 # until Put Back; the machine-wide slot scope and the price tables never come from another Mac.
 CONTROL_KEEP = ("name", "spend_cap_usd", "spend_period", "end_date")
 CONTROL_NEVER = ("slot_scope", "prices", "usd_per_minute", "pipe_price")
-CONTROL_TOP_KEEP = {"held": dict, "taint_held": (dict, list), "pin": (str, list)}
+CONTROL_TOP_KEEP = ("held", "taint_held", "pin")     # helper holds: lists of helper ids (turtle hold, taint)
+
+
+def _ids_ok(v) -> bool:
+    if isinstance(v, str):
+        return bool(re.fullmatch(r"[A-Za-z0-9_.:-]{1,80}", v))
+    if isinstance(v, list):
+        return len(v) <= 500 and all(isinstance(x, str) and re.fullmatch(r"[A-Za-z0-9_.:-]{1,80}", x) for x in v)
+    if isinstance(v, dict):
+        return len(v) <= 500 and all(isinstance(x, str) and re.fullmatch(r"[A-Za-z0-9_.:-]{1,80}", x) for x in v)
+    return False
 
 
 def _setting_ok(k: str, v):
@@ -1552,8 +1565,12 @@ def _setting_ok(k: str, v):
             return x if x == x and 0 <= x < float("inf") else None
         if k == "spend_period":
             return v if v in ("day", "week", "month", "total") else None
-        if k == "end_date":
-            return v if isinstance(v, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}:\d{2}Z)?", v) else None
+        if k == "end_date":           # stored in the full form the loop reads; an impossible date is dropped (J)
+            if not isinstance(v, str):
+                return None
+            full = v + "T00:00:00Z" if re.fullmatch(r"\d{4}-\d{2}-\d{2}", v) else v
+            time.strptime(full, "%Y-%m-%dT%H:%M:%SZ")
+            return full
     except (TypeError, ValueError):
         return None
     return None
@@ -1566,7 +1583,7 @@ def _control_reset(data: bytes) -> bytes:
     except ValueError:
         c = {}
     st = c.get("settings") if isinstance(c.get("settings"), dict) else {}
-    out = {k: c[k] for k, t in CONTROL_TOP_KEEP.items() if isinstance(c.get(k), t)}
+    out = {k: c[k] for k in CONTROL_TOP_KEEP if k in c and _ids_ok(c[k])}
     out["settings"] = {}
     for k in CONTROL_KEEP:
         if k in st and _setting_ok(k, st[k]) is not None:
@@ -1595,6 +1612,9 @@ def _held_settings(original: dict) -> dict:
             continue
         if k == "sandbox" and v not in ("on", "off") or k == "live_tap" and v not in ("on", "off"):
             continue
+        if k == "root_cadence" and not (v in ("every", "needed") or
+                                        (isinstance(v, str) and re.fullmatch(r"batch:[1-9]\d*", v))):
+            continue                  # recheck6 H: the same check as `turtle set`
         try:
             x = settable[k](v)
         except (TypeError, ValueError):
