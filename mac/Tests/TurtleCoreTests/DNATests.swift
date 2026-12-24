@@ -370,5 +370,7 @@ final class DNATests: XCTestCase {
         XCTAssertEqual(DNARules.putBackHeldArgs, ["turtle", "dna", "held", "--put-back"])
         let u = try JSONDecoder().decode(DNA.self, from: Data(#"{"org_id":"o","snapshots":[],"held_urls":["https://x.example/v1"]}"#.utf8))
         XCTAssertEqual(u.heldUrls, ["https://x.example/v1"])
+        let n = try JSONDecoder().decode(DNA.self, from: Data(#"{"org_id":"o","snapshots":[],"held_notes":["tasks would run without the Mac's sandbox"]}"#.utf8))
+        XCTAssertEqual(n.heldNotes.count, 1)
     }
 }

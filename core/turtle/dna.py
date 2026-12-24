@@ -928,7 +928,7 @@ def _safe_target(top: Path, rel: str) -> Path:
 
 def _link_ok(top: Path, rel: str, target: str) -> bool:
     """Relative, never up (a chain of links could climb out: recheck2 R4), and inside the folder."""
-    if target.startswith("/") or "\x00" in target or ".." in target.replace("\\", "/").split("/"):
+    if target.startswith("/") or "\x00" in target or "\\" in target:
         return False
     dest = os.path.normpath(os.path.join(os.path.dirname(os.path.join(str(top), rel)), target))
     return dest == str(top) or dest.startswith(str(top) + os.sep)
@@ -938,7 +938,7 @@ def _put(top: Path, f: dict, members: dict, exec_ok: bool = True, transform=None
     p = _safe_target(top, f["path"])
     if f.get("link") is not None:
         if f["area"] != "tree" or not _link_ok(top, f["path"], f["link"]):
-            raise Refused(f"{f['path']}: link leaves the folder")
+            return False                    # listed by the caller as a link left out
         tmp = p.with_name(f".{p.name}.dnalink.{secrets.token_hex(3)}")
         os.symlink(f["link"], tmp)
         os.replace(tmp, p)
@@ -956,20 +956,27 @@ def _put(top: Path, f: dict, members: dict, exec_ok: bool = True, transform=None
     _write_private(p, data, mode)
 
 
-def _links_inside(top: Path, files: list) -> None:
-    """After writing: every link (and every folder on its way) really ends inside top (a link already in the folder
-    could lead out). A link that does not is removed and the step refused."""
+def _links_inside(top: Path, files: list, aside: Path | None = None) -> list[str]:
+    """After writing: every link (and every link on its way, chains included) must really end inside top (recheck2
+    R4). One that does not is moved aside (or removed on import) and listed; the step goes on (recheck3 R7)."""
     rt = os.path.realpath(top)
+    bad = []
     for f in files:
         if f.get("link") is None or f["area"] != "tree":
             continue
         q = Path(top) / f["path"]
+        if not q.is_symlink():
+            continue
         real = os.path.realpath(q)
         if real != rt and not real.startswith(rt + os.sep):
             with contextlib.suppress(OSError):
-                if q.is_symlink():
+                if aside is not None:
+                    (aside / "links" / f["path"]).parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+                    os.replace(q, aside / "links" / f["path"])
+                else:
                     q.unlink()
-            raise Refused(f"{f['path']}: the link leads outside the turtle folder (removed)")
+            bad.append(f["path"])
+    return bad
 
 
 def _check_manifest(man: dict) -> None:
@@ -1078,10 +1085,9 @@ def restore(root: Path, keys: Keys, sid: str, secret: dict | None = None, older_
                     d = _read_nofollow(cur, FILE_MAX) if cur.is_file() and not cur.is_symlink() else None
                     same = d is not None and hashlib.sha256(d).hexdigest() == f.get("sha256") and not (
                         tr and f["path"] == "mesh/consent.json")
-                if not same:
-                    _put(tops[f["area"]], f, members, transform=tr)
+                if not same and _put(tops[f["area"]], f, members, transform=tr) is not False:
                     written.append(f"{f['area']}/{f['path']}")
-        _links_inside(root, man["files"])
+        links_out = _links_inside(root, man["files"], aside)
     except OSError as e:
         raise Refused(f"restore stopped part way ({e.strerror or e}); undo with the snapshot {pre['id']}")
     except Refused as e:
@@ -1093,7 +1099,10 @@ def restore(root: Path, keys: Keys, sid: str, secret: dict | None = None, older_
                                 "restored a snapshot")
     except Exception:      # noqa: BLE001
         pass
-    return {"restored": sid, "seq": pre["seq"], "restored_seq": h["seq"], "written": written, "moved_aside": aside_rows,
+    links_out += [f["path"] for f in man["files"] if f.get("link") is not None and f["area"] == "tree"
+                  and not _link_ok(root, f["path"], f["link"])]
+    return {"restored": sid, "seq": pre["seq"], "restored_seq": h["seq"], "written": written,
+            "links_left_out": sorted(set(links_out)), "moved_aside": aside_rows,
             "moved_aside_to": str(aside) if aside_rows else None, "undo": pre["id"], "skipped_then": man["skipped"],
             "kept_as_now": kept + [f"{x.get('area')}/{x.get('path')}" for x in man.get("skipped") or []
                                    if isinstance(x, dict)]}
@@ -1346,19 +1355,58 @@ def held(root: Path) -> dict:
         q = lo / "tree" / rel
         if q.is_file():
             urls += re.findall(r"https?://[^\s\"'<>]{1,200}", q.read_text(errors="replace"))
+    notes = []                        # held settings that would run commands or drop the sandbox (recheck3 R5)
+    c = _rj(lo / "private" / CONTROL, {}).get("settings")
+    if isinstance(c, dict):
+        if str(c.get("sandbox", "on")) == "off":
+            notes.append("tasks would run without the Mac's sandbox")
+        ms = c.get("model_start")
+        for v in (ms.values() if isinstance(ms, dict) else [ms] if isinstance(ms, str) else []):
+            if isinstance(v, str) and v.strip():
+                notes.append("a command Turtle would run to start a model: " + v.strip()[:200])
     return {"held": [f"{f.get('area')}/{f.get('path')}" for f in rows if isinstance(f, dict)],
-            "folder": str(lo) if rows else None, "urls": sorted(set(urls))[:20]}
+            "folder": str(lo) if rows else None, "urls": sorted(set(urls))[:20], "notes": notes[:10]}
+
+
+def _merge_back(f: dict, original: bytes, current: Path) -> bytes:
+    """Put back a held original that was written changed on import: only the parts that were reset (recheck3 minor 2:
+    a helper added since the import stays)."""
+    try:
+        orig = json.loads(original)
+        cur = json.loads(current.read_text()) if current.is_file() else {}
+    except (OSError, ValueError):
+        return original
+    if not isinstance(orig, dict) or not isinstance(cur, dict):
+        return original
+    if f["path"] == ROSTER:
+        if "default_pipe" in orig:
+            cur["default_pipe"] = orig["default_pipe"]
+        om = {m.get("id"): m for m in orig.get("members", []) if isinstance(m, dict)}
+        for m in cur.get("members", []) if isinstance(cur.get("members"), list) else []:
+            o = om.get(m.get("id")) if isinstance(m, dict) else None
+            if o:
+                for k in ("pipe", "model"):
+                    if k in o:
+                        m[k] = o[k]
+        return (json.dumps(cur, indent=2) + "\n").encode()
+    if f["path"] == CONTROL:
+        if isinstance(orig.get("settings"), dict):
+            cur["settings"] = {**orig["settings"], **{k: v for k, v in (cur.get("settings") or {}).items()
+                                                       if k == "name"}}
+        return (json.dumps(cur, indent=1) + "\n").encode()
+    return original
 
 
 def put_back_held(root: Path) -> dict:
-    """The person checked: the held-back files go in (executable bits stay off; links only inside the folder)."""
+    """The person checked: the held-back files go in (executable bits stay off; links only inside the folder). What
+    could not be put back stays held, so it can be retried."""
     _refuse_task()
     root = Path(root)
     b = base(root)
     lo = b / "imported-left-out"
     rows = [f for f in (_rj(lo / "held.json", {}).get("files") or []) if isinstance(f, dict)]
     if not rows:
-        return {"put_back": []}
+        return {"put_back": [], "not_put_back": []}
     if _task_running(root):
         raise Refused("a task is running: stop it first")
     _check_manifest({"files": rows})
@@ -1372,18 +1420,31 @@ def put_back_held(root: Path) -> dict:
         if os.path.lexists(q):
             (aside / area / rel).parent.mkdir(parents=True, exist_ok=True, mode=0o700)
             os.replace(q, aside / area / rel)
-    done, not_done = [], []
+    done, not_done, keep = [], [], []
     for f in rows:
+        name = f"{f['area']}/{f['path']}"
         data = None if f.get("link") is not None else _read_nofollow(lo / f["area"] / f["path"], FILE_MAX)
         if f.get("link") is None and (data is None or (
                 f.get("sha256") and hashlib.sha256(data).hexdigest() != f["sha256"])):
-            not_done.append(f"{f['area']}/{f['path']}")
+            not_done.append(name)
+            keep.append(f)
             continue
-        _put(tops[f["area"]], f, {f"{f['area']}/{f['path']}": data or b""}, exec_ok=False)
-        done.append(f"{f['area']}/{f['path']}")
-    _links_inside(root, rows)
+        if f.get("replaces"):
+            data = _merge_back(f, data, tops[f["area"]] / f["path"])
+        if _put(tops[f["area"]], f, {name: data or b""}, exec_ok=False) is False:
+            not_done.append(name)
+            continue
+        done.append(name)
+    links_out = _links_inside(root, rows, aside)
     import shutil
-    shutil.rmtree(lo, ignore_errors=True)
+    if keep:
+        _wj(lo / "held.json", {"files": keep, "at": _now()})
+        for f in rows:
+            if f not in keep:
+                with contextlib.suppress(OSError):
+                    (lo / f["area"] / f["path"]).unlink()
+    else:
+        shutil.rmtree(lo, ignore_errors=True)
     with contextlib.suppress(Exception):
         sys.path.insert(0, str(KIT / "core" / "hooks"))
         import install as hooks_install
@@ -1392,13 +1453,16 @@ def put_back_held(root: Path) -> dict:
         import immune
         if immune.store_exists(root):
             immune.accept_paths(root, [x.split("/", 1)[1] for x in done if x.startswith("tree/")], "put back")
-    return {"put_back": done, "not_put_back": not_done}
+    return {"put_back": done, "not_put_back": not_done, "links_left_out": links_out}
 
 
 HELD_TREE_NAMES = (".mcp.json", "opencode.json", "opencode.jsonc")
 HELD_TREE_PATHS = (".organism/open_endpoints.json", ".organism/router/providers.json")   # where turns are sent
 ROSTER = ".organism/registry.json"
-HELD_PRIVATE = ("turtle/folders.json", "turtle/capabilities.json", "turtle/loops.json", "turtle/own_browser.json")
+HELD_PRIVATE = ("turtle/folders.json", "turtle/capabilities.json", "turtle/loops.json", "turtle/own_browser.json",
+                "turtle/artifact_ledger.jsonl", "turtle/artifacts.jsonl")      # ledgers name paths of the other Mac
+CONTROL = "turtle/control.json"     # its settings can turn the sandbox off or name start commands (recheck3 R5):
+#   on import only {"paused": true, "settings": {"name"}} is written; the original is held ("replaces")
 
 
 def held_on_import(f: dict) -> bool:
@@ -1424,30 +1488,40 @@ def _roster_pipes_reset(data: bytes) -> bytes | None:
     if not isinstance(reg, dict):
         return None
     changed = False
-    if "default_pipe" in reg and reg["default_pipe"] != "claude":
-        reg["default_pipe"] = "claude"             # the kit's default (reg.default_pipe)
+
+    def plain(v):          # "open:<endpoint>" -> "open" (the endpoint list is held); other pipe names stay
+        if not isinstance(v, str):
+            return None
+        return "open" if v.startswith("open:") else v
+    if "default_pipe" in reg and plain(reg["default_pipe"]) != reg["default_pipe"]:
+        reg["default_pipe"] = plain(reg["default_pipe"]) or "claude"
         changed = True
     for m in reg.get("members", []) if isinstance(reg.get("members"), list) else []:
         if isinstance(m, dict):
-            if "pipe" in m and m["pipe"] != "default":
-                m["pipe"] = "default"              # follow the turtle's default (reg.FOLLOW)
+            if "pipe" in m and plain(m["pipe"]) != m["pipe"]:
+                m["pipe"] = plain(m["pipe"]) or "default"
                 changed = True
             if m.pop("model", None) is not None:
                 changed = True
     return (json.dumps(reg, indent=2) + "\n").encode() if changed else None
 
 
+def _control_reset(data: bytes) -> bytes:
+    try:
+        c = json.loads(data)
+        c = c if isinstance(c, dict) else {}
+    except ValueError:
+        c = {}
+    name = (c.get("settings") or {}).get("name") if isinstance(c.get("settings"), dict) else None
+    out = {"paused": True, "settings": {"name": clean_name(name)} if isinstance(name, str) else {}}
+    return (json.dumps(out, indent=1) + "\n").encode()
+
+
 def _import_transform():
-    """Turtle paused and the mesh paused on import."""
+    """Turtle paused (with no settings but its name) and the mesh paused on import."""
     def tr(f: dict, data: bytes) -> bytes:
-        if f["area"] == "private" and f["path"] == "turtle/control.json":
-            try:
-                c = json.loads(data)
-                c = c if isinstance(c, dict) else {}
-            except ValueError:
-                c = {}
-            c["paused"] = True
-            return (json.dumps(c, indent=1) + "\n").encode()
+        if f["area"] == "private" and f["path"] == CONTROL:
+            return _control_reset(data)
         return _paused_consent(f, data)
     return tr
 
@@ -1523,18 +1597,24 @@ def import_bundle(path: Path, into: Path, sec: dict) -> dict:
             raise Refused("could not make the turtle folder: " + (r.stderr or r.stdout).strip()[-300:])
         into = into.resolve()
         left_out = [f for f in man["files"] if held_on_import(f)]
-        replaced = []                       # written changed; the original held (put back replaces it)
+        replaced = []                       # written changed; the original held (put back merges it in)
         for f in man["files"]:
             if f["area"] == "tree" and f["path"] == ROSTER and f.get("link") is None:
                 new = _roster_pipes_reset(members[f"tree/{ROSTER}"])
                 if new is not None:
                     replaced.append((f, members[f"tree/{ROSTER}"]))
                     members = {**members, f"tree/{ROSTER}": new}
+            if f["area"] == "private" and f["path"] == CONTROL and f.get("link") is None:
+                orig = members[f"private/{CONTROL}"]
+                if _control_reset(orig) != orig:
+                    replaced.append((f, orig))
         tr = _import_transform()
         for f in man["files"]:
             if f["area"] == "tree" and f not in left_out:
                 _put(into, f, members, exec_ok=False, transform=tr)
-        _links_inside(into, man["files"])
+        links_out = _links_inside(into, man["files"])
+        links_out += [f["path"] for f in man["files"] if f.get("link") is not None and f["area"] == "tree"
+                      and not _link_ok(into, f["path"], f["link"])]
         if _roster_links(into, roster_dirs):
             raise Refused("the helper roster points a helper outside the turtle folder")
         os.environ["ORGANISM_ROOT"] = str(into)
@@ -1594,6 +1674,7 @@ def import_bundle(path: Path, into: Path, sec: dict) -> dict:
             "skipped": man["skipped"][:50], "fingerprint": fp_words(keys.sign_pub),
             "keys": keys.as_json() if _app_mode() else None,
             "left_out": [f"{f['area']}/{f['path']}" for f in left_out],
+            "links_left_out": sorted(set(links_out)),
             "left_out_folder": str(lo) if left_out else None,
             "next": IMPORT_HELD}
 
@@ -1611,6 +1692,7 @@ def app_state(root: Path) -> dict:
     return {"org_id": oid, "snapshots": listing(root), "password": bool(_password(b)), "moved": st.get("moved"),
             "seq": st.get("seq"), "last_at": st.get("last_at"), "keys": "app" if _app_mode() else "file",
             "imported": st.get("imported"), "held": held(root)["held"], "held_urls": held(root)["urls"],
+            "held_notes": held(root)["notes"],
             "sentence": SENTENCE, "warning": WARNING,
             "undo_sentence": UNDO_SENTENCE, "keep": KEEP}
 

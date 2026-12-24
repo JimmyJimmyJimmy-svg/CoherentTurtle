@@ -531,6 +531,10 @@ struct SnapshotsView: View {
                         .font(.callout.weight(.semibold)).foregroundColor(.orange)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+                ForEach(dna?.heldNotes ?? [], id: \.self) { n in
+                    Text(verbatim: "With them, " + n + ".").font(.callout.weight(.semibold)).foregroundColor(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 Text("Put them back only if this turtle came from your own Mac.")
                     .font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
                 Button("Put Them Back") { ask = .putBackHeld }

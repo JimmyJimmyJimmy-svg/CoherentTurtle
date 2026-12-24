@@ -25,6 +25,8 @@ public struct DNA: Decodable, Equatable {
     public var held: [String] = []
     /// the web addresses held model settings would send work to (shown before Put Back)
     public var heldUrls: [String] = []
+    /// plain sentences about held settings that would run commands or turn the sandbox off (shown before Put Back)
+    public var heldNotes: [String] = []
 
     public struct Snapshot: Decodable, Equatable, Identifiable {
         public var id: String
@@ -80,6 +82,7 @@ public struct DNA: Decodable, Equatable {
     enum CodingKeys: String, CodingKey {
         case snapshots, password, moved, seq, keys, sentence, warning, keep, held
         case orgId = "org_id", lastAt = "last_at", undoSentence = "undo_sentence", heldUrls = "held_urls"
+        case heldNotes = "held_notes"
     }
 
     public init(orgId: String? = "org", snapshots: [Snapshot] = [], password: Bool = false, moved: Moved? = nil) {
@@ -108,6 +111,7 @@ public struct DNA: Decodable, Equatable {
         keep = try? c.decodeIfPresent(Int.self, forKey: .keep)
         held = ((try? c.decodeIfPresent([String].self, forKey: .held)) ?? nil) ?? []
         heldUrls = ((try? c.decodeIfPresent([String].self, forKey: .heldUrls)) ?? nil) ?? []
+        heldNotes = ((try? c.decodeIfPresent([String].self, forKey: .heldNotes)) ?? nil) ?? []
     }
 }
 
