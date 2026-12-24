@@ -152,6 +152,11 @@ else
 fi
 "$T/bin/turtle-net" version
 /usr/bin/python3 -I "$MAC/build/fetch_pinned.py" "$T" --cache "${FETCH_CACHE:-$HOME/.cache/coherent-turtle-build}"
+# the pinned Python carries no CA list of its own (its HTTPS failed certificate checks on macOS, mac-app 51639879043):
+# the system's trusted roots as PEM, used through SSL_CERT_FILE by bin/organism (0.2 M4)
+mkdir -p "$T/.tools/etc"
+security find-certificate -a -p /System/Library/Keychains/SystemRootCertificates.keychain > "$T/.tools/etc/cacert.pem"
+test -s "$T/.tools/etc/cacert.pem" && echo "CA roots for the pinned Python: $(grep -c 'BEGIN CERTIFICATE' "$T/.tools/etc/cacert.pem")"
 find "$T" -name '__pycache__' -type d -prune -exec rm -rf {} +
 # every program inside must run on the minimum macOS the app declares (jq 1.8.2 needs 14.0, llama.cpp 13.3)
 /usr/bin/python3 -I "$MAC/build/check_min_macos.py" "$APP" --min "$MIN_MACOS"

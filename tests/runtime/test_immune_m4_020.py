@@ -839,15 +839,21 @@ class RealSandbox(Base):
         r2 = self.sbx(prof, *curl, f"http://127.0.0.1:{after.server_address[1]}/")
         self.assertIn("LOCAL-OK", r2.stdout, r2.stderr)
         env = {**os.environ, **px.env()}
-        if os.path.exists("/etc/ssl/cert.pem"):          # what bin/organism sets for the pinned Python on macOS
-            env.setdefault("SSL_CERT_FILE", "/etc/ssl/cert.pem")
+        ca = KIT / ".tools" / "etc" / "cacert.pem"         # what bin/organism sets for the pinned Python on macOS
+        if "SSL_CERT_FILE" not in env and (ca.is_file() or os.path.exists("/etc/ssl/cert.pem")):
+            env["SSL_CERT_FILE"] = str(ca) if ca.is_file() else "/etc/ssl/cert.pem"
         if subprocess.run(curl + ["-o", "/dev/null", "https://example.com"], capture_output=True,
                           timeout=40).returncode == 0:     # internet on this runner
             ok = self.sbx(prof, *curl, "-o", "/dev/null", "-w", "%{http_code}", "https://example.com", env=env)
             self.assertEqual(ok.stdout.strip(), "200", ok.stderr)
             py = self.sbx(prof, sys.executable, "-c", "import urllib.request;print(urllib.request.urlopen("
                           "'https://example.com',timeout=20).status)", env=env)
-            self.assertIn("200", py.stdout, py.stderr)
+            diag = subprocess.run([sys.executable, "-c", "import ssl,os;print(ssl.OPENSSL_VERSION, "
+                                   "ssl.get_default_verify_paths(), os.environ.get('SSL_CERT_FILE'), "
+                                   "len(ssl.create_default_context().get_ca_certs()))"],
+                                  capture_output=True, text=True, env=env).stdout
+            print(f"\n[python TLS: {diag.strip()[:300]} | ca file {ca} exists={ca.is_file()}]", file=sys.stderr)
+            self.assertIn("200", py.stdout, py.stderr[-600:] + " | " + diag)
             bad = self.sbx(prof, *curl, "-o", "/dev/null", "https://www.wikipedia.org", env=env)
             self.assertNotEqual(bad.returncode, 0, "the proxy let a task reach a host not its model's")
             direct = self.sbx(prof, *curl, "-o", "/dev/null", "--noproxy", "*", "https://example.com", env=env)

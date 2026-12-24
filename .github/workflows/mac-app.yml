@@ -305,7 +305,7 @@ jobs:
           cd "$T"
           rc=0; env PATH="$T/.tools/bin:$T/bin:$BASE_PATH" PYTHONDONTWRITEBYTECODE=1 python3 -B tests/runtime/test_immune_m4_020.py -v \
             > "$RUNNER_TEMP/checks/test_immune_m4_020.log" 2>&1 || rc=$?
-          grep -E " \.\.\. |^Ran |^OK|^FAILED|Error|assert|\[node" "$RUNNER_TEMP/checks/test_immune_m4_020.log" | tail -60
+          grep -E " \.\.\. |^Ran |^OK|^FAILED|Error|assert|\[node|\[python TLS" "$RUNNER_TEMP/checks/test_immune_m4_020.log" | tail -60
           if grep -q "skipped 'needs macOS sandbox-exec'" "$RUNNER_TEMP/checks/test_immune_m4_020.log"; then echo "the real sandbox tests did not run"; rc=1; fi
           exit $rc
 
