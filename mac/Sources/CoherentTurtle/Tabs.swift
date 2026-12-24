@@ -229,6 +229,7 @@ struct ArtifactsView: View {
                 Text(verbatim: f).font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             if m.artifactFilter == .shared || m.refusedOpen { ReceivedLines() }
+            if m.artifactFilter == .shared { ShareIncomingSection() }      // 0.2 M3: Accept / on the way
             list
             workFiles
         }
@@ -242,6 +243,10 @@ struct ArtifactsView: View {
             }
         case .use(let a):
             ReceivedUseSheet(a: a, close: { sheet = nil })
+        case .share(let a):
+            ShareSheet(a: a, close: { sheet = nil })
+        case .shareStatus(let a):
+            ShareStatusSheet(a: a, close: { sheet = nil })
         }
     }
 
@@ -261,6 +266,8 @@ struct ArtifactsView: View {
         case .details: here("details", a) { sheet = .details(a) }
         case .use: here("use", a) { sheet = .use(a) }
         case .delete: here("delete", a) { deleting = a }
+        case .share: here("share", a) { sheet = .share(a) }
+        case .shareStatus: here("shared-with", a) { sheet = .shareStatus(a) }
         }
     }
 
@@ -277,13 +284,15 @@ struct ArtifactsView: View {
         case .save: return "save"
         case .use: return "use"
         case .delete: return "delete"
+        case .share: return "share"
+        case .shareStatus: return "shared-with"
         default: return "details"
         }
     }
 
     static func act(_ name: String) -> ArtifactAct? {
         let byName: [String: ArtifactAct] = ["preview": .preview, "jail": .jail, "save": .save, "use": .use,
-                                             "delete": .delete]
+                                             "delete": .delete, "share": .share, "shared-with": .shareStatus]
         return byName[name]
     }
 
@@ -304,6 +313,8 @@ struct ArtifactsView: View {
         switch x.kind {
         case "delete": deleting = x.item
         case "use": sheet = .use(x.item)
+        case "share": sheet = .share(x.item)
+        case "shared-with": sheet = .shareStatus(x.item)
         default: sheet = .details(x.item)
         }
     }
@@ -491,6 +502,7 @@ struct ArtifactCard: View {
         Button("Details...") { run(.details) }
         if acts.contains(.save) { Button("Save a Copy...") { run(.save) } }
         if acts.contains(.use) { Button("Use in a Task...") { run(.use) } }
+        shareItems
         Divider()
         Button("Delete...") { run(.delete) }
     }
@@ -499,8 +511,20 @@ struct ArtifactCard: View {
         if acts.contains(.open) { Button(a.appAddress != nil ? "Open App" : "Open") { run(.open) } }
         if acts.contains(.preview) { Button("Preview") { run(.preview) } }
         if acts.contains(.reveal) { Button("Show in Finder") { run(.reveal) } }
+        shareItems
         Divider()
         Button("Remove from Artifacts (the file is kept)") { run(.remove) }
+    }
+
+    /// 0.2 M3: Share... (the Turtle window only: its sheet needs an ordinary window) and, once shared, Shared With...
+    @ViewBuilder var shareItems: some View {
+        if Share.canShare(a, window: inPanelWindow) {
+            Divider()
+            Button("Share...") { run(.share) }
+            if !Share.outgoing(m.shares, artifact: a.id).isEmpty {
+                Button("Shared With...") { run(.shareStatus) }
+            }
+        }
     }
 }
 

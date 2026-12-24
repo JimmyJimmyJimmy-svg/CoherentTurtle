@@ -16,10 +16,14 @@ struct ReceivedAction: Equatable {
 /// The sheets the Artifacts tab can show for a received item.
 enum ReceivedSheet: Identifiable {
     case details(Artifact), use(Artifact)
+    /// 0.2 M3: Share... and Shared With... (own items too)
+    case share(Artifact), shareStatus(Artifact)
     var id: String {
         switch self {
         case .details(let a): return "details:" + a.id
         case .use(let a): return "use:" + a.id
+        case .share(let a): return "share:" + a.id
+        case .shareStatus(let a): return "shared-with:" + a.id
         }
     }
 }
@@ -51,6 +55,10 @@ struct ReceivedDetailsSheet: View {
             Label(Received.keptApartLine(a), systemImage: "lock.shield")
                 .font(.callout).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
             actions
+            if !Share.outgoing(m.shares, artifact: a.id).isEmpty {
+                Text("You shared it with").font(.caption).foregroundColor(.secondary)
+                ShareOutRows(artifact: a.id)
+            }
             if let l = a.link, !l.isEmpty {
                 Divider()
                 linkControls(l)
@@ -132,6 +140,10 @@ struct ReceivedDetailsSheet: View {
                     .help("The copy keeps the downloaded-file mark, so your Mac treats it as from the internet")
             }
             if acts.contains(.use) { Button("Use in a Task...") { done(.use) } }
+            if Share.canShare(a, window: window) {
+                Button("Share...") { done(.share) }
+                    .help("Share it on with a turtle you are linked with")
+            }
             Spacer()
             Button("Delete...", role: .destructive) { done(.delete) }
         }

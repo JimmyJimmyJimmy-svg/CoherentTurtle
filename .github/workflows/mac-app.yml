@@ -343,6 +343,22 @@ jobs:
           grep -q " passed$" "$RUNNER_TEMP/checks/test_quarantine_020.log" || { tail -30 "$RUNNER_TEMP/checks/test_quarantine_020.log"; rc=1; }
           exit $rc
 
+      - name: 0.2 M3 Share - an artifact to a linked turtle, details removed, sealed, landing in quarantine (fails the job)
+        # inside the built app: tests/runtime/test_share_020.py; folder links always, internet links over this runner's
+        # loopback relay when the relay build of the informational turtle-net step is there
+        run: |
+          S="$RUNNER_TEMP/share"; mkdir -p "$S"
+          ditto "$RUNNER_TEMP/out/Coherent Turtle.app" "$S/Coherent Turtle.app"
+          T="$S/Coherent Turtle.app/Contents/Resources/toolkit"
+          cp -R tests "$T/tests"
+          cd "$T"
+          NB="$TURTLE_NET_TARGET-relay/debug/turtle-net"; [ -x "$NB" ] || NB="/nonexistent"
+          rc=0; env PATH="$T/.tools/bin:$T/bin:$BASE_PATH" TURTLE_NET_BIN="$NB" PYTHONDONTWRITEBYTECODE=1 \
+            python3 -B tests/runtime/test_share_020.py -v > "$RUNNER_TEMP/checks/test_share_020.log" 2>&1 || rc=$?
+          grep -E " \.\.\. |FAIL|passed|3 MB" "$RUNNER_TEMP/checks/test_share_020.log" | tail -45
+          grep -q " passed$" "$RUNNER_TEMP/checks/test_share_020.log" || { tail -30 "$RUNNER_TEMP/checks/test_share_020.log"; rc=1; }
+          exit $rc
+
       - name: macOS's own check of the app (expected to refuse, not notarized yet)
         continue-on-error: true
         run: spctl -a -vv -t exec "$RUNNER_TEMP/out/Coherent Turtle.app" 2>&1 | tee "$RUNNER_TEMP/checks/app-check.txt" || true

@@ -22,6 +22,8 @@ public struct AppConfig: Codable, Equatable {
     /// the app's build number when it last opened (CFBundleVersion): a different one means the app was updated, and
     /// the loop and engine are restarted from the new copy once (optional so an older app.json still loads)
     public var lastAppBuild: String?
+    /// 0.2 M3: incoming shared items already told about (optional so an older app.json still loads)
+    public var sharesSeen: ShareSeen?
 
     public init() {}
 

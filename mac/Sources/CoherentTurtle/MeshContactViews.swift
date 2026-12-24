@@ -262,6 +262,7 @@ struct MeshSharedSheet: View {
     let link: MeshLink
     @Binding var shown: Bool
     var sample: JV? = nil
+    var sampleShares: ShareList? = nil      // CI screenshots (0.2 M3)
     @State var reply: JV?
     @State var problem: String?
 
@@ -300,6 +301,10 @@ struct MeshSharedSheet: View {
                     Text("\(p["name"].str ?? "-")" + (p["their_part"].str.map { ", their part \"\($0)\"" } ?? "")
                          + (p["you_convene"].bool ? " (you started it)" : ""))
                         .font(.callout)
+                }
+                if link.state != "contact" {
+                    Divider()
+                    ShareAskFirstRow(link: link.id, name: link.name ?? "This turtle", sample: sampleShares)
                 }
             } else if problem == nil {
                 ProgressView().controlSize(.small)

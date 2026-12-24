@@ -56,7 +56,11 @@ const MAX_LIST: usize = 4096;
 const MAX_REQ: usize = 4096;
 const DAY_BYTES_IN: u64 = 8 * 1024 * 1024; // per peer per day (plan e: G5 queue bound, measured later)
 const DAY_FILES_IN: u64 = 2000;
-const MIN_REQUESTS: u32 = 600; // requests served per peer per minute
+// 0.2 M3: while a shared item arrives from a peer the toolkit raises that peer's budget, at most to these (1 GB a
+// day of pieces, owner decision 2026-12-24, plus the notes' own 8 MB); the defaults above stay for everything else
+const DAY_BYTES_MAX: u64 = 1200 * 1024 * 1024;
+const DAY_FILES_MAX: u64 = 30000;
+const MIN_REQUESTS: u32 = 1500; // requests served per peer per minute (0.2 M3: pieces of a shared item; was 600)
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 // F2 (0.1.6.1): one slow or silent peer must not hold up the others or the app (its socket timeout is 90 s).
 // Peers are pulled in parallel; each pull stops at PULL_DEADLINE (connect + list + files) and reports "partial".
@@ -367,8 +371,8 @@ impl Shared {
                     Peer {
                         accept: strs(pv.get("accept"))?,
                         relay,
-                        day_bytes: num("day_bytes", DAY_BYTES_IN, DAY_BYTES_IN),
-                        day_files: num("day_files", DAY_FILES_IN, DAY_FILES_IN),
+                        day_bytes: num("day_bytes", DAY_BYTES_IN, DAY_BYTES_MAX),
+                        day_files: num("day_files", DAY_FILES_IN, DAY_FILES_MAX),
                         max_file: num("max_file", MAX_FILE as u64, MAX_FILE as u64) as usize,
                         pull_every: num("pull_every", 0, 86400),
                     },
@@ -431,7 +435,10 @@ fn serve_req(sh: &Shared, remote: EndpointId, req: &[u8]) -> Vec<u8> {
         let n = c.requests.entry(remote).or_insert(0);
         *n += 1;
         if *n > MIN_REQUESTS {
-            return br#"{"error":"slow down"}"#.to_vec();
+            // nothing (not an error text): a `get` answered with words would be written as that file's content
+            // (0.2 M3 found it: a piece became '{"error":...}' and was never fetched again); an empty answer is
+            // "not there now", fetched again on a later pull; a `list` reads as no files
+            return Vec::new();
         }
     }
     let Ok(v) = serde_json::from_slice::<Value>(req) else { return br#"{"error":"bad request"}"#.to_vec() };

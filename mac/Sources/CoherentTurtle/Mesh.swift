@@ -40,6 +40,7 @@ struct MeshLink: Decodable, Identifiable {
     let joined_via_jimmy: Bool?   // 0.1.8, Jimmy's own turtle: this turtle joined through Jimmy's door
     let online: Bool?             // 0.1.8, joined turtles: it reached Jimmy in the last 5 minutes
     let last_online: String?
+    let reads_shares: Bool?       // 0.2 M3: the other turtle's Turtle can receive shared items
 
     /// The connection with Jimmy (either side) carries names, online state and ability cards only.
     var jimmyOnly: Bool { joined_via_jimmy == true || (is_jimmy == true && state != "contact") }
@@ -75,6 +76,7 @@ struct MeshStatus: Decodable {
     let pairing: [MeshPairing]?
     let limits: MeshLimits?
     let jimmy: MeshJimmy?
+    let share_active: Bool?       // 0.2 M3: something is being sent or arriving
 }
 
 struct MeshInvite: Decodable { let id: String; let code: String }
@@ -98,8 +100,9 @@ struct MeshOK: Decodable { let accepted: Int?; let seq: Int?; let deleted: Bool?
 enum Mesh {
     static var appVersion: String { (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0" }
 
-    static func call<T: Decodable>(_ t: Toolkit, _ args: [String], as: T.Type) async -> (T?, String?) {
-        let r = await t.run(["mesh"] + args + ["--json"], timeout: 60, env: ["TURTLE_APP_VERSION": appVersion])
+    static func call<T: Decodable>(_ t: Toolkit, _ args: [String], as: T.Type,
+                                   timeout: TimeInterval = 60) async -> (T?, String?) {
+        let r = await t.run(["mesh"] + args + ["--json"], timeout: timeout, env: ["TURTLE_APP_VERSION": appVersion])
         return Toolkit.decodeReply(r, as: T.self)
     }
 

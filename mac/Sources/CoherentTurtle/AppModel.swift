@@ -153,7 +153,10 @@ final class AppModel: ObservableObject {
             artifacts = nil
             Task {
                 await self.loadArtifacts()
-                if self.artifactFilter == .shared { await self.loadReceived() }      // 0.2 M2: refusals, paused
+                if self.artifactFilter == .shared {
+                    await self.loadReceived()      // 0.2 M2: refusals, paused
+                    await self.loadShares()        // 0.2 M3: items waiting for Accept or on the way
+                }
             }
         }
     }
@@ -170,6 +173,16 @@ final class AppModel: ObservableObject {
     @Published var artifactsFlash: String?
     /// a mesh action chosen in the menu-bar window, done by the Turtle window (sheets need an ordinary window)
     @Published var meshAction: String?
+    /// 0.2 M3: `mesh share list` (what you shared, what others share with you). Read after each mesh sync while
+    /// something travels or Shared with me / a Share sheet is shown; otherwise at most once a minute (notices).
+    @Published var shares: ShareList?
+    /// a Share sheet is open (the list is then read after every sync)
+    var shareSheetOpen = false
+    /// something was just sent: sync often until a list read says nothing travels
+    var shareActiveHint = false
+    private var meshSyncing = false
+    private var sharesLoading = false
+    private var sharesReadAt: Date?
     static let artifactsPage = 20
     @Published var folders: FolderList?
     @Published var foldersNote: String?
@@ -425,17 +438,32 @@ final class AppModel: ObservableObject {
         error = stateError
         // turtle mesh (opt-in): read new notes and answer pings about once a minute; a no-op while it is off
         meshTick += 1
-        if meshTick % 12 == 1 {
+        // 0.2 M3: every 2nd tick while an item is being sent or is arriving (never two syncs at once), and the
+        // share list after the sync while that lasts or while Shared with me / a Share sheet is shown
+        let shareActive = shares?.active == true || shareActiveHint
+        if SharePoll.syncDue(tick: meshTick, active: shareActive, syncing: meshSyncing) {
+            meshSyncing = true
+            let full = meshTick % SharePoll.quietEvery == 1
             Task {
-                if abilityOn == nil {
-                    let (c, _) = await PlanCall.run(toolkit, AbilityCommands.show, as: AbilityCard.self, timeout: 60)
-                    abilityOn = c?.on ?? false
+                if full {
+                    if abilityOn == nil {
+                        let (c, _) = await PlanCall.run(toolkit, AbilityCommands.show, as: AbilityCard.self, timeout: 60)
+                        abilityOn = c?.on ?? false
+                    }
+                    if abilityOn == true {
+                        _ = await PlanCall.run(toolkit, AbilityCommands.refresh, as: AbilityCard.self, timeout: 60)
+                    }
                 }
-                if abilityOn == true {
-                    _ = await PlanCall.run(toolkit, AbilityCommands.refresh, as: AbilityCard.self, timeout: 60)
+                // 0.2 M3: a sync that completes a shared item checks the whole file (up to ~60 s after a 40 s pull)
+                _ = await Mesh.call(toolkit, ["sync"], as: MeshOK.self, timeout: 150)
+                self.meshSyncing = false
+                if SharePoll.listAfterSync(active: shareActive, watching: self.sharesWatched)
+                    || SharePoll.listDue(last: self.sharesReadAt) {
+                    await self.loadShares()
                 }
-                _ = await Mesh.call(toolkit, ["sync"], as: MeshOK.self)
             }
+        } else if !meshSyncing && SharePoll.listDue(last: sharesReadAt) {
+            Task { await self.loadShares() }
         }
         // internet projects (0.1.6): fetch from the other members too (a no-op refusal while projects are off)
         if meshTick % 12 == 7 { Task { _ = await ProjectsModel.call(toolkit, ["sync"], timeout: 120) } }
@@ -754,6 +782,7 @@ final class AppModel: ObservableObject {
         }
         await refreshTab()
         if tab == .artifacts && (artifactFilter == .shared || refusedOpen) { await loadReceived() }
+        if tab == .artifacts && artifactFilter == .shared { await loadShares() }
     }
 
     func refreshTab() async {
@@ -972,6 +1001,79 @@ final class AppModel: ObservableObject {
     /// Show in Finder: the file, else an own app's folder.
     func revealArtifact(_ a: Artifact) {
         if let p = a.path, !p.isEmpty { reveal(path: p) } else if let u = a.appAddress { reveal(path: u) }
+    }
+
+    // MARK: 0.2 M3: sharing (core/mesh/share.py; ShareViews.swift)
+
+    /// Shared with me or a Share sheet is on screen: the list is read after every sync.
+    var sharesWatched: Bool {
+        shareSheetOpen || (panelShowing && tab == .artifacts && artifactFilter == .shared)
+    }
+
+    /// `mesh share list`; new incoming items are told about once (SharePlanner), and an item that just arrived is
+    /// put on the grid.
+    func loadShares() async {
+        guard !preview, toolkit.organism != nil, !sharesLoading else { return }
+        sharesLoading = true
+        defer { sharesLoading = false }
+        let (l, _) = await Mesh.call(toolkit, Share.listArgs, as: ShareList.self)
+        sharesReadAt = Date()
+        guard let l = l else { return }          // mesh off or unreadable: the lines just stay as they were
+        let before = shares
+        if shares != l { shares = l }
+        shareActiveHint = false
+        var seen = config.sharesSeen ?? ShareSeen()
+        let posts = SharePlanner.plan(l, seen: &seen)
+        config.sharesSeen = seen
+        for p in posts { Notifier.shared.post(.shared(p), name: turtleName) }
+        saveConfig(onlyIfChanged: true)
+        func received(_ x: ShareList?) -> Set<String> {
+            Set((x?.incoming ?? []).filter { $0.state == "received" }.map { $0.offer })
+        }
+        if before != nil, !received(l).subtracting(received(before)).isEmpty, tab == .artifacts {
+            await loadArtifacts()
+        }
+    }
+
+    /// Read the list now, after an action (waits for a read already running).
+    func reloadShares() async {
+        for _ in 0..<50 where sharesLoading { try? await Task.sleep(nanoseconds: 100_000_000) }
+        await loadShares()
+    }
+
+    /// Accept or Decline an incoming item: nil when done, else the toolkit's sentence.
+    func answerShare(_ r: ShareList.In, accept: Bool) async -> String? {
+        guard !preview else { return nil }
+        let (_, e) = await Mesh.call(toolkit, Share.answerArgs(r.offer, accept: accept), as: ShareOK.self)
+        if let e = e { return MeshModel.plain(e) }
+        if accept { shareActiveHint = true }
+        await reloadShares()
+        return nil
+    }
+
+    /// Withdraw an item not yet delivered, or ask for a delivered copy to be deleted.
+    func withdrawShare(_ o: ShareList.Out, delete: Bool) async -> String? {
+        guard !preview else { return nil }
+        let (_, e) = await Mesh.call(toolkit, Share.withdrawArgs(o.offer, delete: delete), as: ShareOK.self)
+        if let e = e { return MeshModel.plain(e) }
+        await reloadShares()
+        return nil
+    }
+
+    /// "Ask me before receiving shared items" for one linked turtle.
+    func setAskFirst(_ link: String, on: Bool) async -> String? {
+        guard !preview else { return nil }
+        let (_, e) = await Mesh.call(toolkit, Share.askFirstArgs(link, on: on), as: ShareOK.self)
+        if let e = e { return MeshModel.plain(e) }
+        await reloadShares()
+        return nil
+    }
+
+    /// A notice about a shared item was clicked: Shared with me in the Turtle window.
+    func showSharedWithMe() {
+        tab = .artifacts
+        if artifactFilter != .shared { artifactFilter = .shared }
+        windows.showPanel()
     }
 
     // MARK: 0.2 M2: received items (core/turtle/quarantine.py; ReceivedViews.swift, ReceivedAppJail.swift)

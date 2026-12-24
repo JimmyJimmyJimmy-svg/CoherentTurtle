@@ -332,6 +332,13 @@ enum Checks {
             rm.received = ReceivedSamples.list
             shots.append((name, rm, kind))
         }
+        // 0.2 M3: the Share sheet (one turtle can receive, one can't), the same with nobody able to receive, and
+        // who an artifact was shared with (Withdraw / Ask to delete)
+        for (name, kind) in [("sheet-share", 45), ("sheet-share-nobody", 46), ("sheet-share-status", 47)] {
+            let sm = model(state())
+            sm.shares = ShareSamples.list
+            shots.append((name, sm, kind))
+        }
         var index: [[String: Any]] = []
         for (name, m, kind) in shots {
             for dark in [false, true] {
@@ -424,7 +431,8 @@ enum Checks {
                                                     .background(Color(nsColor: .windowBackgroundColor)),
                                                   model: m, dark: dark)
                 case 28: shot = await Snapshot.png(MeshSharedSheet(link: MeshSamples.bob, shown: .constant(true),
-                                                                  sample: MeshSamples.shared)
+                                                                  sample: MeshSamples.shared,
+                                                                  sampleShares: ShareSamples.list)
                                                     .background(Color(nsColor: .windowBackgroundColor)),
                                                   model: m, dark: dark)
                 case 29, 30:
@@ -493,6 +501,20 @@ enum Checks {
                 case 44:
                     shot = await Snapshot.png(ReceivedUseSheet(a: ReceivedSamples.document, close: {},
                                                                text: "Pick three dishes that suit a vegetarian")
+                                                .background(Color(nsColor: .windowBackgroundColor)),
+                                              model: m, dark: dark)
+                case 45, 46:
+                    if let p = kind == 45 ? ShareSamples.ready : ShareSamples.nobody {
+                        shot = await Snapshot.png(ShareSheet(a: kind == 45 ? ShareSamples.artifact : ShareSamples.document,
+                                                             close: {}, sample: p,
+                                                             note: kind == 45 ? "The view from the boat, as promised." : "")
+                                                    .background(Color(nsColor: .windowBackgroundColor)),
+                                                  model: m, dark: dark)
+                    } else {
+                        shot = (nil, 0)
+                    }
+                case 47:
+                    shot = await Snapshot.png(ShareStatusSheet(a: ShareSamples.artifact, close: {}, sample: ShareSamples.list)
                                                 .background(Color(nsColor: .windowBackgroundColor)),
                                               model: m, dark: dark)
                 default: shot = await Snapshot.png(PanelView().background(Color(nsColor: .windowBackgroundColor)),
@@ -744,6 +766,14 @@ enum Checks {
         rw.artifacts = ReceivedSamples.list.items
         rw.received = ReceivedSamples.list
         out.append(("window-artifacts-shared", rw, 6))
+        // 0.2 M3: Shared with me with an item waiting for Accept, one arriving (a bar) and one withdrawn (a line)
+        let si = model(state())
+        si.tab = .artifacts
+        si.artifactFilter = .shared
+        si.artifacts = ReceivedSamples.list.items
+        si.received = ReceivedSamples.list
+        si.shares = ShareSamples.list
+        out.append(("window-artifacts-shared-incoming", si, 6))
         let rr = model(state())
         rr.tab = .artifacts
         rr.artifactFilter = .shared

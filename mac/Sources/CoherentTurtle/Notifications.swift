@@ -77,6 +77,10 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         case .problem(let cause, _):
             c.categoryIdentifier = "problem"
             c.userInfo = ["kind": "problem", "cause": cause]
+        case .shared(let s):          // 0.2 M3: Open shows Shared with me in the Turtle window
+            c.categoryIdentifier = "problem"
+            c.userInfo = ["kind": "shared", "offer": s.offer]
+            id = "shared-" + Notifier.stableId(s.offer + "|" + s.phase.rawValue)
         }
         let req = UNNotificationRequest(identifier: id, content: c, trigger: nil)
         // a round trip to the notification service first, so a new category is known before the notice that uses it
@@ -112,6 +116,8 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
                 m.windows.showPanel(focusTask: true)
             case ("result", _):
                 if let o = info["open"] as? String, !o.isEmpty { m.open(path: o) } else { m.windows.showPanel() }
+            case ("shared", _):
+                m.showSharedWithMe()
             case ("decision", let a) where a.hasPrefix("opt:"):
                 let path = info["path"] as? String ?? ""
                 let input = info["input"] as? String
