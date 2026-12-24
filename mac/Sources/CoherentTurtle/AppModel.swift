@@ -89,6 +89,12 @@ final class AppModel: ObservableObject {
     /// it helps)
     @Published var finder: ModelFinder?
     @Published var finderNote: String?
+    /// "Choose a Model..." outside Settings: Settings opens and shows the model picker at once (SettingsView reads
+    /// this and clears it)
+    @Published var showPicker = false
+    /// the picker is asking Hugging Face for the trusted accounts' models (`organism model hub --refresh`)
+    @Published var hubLooking = false
+    private var hubLookedAt: Date?
     @Published var foundModels: [FoundModel] = []
     @Published var roster: Roster?
     @Published var imageModels: [ImageModels.Row] = []
@@ -198,6 +204,10 @@ final class AppModel: ObservableObject {
         try? p.run()
     }
     let service = BackgroundService()
+    /// 0.1.8-test.1: frontier models (opt-in): Settings > Frontier models and the ask window (Frontier.swift)
+    let router = RouterModel()
+    /// asks waiting for the person's yes (the main window's line); from `router status`
+    @Published var routerWaiting = 0
     lazy var windows = Windows(model: self)
     private var timer: Timer?
     private var polling = false
@@ -223,6 +233,7 @@ final class AppModel: ObservableObject {
             ?? Bundle.main.resourceURL!.appendingPathComponent("toolkit")
         self.toolkit = Toolkit(kit: kit)
         self.state = state
+        router.preview = preview
         if !preview {
             config = AppConfig.load(from: places.config)
             if let p = config.organismPath { toolkit.organism = URL(fileURLWithPath: p) }
@@ -398,6 +409,9 @@ final class AppModel: ObservableObject {
         }
         // internet projects (0.1.6): fetch from the other members too (a no-op refusal while projects are off)
         if meshTick % 12 == 7 { Task { _ = await ProjectsModel.call(toolkit, ["sync"], timeout: 120) } }
+        // frontier models (0.1.8-test.1, opt-in): asks waiting for a yes. Every tick (5 s) while something waits;
+        // about once a minute otherwise
+        if routerActive || meshTick % 12 == 3 { Task { await self.readRouter() } }
         // an engine problem: look once per problem for Unsloth Studio's server (offered as a fix)
         if let i = Presenter.engineIssue(s) {
             if i.line != unslothCheckedFor {
@@ -433,6 +447,20 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// Read `router status` often only when it matters: before the first read, or while an ask waits (otherwise
+    /// about once a minute, through the mesh tick).
+    var routerActive: Bool {
+        guard let s = router.status else { return true }
+        return s.waiting > 0
+    }
+
+    func readRouter() async {
+        guard !preview else { return }
+        let s = await router.load(toolkit, quiet: true)
+        let w = s?.waiting ?? 0
+        if w != routerWaiting { routerWaiting = w }
+    }
+
     private var lastSaved: AppConfig?
     func saveConfig(onlyIfChanged: Bool = false) {
         if onlyIfChanged && lastSaved == config { return }
@@ -466,9 +494,56 @@ final class AppModel: ObservableObject {
         Task { try? await Task.sleep(nanoseconds: 5_000_000_000); self.flash = nil }
     }
 
+    /// Abandon Task: the confirmation the panel or Watch shows (typed: the message that asked for it, if any).
+    struct AbandonAsk: Identifiable, Equatable {
+        let id: String
+        let asked: String
+        let typed: String?
+        let from: String          // "panel" | "watch": only that window shows the question
+    }
+    @Published var abandonAsk: AbandonAsk?
+
+    /// The task running now, as a feed row (to abandon it from the panel or Watch).
+    var runningRequest: AppState.Request? { (state?.requests ?? []).first { $0.state == "working" && $0.id != "pending" } }
+
+    func askAbandon(_ r: AppState.Request, from: String = "panel") {
+        abandonAsk = AbandonAsk(id: r.id, asked: r.asked ?? "", typed: nil, from: from)
+        if from == "panel" { windows.showPanel() }     // asked in the menu-bar window: the Turtle window asks it
+    }
+
+    func abandon(_ a: AbandonAsk) async {
+        abandonAsk = nil
+        let r = await toolkit.abandon(a.id, reason: a.typed ?? "you abandoned it")
+        if r.ok {
+            error = nil
+            if a.typed != nil { taskText = "" }
+            flash = "Abandoned. \(turtleName) will not go back to it."
+        } else { error = "That didn't work: \(r.message)" }
+        Task { try? await Task.sleep(nanoseconds: 5_000_000_000); self.flash = nil }
+        await poll()
+    }
+
+    func resumeTask(_ r: AppState.Request) async {
+        let res = await toolkit.resumeTask(r.id)
+        if res.ok { error = nil; flash = "Resumed. \(turtleName) picks it up again." } else { error = "That didn't work: \(res.message)" }
+        Task { try? await Task.sleep(nanoseconds: 5_000_000_000); self.flash = nil }
+        await poll()
+    }
+
     func send() async {
         let t = taskText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { return }
+        // "stop working on X" / "don't finish X" naming one clear task: ask whether to abandon it (owner 2026-12-23)
+        if Presenter.mayBeStop(t), let mm = await toolkit.matchAbandon(t), let hit = mm.match {
+            abandonAsk = AbandonAsk(id: hit.id, asked: hit.asked ?? "", typed: t, from: "panel")
+            windows.showPanel()                        // never asked in the menu-bar window (AbandonConfirm)
+            return
+        }
+        await submit(t)
+    }
+
+    /// Send the task box's words as a task (also "Send as a New Task" when they looked like a stop).
+    func submit(_ t: String) async {
         busy = "Sending..."
         sendFailed = false
         let r = await toolkit.ask(t)
@@ -1216,6 +1291,24 @@ final class AppModel: ObservableObject {
         if let f { finder = f } else if let err { finderNote = "Models couldn't be listed: \(err)" }
     }
 
+    /// Open Settings with the model picker showing (the panel's Choose a Model... and the engine fixes).
+    func chooseModel() {
+        showPicker = true
+        windows.showSettings()
+    }
+
+    /// Ask Hugging Face again for the trusted accounts' models, then read the list. At most every 10 minutes;
+    /// when it fails (offline) the kept list is shown as it is.
+    func refreshHub() async {
+        guard !preview, !hubLooking else { return }
+        if let t = hubLookedAt, Date().timeIntervalSince(t) < 600 { return }
+        hubLooking = true
+        _ = await toolkit.run(["model", "hub", "--refresh", "--json"], timeout: 60)
+        hubLookedAt = Date()
+        hubLooking = false
+        await loadModels()
+    }
+
     /// Stop the model now; the next task loads it again.
     func unloadModel() async {
         guard !preview else { return }
@@ -1400,18 +1493,46 @@ final class AppModel: ObservableObject {
     }
 
     func importModel(_ url: URL, name: String? = nil) async -> Bool {
-        guard !preview else { return false }
+        guard let mid = await importedId(url, name: name) else { return false }
+        return await useModel(mid)
+    }
+
+    /// `organism model import`: the id Turtle gave the file (nil with the reason in error).
+    private func importedId(_ url: URL, name: String? = nil) async -> String? {
+        guard !preview else { return nil }
         var args = ["model", "import", url.path]
         if let n = name, !n.isEmpty { args += ["--name", n] }
         let r = await toolkit.run(args, timeout: 120)
-        guard r.ok else { error = "This model cannot be used: \(r.message)"; return false }
+        guard r.ok else { error = "This model cannot be used: \(r.message)"; return nil }
         await loadModels()
         let id = models.first { $0.path == url.path || $0.path == url.resolvingSymlinksInPath().path }?.id
             ?? r.out.range(of: "Use it: organism model use ").map {
                 String(r.out[$0.upperBound...].prefix { !$0.isNewline }).trimmingCharacters(in: .whitespaces)
             }
-        guard let mid = id, !mid.isEmpty else { error = "The model was added but could not be selected."; return false }
-        return await useModel(mid)
+        guard let mid = id, !mid.isEmpty else { error = "The model was added but could not be selected."; return nil }
+        return mid
+    }
+
+    /// The picker opened from "Models for each step": a model other apps keep is added (linked, never copied).
+    func addFoundToRoster(_ f: FoundModel) async -> Bool {
+        error = nil
+        if f.isServer {
+            error = "A model another app is serving can't be added to the steps. Use it as the main model instead."
+            return false
+        }
+        if let id = f.importedAs, !id.isEmpty { await addToRoster(id); return error == nil }
+        guard let mid = await importedId(URL(fileURLWithPath: f.path), name: f.name) else { return false }
+        await addToRoster(mid)
+        return error == nil
+    }
+
+    /// Choose a File... in the picker for "Models for each step": add the file, don't switch to it.
+    func addFileToRoster() async -> Bool {
+        guard let u = chooseModelFile() else { return false }
+        error = nil
+        guard let mid = await importedId(u) else { return false }
+        await addToRoster(mid)
+        return error == nil
     }
 
     func chooseModelFile() -> URL? {
@@ -1638,7 +1759,7 @@ final class AppModel: ObservableObject {
 
     func engineFix(_ f: EngineFix) async {
         switch f {
-        case .chooseModel: windows.showSettings()
+        case .chooseModel: chooseModel()
         case .useUnsloth: await useUnsloth()
         case .startUnsloth: await startUnslothFirst()
         case .freeMemory: await retryEngine()

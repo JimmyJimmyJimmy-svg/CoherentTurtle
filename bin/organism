@@ -44,10 +44,17 @@ usage: organism <command> [args]   (every command takes --help)
   image models|get|ask|jobs|make    pictures from open image models (stable-diffusion.cpp), one step of the work
   app add|list|open|calls|set|revoke|remove
                                     apps Turtle builds, served on this machine, using its model, pictures and browser
+  assess new|add|verdict|check       "done" needs evidence for every requirement, judged by another session
+  video <command>                   3D / motion video made step by step: script, storyboard, frames checked, render
   mesh explain|on|status|invite|join|ping|sync|block|remove|ledger|card|pause|leave
                                     opt-in turtle-to-turtle pings (off until you agree; see explain)
   mesh project explain|on|new|invite|look|join|admit|sync|show|wall|deliver|accept|cut|leave|record
                                     turtle projects over a shared folder (nothing is run)
+  confine run|selftest|profile|attack
+                                    run someone else's code (a returned part's check) confined: no network, no
+                                    private files, writes only to a scratch copy; nothing runs if the self-test fails
+  router status|connect|revoke|cap|prices|files|forget|asks|show|ask|agree|cancel|send
+                                    opt-in: one part of a job to a frontier model you connected (asks first)
   sensors drift|host                discipline-drift sensor / host watchdog (file surprises)
   cron print|install [--yes]        the generic crontab for this organism
   backup|restore                    archive the organism / restore it into an empty directory
@@ -128,7 +135,11 @@ case "$cmd" in
   model)     exec $PY "$KIT/core/model/model.py" "$@" ;;
   image)     exec $PY "$KIT/core/model/image.py" "$@" ;;
   app)       exec $PY "$KIT/core/runtime/runtime.py" "$@" ;;
+  assess)    exec $PY "$KIT/core/runtime/assess.py" "$@" ;;
+  video)     exec $PY "$KIT/core/video/video.py" "$@" ;;
   mesh)      exec $PY "$KIT/core/mesh/mesh.py" "$@" ;;
+  router)    exec $PY "$KIT/core/router/router.py" "$@" ;;
+  confine)   exec $PY "$KIT/core/turtle/confine.py" "$@" ;;
   context)   exec $PY "$KIT/lib/context_budget.py" "$@" ;;
   sensors)
     sub="${1:-}"; [[ $# -gt 0 ]] && shift

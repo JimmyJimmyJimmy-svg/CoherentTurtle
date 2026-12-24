@@ -177,6 +177,11 @@ A contact card is `{"protocol": "turtle-mesh-1", "name", "public_key", "fingerpr
 it and it cannot be pinged. Turtle lists Jimmy, the Originator turtle run by Turtle's creator, as a card when the
 mesh is turned on (`core/mesh/jimmy.json`); it has no special powers and can be removed.
 
+Since 0.1.8 Jimmy's card may also carry `net`, Jimmy's transport binding signed by Jimmy's key (NET.md section 9).
+With it, and only after the person's own separate yes ("Connect to Jimmy"), the card becomes an ordinary internet
+link: the link secret travels in a knock to Jimmy's door, and the link then carries hello, ping, pong, card and uncard
+notes exactly as in section 4. `msg` and `invite` notes are not kept on this link, either side.
+
 ## 11. Known limits
 
 - **The invite code is the whole secret.** Anyone who sees the code before the intended person uses it can join in

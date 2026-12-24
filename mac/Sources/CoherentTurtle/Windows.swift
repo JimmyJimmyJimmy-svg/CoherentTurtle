@@ -10,6 +10,7 @@ final class Windows {
     private var settings: NSWindow?
     private var panel: NSWindow?
     private var live: NSWindow?
+    private var asks: NSWindow?
 
     init(model: AppModel) { self.model = model }
 
@@ -58,6 +59,14 @@ final class Windows {
         if settings == nil { settings = make("Settings", SettingsView()) }
         show(settings!)
     }
+
+    /// 0.1.8-test.1: what one send to a frontier model would take out of this Mac, and the yes (Frontier.swift).
+    func showAsks() {
+        if asks == nil { asks = make("Waiting for Your Yes", RouterAsksWindow()) }
+        show(asks!)
+    }
+
+    func closeAsks() { asks?.close() }
 
     /// The running task as it happens (opened from the panel or the feed).
     func showLive() {

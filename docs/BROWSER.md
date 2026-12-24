@@ -17,6 +17,7 @@ organism browser capture --routes FILE     # every screen x state x width x them
 organism browser runtime URL ...           # script errors, failed requests, error screens
 organism browser flow    FLOW.json         # a real user journey, including what the page sends
 organism browser review  prepare|status    # independent design review, max 5 passes, then a person
+organism browser assess  SPEC.json         # every requirement checked against evidence; a different session looks
 organism browser slot    status|run        # share the box: browser and dev-server slots, memory guard
 ```
 
@@ -133,6 +134,76 @@ submission is stored with empty attribution, and every API test still passes. Th
 was delivered, check the webhook), with `FLOW_RUN_ID` and `FLOW_REPORT` in its environment. Its exit code counts. A
 journey is only verified when the browser half and the server half both pass. `--save-storage` writes the signed-in
 state only when the whole flow, `--after` included, passed.
+
+## Assess: done needs evidence
+
+A session that built a page can say "done" without proof, and small local models often do. `assess` turns "done"
+into a list of requirements, each checked against evidence gathered in a real browser, and leaves anything that
+needs eyes to a different session. The design (planner, typed steps, executor, then an assessor that checks every
+requirement against evidence before "done") comes from NVIDIA NOCA (github.com/NVIDIA/NOCA, Apache-2.0); no code was
+copied. The rules live in one place, `core/runtime/assess.py` (`organism assess`), shared with other parts.
+
+```bash
+organism browser assess SPEC.json --base URL --out DIR [--width 1440,390] [--theme light,dark]
+organism browser assess-brief DIR [--look]      # the checker's task
+organism assess verdict DIR --file VERDICT.json  # the checker's answer (another session)
+organism assess check DIR                        # exit 0 only when everything is proven
+```
+
+A spec is a task and a list of requirements. Each requirement has an `id`, `says` (what must be true, in plain
+words), `how` and a `page`, optional `steps` (the same step language as [flow](#flow)) and `expect` (facts a machine
+can check). `how` decides who decides:
+
+- `dom`: the facts decide. It needs at least one `expect`.
+- `visual`: someone has to look. The run takes a screenshot (`look_at` a target for an element crop, else the
+  viewport; `"full_page": true` for the whole page).
+- `both`: the facts must pass AND someone has to look.
+
+Facts (targets are found as in flow: `"css"`, `{"role", "name"}`, `{"label"}`, `{"placeholder"}`, `{"text"}`,
+`{"selector"}`): `{"visible": T}`, `{"hidden": T}`, `{"enabled": T}`, `{"disabled": T}`, `{"text": T, "equals" |
+"contains" | "matches": "..."}`, `{"attribute": T, "name": "href", "equals" | "contains" | "matches": "..."}` (or no
+comparison: the attribute is set), `{"count": T, "equals" | "min" | "max": N}`, `{"url": "regex on path+query"}`,
+`{"title": "regex"}`, and `{"request": {"url", "method", "body_has", "body_equals", "status"}}` (a request the page
+really sent; it is watched from before the page opens). Facts are retried for up to 5 seconds while the page settles (see below for `hidden` and `disabled`).
+
+Every requirement runs in a fresh tab at every width and theme. Each fact becomes one piece of evidence with ok yes or
+no and what was actually there ("text of h1 equals "Kitchens that fall apart": NO; observed "Kitchens built to
+last""), and each screenshot becomes evidence with its sha256. Evidence goes in only through `organism assess add`,
+which stamps the session that added it. Pass or fail is set only by the tool itself: `organism assess add --ok yes`
+typed by hand is refused, and an item added by hand without a result waits for another session's look like a
+screenshot does. Like the design review's session check, this mark stops mistakes and shortcuts; it is not a wall
+against a session that sets out to fake the tool. Facts that something is `hidden` or `disabled` must hold for up to 2 seconds before they pass, so an
+element that appears a moment later is not missed. A step that fails, or a page that tries to leave the site under test, fails
+the requirement: an absolute `goto` to another origin is refused before the run, and a navigation away during the run
+is blocked. Exit 0 means every machine check passed; it does not mean done.
+
+Done needs `organism assess check` to say so: every requirement has evidence, no machine check failed, and every
+`visual`/`both` requirement has a passing verdict from a session that gathered none of the evidence and that cites
+that requirement's evidence. A screenshot changed after the verdict reopens it. So a builder cannot mark its own work
+as passed, and a verdict that cites nothing is refused.
+
+Worked example on the fixture site:
+
+```bash
+organism browser fixture 8123 &
+organism browser assess integrations/browser/templates/assess.example.json --base http://127.0.0.1:8123 \
+    --out qa/assess-1 --width 1440,390
+#   ok   home-headline (dom): 6 evidence item(s)
+#   ok   quote-form-sends (dom): 6 evidence item(s)
+#   look hero-look (visual): 2 evidence item(s)
+#   look send-button (both): 6 evidence item(s)
+#   Machine checks pass. Not done yet: now a different session must look: organism browser assess-brief qa/assess-1
+organism assess check qa/assess-1                 # not done: hero-look ... waiting for another session
+# in a DIFFERENT session (the checker):
+organism browser assess-brief qa/assess-1         # what to open, the evidence ids, the verdict shape
+organism assess verdict qa/assess-1 --file verdict.json
+organism assess check qa/assess-1                 # done
+```
+
+`assess-brief --look` asks `organism app look` (a model that can see pictures, when there is one) about each
+screenshot with the requirement as the question. Its answers are shown to the checker and saved in
+`look_notes.json` as context only: they are not evidence and not a verdict. Running `assess` again needs a new
+`--out` folder, so old evidence and verdicts are never mixed with new ones.
 
 ## review
 

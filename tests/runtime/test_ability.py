@@ -19,7 +19,7 @@ from pathlib import Path
 
 KIT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(KIT / "core" / "mesh"), str(KIT / "lib")]
-os.environ["TURTLE_APP_VERSION"] = "0.1.7"
+os.environ["TURTLE_APP_VERSION"] = "0.1.8"
 import ed25519  # noqa: E402
 import mesh  # noqa: E402
 import ability as A  # noqa: E402

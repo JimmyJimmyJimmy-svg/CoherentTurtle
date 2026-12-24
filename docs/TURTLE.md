@@ -209,7 +209,8 @@ Every finished turn is one line in `logs/turns.jsonl`: who, why, what it changed
 | You want | Command (or the console button) |
 |---|---|
 | stop starting new turns / start again | `organism turtle pause` / `resume` |
-| end the turn that is running now | `organism turtle stop-turn` |
+| end the turn that is running now | `organism turtle stop-turn` (a turn you stop is not picked up again by itself; Try Again starts it anew) |
+| drop a task for good: nothing of it is resumed, even after a restart | `organism turtle abandon <task id> [--reason "..."]`; undo: `organism turtle resume-task <task id>`; list: `organism turtle abandoned` |
 | a swarm to go next | `organism turtle pin <swarm>` |
 | a swarm to wait / stop waiting | `organism turtle hold <swarm>` / `release <swarm>` |
 | tell root something now | `organism turtle urgent "..." [--now]` (`--now` winds the current turn down first) |
@@ -225,6 +226,17 @@ swarm wraps up and writes its handover), **do next** and **hold** on each waitin
 terminal once the turtle is installed.
 
 Only you can use these: inside a swarm's session they refuse.
+
+**Abandon Task** (0.1.8): every task in the app's list, the running task in the panel and the Watch window have
+Abandon. It stops the task if it is running (at once, without a handover) and closes everything that could bring it
+back: its queued continuations, the steps its turns queued for other swarms, the walls they wrote, its plan and the
+plan's next step, its waiting pictures, a recovery turn, and the handover and open loops (`HANDOFF.md`,
+`active_loops` in `state.json`) it was the last to write, which are kept aside in Turtle's private state. Turtle
+records the task and every turn of it in its private state (a task cannot change that record) and skips all of it from
+then on: this is a check in the loop, not an instruction to the model. Typing "stop working on the snake game" or
+"don't finish the haiku" in the task box asks whether to abandon that task (or send the words as a new task). **Resume**
+on the abandoned row (`organism turtle resume-task`) reopens what was closed and puts the handover back (next to a newer
+one if one was written since).
 
 To watch it work before installing the service, run `organism turtle run` in a terminal (Ctrl-C stops it; the turn that
 is running is wound down first).
@@ -489,7 +501,14 @@ a hello (name, Turtle version, public key, fingerprint), "are you there" and "ye
   writes only in the mesh folders.
 - **What it sends**: only the ping fields; 100 notes per link per day, counted before a note is written; each turtle keeps
   only its newest 20 notes in a shared folder.
-- **Your record**: `.organism/mesh/ledger.jsonl`, append-only, each row chained to the one before (`organism mesh
+- **Where the keys live**: the mesh folder (your turtle's identity, link codes, links, record, projects) is private
+  state outside the Turtle folder, `~/.local/state/organism/<id>/mesh` (since 0.1.8; an older
+  `.organism/mesh` moves there once, keeping every link). On a Mac a task can neither read nor change it, nor connect
+  to turtle-net's control socket; tasks get no Keychain access at all (so `gh`, git's saved passwords and other Keychain
+  sign-ins do not work inside a task), except sessions run by Claude Code signed in with an account, which keeps its
+  sign-in there and could therefore also reach the app's saved keys; frontier-model API keys are the app's own
+  Keychain items, handed to a command only on stdin.
+- **Your record**: `ledger.jsonl` in the mesh folder, append-only, each row chained to the one before (`organism mesh
   ledger` says whether it is intact). Each turtle records its own side only; there is no score.
 - **Control**: `block`, `resume`, `remove` (Jimmy too), `pause`/`unpause`, `leave --delete` (deletes keys, links,
   record and your notes in shared folders). The app reads new notes about once a minute while it runs.

@@ -138,6 +138,7 @@ struct PanelView: View {
             header
             if m.config.firstRunDone || m.preview {
                 meshBar
+                if m.routerWaiting > 0 { RouterWaitingButton() }
                 tabSwitch
                 switch m.tab {
                 case .now:
@@ -164,6 +165,7 @@ struct PanelView: View {
         }
         .padding(16)
         .frame(width: 380)
+        .modifier(AbandonConfirm(from: "panel"))
         // whether the panel is on screen is asked of its window (review M9), not counted from appear/disappear
         .background(WindowReader { w in m.watchPanel(w) })
         .onAppear {
@@ -264,6 +266,7 @@ struct PanelView: View {
         Card(tint: m.mood == .problem ? .red : m.mood == .waiting ? .orange : .clear) {
             Text(Presenter.headline(m.state, error: nil)).font(.subheadline)
                 .fixedSize(horizontal: false, vertical: true)
+            ActivityDetails(items: Presenter.activityItems(m.state))
             if let n = m.state?.now {
                 CrawlingTurtle()
                 HStack {
@@ -271,6 +274,10 @@ struct PanelView: View {
                     Spacer()
                     Button("Watch") { m.windows.showLive() }.controlSize(.small)
                     Button("Stop Task") { Task { await m.stopTask() } }.controlSize(.small)
+                    if let rq = m.runningRequest {
+                        Button("Abandon") { m.askAbandon(rq) }.controlSize(.small)
+                            .help("Stop this task for good: \(m.turtleName) will not go back to it")
+                    }
                 }
             } else if m.mood == .problem && m.state?.loopRunning == false {
                 Button("Start \(m.turtleName)") { Task { await m.startTurtle() } }.buttonStyle(.borderedProminent).controlSize(.small)
@@ -282,7 +289,7 @@ struct PanelView: View {
             } else if Presenter.ownEngineDown(m.state?.waitingOn) {
                 ModelDownButtons()
             } else if Presenter.needsModel(m.state?.waitingOn) {
-                Button("Choose a Model...") { m.windows.showSettings() }.buttonStyle(.borderedProminent).controlSize(.small)
+                Button("Choose a Model...") { m.chooseModel() }.buttonStyle(.borderedProminent).controlSize(.small)
             }
             if m.needsApproval {
                 HStack {
@@ -362,6 +369,7 @@ struct RequestRow: View {
         case "working": return ("tortoise.fill", .green)
         case "done": return ("checkmark.circle.fill", .green)
         case "stopped": return ("minus.circle.fill", .secondary)
+        case "abandoned": return ("xmark.circle", .secondary)
         case "failed": return ("exclamationmark.circle.fill", .orange)
         default: return ("clock", m.state?.waitingOn != nil ? .orange : .secondary)
         }
@@ -407,6 +415,14 @@ struct RequestRow: View {
             if r.state == "working" {
                 Button { m.windows.showLive() } label: { Image(systemName: "eye") }
                     .buttonStyle(.borderless).help("Watch \(m.turtleName) at work").accessibilityLabel("Watch \(m.turtleName) at work")
+            }
+            if Presenter.canAbandon(r) {
+                Button { m.askAbandon(r) } label: { Image(systemName: "xmark.bin") }
+                    .buttonStyle(.borderless).help("Abandon: \(m.turtleName) will not go back to this task")
+                    .accessibilityLabel("Abandon task: \(r.asked ?? "")")
+            } else if r.state == "abandoned" {
+                Button("Resume") { Task { await m.resumeTask(r) } }.buttonStyle(.borderless).font(.caption)
+                    .help("Bring this task back: \(m.turtleName) picks it up again")
             }
             if let t = r.turnId, let res = m.state?.results?.first(where: { $0.turnId == t }), let o = res.open {
                 Button { m.open(path: o) } label: { Image(systemName: "arrow.up.forward.square") }
@@ -483,7 +499,7 @@ struct FailureDetails: View {
                     if working { ProgressView().controlSize(.small) }
                 }
                 if reasonKind == "engine_problem" {       // the model engine could not run the model (C3)
-                    Button(Presenter.engineFixLabel(.chooseModel)) { m.windows.showSettings() }
+                    Button(Presenter.engineFixLabel(.chooseModel)) { m.chooseModel() }
                 }
                 if !(details ?? []).isEmpty {
                     Button(open ? "Hide Details" : "Show Details") { open.toggle() }
@@ -536,7 +552,8 @@ struct ResultRow: View {
                 Text(r.title ?? r.asked ?? "").font(.callout).lineLimit(2)
                 Text(meta).font(.caption).foregroundColor(.secondary)
                 if r.failed {
-                    FailureDetails(reason: r.reason, details: r.details, log: r.log, again: r.asked,
+                    FailureDetails(reason: r.reason, details: r.details, log: r.log,
+                                   again: r.kind == "image" ? r.asked : r.again,
                                    reasonKind: r.reasonKind, needsFolder: r.needsFolder)
                 } else if let f = Presenter.wantedFolder(r.needsFolder) {
                     FailureDetails(reason: nil, details: nil, log: nil, again: nil, needsFolder: f, finished: true)
@@ -919,6 +936,25 @@ struct CrawlingTurtle: View {
     }
 }
 
+/// The other things the running step is doing, by what they are (the task it serves, notes it reads): folded under
+/// "Details" so the headline stays one line (owner 2026-12-23: name the work, never "+1 more").
+struct ActivityDetails: View {
+    let items: [String]
+    var body: some View {
+        if !items.isEmpty {
+            DisclosureGroup("Details") {
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(items, id: \.self) { line in
+                        Text(line).font(.caption).foregroundColor(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+            .font(.caption)
+        }
+    }
+}
+
 /// What Turtle is doing right now, step by step, and how long since it last did anything.
 struct LiveView: View {
     @EnvironmentObject var m: AppModel
@@ -926,7 +962,8 @@ struct LiveView: View {
         VStack(alignment: .leading, spacing: 12) {
             if let l = m.live, l.running == true {
                 Text(Presenter.liveTitle(l)).font(.headline).lineLimit(3)
-                    .help(l.asked ?? "")
+                    .help(l.activity?.task ?? l.request ?? "")
+                ActivityDetails(items: (l.activity?.items ?? []).filter { !$0.isEmpty })
                 CrawlingTurtle()
                 let act = Presenter.activity(l, name: m.turtleName)
                 Text(Presenter.liveMeta(l)).font(.caption).foregroundColor(.secondary)
@@ -956,6 +993,10 @@ struct LiveView: View {
                 Spacer(minLength: 0)
                 HStack {
                     Spacer()
+                    if let rq = m.runningRequest {
+                        Button("Abandon Task") { m.askAbandon(rq, from: "watch") }
+                            .help("Stop this task for good: \(m.turtleName) will not go back to it")
+                    }
                     Button("Stop Task") { Task { await m.stopTask() } }
                 }
             } else {
@@ -966,7 +1007,35 @@ struct LiveView: View {
         }
         .padding(20)
         .frame(width: 480, height: 460, alignment: .topLeading)
+        .modifier(AbandonConfirm(from: "watch"))
         .onDisappear { m.stopLive() }
+    }
+}
+
+/// Abandon Task's question (0.1.8-test.7): abandon for good, or (when the words came from the task box) send them as
+/// a new task after all. Shown only in the window that asked, and never in the menu-bar window: that window closes as
+/// soon as the question takes the keyboard, taking the question with it, so its buttons could not be clicked (owner,
+/// test.7). A question asked there is shown by the Turtle window instead (AppModel.askAbandon opens it).
+struct AbandonConfirm: ViewModifier {
+    @EnvironmentObject var m: AppModel
+    @Environment(\.inPanelWindow) var inPanelWindow
+    let from: String
+
+    func body(content: Content) -> some View {
+        let menuBar = from == "panel" && !inPanelWindow
+        let shown = Binding<Bool>(get: { Presenter.showsAbandonQuestion(asked: m.abandonAsk?.from, here: from,
+                                                                        menuBarWindow: menuBar) },
+                                  set: { if !$0 && !menuBar && m.abandonAsk?.from == from { m.abandonAsk = nil } })
+        return content.alert("Abandon this task?", isPresented: shown, presenting: m.abandonAsk) { a in
+            Button("Abandon Task", role: .destructive) { Task { await m.abandon(a) } }
+            if let typed = a.typed {
+                Button("Send as a New Task") { m.abandonAsk = nil; Task { await m.submit(typed) } }
+            }
+            Button("Cancel", role: .cancel) { m.abandonAsk = nil }
+        } message: { a in
+            Text("\"\(Presenter.oneLine(a.asked, max: 120))\"\n\n\(m.turtleName) stops it now and will not go back to it, "
+                 + "even after a restart. You can bring it back with Resume.")
+        }
     }
 }
 
@@ -1164,8 +1233,8 @@ struct SettingsView: View {
     @State private var cap = ""
     @State private var confirmRemove = false
     @State private var confirmFresh = false
-    @State private var finderShown = false
-    @State private var deletePlan: DeletePlan?
+    /// the one model picker (ModelPickerSheet), for the model in use or for "Models for each step"
+    @State private var picker: PickerMode?
 
     var body: some View {
         Form {
@@ -1188,11 +1257,11 @@ struct SettingsView: View {
             AppsSection()
             MeshSection()
             ProjectsSection()
-            ModelSection(finderShown: $finderShown)
-            DownloadedModelsSection(finderShown: $finderShown, plan: $deletePlan)
+            ModelSection(picker: $picker)
             Section("Models for each step") {
-                RosterList()
+                RosterList(picker: $picker)
             }
+            FrontierModelsSection()
             PicturesSection()
             Section("Background") {
                 Toggle("Start \(m.turtleName) when I log in", isOn: Binding(get: { m.config.startAtLogin },
@@ -1238,14 +1307,13 @@ struct SettingsView: View {
         .formStyle(.grouped)
         .frame(width: 480, height: 680)
         .task { await m.loadName(reset: true); await m.loadAccess(); await m.loadModels() }
+        .onAppear { openPickerIfAsked(m.showPicker) }
+        .onChangeOf(m.showPicker) { v in openPickerIfAsked(v) }
         .sheet(isPresented: $confirmFresh) {
             StartFreshSheet(shown: $confirmFresh).environmentObject(m)
         }
-        .sheet(isPresented: $finderShown) {
-            ModelFinderSheet(shown: $finderShown).environmentObject(m)
-        }
-        .sheet(item: Binding(get: { deletePlan.map { PlanBox(plan: $0) } }, set: { deletePlan = $0?.plan })) { box in
-            DeleteModelSheet(plan: box.plan) { deletePlan = nil }.environmentObject(m)
+        .sheet(item: $picker) { mode in
+            ModelPickerSheet(mode: mode, close: { picker = nil }).environmentObject(m)
         }
         .confirmationDialog("Remove Coherent Turtle?", isPresented: $confirmRemove) {
             Button("Remove App, Keep Models and Folder") { Task { await m.remove(deleteModels: false, deleteOrganism: false) } }
@@ -1261,11 +1329,20 @@ struct SettingsView: View {
             Text("\(m.turtleName) stops and no longer starts when you log in. Then drag the app to the Trash.")
         }
     }
+
+    /// Choose a Model... in the panel (AppModel.chooseModel): show the picker once, then clear the request.
+    func openPickerIfAsked(_ asked: Bool) {
+        guard asked else { return }
+        m.showPicker = false
+        picker = .use
+    }
 }
 
 /// The text models Turtle may use, each with what it is for; Turtle picks one per step and switches between steps.
 struct RosterList: View {
     @EnvironmentObject var m: AppModel
+    /// Add a Model... opens the one model picker in its "add" mode (it shows why a model can't run here)
+    @Binding var picker: PickerMode?
     var body: some View {
         let rows = m.roster?.textModels ?? []
         VStack(alignment: .leading, spacing: 6) {
@@ -1300,29 +1377,7 @@ struct RosterList: View {
                     }
                 }
             }
-            // chat models that run here (C4); a chat model that cannot run is listed with why, not offered
-            let addable = m.models.filter { $0.offerable && !(m.roster?.has($0.id) ?? false) }
-            let cannot = m.models.filter { $0.here == true && $0.isChat && $0.runsHere == false && !(m.roster?.has($0.id) ?? false) }
-            Menu("Add a Model") {
-                if !addable.isEmpty {
-                    Section("On this Mac") {
-                        ForEach(addable) { x in
-                            Button(Presenter.friendlyName(x.name ?? x.id)) { Task { await m.addToRoster(x.id) } }
-                        }
-                    }
-                }
-                if !cannot.isEmpty {
-                    Section("Can't run here") {
-                        ForEach(cannot) { x in
-                            Button(Presenter.friendlyName(x.name ?? x.id) + ": " + (x.why ?? "not on this Mac's engine")) {}
-                                .disabled(true)
-                        }
-                    }
-                }
-                Button("Choose a File...") { Task { _ = await m.importOrPick() } }
-                Button("Look in a Folder...") { Task { await m.lookInFolder() } }
-            }
-            .controlSize(.small).fixedSize()
+            Button("Add a Model...") { picker = .addToRoster }.controlSize(.small)
             Text(RosterList.note(count: rows.count, switchSec: m.roster?.swaps?.medianSec, name: m.turtleName))
                 .font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
         }
@@ -1507,7 +1562,7 @@ struct ModelDownButtons: View {
             HStack(spacing: 8) {
                 Button("Restart the Model") { Task { await m.restartModel() } }
                     .buttonStyle(.borderedProminent).disabled(m.busy != nil)
-                Button(Presenter.engineFixLabel(.chooseModel)) { m.windows.showSettings() }
+                Button(Presenter.engineFixLabel(.chooseModel)) { m.chooseModel() }
                 Button("Try Now") { Task { await m.tryModelNow() } }.disabled(m.busy != nil)
             }
             .controlSize(.small)

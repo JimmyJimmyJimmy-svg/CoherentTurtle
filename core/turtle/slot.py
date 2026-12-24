@@ -425,7 +425,10 @@ def run_model_session(root: Path, who: str, cmd: list[str], **kw):
     env = dict(kw.pop("env", None) or os.environ)
     env.update(env_add)
     r, t0 = None, time.time()
+    guard = None
     try:
+        if pre is None:                 # macOS: no PR_SET_PDEATHSIG
+            guard = _console_guard(root, s.turn)
         r = subprocess.run(prefix + cmd, env=env, preexec_fn=pre, **kw)
     finally:
         # review S8: record spend even on a timeout (cost unknown then: minutes only); end anything it left behind
@@ -440,11 +443,75 @@ def run_model_session(root: Path, who: str, cmd: list[str], **kw):
         except Exception:
             pass
         s.release()
+        if guard is not None:
+            try:
+                os.write(guard, b"done")       # ended here: the guard leaves quietly
+            except OSError:
+                pass
+            finally:
+                try:
+                    os.close(guard)
+                except OSError:
+                    pass
         try:
             (root / ".organism" / "turtle" / "yield.json").unlink()
         except OSError:
             pass
     return r
+
+
+_GUARD = r"""
+import os, sys
+from pathlib import Path
+fd, kit, root, turn = int(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4]
+sys.path.insert(0, os.path.join(kit, "core", "turtle"))
+import slot                         # now: an app update may replace the bundle before the console dies
+got = b""
+while True:
+    try:
+        b = os.read(fd, 64)
+    except InterruptedError:
+        continue
+    except OSError:
+        b = b""
+    if not b:
+        break
+    got += b
+if b"done" not in got:              # the console died before it ended the session: end the session now
+    slot.sweep(Path(root), turn, grace=3)
+"""
+
+
+def _console_guard(root: Path, turn: str) -> "int | None":
+    """Where a child cannot be made to die with its parent (macOS has no PR_SET_PDEATHSIG): a small watcher holding
+    the read end of a pipe whose write end only the console holds. The console closes it with "done" after its own
+    sweep; if the console dies first (killed, crashed) the kernel closes it without "done" and the watcher ends every
+    process carrying this turn's marker, so the model session still dies with the console (review F2; test_turtle
+    'its model session died with it' was red on every Mac run since 0.1.7). Returns the write end, or None."""
+    import subprocess
+    try:
+        rfd, wfd = os.pipe()
+    except OSError:
+        return None
+    try:
+        os.set_inheritable(rfd, True)
+        env = {k: v for k, v in os.environ.items() if k != MARK}      # the watcher is never itself marked
+        w = subprocess.Popen([sys.executable, "-I", "-B", "-c", _GUARD, str(rfd), str(KIT), str(root), turn],
+                             pass_fds=(rfd,), env=env, start_new_session=True, stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True)
+        import threading
+        threading.Thread(target=w.wait, daemon=True).start()      # reaped when it ends: no zombie, no warning
+    except Exception:
+        os.close(wfd)
+        wfd = None
+    finally:
+        os.close(rfd)
+    try:
+        if wfd is not None:
+            os.set_inheritable(wfd, False)      # the model session must not hold it open after the console dies
+    except OSError:
+        pass
+    return wfd
 
 
 YIELD_SEC = 120     # review C9 (d): a console request reserves the next slot briefly, not for 10 minutes

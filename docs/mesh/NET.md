@@ -4,7 +4,8 @@ Status: **Turtle 0.1.6 milestones N1 + N2 + N3, PRELIMINARY.** Built and tested 
 only; N3 adds pings over turtle-net, one consent, code-first connect and the app screens (section 8). No public
 hives yet (N5). The turtle relay (N4) is section 4. Written by one session of one model; the
 independent check is the 0.1.6 release gate (N6). Implementation: `core/mesh/turtle-net/` (Rust), `core/mesh/net.py`,
-the internet-carrier section of `core/mesh/project.py`. Tests: `tests/runtime/test_mesh3.py`.
+the internet-carrier section of `core/mesh/project.py`. Tests: `tests/runtime/test_mesh3.py`. Connect to Jimmy
+(0.1.8) is section 9 (`tests/runtime/test_mesh_jimmy.py`).
 
 ## 1. What changes and what does not
 
@@ -34,7 +35,7 @@ off: no UPnP/NAT-PMP port mapping on the router and no public address lookup; it
   64 KiB, are written once (never replaced, `O_NOFOLLOW`, no symlinked folders), and count against per-peer caps of
   8 MiB and 2,000 files per day; a peer may make 600 requests per minute.
 - **Control.** JSON lines on `<mesh>/net/ctl.sock` (0600 in a 0700 folder): `status`, `config`, `sync`,
-  `pair_open`, `pair_join`, `pair_result`, `stop`.
+  `pair_open`, `pair_join`, `pair_result`, `stop`; since 0.1.8 also `knock`, `knocks`, `seen` (section 9).
 - **Lifetime.** `net.py` starts turtle-net only while projects are on, internet connections are agreed to (section
   5), and an internet project, a turtle linked by code or a waiting code needs it; otherwise it stops it. With the
   mesh off nothing listens. turtle-net writes `turtle-net.pid` and exits by itself when its control socket is removed
@@ -196,3 +197,108 @@ relay fallback, relay from `core/mesh/relay_default.json` (the turtle relay, sec
 (ID, record, full text, leave) and Advanced (relay, Relay only, limits, shared-folder links). The Wi-Fi-style menu:
 switch, connections, New Connection, Start a Project, Details. Projects start over the internet by default (shared
 folder under More options). Tests: `tests/runtime/test_mesh3.py` (N3 section).
+
+## 9. Connect to Jimmy (0.1.8, PRELIMINARY)
+
+Owner ask (2026-12-23): turtles whose owners turn the mesh on AND say yes to Jimmy appear in Jimmy's mesh view. A turtle
+that only turned the mesh on never reaches Jimmy. Tests: `tests/runtime/test_mesh_jimmy.py` (end to end on loopback with
+a test Jimmy, plus Jimmy-side checks without the network).
+
+**No relay change.** The relay and rendezvous are untouched (old relays work, nothing new is stored there). The user's
+turtle dials Jimmy's turtle-net directly by its endpoint id, through the relay like any peer.
+
+**Jimmy's card.** `core/mesh/jimmy.json` gains `net`: Jimmy's transport binding (`endpoint`, `relay`, `not_after`, `sig`;
+the same object as in pairing cards, signed by Jimmy's mesh key with `turtle-mesh-2|transport|`). It is made on Jimmy's
+own turtle with `organism mesh jimmy export` (good for a year; it names that turtle's `net/transport.key`, which must
+be kept). Without a `net` that checks out against `public_key`, Connect to Jimmy is unavailable ("This copy of Turtle
+doesn't have Jimmy's internet address yet").
+
+**Who can answer as Jimmy.** Only the holder of Jimmy's transport key: the QUIC handshake to that endpoint id proves it,
+and the binding proves Jimmy's mesh key vouched for that endpoint. The relay forwards encrypted QUIC only. Jimmy's first
+hello must then be signed by the key in the card, or the link pauses (as on every link). A card whose binding is signed
+by another key, or whose endpoint was swapped under Jimmy's signature, is refused before anything is sent.
+
+**The user's yes.** Its own lines and version (`organism mesh jimmy show`; `JIMMY_LINES` in mesh.py), separate from the
+one consent and recorded as `consent.jimmy_link` (the one consent's version and the ping text are unchanged, so nobody
+is asked again). What Jimmy sees: the turtle's name, its Turtle version and ID (key fingerprint), whether it is online,
+its ability card if the person shares it; never files, prompts, chats or work; Jimmy sees the Mac's internet address
+unless Hide my internet address is on. If Jimmy's owner shares Jimmy's ability card, it goes to every joined turtle
+(the ordinary card rules: it is sent to every live link).
+`organism mesh jimmy connect --agree V` (the app: Settings > Turtle mesh > Connect to Jimmy...) needs the mesh on and
+the one consent current.
+
+**The knock.** turtle-net ALPN `turtle-net/knock/1`: one bi stream, one length-prefixed JSON card (at most 16 KiB),
+one JSON line back (`{"ok":true}` or `{"error":...}`), then the connection closes. The knock card is
+`{"kind":"turtle-jimmy-knock","v":1,"card":<ping card with the new link secret>,"seq":<how far we read Jimmy's notes>}`.
+The user's turtle opens the link at once (role a, state waiting, its hello in its outbox, Jimmy's endpoint on its
+allow-list) and knocks. Knocks and goodbyes are sent after the mesh lock is released (`net.run_after`), so a slow Jimmy
+never holds up other mesh commands. Until Jimmy's hello arrives (or while knocks fail) the turtle knocks again on a sync
+after 5, 15, then every 60 minutes (a knock lost when Jimmy's turtle-net restarted is redone this way); once connected,
+once a day (Jimmy refreshes it, or re-adds it numbering after `seq`). Status: **Connected to Jimmy** (Jimmy's hello
+arrived), **Waiting for Jimmy** with a plain reason (Jimmy could not be reached; Jimmy is not taking new turtles right
+now; or, after two knocks with no hello, "Jimmy hasn't answered yet"), **Not connected**.
+
+**Jimmy's door.** Open only on the turtle whose mesh key equals the card's `public_key`, while its mesh is on, agreed,
+not paused, and internet connections are agreed (`config` carries `"door": true`; any other turtle refuses the knock
+ALPN right after the handshake, like any unknown connection). turtle-net only queues knocks in memory: at most 256
+waiting, 10 per knocking endpoint id per hour, 16 KiB each, the request within 10 s. The toolkit drains them on every
+sync (`knocks`) and checks each: exact fields, the ping card's signature and binding, the knock came from the endpoint
+the binding names, not Jimmy's own key, not a key Jimmy's owner paused. A good knock makes an ordinary internet link,
+**live at once** (the key is proven by the knock), marked **Joined via Jimmy**; Jimmy says hello. Refused knocks are
+counted (`jimmy.refused_today` in status), not written to the record one by one, and the list is saved once per pass.
+
+Caps, because identities cost nothing:
+- **300 new joiners a day, 1,000 held.** When 1,000 are held, a new joiner takes the place of the oldest one that
+  never once reached Jimmy, else of one offline for over a week; if there is none, Jimmy is full. A joiner that never
+  reached Jimmy is removed after 2 days, one that did after 30 days of silence; knocks do not count as being heard
+  from (anyone can knock), so daily re-knocks cannot keep a fake joiner alive. When the day's joins are used up or
+  Jimmy is full, `config` carries `"door_full": true` and turtle-net answers knocks from new turtles at once with
+  "Jimmy is not taking new turtles right now" (joined turtles' own knocks still pass), which the user sees.
+- **Small budgets per joiner** (turtle-net per-peer `day_bytes` 64 KiB, `day_files` 64, `max_file` 4 KiB, set by the
+  toolkit for joined links only; other links keep 8 MiB, 2,000 files, 64 KiB). Jimmy keeps a joiner's newest 8 notes,
+  no `msg` or `invite` notes, and deletes any other file in its mailbox.
+- **Load.** turtle-net pulls at most 32 peers at once; a joiner quiet for an hour is pulled every 15 minutes
+  (`pull_every`) until it reaches Jimmy again; at most 8 knock connections are served at once after the handshake (on
+  top of the 16 handshakes); the `seen` and pull-time maps keep only listed peers.
+
+Nothing a joiner sends can run anything or change a setting (section 4 of PROTOCOL.md).
+
+**Online, offline, gone.** turtle-net records when each listed peer last asked it for anything (`seen`); a joined
+turtle's turtle-net pulls Jimmy every 30 s while the user's Turtle runs. Jimmy shows it **online** (green) if it reached
+Jimmy, or a note arrived, in the last 5 minutes, else **grey: Offline, last seen ...**. A turtle not heard from for 30
+days is **removed** (it re-joins on its next daily knock).
+
+**Ways out (user side).** Disconnect (`jimmy disconnect`), turning the mesh off or pausing it, pausing the Jimmy
+contact (block), Remove Jimmy, and Leave each send a **goodbye** through the door: `{"kind":"turtle-jimmy-bye","v":1,"pub","tag","at","sig"}`, signed by the
+user's mesh key with `turtle-mesh-1|jimmy-bye|`; Jimmy removes that link only if the signature matches the link's key.
+The goodbye is not a mesh-1 note kind, so no older turtle ever receives an unknown kind. It is sent only if turtle-net is
+already running (it is not started just to say goodbye). Whether or not Jimmy is reachable, the link is then cut on the
+user's Mac (its notes removed, Jimmy dropped from the allow-list, the contact card kept). Off and pause keep the yes:
+turning the mesh back on reconnects; a paused Jimmy contact stays paused here and Resume joins again; Disconnect,
+Remove Jimmy and Leave withdraw the yes.
+If Jimmy never heard the goodbye, the turtle shows grey on Jimmy's side and is removed after 30 days, or replaced at
+once if the same turtle joins again.
+
+**Known limits.**
+- Jimmy's endpoint id is in every copy of the card, so anyone can start a handshake with Jimmy's Mac; the 16-handshake
+  cap and the knock caps above bound the cost, and the section 4 note about iroh NAT traversal applies to Jimmy's
+  Mac in full. Jimmy should run with Hide my internet address on.
+- Knock caps are per endpoint id, which costs nothing to make; many ids can fill the 256-knock queue between syncs
+  or use up the 300 joins a day (denial of joining for that day; real users are told "not taking new turtles" and
+  retry hourly). Fake joiners cannot hold the 1,000 places: ones that never reach Jimmy make room. A fake that runs a
+  real turtle-net and keeps pulling is, to Jimmy, an online turtle. Nothing a joiner does reaches past its own link.
+- Jimmy still pulls every active joiner every 30 s (32 at a time); with hundreds of active joiners that is a lot of
+  connections from one Mac. Not measured.
+- `organism mesh jimmy export` must be re-run and the card shipped again when the binding nears its year, or if
+  Jimmy's `net/transport.key` is lost; old copies of Turtle then show Waiting for Jimmy until updated.
+- The ping explanation's "Jimmy" section ("Nothing is sent to Jimmy and Jimmy is not told") is unchanged: it is hashed
+  into the ping version, and changing a word would ask every turtle to agree again (messages and the one consent need
+  the current version). It stays true until the separate yes, whose own text says what Jimmy sees. Adding the
+  "unless you choose Connect to Jimmy" clause needs that version bump (owner's call).
+
+| Rule | Change | Test (test_mesh_jimmy.py) |
+|---|---|---|
+| NB-15 the gateway is code | Jimmy's turtle accepts one more ALPN, only on Jimmy, only knocks, queued as data for the toolkit's checks | `test_a_fake_jimmy_is_refused` (door closed elsewhere, knock from a wrong address refused) |
+| NB-12 the kill is ours | Disconnect / off / remove / leave cut the link locally even if Jimmy is unreachable | `test_cut_here_even_when_jimmy_is_unreachable_and_offline_jimmy_shows_waiting` |
+| NB-8 key is continuity | Jimmy is recognised by the bundled key only; a different key or a moved binding is refused | `test_a_fake_jimmy_is_refused` |
+| NB-14 intake within capacity | Knock queue, per-id and daily join caps, 1,000 held with room made from never-online joiners, small per-joiner budgets, pull back-off, no messages kept | `JimmyChecks.test_daily_and_total_caps`, `test_full_jimmy_makes_room_from_never_online_joiners_first`, `test_paused_joiner_is_never_replaced_and_joiners_get_a_small_budget`, `test_a_refused_join_is_explained_on_the_users_side` |

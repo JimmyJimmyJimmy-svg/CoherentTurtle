@@ -94,6 +94,76 @@ final class ModelFinderTests: XCTestCase {
         XCTAssertEqual(n.buttonLabel, "Use It")
     }
 
+    /// 0.1.8-test.4: hub rows (trusted Hugging Face accounts) with other sizes, hub_notes and work_context
+    /// (trimmed from reports/SAMPLE_finder_018_test4.json, a 32 GB Mac with no model yet).
+    func testDecodesHubRowsAndOtherSizes() {
+        let json = """
+        {"machine": {"total_mb": 32768, "budget_mb": 27852, "apple_silicon": true}, "current": null,
+         "rows": [
+          {"id": "inkling-2-mini--unsloth--ud-q4_k_xl", "name": "Inkling 2 Mini (UD-Q4_K_XL)", "family": "inkling-2-mini",
+           "badge": {"key": "inkling", "label": "Inkling", "initial": "I", "tone": 5, "logo": null},
+           "format": "gguf", "quant": "UD-Q4_K_XL", "size_gb": 16.4, "context_max": 262144,
+           "fit": {"state": "fits", "context": 262144, "why": "fits this Mac at 256K of context"},
+           "here": false, "in_use": false, "source": "hub", "experimental": false, "tested": false,
+           "licence": "Apache-2.0", "for": "a strong mixture-of-experts model for 16-32 GB Macs", "tags": [],
+           "account": "unsloth", "repo": "unsloth/Inkling-2-Mini-GGUF", "catalog_id": null,
+           "other_sizes": [
+            {"id": "inkling-2-mini--unsloth--ud-q8_k_xl", "quant": "UD-Q8_K_XL", "size_gb": 21.3,
+             "fit": {"state": "fits", "context": 131072, "why": "fits this Mac at 128K of context"}},
+            {"id": "inkling-2-mini--unsloth--q8_0", "quant": "Q8_0", "size_gb": 27.6,
+             "fit": {"state": "wont_fit", "context": null, "why": "needs about 28.9 GB of memory and this Mac has about 27.2 GB for models"}}
+           ]},
+          {"id": "qwen3.5-9b", "name": "Qwen3.5 9B (Q4_K_M)",
+           "badge": {"key": "qwen", "label": "Qwen", "initial": "Q", "tone": 0, "logo": null},
+           "format": "gguf", "quant": "Q4_K_M", "size_gb": 5.3, "context_max": 65536,
+           "fit": {"state": "fits", "context": 65536, "why": "fits this Mac at 64K of context"},
+           "here": true, "in_use": false, "source": "catalog", "experimental": false, "tested": true, "tags": []},
+          {"id": "tiny--unsloth--q4_k_m", "name": "Tiny (Q4_K_M)",
+           "badge": {"key": "other", "label": "Model", "initial": "·", "tone": -1, "logo": null},
+           "quant": "Q4_K_M", "size_gb": 1.1, "context_max": 16384,
+           "fit": {"state": "wont_fit", "context": 16384, "why": "runs only at 16K of context here; Turtle needs 32K"},
+           "here": false, "in_use": false, "source": "hub", "account": "unsloth"}
+         ],
+         "count_all": 16, "advice": null, "suggestion": null, "hub_notes": [], "work_context": 32768}
+        """
+        let f = try! ModelFinder.decode(Data(json.utf8))
+        XCTAssertEqual(f.workContext, 32768)
+        XCTAssertEqual(f.hubNotes, [])
+        let hub = f.rows[0]
+        XCTAssertEqual(hub.source, "hub")
+        XCTAssertEqual(hub.account, "unsloth")
+        XCTAssertEqual(hub.repo, "unsloth/Inkling-2-Mini-GGUF")
+        XCTAssertEqual(hub.family, "inkling-2-mini")
+        XCTAssertNil(hub.catalogId)
+        XCTAssertEqual(hub.fit.context, 262144)
+        XCTAssertEqual(ModelFinder.contextLine(hub.fit), "Runs at 256K context")
+        XCTAssertEqual(hub.sourceLine, "from unsloth · 16.4 GB download")
+        XCTAssertEqual(hub.otherSizes?.count, 2)
+        XCTAssertEqual(hub.otherSizes?[0].fit?.context, 131072)
+        XCTAssertEqual(hub.otherSizes?[0].label, "UD-Q8_K_XL · 21.3 GB · 128K")
+        XCTAssertEqual(hub.otherSizes?[1].runs, false)
+        XCTAssertTrue(hub.otherSizes?[1].label.hasPrefix("Q8_0 · 27.6 GB: needs about 28.9 GB") ?? false)
+        // a model that fails only the 32K floor still says the context it would get
+        XCTAssertEqual(ModelFinder.contextLine(f.rows[2].fit), "Would run at only 16K context")
+        let get = ModelFinder.toGet(f.rows)
+        XCTAssertEqual(get.runs.map { $0.id }, [hub.id])
+        XCTAssertEqual(get.wontRun.map { $0.id }, ["tiny--unsloth--q4_k_m"])
+        XCTAssertEqual(f.downloaded.map { $0.id }, ["qwen3.5-9b"])
+        XCTAssertEqual(ModelFinder.filter(f.rows, search: "unsloth", fitsOnly: false, tag: nil).count, 2)
+        XCTAssertEqual(ModelFinder.contextLine(f.rows[1].fit, inUse: 16384), "Runs at 16K context")
+    }
+
+    /// The older finder JSON (no hub fields) still decodes.
+    func testOldJsonHasNoHubFields() {
+        let f = finder()
+        XCTAssertNil(f.hubNotes)
+        XCTAssertNil(f.workContext)
+        XCTAssertNil(f.rows[0].otherSizes)
+        XCTAssertNil(f.rows[0].sourceLine)
+        XCTAssertEqual(f.rows[2].sourceLine, "20.5 GB download")
+        XCTAssertNil(ModelFinder.contextLine(f.rows[2].fit))
+    }
+
     /// Each control runs exactly one toolkit verb (plan M2 settings acceptance).
     func testControlsCallTheRightVerb() {
         XCTAssertEqual(ModelCommands.unload, ["model", "unload", "--json"])

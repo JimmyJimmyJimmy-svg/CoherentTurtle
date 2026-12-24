@@ -145,7 +145,19 @@ def picture_lines(root: Path) -> list[str]:
         h = image.ask_hint(root)
     except (Exception, SystemExit):      # noqa: BLE001
         h = None
-    return [f"- {h}"] if h else []
+    return ([f"- {h}"] if h else []) + skill_lines()
+
+
+def skill_lines() -> list[str]:
+    """0.1.8 E1/E2: one pointer each (read only when the task needs it), the same in both run modes."""
+    out = []
+    if (KIT / "docs" / "VIDEO.md").is_file():
+        out.append(f"- Making a video: follow {KIT / 'docs' / 'VIDEO.md'} (script, storyboard, frames checked by another "
+                   "session, then render; `organism video --help`).")
+    if (KIT / "integrations" / "browser" / "lib" / "assess.mjs").is_file():
+        out.append("- Before saying browser or app work is done, prove each requirement: `organism browser assess` "
+                   f"(section 'Assess' of {KIT / 'docs' / 'BROWSER.md'}).")
+    return out
 
 
 def app_lines(root: Path) -> list[str]:

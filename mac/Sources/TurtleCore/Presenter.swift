@@ -50,6 +50,23 @@ public enum Presenter {
         (s.decisions ?? []).filter { $0.error == nil && $0.path != nil }
     }
 
+    /// What else the running step is doing, by what it is (the panel lists these under the headline).
+    public static func activityItems(_ s: AppState?) -> [String] {
+        guard let s = s, s.now != nil else { return [] }
+        var out = (s.now?.activity?.items ?? []).compactMap { nonEmpty($0) }
+        if let d = openDecisions(s).first {          // a question waits while another step runs: say so here too
+            out.insert("Waiting for your answer" + (nonEmpty(d.question).map { ": " + oneLine($0, max: 120) } ?? ""),
+                       at: 0)
+        }
+        return out
+    }
+
+    /// One line: newlines and runs of space folded, cut at `max` characters with an ellipsis.
+    public static func oneLine(_ s: String, max: Int) -> String {
+        let t = s.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+        return t.count <= max ? t : String(t.prefix(max - 1)) + "…"
+    }
+
     /// One line under the task box.
     public static func headline(_ s: AppState?, error: String?) -> String {
         if let e = error { return e }
@@ -62,10 +79,15 @@ public enum Presenter {
             return "\(name) isn't running, so new tasks will wait."
         }
         if let n = s.now {
+            if let line = nonEmpty(n.activity?.line) { return line }     // "Step 2 of 3: ..." (activity.py)
             let what = n.asked.flatMap { $0.isEmpty ? nil : $0 } ?? "the next step"
             return "Working on: \(what)"
         }
         if s.paused == true { return "Paused. \(name) starts nothing new until you resume." }
+        if let d = openDecisions(s).first {
+            let q = nonEmpty(d.question).map { ": " + oneLine($0, max: 120) } ?? ""
+            return "Waiting for your answer" + q
+        }
         if let w = s.waitingOn { return waitingText(w, name: name) }
         if let i = engineIssue(s) { return engineHeadline(i, name: name) }    // the engine is broken, nothing waits on it
         if let r = s.parkedReason, !r.isEmpty { return "Resting: \(r)" }
@@ -112,6 +134,29 @@ public enum Presenter {
         }
     }
 
+    /// Whether this window shows the Abandon question: only the window it was asked for ("panel" = the Turtle window,
+    /// "watch"), and never the menu-bar window, which closes when the question takes the keyboard (owner, test.7: the
+    /// question could not be clicked and the window went away).
+    public static func showsAbandonQuestion(asked: String?, here: String, menuBarWindow: Bool) -> Bool {
+        asked == here && !menuBarWindow
+    }
+
+    /// Could these words be "stop working on X"? A cheap check before the toolkit's own match (core/turtle/abandon.py
+    /// STOP_RX decides); ordinary tasks are sent without the extra call.
+    public static func mayBeStop(_ text: String) -> Bool {
+        var t = text.lowercased().trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "\u{2019}", with: "'")
+        for p in ["please ", "ok, ", "okay, ", "ok ", "okay ", "hey, ", "hey "] where t.hasPrefix(p) {
+            t = String(t.dropFirst(p.count)); break
+        }
+        return ["stop ", "quit ", "don't ", "dont ", "do not ", "never ", "no need to ", "you don't need to ",
+                "abandon ", "give up on ", "forget about ", "never mind", "nevermind"].contains { t.hasPrefix($0) }
+    }
+
+    /// Rows you can abandon: a task not finished and not already abandoned (never the row shown before the first read).
+    public static func canAbandon(_ r: AppState.Request) -> Bool {
+        r.id != "pending" && ["working", "waiting", "failed", "stopped"].contains(r.state ?? "")
+    }
+
     /// The line under a request in the feed: its state in plain words, why it waits, and when.
     public static func requestMeta(_ r: AppState.Request, waitingOn: AppState.WaitingOn?, now: Date = Date(),
                                    name: String = defaultName) -> String {
@@ -125,9 +170,14 @@ public enum Presenter {
             if r.image != nil { parts.append("Picture ready") }     // done is the tick; only extras are said
             if let d = r.detail, !d.isEmpty { parts.append(d) }     // e.g. "Design checked in 3 rounds: improved ..."
         case "stopped": parts.append("Stopped")                // only when you stopped it
+        case "abandoned": parts.append("Abandoned: \(name) will not go back to it")   // Resume brings it back
         case "failed": parts.append("Did not finish")           // the reason is shown on its own line
         default:
             if r.waitingOn == "continue" {        // it goes on in the next session (Snake; context budget)
+                if r.continueKind == "parts", let d = nonEmpty(r.detail) {   // "Split into 3 steps: 1 done; next: ..."
+                    parts.append(d)
+                    break
+                }
                 switch r.continueKind {
                 case "context": parts.append("Continuing: the session used its context budget")
                 case "parts": parts.append("Working in parts: each part runs in its own session")   // 0.1.7 plan gate
@@ -156,7 +206,11 @@ public enum Presenter {
 
     /// The live window's title: your words when the step is for something you asked, else what the step is.
     public static func liveTitle(_ l: LiveState) -> String {
-        let t = (l.request ?? l.asked ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        // a step that is not your own task by name (a step of a plan, checking results): say what it is
+        if let a = l.activity, let line = nonEmpty(a.line), !["task", "continue", "scheduled"].contains(a.kind ?? "") {
+            return line
+        }
+        let t = (l.request ?? nonEmpty(l.activity?.what) ?? l.asked ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard let f = t.first else { return "Working" }
         return f.uppercased() + t.dropFirst()
     }

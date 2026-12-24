@@ -147,8 +147,15 @@ if [[ "${DISPATCH_CMD[0]}" == env ]]; then   # the real binary is the first word
   skip=0
   for w in "${DISPATCH_CMD[@]:1}"; do
     if (( skip )); then skip=0; continue; fi
-    case "$w" in -u) skip=1 ;; -*|*=*) ;; *) require_cmd "$w"; break ;; esac
+    case "$w" in -u) skip=1 ;; -*|*=*) ;; *) require_cmd "$w"; AGENT_BIN="$w"; break ;; esac
   done
+fi
+# OpenCode installs its plugin packages from npm into its config folder on a first start (~120 MB, minutes, versions of
+# that day). They ship pinned next to the binary (lib/install/opencode_deps.py): copy them in first, so a session
+# downloads nothing. A folder that already has packages, or the person's own plugins, is left alone.
+if [[ "$BASE" == open && -n "${AGENT_BIN:-}" ]]; then
+  ocr="$($PY "$KIT/lib/install/opencode_deps.py" seed --bin "$AGENT_BIN" --cwd "$MDIR" 2>/dev/null || true)"
+  case "$ocr" in *failed*|*bad-seed*) echo "water: $ocr (OpenCode may fetch its packages itself)" >&2 ;; esac
 fi
 
 mkdir -p "$ROOT/logs" "$ROOT/.organism/run"

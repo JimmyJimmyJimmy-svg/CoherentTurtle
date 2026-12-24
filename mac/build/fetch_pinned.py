@@ -8,6 +8,7 @@ Puts the pinned programs the app ships into a copy of the toolkit, each checked 
   .engines/llama.cpp/<version>/         llama-server + its libraries (lib/install/engines.lock, sha256; marked complete,
                                         so `organism model` uses it and downloads nothing)
   .tools/opencode/opencode              OpenCode (lib/install/opencode.lock, sha512 = npm integrity)
+  .tools/opencode/config-seed/          its plugin packages (lib/install/opencode_config/package-lock.json, sha512 each)
 Downloads are kept in --cache (default ~/.cache/coherent-turtle-build) and re-checked on every use.
 Reuses core/model/model.py: download (sha256, resume) and _untar (refuses unsafe archive entries).
 """
@@ -113,6 +114,11 @@ def main(argv: list[str]) -> int:
         shutil.copyfile(Path(t) / "package" / "bin" / "opencode", od / "opencode")
     os.chmod(od / "opencode", 0o755)
     (od / "VERSION").write_text(ver + "\n")
+    # OpenCode's plugin packages, pinned; copied into OpenCode's config folder before a session (water.sh), so a first
+    # session downloads nothing from npm (lib/install/opencode_deps.py)
+    sys.path.insert(0, str(kit / "lib" / "install"))
+    import opencode_deps
+    opencode_deps.fetch(plat, od / opencode_deps.SEED, cache / "npm", kit / "lib" / "install" / "opencode_config")
     print(f"fetch: done into {kit}")
     return 0
 

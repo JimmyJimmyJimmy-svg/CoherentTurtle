@@ -40,23 +40,45 @@ import context_budget  # noqa: E402
 CHAIN_MAX = 8
 
 
-def _wrap_message(b: dict, used: int, end_at: int) -> str:
+def swarms_dir(root: Path, member: str) -> str:
+    """The member's .swarms folder as an absolute path: notes that said '.swarms/HANDOFF.md' were read relative to
+    wherever the model had gone (bench v4: handoffs written into the work folder's .swarms, the next session lost them)."""
+    try:
+        import reg
+        return str(reg.member_dir(root, reg.must_get(reg.load(root), member)) / ".swarms")
+    except (Exception, SystemExit):      # noqa: BLE001
+        return str(Path(root) / ".swarms") if member == "root" else ".swarms"
+
+
+def given_folders() -> str:
+    """With the turtle: the folders the person gave it (ORGANISM_GIVEN_FOLDERS, set per turn), as one sentence."""
+    try:
+        fs = [f for f in json.loads(os.environ.get("ORGANISM_GIVEN_FOLDERS") or "[]") if isinstance(f, str)]
+    except ValueError:
+        fs = []
+    return (f"The work itself goes in the folder the task names (folders you were given: {', '.join(fs)}). "
+            if fs else "")
+
+
+def _wrap_message(b: dict, used: int, end_at: int, sw: str = ".swarms") -> str:
     return (f"Context budget: this session has used about {used:,} of its {b['budget']:,}-token context budget. Do not "
-            "start anything new. Write .swarms/HANDOFF.md now (what is done, what is left, the exact next step, files "
-            "in progress) and update .swarms/state.json, then end the session. The next session continues from your "
-            f"handoff. At {end_at:,} tokens this session is ended between two steps.")
+            f"start anything new. Write {sw}/HANDOFF.md now (what is done, what is left, the exact next step, files "
+            f"in progress, with full paths) and update {sw}/state.json, then end the session. The next session "
+            f"continues from your handoff. At {end_at:,} tokens this session is ended between two steps. "
+            + given_folders()).strip()
 
 
 SPLIT = "The job did not fit one session: if more than one independent part is left (e.g. pages, game logic, tests), do not go on alone part by part; write a ## Plan with parts in .swarms/HANDOFF.md now (one line each: - <name>: owns <files>; <what>; check <command>), write the shared core, and end: the harness makes one member per part, runs each in its own session and gives you the join (canon SA-2 (ii), SA-1, SA-4). "
 
 
-def _continue_task(b: dict, peak: int, ended: bool, n: int, member: str = "<you>") -> str:
+def _continue_task(b: dict, peak: int, ended: bool, n: int, member: str = "<you>", sw: str = ".swarms") -> str:
     how = "was ended between two steps" if ended else "wrapped up"
     return (f"Continuation {n} of at most {CHAIN_MAX}: your previous session used its context budget (about {peak:,} of "
-            f"{b['budget']:,} tokens) and {how}. Continue the same work: read .swarms/HANDOFF.md and .swarms/state.json "
+            f"{b['budget']:,} tokens) and {how}. Continue the same work: read {sw}/HANDOFF.md and {sw}/state.json "
             "first, check files the previous session was writing (they may be half-written), then do the next step. "
-            "Keep reads small (read files in parts, search before reading). " + SPLIT.replace("<you>", member) +
-            "If the work is finished, say so in HANDOFF.md and end.")
+            + given_folders() + "Keep reads small (read files in parts, search before reading). "
+            + SPLIT.replace("<you>", member).replace(".swarms/HANDOFF.md", f"{sw}/HANDOFF.md")
+            + f"If the work is finished, say so in {sw}/HANDOFF.md and end.")
 
 
 def _session_procs(child) -> list[int]:
@@ -200,6 +222,11 @@ def _budget_watch(root: Path, member: str, pipe: str, log_p: Path, child, stop: 
                 if ctx["marks"]["too_small"]:
                     events.emit(root, "context_too_small", member=member, first=ctx["marks"]["first"],
                                 budget=b["budget"], by=member, via="water")
+                    if ctx["marks"].get("hopeless") and not ctx["ended"]:
+                        # 0.1.8-test.4: no room for one step of work: end now, say why, never continue (it would loop)
+                        ctx["hopeless"] = True
+                        end_now()
+                        continue
             mk = ctx["marks"]
             if mk["too_small"] or ctx["ended"]:
                 continue
@@ -215,7 +242,7 @@ def _budget_watch(root: Path, member: str, pipe: str, log_p: Path, child, stop: 
                 events.emit(root, "context_budget_wrap", member=member, used=n, budget=b["budget"], by=member,
                             via="water")
                 subprocess.run([str(KIT / "bin" / "organism"), "urgent", "send", member, "--from", "root",
-                                "--message", _wrap_message(b, n, mk["end_at"])], capture_output=True,
+                                "--message", _wrap_message(b, n, mk["end_at"], swarms_dir(root, member))], capture_output=True,
                                env={**os.environ, "ORGANISM_ROOT": str(root)})
                 ctx["wrap_signal"] = (_urgent_mine(root, member) or {}).get("_hmac")
         if done:
@@ -441,7 +468,14 @@ def main(argv: list[str]) -> int:
         stopped = stop_mark.is_file() and float(json.loads(stop_mark.read_text()).get("t") or 0) >= t0 - 1
     except (OSError, ValueError):
         stopped = False
-    if b and not stopped and (ctx["ended"] or (ctx["warned"] and outcome["kind"] == "ok")):
+    if b and not stopped and ctx.get("hopeless"):
+        first = int((ctx["marks"] or {}).get("first") or 0)
+        outcome = {"kind": "context_too_small", "detail": outcome.get("detail", ""),
+                   "text": f"the model's context is too small for this work: the start of the session alone used "
+                           f"about {first:,} of its {b['budget']:,} tokens",
+                   "next": "choose a model that runs here with at least 32K of context (Settings > Model); not "
+                           "continued (it would only start again and run out)"}
+    elif b and not stopped and (ctx["ended"] or (ctx["warned"] and outcome["kind"] == "ok")):
         outcome = {"kind": "context_budget", "detail": outcome.get("detail", ""),
                    "text": f"the session used its context budget (about {ctx['peak']:,} of {b['budget']:,} tokens)"
                            + (" and was ended between two steps" if ctx["ended"] else " and wrapped up"),
@@ -473,7 +507,8 @@ def main(argv: list[str]) -> int:
     events.emit(root, "session_exited", member=member, pid=me, rc=rc, seconds=secs, pipe=pipe,
                 outcome=outcome["kind"], by=member, via="water")
     if outcome["kind"] == "context_budget" and chain < CHAIN_MAX and not pg.get("takes_over"):
-        _continue(root, member, _continue_task(b, ctx["peak"], ctx["ended"], chain + 1, member), chain + 1, pipe, model)
+        _continue(root, member, _continue_task(b, ctx["peak"], ctx["ended"], chain + 1, member,
+                                                  swarms_dir(root, member)), chain + 1, pipe, model)
     return rc
 
 

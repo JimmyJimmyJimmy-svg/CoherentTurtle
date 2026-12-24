@@ -20,11 +20,14 @@ const HELP = `usage: organism browser <command> [args]      (every command takes
   review prepare|status        independent design review loop: pass folders, reviewer brief, max-5 gate
   slot status|run              shared browser/dev-server slots with a memory guard
   read URL [--proxy URL]       open one page and print its title and visible text as JSON (apps: turtle.web.read)
+  assess SPEC.json --base URL --out DIR   check every requirement against evidence (DOM facts, screenshots);
+                               "done" needs a different session's look for visual ones   (exit 1 on a failed check)
+  assess-brief DIR [--look]    print the checker's task for an assess folder (what to look at, verdict shape)
 
 Exit codes: 0 pass, 1 fail, 2 usage, 4 escalate (review), 5 Chromium or playwright-core not installed.
 Docs: docs/BROWSER.md`;
 
-const COMMANDS = { check: "check.mjs", capture: "capture.mjs", runtime: "runtime.mjs", flow: "flow.mjs", review: "review.mjs", slot: "slot.mjs", read: "read.mjs" };
+const COMMANDS = { check: "check.mjs", capture: "capture.mjs", runtime: "runtime.mjs", flow: "flow.mjs", review: "review.mjs", slot: "slot.mjs", read: "read.mjs", assess: "assess.mjs", "assess-brief": "assess.mjs" };
 
 function fileHelp(file) {
   const src = fs.readFileSync(path.join(MODULE_DIR, "lib", file), "utf8").split("\n");
@@ -76,7 +79,7 @@ async function main() {
   if (!COMMANDS[cmd]) { console.error(`organism browser: unknown command '${cmd}'\n\n${HELP}`); return 2; }
   if (rest.includes("--help") || rest.includes("-h")) { console.log(fileHelp(COMMANDS[cmd])); return 0; }
   const mod = await import(`./${COMMANDS[cmd]}`);
-  return mod.run(rest);
+  return cmd === "assess-brief" ? mod.runBrief(rest) : mod.run(rest);
 }
 
 main().then((code) => { releaseSlot(); process.exitCode = code ?? 0; }, (e) => {

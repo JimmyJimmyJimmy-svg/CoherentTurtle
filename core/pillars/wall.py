@@ -89,7 +89,11 @@ def _via() -> dict:
     """History entries made through the console or the concierge say so (plain CLI entries stay as before)."""
     import os
     v = os.environ.get("ORGANISM_VIA")
-    return {"via": v} if v and v != "cli" else {}
+    out = {"via": v} if v and v != "cli" else {}
+    t = os.environ.get("ORGANISM_TURN") or os.environ.get("ORGANISM_FROM_TURN") or ""
+    if "/" in t:           # written inside a turtle turn: which one (Abandon Task skips walls of an abandoned task)
+        out["turn"] = t.split("/", 1)[1]
+    return out
 
 
 def ack(path: Path, status: str, by: str | None, result: str | None, _decide: bool = False) -> dict:

@@ -1,0 +1,16 @@
+# cargo audit reads this file (cargo-deny reads deny.toml; keep the two in step). Each ignore has its reason and the
+# condition that ends it. Reviewed 2026-12-23 (mac-app run 51270978697, Turtle 0.1.8-test.6b).
+[advisories]
+ignore = [
+  # curve25519-dalek 4.1.3, via spake2 0.4.0 (code pairing) only; iroh already uses the fixed 5.1.0.
+  # The bug is in the AVX-512 IFMA backend. In 4.1.3 that backend is compiled only under cfg(nightly)
+  # (build.rs sets it only for a nightly rustc; src/backend/mod.rs gates every AVX-512 path on
+  # all(curve25519_dalek_backend = "simd", nightly)), and the simd backend exists only on x86_64. turtle-net is built
+  # with stable rustc: the Mac app is arm64 (no simd backend at all) and the relay host's x86_64 build is stable too.
+  # Fixed upstream only in spake2 0.5.0-pre.0 (a pre-release of the pairing crypto): not taken in a test build.
+  # Ends when spake2 has a stable release on curve25519-dalek >= 5.1.
+  "RUSTSEC-2026-0620",
+  # chrono 0.4.46 unmaintained (no vulnerability), via iroh 1.7.0 -> netwatch -> wmi (Windows network watching).
+  # Ends when iroh/netwatch drop or replace it.
+  "RUSTSEC-2026-0543",
+]

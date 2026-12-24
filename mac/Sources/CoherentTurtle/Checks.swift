@@ -274,6 +274,14 @@ enum Checks {
                              ("project-plan-needs-fix", 35), ("settings-ability-card", 36)] {
             shots.append((name, model(state()), kind))
         }
+        // 0.1.8-test.1: frontier models (Settings section, the connect sheet, the ask window: waiting, blocked, sent)
+        let fm = model(state())
+        fm.router.status = RouterSamples.settings
+        fm.routerWaiting = 1
+        for (name, kind) in [("settings-frontier-models", 37), ("sheet-router-connect", 38), ("sheet-router-ask", 39),
+                             ("sheet-router-ask-blocked", 40), ("sheet-router-ask-done", 41)] {
+            shots.append((name, fm, kind))
+        }
         var index: [[String: Any]] = []
         for (name, m, kind) in shots {
             for dark in [false, true] {
@@ -347,13 +355,12 @@ enum Checks {
                                                     .background(Color(nsColor: .windowBackgroundColor)),
                                                   model: m, dark: dark)
                 case 23: shot = await Snapshot.png(Form {
-                                                    ModelSection(finderShown: .constant(false))
-                                                    DownloadedModelsSection(finderShown: .constant(false), plan: .constant(nil))
+                                                    ModelSection(picker: .constant(nil))
                                                   }.formStyle(.grouped).background(Color(nsColor: .windowBackgroundColor)),
                                                   model: m, dark: dark, size: CGSize(width: 480, height: 600))
-                case 24: shot = await Snapshot.png(ModelFinderSheet(shown: .constant(true))
+                case 24: shot = await Snapshot.png(ModelPickerSheet(mode: .use, close: {})
                                                     .background(Color(nsColor: .windowBackgroundColor)),
-                                                  model: m, dark: dark, size: CGSize(width: 560, height: 600))
+                                                  model: m, dark: dark, size: CGSize(width: 580, height: 640))
                 case 25: shot = await Snapshot.png(DeleteModelSheet(plan: m.previewDeletePlan
                                                                     ?? DeletePlan(ok: false, action: nil, id: "?")) {}
                                                     .background(Color(nsColor: .windowBackgroundColor)),
@@ -400,6 +407,28 @@ enum Checks {
                                                 Section("Turtle mesh") { AbilityCardBox(sample: PlanSamples.card) }
                                               }.formStyle(.grouped).background(Color(nsColor: .windowBackgroundColor)),
                                               model: m, dark: dark, size: CGSize(width: 480, height: 360))
+                case 37:
+                    shot = await Snapshot.png(Form { FrontierModelsSection() }.formStyle(.grouped)
+                                                .background(Color(nsColor: .windowBackgroundColor)),
+                                              model: m, dark: dark, size: CGSize(width: 480, height: 900))
+                case 38:
+                    if let p = RouterSamples.settings?.providers.first {
+                        shot = await Snapshot.png(RouterConnectSheet(rm: m.router, provider: p) {}
+                                                    .background(Color(nsColor: .windowBackgroundColor)),
+                                                  model: m, dark: dark)
+                    } else {
+                        shot = (nil, 0)
+                    }
+                case 39, 40, 41:
+                    let sample = kind == 39 ? RouterSamples.waiting : kind == 40 ? RouterSamples.blocked : RouterSamples.done
+                    if let a = sample {
+                        shot = await Snapshot.png(RouterAskView(rm: m.router, ask: a).padding(20)
+                                                    .frame(width: 580, height: 860, alignment: .top)
+                                                    .background(Color(nsColor: .windowBackgroundColor)),
+                                                  model: m, dark: dark, size: CGSize(width: 580, height: 860))
+                    } else {
+                        shot = (nil, 0)
+                    }
                 default: shot = await Snapshot.png(PanelView().background(Color(nsColor: .windowBackgroundColor)),
                                                               model: m, dark: dark)
                 }
@@ -414,7 +443,7 @@ enum Checks {
         }
     }
 
-    // MARK: 0.1.7 M2: Settings > Model, the model finder, the delete sheet (sample data from core/model/finder.py)
+    // MARK: 0.1.7 M2 / 0.1.8: Settings > Model, the one model picker, the delete sheet (sample data from core/model/finder.py)
 
     static func finderSample(current: String? = "qwen3.5-4b", loaded: Bool = true, suggestion: String = "null",
                              advice: String = #"{"advice": "none", "text": null, "facts": []}"#,
@@ -447,12 +476,30 @@ enum Checks {
                 tight ? "needs about 4.6 GB of memory and this Mac has about 4.0 GB for models"
                       : "fits this Mac at 16K of context", here: false, fam: ("inkling", "Inkling", "I", 5), exp: true),
         ]
+        // 0.1.8: models from trusted Hugging Face accounts, one size each, with the other sizes
+        let hubState: String = tight ? "wont_fit" : "fits"
+        let hubContext: Int = tight ? 16384 : 65536
+        let hubWhy: String = tight ? "runs only at 16K of context here; Turtle needs 32K" : "fits this Mac at 64K of context"
+        let hubRow: String = #"""
+        {"id": "inkling-2-mini--unsloth--ud-q4_k_xl", "name": "Inkling 2 Mini (UD-Q4_K_XL)", "family": "inkling-2-mini",
+         "badge": {"key": "inkling", "label": "Inkling", "initial": "I", "tone": 5, "logo": null}, "format": "gguf",
+         "quant": "UD-Q4_K_XL", "size_gb": 3.9, "context_max": 262144,
+         "fit": {"state": "\#(hubState)", "context": \#(hubContext), "why": "\#(hubWhy)"},
+         "here": false, "in_use": false, "source": "hub", "experimental": false, "tested": false, "tags": [],
+         "account": "unsloth", "repo": "unsloth/Inkling-2-Mini-GGUF", "catalog_id": null, "other_sizes": [
+          {"id": "inkling-2-mini--unsloth--q8_0", "quant": "Q8_0", "size_gb": 6.8,
+           "fit": {"state": "fits", "context": 32768, "why": "fits this Mac at 32K of context"}},
+          {"id": "inkling-2-mini--unsloth--ud-q2_k_xl", "quant": "UD-Q2_K_XL", "size_gb": 2.4,
+           "fit": {"state": "fits", "context": 131072, "why": "fits this Mac at 128K of context"}}]}
+        """#
+        let all: [String] = rows + [hubRow]
         var cur = "null"
         if let c = current, let r = rows.first(where: { $0.contains("\"id\": \"\(c)\"") }) {
             cur = String(r.dropLast()) + #", "context": \#(tight ? 8192 : 16384), "loaded": \#(loaded)}"#
         }
         let json = #"{"machine": {"total_mb": \#(tight ? 8192 : 16384), "apple_silicon": true}, "current": \#(cur), "#
-            + #""rows": [\#(rows.joined(separator: ","))], "advice": \#(advice), "suggestion": \#(suggestion)}"#
+            + #""rows": [\#(all.joined(separator: ","))], "advice": \#(advice), "suggestion": \#(suggestion), "#
+            + #""hub_notes": [], "work_context": 32768}"#
         return try! ModelFinder.decode(Data(json.utf8))
     }
 
@@ -482,7 +529,7 @@ enum Checks {
         out.append(("settings-model-8gb-small-steps", s, 23))
         let f = model(state())
         f.finder = finderSample()
-        out.append(("sheet-model-finder", f, 24))
+        out.append(("sheet-model-picker", f, 24))
         let d = model(state())
         d.previewDeletePlan = DeletePlan(ok: true, action: "delete", id: "qwen3.5-9b", name: "Qwen3.5 9B (Q4_K_M)",
                                          bytes: 5_680_522_464, why: "frees 5.3 GB")
@@ -758,6 +805,13 @@ enum Checks {
 
     // MARK: --smoke REPORT
 
+    /// The first button with this title inside a view (the Abandon question's sheet, smoke check).
+    static func button(_ title: String, in v: NSView) -> NSButton? {
+        if let b = v as? NSButton, b.title == title { return b }
+        for s in v.subviews { if let b = button(title, in: s) { return b } }
+        return nil
+    }
+
     static func smoke(report: URL) async -> Bool {
         var steps: [[String: Any]] = []
         var allOK = true
@@ -797,6 +851,17 @@ enum Checks {
         await m.poll()
         rec("the loop answers (app-state)", running, "loop_running \(String(describing: m.state?.loopRunning)); mode \(modeBefore) -> \(m.config.serviceMode ?? "none"); \(m.config.serviceDetail ?? ""); error \(m.error ?? "-")")
 
+        // the icon notifications use: the bundle carries the asset-catalog icon, and the system's picture is saved
+        // next to the report (owner 2026-12-22: notifications showed the old icon)
+        let info = Bundle.main.infoDictionary ?? [:]
+        let car = FileManager.default.fileExists(atPath: Bundle.main.bundleURL.appendingPathComponent("Contents/Resources/Assets.car").path)
+        let reg = IconRegistration.refreshIfChanged()
+        let iconPNG = report.deletingLastPathComponent().appendingPathComponent("system-app-icon.png")
+        let saved = (try? IconRegistration.systemIconPNG()?.write(to: iconPNG)) != nil
+        rec("the app icon is registered (notifications)", car && (info["CFBundleIconName"] as? String) == "AppIcon" && saved,
+            "Assets.car \(car), CFBundleIconName \(info["CFBundleIconName"] as? String ?? "-"), \(reg), picture \(saved ? iconPNG.lastPathComponent : "not saved")",
+            critical: false)
+
         let art = TurtleArt.names.filter { TurtleArt.images[$0] == nil }
         rec("the turtle pictures are in the app", art.isEmpty, art.isEmpty ? "\(TurtleArt.names.count) pictures" : "missing: \(art.joined(separator: ", "))",
             critical: false)
@@ -814,6 +879,57 @@ enum Checks {
         let paused = m.state?.paused == true
         await m.togglePause()
         rec("pause and resume", paused && m.state?.paused == false, "paused \(paused) then \(String(describing: m.state?.paused))")
+
+        // Abandon Task clicked through (owner, test.7: the question could not be clicked and the window went away).
+        // As from a menu-bar row: the Turtle window must show the question as a sheet; Cancel is clicked like a person
+        // would (task kept, window open), then Abandon Task (task abandoned, window open, question gone).
+        var target: AppState.Request? = nil
+        for _ in 0..<30 where target == nil {          // the task just sent may still be the unread "pending" row
+            await m.poll()
+            target = (m.state?.requests ?? []).first { Presenter.canAbandon($0) }
+            if target == nil { try? await Task.sleep(nanoseconds: 1_000_000_000) }
+        }
+        if let rq = target {
+            func clickInQuestion(_ title: String) async -> (NSWindow?, Bool) {
+                m.askAbandon(rq)
+                var host: NSWindow? = nil
+                var button: NSButton? = nil
+                for _ in 0..<40 where button == nil {
+                    try? await Task.sleep(nanoseconds: 250_000_000)
+                    host = NSApp.windows.first { $0.isVisible && $0.attachedSheet != nil }
+                    if let sheet = host?.attachedSheet?.contentView { button = Checks.button(title, in: sheet) }
+                }
+                button?.performClick(nil)
+                for _ in 0..<20 where host?.attachedSheet != nil || m.abandonAsk != nil {
+                    try? await Task.sleep(nanoseconds: 250_000_000)
+                }
+                return (host, button != nil)
+            }
+            func stateNow() async -> String {
+                await m.poll()
+                return (m.state?.requests ?? []).first { $0.id == rq.id }?.state ?? "-"
+            }
+            let (h1, b1) = await clickInQuestion("Cancel")
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            let kept = await stateNow()
+            let open1 = h1.map { $0.isVisible && !$0.isMiniaturized } ?? false
+            rec("abandon: Cancel in the question keeps the task and the window",
+                b1 && kept != "abandoned" && kept != "-" && open1 && m.abandonAsk == nil,
+                "sheet button \(b1), window \(h1?.title ?? "-") open \(open1), state \(kept)")
+            let (h2, b2) = await clickInQuestion("Abandon Task")
+            var state = "-"
+            for _ in 0..<40 where state != "abandoned" {
+                try? await Task.sleep(nanoseconds: 500_000_000)
+                state = await stateNow()
+            }
+            let open2 = h2.map { $0.isVisible && !$0.isMiniaturized } ?? false
+            rec("abandon: the question is clickable and the window stays open",
+                b2 && state == "abandoned" && open2 && h2?.attachedSheet == nil && m.abandonAsk == nil,
+                "sheet button \(b2), window \(h2?.title ?? "-") open \(open2), state \(state), error \(m.error ?? "-")")
+        } else {
+            rec("abandon: the question is clickable and the window stays open", false,
+                "no task to abandon in the feed: \((m.state?.requests ?? []).map { "\($0.id):\($0.state ?? "-")" })")
+        }
 
         let (live, _) = await Snapshot.png(PanelView().background(Color(nsColor: .windowBackgroundColor)), model: m, dark: false)
         if let d = live {

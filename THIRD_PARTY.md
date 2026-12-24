@@ -1,6 +1,6 @@
 # Third-party software
 
-Bundled (shipped in this repository, for the web console in `core/serve/console/` and the design kit for apps Turtle builds in `core/runtime/ui/`; nothing is fetched from a CDN):
+Bundled (shipped in this repository, for the web console in `core/serve/console/`, the design kit for apps Turtle builds in `core/runtime/ui/` and the video renderer in `core/video/`; nothing is fetched from a CDN):
 
 | Component | Files | Licence |
 |---|---|---|
@@ -8,6 +8,11 @@ Bundled (shipped in this repository, for the web console in `core/serve/console/
 | Space Grotesk (latin, 300/400/500; via Fontsource 5.3.1) | `core/serve/console/fonts/space-grotesk-*.woff2` | SIL Open Font License 1.1, Copyright 2020 The Space Grotesk Project Authors; text in `fonts/OFL-SpaceGrotesk.txt` |
 | IBM Plex Mono (latin, 400/500; via Fontsource 5.3.2) | `core/serve/console/fonts/ibm-plex-mono-*.woff2` | SIL Open Font License 1.1, Copyright 2017 IBM Corp.; text in `fonts/OFL-IBMPlexMono.txt` |
 | Pico CSS 2.1.1 (npm `@picocss/pico`, `css/pico.min.css`, unmodified; sha256 fbc9a63f...) | `core/runtime/ui/pico.min.css` (served to apps at `/_turtle/ui/pico.min.css`) | MIT, Copyright (c) 2019-2024 Pico; text in `core/runtime/ui/LICENSE-pico.md` |
+| three.js r184 (npm `three` 0.184.0: `build/three.module.min.js`, `build/three.core.min.js`, `examples/jsm/environments/RoomEnvironment.js`, unmodified) | `core/video/vendor/` (served to video scenes at `/_vendor/`) | MIT, Copyright (c) 2010-2026 three.js authors; text in `core/video/vendor/LICENSE-three.txt` |
+| mp4-muxer 5.2.2 (npm, `build/mp4-muxer.mjs`, unmodified) | `core/video/vendor/mp4-muxer.mjs` (writes the MP4 of `organism video render`) | MIT, Copyright (c) 2023 Vanilagy; text in `core/video/vendor/LICENSE-mp4-muxer.txt` |
+| webm-muxer 5.1.4 (npm, `build/webm-muxer.mjs`, unmodified) | `core/video/vendor/webm-muxer.mjs` (WebM when no H.264 encoder is available) | MIT, Copyright (c) 2022 Vanilagy; text in `core/video/vendor/LICENSE-webm-muxer.txt` |
+| Cinetic Studio method (github.com/Leonxlnx/cinetic, v3; method adapted, no code copied: script rehearsal, storyboard, contact-sheet and join review, taste rubric paraphrased in `core/video/video.py` and `docs/VIDEO.md`) | `core/video/`, `docs/VIDEO.md` | MIT, Copyright (c) 2026 Leonxlnx. Its Remotion kit (Cinetic 2) and its sound catalogue are not used |
+| NVIDIA NOCA assessor design (github.com/NVIDIA/NOCA; design only, no code copied: requirements checked against evidence by a separate pass before "done") | `core/runtime/assess.py`, `integrations/browser/lib/assess.mjs` | Apache-2.0 (NVIDIA code); nothing of it is included |
 
 Everything else in the toolkit is bash and Python standard library only, plus Node.js scripts for the optional
 browser module.
@@ -38,4 +43,5 @@ You install these yourself, under their own licences and terms, and only the one
 | Image model files (e.g. Qwen-Image 2.1 Turbo GGUF, its Qwen3-VL text encoder and VAE; listed in `lib/install/models.json` "image_models", downloaded by the person running `organism image get`, never shipped) | picture models | the model makers' terms (Qwen-Image 2.1: Qwen Research License; Qwen3-VL-8B-Instruct: Apache-2.0) |
 | Sparkle 2.10.1 (Swift package, `mac/Package.swift`; inside the Mac app as `Sparkle.framework`) | Mac app updates (off until a public update feed exists) | MIT (Sparkle Project; includes ed25519 by Orson Peters, zlib licence) |
 | The Mac app (`mac/`, built by `.github/workflows/mac-app.yml`) ships copies of: the standalone Python, jq, llama.cpp `llama-server` b13171 and OpenCode 1.19.6 listed above, each fetched by `mac/build/fetch_pinned.py` against the same lock files | runs the toolkit, the engine and the open pipe without any download at first start | as listed above (PSF-2.0; MIT; MIT; MIT) |
+| OpenCode's plugin packages, pinned in `lib/install/opencode_config/package-lock.json` (sha512 each; fetched by `lib/install/opencode_deps.py` into the Mac app and by `install.sh`, copied into OpenCode's config folder before a session): @opencode-ai/plugin and @opencode-ai/sdk 1.19.6, effect 4.0.0-beta.83, zod 4.1.8, msgpackr 2.1.4, msgpackr-extract 3.0.7 (+ its prebuilt native module for the platform), fast-check, pure-rand, find-my-way-ts, multipasta, toml, uuid, yaml, ini, cross-spawn, which, isexe, path-key, shebang-command, shebang-regex, node-gyp-build-optional-packages, detect-libc, @standard-schema/spec, @ai-sdk/provider, kubernetes-types, json-schema | what OpenCode would otherwise download from npm on its first start; Turtle's own plugins do not use them | MIT; ISC (ini, isexe, which, yaml); Apache-2.0 (@ai-sdk/provider, detect-libc, kubernetes-types); AFL-2.1 OR BSD-3-Clause (json-schema) |
 | openssl, jq, curl, git, gpg | runtime helpers | Apache-2.0 / MIT / curl / GPL-2.0 / GPL-3.0 (run as separate programs, not linked) |

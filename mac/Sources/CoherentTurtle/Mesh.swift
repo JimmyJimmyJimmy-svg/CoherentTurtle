@@ -37,6 +37,29 @@ struct MeshLink: Decodable, Identifiable {
     let reads_messages: Bool?     // 0.1.7: the other turtle's Turtle reads messages and invitations
     let card: AbilityFacts?       // 0.1.7 M4: what that turtle shares about itself (a claim, not a trust mark)
     let card_shared: Bool?        // we sent ours to it
+    let joined_via_jimmy: Bool?   // 0.1.8, Jimmy's own turtle: this turtle joined through Jimmy's door
+    let online: Bool?             // 0.1.8, joined turtles: it reached Jimmy in the last 5 minutes
+    let last_online: String?
+
+    /// The connection with Jimmy (either side) carries names, online state and ability cards only.
+    var jimmyOnly: Bool { joined_via_jimmy == true || (is_jimmy == true && state != "contact") }
+}
+
+/// Connect to Jimmy (0.1.8): its own yes. `is_me` = this turtle is Jimmy (it lists who joined instead).
+struct MeshJimmy: Decodable {
+    let is_me: Bool?
+    let available: Bool?
+    let agreed: Bool?
+    let state: String?            // connected / waiting / off
+    let label: String?            // "Connected to Jimmy" / "Waiting for Jimmy" / "Not connected"
+    let why: String?
+    let version: String?
+    let lines: [String]?
+    let fingerprint: String?
+    let test_card: Bool?
+    let knock_problem: String?
+    let joined: Int?              // Jimmy's side
+    let door: Bool?               // Jimmy's side
 }
 
 struct MeshLimits: Decodable { let message_bytes: Int?; let in_per_day: Int?; let out_per_day: Int? }
@@ -51,6 +74,7 @@ struct MeshStatus: Decodable {
     let consent: MeshConsentState?
     let pairing: [MeshPairing]?
     let limits: MeshLimits?
+    let jimmy: MeshJimmy?
 }
 
 struct MeshInvite: Decodable { let id: String; let code: String }
@@ -148,6 +172,7 @@ struct MeshSection: View {
     @State private var showConnect = false
     @State private var showLedger = false
     @State private var confirmLeave = false
+    @State private var showJimmy = false
     @State private var consentThen: (() -> Void)?
 
     var on: Bool { mm.status?.on == true && mm.status?.paused != true }
@@ -162,6 +187,16 @@ struct MeshSection: View {
                     MeshLinkRow(l: l, mm: mm, mine: mm.status?.me?.fingerprint) { then in
                         consentThen = then
                         showConsent = true
+                    }
+                }
+                if let j = mm.status?.jimmy {
+                    MeshJimmyRow(j: j, mm: mm) {
+                        if mm.consentCurrent {
+                            showJimmy = true
+                        } else {
+                            consentThen = { showJimmy = true }
+                            showConsent = true
+                        }
                     }
                 }
                 Button("New Connection...") { connect() }.disabled(mm.busy)
@@ -197,6 +232,9 @@ struct MeshSection: View {
             NewConnectionSheet(mm: mm, shown: $showConnect).environmentObject(m)
         }
         .sheet(isPresented: $showLedger) { MeshLedgerSheet(shown: $showLedger).environmentObject(m) }
+        .sheet(isPresented: $showJimmy, onDismiss: { Task { await mm.load(m.toolkit) } }) {
+            MeshJimmySheet(mm: mm, shown: $showJimmy).environmentObject(m)
+        }
         .confirmationDialog("Leave turtle mesh?", isPresented: $confirmLeave) {
             Button("Leave and Delete My Record", role: .destructive) {
                 Task { await mm.act(m.toolkit, ["leave", "--delete"]); mm.lastCode = nil }
@@ -237,7 +275,10 @@ struct MeshLinkRow: View {
     @State private var confirmRemove = false
     @State private var sheet: MeshContactAction?
 
-    var items: [MeshContactAction] { MeshContactMenu.items(state: l.state, readsMessages: l.reads_messages == true) }
+    var items: [MeshContactAction] {
+        let all = MeshContactMenu.items(state: l.state, readsMessages: l.reads_messages == true)
+        return l.jimmyOnly ? all.filter { $0 != .sendMessage && $0 != .inviteToProject } : all
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
@@ -263,7 +304,7 @@ struct MeshLinkRow: View {
                         if (a == .pause || a == .resume) && items.first != a { Divider() }
                         Button(a.title, role: a == .remove ? .destructive : nil) { open(a) }.help(a.explain)
                     }
-                    if l.state == "live" && l.reads_messages != true {
+                    if l.state == "live" && l.reads_messages != true && !l.jimmyOnly {
                         Text("Messages need Turtle 0.1.7 on their Mac")
                     }
                     if let fp = l.fingerprint { Divider(); Text("ID \(fp)") }
@@ -273,6 +314,10 @@ struct MeshLinkRow: View {
                 .help("Actions for \(l.name ?? "this turtle")")
             }
             .disabled(mm.busy)
+            if l.joined_via_jimmy == true && l.online != true {
+                Text(offlineLine)
+                    .font(.caption).foregroundColor(.secondary)
+            }
             if let c = l.card {
                 Text(c.contactWords).font(.caption).foregroundColor(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -299,6 +344,11 @@ struct MeshLinkRow: View {
                 MeshMessagesSheet(link: l, mm: mm, shown: shownBinding).environmentObject(m)
             }
         }
+    }
+
+    var offlineLine: String {
+        guard let w = Mesh.when(l.last_online) else { return "Offline" }
+        return "Offline · last seen " + w
     }
 
     var shownBinding: Binding<Bool> { Binding(get: { sheet != nil }, set: { if !$0 { sheet = nil } }) }

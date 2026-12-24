@@ -306,9 +306,18 @@ GGML_BLOCK = {0: (4, 1), 1: (2, 1), 30: (2, 1), 2: (18, 32), 3: (20, 32), 6: (22
               15: (292, 256), 16: (66, 256), 17: (74, 256), 18: (98, 256), 19: (50, 256), 20: (18, 32), 21: (110, 256),
               22: (82, 256), 23: (136, 256), 29: (56, 256), 34: (54, 256), 35: (66, 256), 39: (17, 32)}
 EXPERT_TENSOR = re.compile(r"\.ffn_(gate|up|down|gate_up)_exps\.")
+BLOCK_NO = re.compile(r"blk\.(\d+)\.")
 OS_RESERVE_MB = 4096           # macOS + the owner's apps (at least; 15% of memory on bigger machines)
 KV_MB_PER_1K = 40              # the KV cache (q8_0) per 1024 tokens when the model's header cannot tell (cautious)
 MIN_CTX = 8192                 # the smallest context a turn can work with
+WORK_CTX = 32768               # 0.1.8-test.4 (owner 2026-12-23: "set the bare minimum context to 32k"; at ~14K Turtle
+                               # "can't even plan a task, it just keeps looping"): on machines above SMALL_MAC_MB a model
+                               # is offered as the working model only at this context or more. Small Macs keep
+                               # SMALL_CTX (owner 2026-12-17: an 8 GB Mac froze at 32K) and work in small steps.
+METAL_MARGIN_MB = 512          # 0.1.8-test.4 MoE plan: kept free under Metal's line besides the estimate (unmeasured)
+OFFLOAD_SOFT = 0.35            # Apple silicon, mixture-of-experts: the share of expert weights Turtle moves to the CPU
+                               # before it prefers a smaller context (>= WORK_CTX); more is allowed when nothing else
+                               # reaches WORK_CTX. CONVENTIONAL until the owner's Mac measures tokens/s per share.
 LAUNCH_CTX = 32768             # the context a model is started with when it does not say (and nothing smaller fits)
 SERVER_MB = 900                # the engine's own buffers (compute, logits, server). Measured 2026-12-17 (4B at 16k,
                                # llama.cpp b13171, CPU box, N=1): ~830 MB with the small-Mac arguments (-np 1 -ub 256),
@@ -321,6 +330,14 @@ ENGINE_OVERHEAD_MB = 400       # what the engine took beyond that estimate on th
                                # 4B, N=1 per row: engine RSS +300 to +950 MB over the prediction, 16k worst). Added to
                                # every prediction (0.1.6): an 8 GB Mac now gets 4B at 8k, not 16k; the memory guard
                                # stays the backstop for the larger readings until a Metal Mac is measured.
+PROMPT_CACHE_MB = 1024         # llama-server --cache-ram above SMALL_MAC_MB (its default 8192 MiB was never limited: engines
+                               # grew up to +7.6 GB per bench row, bench v4 2026-12-22). Measured 2026-12-22 (4B at 16k,
+                               # -np 1, b13171, CPU box, N=1, scratch/cacheram): a 1.9K-token prompt, then a short other
+                               # one, then the first again: 0 -> re-read in full (1,877 tokens, 94 s), 256 -> in full
+                               # (129 s), 1024 -> 521 tokens (22 s), 8192 -> 521 (25 s); RSS at the end 3.8 / 4.5 / 4.5 /
+                               # 4.6 GB. Only memory left in the model budget after the model at its context is given to
+                               # it (prompt_cache_mb), never on small machines: memory and context before speed (Turtle
+                               # binder). CONVENTIONAL until a Metal Mac is measured.
 SMALL_MAC_MB = 9000            # machines up to this much memory are "small" (8 GB Macs report 8192)
 SMALL_CTX = 16384              # small machines: the context is at most this (owner 2026-12-17: an 8 GB Mac swapped
                                # and froze with the 4B model at 32k; a user uninstalled)
@@ -356,14 +373,28 @@ def kv_mb_per_1k(p: Path | None) -> float | None:
     kl, vl = kv.get(f"{a}.attention.key_length") or dflt, kv.get(f"{a}.attention.value_length") or dflt
     if not (isinstance(kl, int) and isinstance(vl, int)):
         return None
+    hk = kv.get(f"{a}.attention.head_count_kv")
+    if isinstance(hk, list):
+        # 0.1.8-test.4: a per-layer list (hybrid models write 0 for their recurrent / linear-attention layers): only the
+        # layers with KV heads keep a cache, each with its own head count
+        per = sum(x for x in hk if isinstance(x, int) and x > 0)
+        if per > 0:
+            return per * (kl + vl) * 34 / 32 * 1024 / (1 << 20)
     every = kv.get(f"{a}.full_attention_interval")
     layers = n // every if isinstance(every, int) and every > 1 else n
+    if not (isinstance(every, int) and every > 1):
+        # 0.1.8-test.4: a hybrid model whose header does not say which layers attend (new architectures, e.g. Qwen4's
+        # qwen4exp): the layers that carry K projections in the tensor list are the ones with a cache (recurrent /
+        # linear-attention layers have none); 25% added for side caches (Qwen4's attention indexer keys)
+        s = tensor_summary(Path(p))
+        if s and 0 < len(s["attn_layers"]) < n:
+            return len(s["attn_layers"]) * h * (kl + vl) * 34 / 32 * 1024 / (1 << 20) * 1.25
     return layers * h * (kl + vl) * 34 / 32 * 1024 / (1 << 20)
 
 
 def need_mb(weights_mb: float, kv1k: float | None, ctx: int) -> int:
     """Memory a text model needs loaded at a context: weights (the file size: mmap), KV cache, engine buffers and the
-    measured engine overhead."""
+    measured engine overhead. The prompt cache is not in it: it only gets memory left over (prompt_cache_mb)."""
     return int(weights_mb + (kv1k if kv1k is not None else KV_MB_PER_1K) * ctx / 1024 + SERVER_MB + ENGINE_OVERHEAD_MB)
 
 
@@ -378,22 +409,81 @@ def metal_limit_mb(ram_mb: int) -> int:
     return int(ram_mb * (2 / 3 if ram_mb <= 36 * 1024 else 0.75)) - 512
 
 
-def metal_context(weights_mb: float, kv1k: float | None, ram_mb: int, want: int) -> int | None:
-    """The largest context step <= want whose need stays under metal_limit_mb; None when not even MIN_CTX does."""
+def moe_plan(weights_mb: float, kv1k: float | None, ram_mb: int, want: int, expert_mb: float,
+             layers_mb: list[float] | None = None) -> dict | None:
+    """0.1.8-test.4, Apple silicon, mixture-of-experts GGUF (owner 2026-12-23: Unsloth Studio runs the 35B-A3B at ~200K
+    on his 32 GB Mac, Turtle at ~14K). Before, the WHOLE file counted against Metal's wired line (metal_limit_mb), so
+    a 19-22 GB file left almost nothing for the KV cache. llama.cpp can keep the experts of the first N layers on the
+    CPU (--n-cpu-moe N): those stay in the mapped file, which macOS can page, and only the rest is wired for the GPU.
+    So two lines hold, each for what it limits:
+      everything (weights + KV + engine) <= model_budget_mb   (the Mac's memory after macOS and the owner's apps)
+      GPU part (weights - experts on CPU + KV + engine) <= metal_limit_mb   (Metal's wired line: past it the Mac can
+                                                                             stall or restart, 2026-12-21)
+    The largest context step <= want is taken whose CPU share of the experts stays <= OFFLOAD_SOFT (speed), among
+    steps >= WORK_CTX; then any share; then steps below WORK_CTX. {context, n_cpu_moe, offload, gpu_mb, need_mb};
+    n_cpu_moe from layers_mb (expert MB per layer, layer order) when given, else from an even split. None: no step
+    from MIN_CTX up fits either line."""
+    steps = [want] + [s for s in CTX_STEPS if s < want]
+    tries = [(c, soft) for soft in (True, False) for c in steps if c >= WORK_CTX] + \
+            [(c, False) for c in steps if MIN_CTX <= c < WORK_CTX]
+    for c, soft in tries:
+        pl = moe_at(weights_mb, kv1k, ram_mb, c, expert_mb, layers_mb)
+        if pl and not (soft and pl["offload"] > OFFLOAD_SOFT):
+            return pl
+    return None
+
+
+def moe_at(weights_mb: float, kv1k: float | None, ram_mb: int, ctx: int, expert_mb: float,
+           layers_mb: list[float] | None = None) -> dict | None:
+    """moe_plan at exactly this context: {context, n_cpu_moe, offload, gpu_mb, need_mb}, or None when it passes the
+    model budget or even every expert on the CPU leaves the GPU part past Metal's line."""
+    need = need_mb(weights_mb, kv1k, ctx)
+    if need > model_budget_mb(ram_mb):
+        return None
+    # what stays on the GPU must also leave room the estimate does not see at large contexts (attention mask and
+    # compute buffers grow with the context; recurrent state): METAL_MARGIN_MB + 1 MB per 1K tokens (check M4)
+    move = max(0.0, need - (metal_limit_mb(ram_mb) - METAL_MARGIN_MB - ctx // 1024))   # MB of experts to the CPU
+    if move > expert_mb:
+        return None
+    n, moved = 0, 0.0
+    if move > 0:
+        per = layers_mb or [expert_mb / 48] * 48
+        while moved < move and n < len(per):
+            moved += per[n]
+            n += 1
+        if moved < move:
+            return None
+    return {"context": ctx, "n_cpu_moe": n, "offload": round(moved / expert_mb, 3) if expert_mb else 0.0,
+            "gpu_mb": int(need - moved), "need_mb": need}
+
+
+def metal_context(weights_mb: float, kv1k: float | None, ram_mb: int, want: int,
+                  expert_mb: float = 0) -> int | None:
+    """The largest context step <= want whose need stays under metal_limit_mb; None when not even MIN_CTX does.
+    A mixture-of-experts model (expert_mb > 0) may keep part of its experts on the CPU (moe_plan)."""
+    if expert_mb:
+        pl = moe_plan(weights_mb, kv1k, ram_mb, want, expert_mb)
+        return pl["context"] if pl else None
     for c in [want] + [s for s in sorted(CTX_STEPS, reverse=True) if MIN_CTX <= s < want]:
         if need_mb(weights_mb, kv1k, c) <= metal_limit_mb(ram_mb):
             return c
     return None
 
 
-def fit_context(weights_mb: float, kv1k: float | None, ram_mb: int, want: int | None = None) -> int | None:
+def fit_context(weights_mb: float, kv1k: float | None, ram_mb: int, want: int | None = None,
+                expert_mb: float = 0) -> int | None:
     """The largest context (<= want, the model's own default; at most SMALL_CTX on small machines) at which the model
-    fits this machine's model budget; None when it does not fit even at MIN_CTX. ram_mb 0 (unknown) = want."""
+    fits this machine's model budget; None when it does not fit even at MIN_CTX. ram_mb 0 (unknown) = want.
+    expert_mb: a mixture-of-experts model's expert weights; on Apple silicon part of them may stay on the CPU
+    (moe_plan), so Metal's line limits only the rest."""
     want = int(want or LAUNCH_CTX)
     if not ram_mb:
         return want
     if ram_mb <= SMALL_MAC_MB:
         want = min(want, SMALL_CTX)
+    if APPLE_SILICON and expert_mb:
+        pl = moe_plan(weights_mb, kv1k, ram_mb, want, expert_mb)
+        return pl["context"] if pl else None
     budget = model_budget_mb(ram_mb)
     if APPLE_SILICON:                  # 0.1.7: advice, lists and the start gate say the same thing (metal_limit_mb)
         budget = min(budget, metal_limit_mb(ram_mb))
@@ -401,6 +491,44 @@ def fit_context(weights_mb: float, kv1k: float | None, ram_mb: int, want: int | 
         if c >= MIN_CTX and need_mb(weights_mb, kv1k, c) <= budget:
             return c
     return None
+
+
+NATIVE_CTX_MAX = 262144        # a model's own context (its header) is used up to this; beyond it the KV cache and the
+                               # prompt time grow for jobs Turtle splits anyway
+
+
+def native_context(p: Path | None) -> int | None:
+    """0.1.8-test.4: the context a GGUF says it was trained for ({arch}.context_length), at most NATIVE_CTX_MAX; None
+    when the header does not say. A model from another app's folder used to start at LAUNCH_CTX (32K) at most,
+    whatever it supports (Unsloth Studio runs the same files at ~200K)."""
+    i = gguf_info(Path(p)) if p and Path(p).is_file() else None
+    c = ((i or {}).get("kv") or {}).get(f"{(i or {}).get('arch')}.context_length")
+    return min(int(c), NATIVE_CTX_MAX) if isinstance(c, int) and c >= MIN_CTX else None
+
+
+def below_floor(ctx: int | None, ram_mb: int) -> bool:
+    """A model that runs here only below WORK_CTX is not offered as the working model on machines above SMALL_MAC_MB
+    (owner 2026-12-23); small machines keep their smaller cap and work in small steps."""
+    return bool(ctx) and bool(ram_mb) and ram_mb > SMALL_MAC_MB and int(ctx) < WORK_CTX
+
+
+def floor_why(ctx: int) -> str:
+    return (f"runs here only at {int(ctx) // 1024}K of context; Turtle needs at least {WORK_CTX // 1024}K to plan and "
+            "work. Choose a smaller version (quant) of it or a smaller model")
+
+
+def prompt_cache_mb(weights_mb: float, kv1k: float | None, ctx: int, ram_mb: int) -> int:
+    """llama-server's prompt cache (--cache-ram, MiB) for a model at ctx on a machine with ram_mb: PROMPT_CACHE_MB when
+    that much is left in the model budget (and under Metal's line on Apple silicon) after the model at its context,
+    else 0. The model and its context come first; the cache only speeds up a prompt that comes back after another one
+    (measured: at 256 MiB nothing was reused, so a smaller cache is not offered). 0 on small machines and when
+    the memory is unknown."""
+    if not ram_mb or ram_mb <= SMALL_MAC_MB:
+        return 0
+    budget = model_budget_mb(ram_mb)
+    if APPLE_SILICON:
+        budget = min(budget, metal_limit_mb(ram_mb))
+    return PROMPT_CACHE_MB if budget - need_mb(weights_mb, kv1k, ctx) >= PROMPT_CACHE_MB else 0
 
 
 def tensor_bytes(dims: tuple, t: int) -> int | None:
@@ -411,6 +539,58 @@ def tensor_bytes(dims: tuple, t: int) -> int | None:
     for d in dims:
         n *= int(d)
     return n * b[0] // b[1]
+
+
+LAZY_MIN_BYTES = 4 << 30       # llama.cpp --lazy-mode auto (default; b13171 has it): lookup tables such as Qwen4's
+LAZY_MIN_ROWS = 1_000_000      # 20B-parameter n-gram / per-layer embedding (11.52 GB in every Unsloth quant's 2nd
+                               # shard) are read row by row from disk, never wired for the GPU (Unsloth Studio does
+                               # not count them either: reports/RESEARCH_018_TEST4_CONTEXT.md 3.1). Rule: one tensor of at
+                               # least 4 GiB with at least a million rows (a lookup, not a weight matrix)
+ATTN_KV_TENSOR = re.compile(r"^blk\.(\d+)\.(attn_k|attn_kv_a_mqa|attn_k_b|attn_qkv)\.weight$")
+
+
+def tensor_summary(p: Path) -> dict | None:
+    """{total, expert, layer_expert: {layer: bytes}, lazy, attn_layers: set} over all parts of a GGUF, from the tensor
+    lists; None when a header or a tensor type cannot be read."""
+    tot = exp = lazy = 0
+    per: dict[int, int] = {}
+    attn: set = set()
+    for part in split_parts(p):
+        j = gguf_info(part, tensors=True)
+        if not j:
+            return None
+        for name, (dims, t) in (j.get("tensors") or {}).items():
+            b = tensor_bytes(dims, t)
+            if b is None:
+                return None
+            tot += b
+            if EXPERT_TENSOR.search("." + name):
+                exp += b
+                m = BLOCK_NO.match(name)
+                if m:
+                    per[int(m[1])] = per.get(int(m[1]), 0) + b
+            elif b >= LAZY_MIN_BYTES and dims and max(int(d) for d in dims) >= LAZY_MIN_ROWS:
+                lazy += b
+            a = ATTN_KV_TENSOR.match(name)
+            if a:
+                attn.add(int(a[1]))
+    return {"total": tot, "expert": exp, "layer_expert": per, "lazy": lazy, "attn_layers": attn}
+
+
+def lazy_bytes(p: Path) -> int:
+    """Bytes of a GGUF (all parts) the engine reads from disk on demand (LAZY_MIN_BYTES); 0 when none or unreadable."""
+    try:
+        s = tensor_summary(p) if p.is_file() else None
+    except OSError:
+        s = None
+    return int((s or {}).get("lazy") or 0)
+
+
+def charged_bytes(p: Path, size: int | None = None) -> int:
+    """What a GGUF costs in memory when loaded: the size of all its parts minus what is read lazily from disk."""
+    if size is None:
+        size = sum(x.stat().st_size for x in split_parts(p) if x.is_file())
+    return max(0, int(size) - lazy_bytes(p))
 
 
 def moe_split(p: Path) -> dict | None:
@@ -424,22 +604,18 @@ def moe_split(p: Path) -> dict | None:
     n, used = kv.get(f"{a}.expert_count"), kv.get(f"{a}.expert_used_count")
     if not (isinstance(n, int) and isinstance(used, int) and n > 1 and 0 < used < n):
         return None
-    tot = exp = 0
-    for part in split_parts(p):
-        j = gguf_info(part, tensors=True)
-        if not j:
-            return None
-        for name, (dims, t) in (j.get("tensors") or {}).items():
-            b = tensor_bytes(dims, t)
-            if b is None:
-                return None
-            tot += b
-            if EXPERT_TENSOR.search("." + name):
-                exp += b
+    s = tensor_summary(p)
+    if not s:
+        return None
+    tot, exp, per = s["total"] - s["lazy"], s["expert"], s["layer_expert"]
     if not tot or not exp:
         return None
+    blocks = kv.get(f"{a}.block_count")
+    nb = blocks if isinstance(blocks, int) and blocks > 0 else (max(per) + 1 if per else 0)
     return {"experts": n, "used": used, "total_bytes": tot, "expert_bytes": exp,
-            "active_bytes": tot - exp + exp * used // n}
+            "active_bytes": tot - exp + exp * used // n,
+            # expert bytes per layer in layer order (llama.cpp --n-cpu-moe N moves the first N layers' experts)
+            "layer_expert_bytes": [per.get(i, 0) for i in range(nb)]}
 
 
 def gguf_fit(p: Path, size: int, ram_mb: int, want: int | None = None) -> dict:
@@ -449,14 +625,24 @@ def gguf_fit(p: Path, size: int, ram_mb: int, want: int | None = None) -> dict:
     if not ram_mb:
         return {"ok": True, "how": "unknown", "why": "", "need_mb": None, "budget_mb": None, "context": None}
     budget = model_budget_mb(ram_mb)
+    size = max(0, size - lazy_bytes(p))       # lookup tables read from disk on demand are not loaded
     w = size / (1 << 20)
     kv1k = kv_mb_per_1k(p)
+    m = moe_split(p) if p.is_file() else None
+    if APPLE_SILICON and m:
+        # 0.1.8-test.4: part of the experts may stay on the CPU (moe_plan); the context it gets and the share moved
+        pl = apple_plan(p, size, ram_mb, want, m)
+        if pl:
+            moved = pl["n_cpu_moe"] > 0
+            return {"ok": True, "how": "moe" if moved else "fits", "need_mb": pl["need_mb"], "budget_mb": budget,
+                    "context": pl["context"], "n_cpu_moe": pl["n_cpu_moe"], "offload": pl["offload"],
+                    "why": (f"runs at {pl['context'] // 1024}K of context with {round(pl['offload'] * 100)}% of its "
+                            "experts on the CPU (a little slower; the rest on the GPU)") if moved else ""}
     ctx = fit_context(w, kv1k, ram_mb, want)
-    if ctx:
+    if ctx and not (APPLE_SILICON and m):
         return {"ok": True, "how": "fits", "why": "", "need_mb": need_mb(w, kv1k, ctx), "budget_mb": budget,
                 "context": ctx}
     need = need_mb(w, kv1k, MIN_CTX)
-    m = moe_split(p) if p.is_file() else None
     if m and w <= ram_mb * 0.95 and not APPLE_SILICON:     # Metal keeps every expert in wired GPU memory
         actx = fit_context(m["active_bytes"] / (1 << 20), kv1k, ram_mb, want)
         if actx:
@@ -464,9 +650,25 @@ def gguf_fit(p: Path, size: int, ram_mb: int, want: int | None = None) -> dict:
                     "why": (f"runs: a mixture-of-experts model ({m['used']} of {m['experts']} experts per word); the "
                             "parts it is not using are read from disk when needed, so it is slower than a model that "
                             "fits")}
+    if APPLE_SILICON:              # the line that refused it (test.4: the model budget alone overstated the room)
+        budget = min(budget, metal_limit_mb(ram_mb))
     return {"ok": False, "how": "too_big", "need_mb": need, "budget_mb": budget, "context": None,
             "why": f"needs about {need // 1024 + 1} GB of memory and this machine has about {budget // 1024} GB for "
                    "models; too big for this machine"}
+
+
+def apple_plan(p: Path, size: int, ram_mb: int, want: int | None = None, m: dict | None = None) -> dict | None:
+    """moe_plan for a GGUF file on this machine (exact expert bytes per layer from its tensor list); None for a dense
+    model, an unreadable header, or when it does not fit. want None = LAUNCH_CTX; small machines cap at SMALL_CTX."""
+    m = m if m is not None else (moe_split(p) if p.is_file() else None)
+    if not m or not ram_mb:
+        return None
+    w = size / (1 << 20)
+    want = int(want or LAUNCH_CTX)
+    if ram_mb <= SMALL_MAC_MB:
+        want = min(want, SMALL_CTX)
+    layers = [b / (1 << 20) for b in m.get("layer_expert_bytes") or []] or None
+    return moe_plan(w, kv_mb_per_1k(p), ram_mb, want, m["expert_bytes"] / (1 << 20), layers)
 
 
 def split_parts(p: Path) -> list[Path]:

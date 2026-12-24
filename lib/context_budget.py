@@ -45,6 +45,9 @@ PIPE_WINDOW = {"claude": 200_000, "codex": 272_000, "gemini": 1_000_000, "antigr
 BUFFER_DEFAULT = 0.10
 WRAP, END, COMPACT = 0.70, 0.85, 0.95     # wrap/end shown for a session that starts empty; see session_marks
 END_MAX, TOO_SMALL = 0.93, 0.70
+HOPELESS = 0.90         # 0.1.8-test.4: the start alone takes this much of the budget: the session cannot do one step
+                        # of work (owner 2026-12-23 at ~14K: "it just keeps looping, running out of context before it
+                        # can start on anything"); it is ended at once and not continued (run_session)
 
 
 def _envs(root: Path, env: dict | None) -> dict:
@@ -219,7 +222,8 @@ def session_marks(b: dict, first: int) -> dict:
     not split by budget (it would end at once and loop), and the reason is recorded."""
     room = max(0, b["budget"] - first)
     if first >= b["budget"] * TOO_SMALL:
-        return {"too_small": True, "first": first, "wrap_at": None, "end_at": None}
+        return {"too_small": True, "hopeless": first >= b["budget"] * HOPELESS, "first": first, "wrap_at": None,
+                "end_at": None}
     return {"too_small": False, "first": first, "wrap_at": int(first + room * 0.60),
             "end_at": int(min(first + room * 0.80, b["budget"] * END_MAX))}
 

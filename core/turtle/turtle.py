@@ -15,6 +15,9 @@
   organism turtle pause|resume|stop-turn   owner controls (a running turn finishes / is wound down)
   organism turtle pin|hold|release <member>
   organism turtle urgent "<message>" [--now]   owner input to root, run next (--now: wind the current turn down)
+  organism turtle abandon <task id> [--reason T] [--json]   owner: stop a task for good; nothing of it resumes
+  organism turtle resume-task <task id> [--json]            owner: undo abandon (the only way back)
+  organism turtle abandoned [--json] | match-abandon "<message>"   the abandoned tasks | is it "stop working on X"?
   organism turtle set KEY VALUE            owner settings (keys listed by `organism turtle set`)
   organism turtle set name "<name>"        what you call your turtle (the app, notices, status); `none` = Turtle
   organism turtle retry-pipe [credential]  lift a provider hold
@@ -71,6 +74,8 @@ import turtle_files as artifacts  # noqa: E402  (core/registry/artifacts.py is a
 import loops as owner_loops  # noqa: E402
 import owner_seal  # noqa: E402
 import model_live  # noqa: E402
+import activity  # noqa: E402
+import abandon  # noqa: E402
 
 DEFAULTS = {
     "turn_minutes": 45, "turn_minutes_local": 90, "turn_steps": 120, "turn_steps_local": 80,
@@ -210,6 +215,20 @@ def odir(root: Path) -> Path:
 
 def sdir(root: Path) -> Path:
     return slotmod.state_dir(root)
+
+
+def move_mesh_home(root: Path) -> None:
+    """A mesh folder still in the turtle folder (made before 0.1.8-test.6) moves into private state (core/mesh/mesh.py
+    _move_old; the same identity and links). Best effort: the turn's sandbox also denies the old place."""
+    old = root / ".organism" / "mesh"
+    if not os.path.lexists(old):
+        return
+    try:
+        sys.path.insert(0, str(KIT / "core" / "mesh"))
+        import mesh as meshmod  # noqa: E402
+        meshmod._move_old(old, meshmod.private_home(root))
+    except Exception as e:     # noqa: BLE001
+        print(f"turtle: {oc.utc_now()} mesh folder not moved yet: {e}", file=sys.stderr)
 
 
 def rj(p: Path, default):
@@ -646,13 +665,15 @@ def _released(root: Path, c: dict, hold: dict, cfg: dict) -> bool:
 # ------------------------------------------------------------------ the task given to a turn
 def build_task(root: Path, c: dict, cfg: dict, stats: dict, limits: dict) -> str:
     if "wind_down" in c["kinds"] or c.get("_phase") == "WIND_DOWN":
-        return ("The organism is winding down: the spending limit or end date is near. Write .swarms/HANDOFF.md and a "
-                "report wall to the owner: what is done, what is open, what you recommend next. Start nothing new.\n")
+        return (f"The organism is winding down: the spending limit or end date is near. Write "
+                f"{where_lines(root, c['member'])[0]}/HANDOFF.md and a report wall to the owner: what is done, what is "
+                "open, what you recommend next. Start nothing new.\n")
     parts = []
     ms = (stats.get("members") or {}).get(c["member"], {})
     if ms.get("needs_recovery"):
         parts.append(f"Your previous session ended before it finished ({ms.get('last_outcome', 'unknown')}"
-                     f"{': ' + ms['last_stop'] if ms.get('last_stop') else ''}). Read HANDOFF.md and state.json first "
+                     f"{': ' + ms['last_stop'] if ms.get('last_stop') else ''}). Read {where_lines(root, c['member'])[0]}"
+                     "/HANDOFF.md and state.json (same folder) first "
                      "and check for half-written files before new work.")
         if str(ms.get("last_stop", "")).startswith("no output"):
             parts.append("Your last step ran a long time with no output and hit the stall limit. Commands still "
@@ -695,7 +716,7 @@ def build_task(root: Path, c: dict, cfg: dict, stats: dict, limits: dict) -> str
         parts.append("Members have finished turns since you last ran: read their reports, then plan the next steps "
                      "(directive walls to the members that should act next), and end.")
     if not parts:
-        parts.append("Continue your work from HANDOFF.md.")
+        parts.append(f"Continue your work from {where_lines(root, c['member'])[0]}/HANDOFF.md.")
     # how to ask for a picture is in every session's prompt (core/water/prompt.py picture_lines, both modes)
     parts.append(f"Limits for this turn: {limits['minutes']:.0f} minutes, {limits['steps']} model steps.")
     return "\n\n".join(parts) + "\n"
@@ -866,7 +887,30 @@ def engine_failure(root: Path, cur: dict, outcome: str, log: str | None, t0: flo
 
 
 CONTEXT_SPLIT = "The job did not fit one session: if more than one independent part is left (e.g. pages, game logic, tests), do not go on alone part by part; write a ## Plan with parts in .swarms/HANDOFF.md now (one line each: - <name>: owns <files>; <what>; check <command>), write the shared core, and end: the harness makes one member per part, runs each in its own session and gives you the join (canon SA-2 (ii), SA-1, SA-4). "      # same text as core/water/run_session.py SPLIT (both modes)
+def where_lines(root: Path, mid: str) -> tuple[str, str]:
+    """(the member's .swarms folder, a sentence naming the folders the owner gave the turtle), both absolute: a
+    continuation that said '.swarms/HANDOFF.md' was read relative to wherever the model had gone (bench v4: handoffs
+    and part of the deliverable ended up in the wrong folder after overflow chains)."""
+    try:
+        sw = str(reg.member_dir(root, reg.must_get(reg.load(root), mid)) / ".swarms")
+    except (Exception, SystemExit):      # noqa: BLE001
+        sw = str(root / ".swarms")
+    try:
+        fs = [f["path"] for f in access.folders(sdir(root))]
+    except Exception:      # noqa: BLE001
+        fs = []
+    given = (f"The work itself goes in the folder the task names (folders you were given: {', '.join(fs)}), never in "
+             f"{sw}. " if fs else "")
+    return sw, given
+
+
 CUT_MAX = 8          # continuations of one request after cut-off answers, then it ends with a plain reason
+CTX_STALL_MAX = 2    # 0.1.8-test.4: context-full sessions in a row that changed no work: the chain ends (a loop)
+STALL_START = 0.5    # ... counted only when the session's start alone used at least this share of its budget
+STALL_WHY = ("{n} sessions in a row ran out of the model's context (about {ctx:,} tokens) right after starting, without "
+             "changing any work, so "
+             "Turtle stopped instead of starting again. Choose a model that runs here with a larger context (Settings "
+             "> Model; Turtle needs at least 32K), or ask for a smaller step.")
 
 
 def cut_off(log: str | None) -> bool:
@@ -938,7 +982,7 @@ def ended_why(root: Path, cur: dict, outcome: str, rc, log: str | None, t0: floa
     that says why, not 'Stopped'), whether the owner stopped it, and the last log lines (owner's report 2026-12: turns
     ended after ~5 s as 'Stopped' / 'Did not finish' with no reason and no way to look)."""
     stop = cur.get("stop_reason")
-    by_you = stop in ("stopped by you", "you sent urgent input")      # m8: urgent input is your stop, not a failure
+    by_you = stop in ("stopped by you", "you sent urgent input", "abandoned by you")   # m8: your stop, not a failure
     out: dict = {"stopped_by_you": by_you, "log_tail": _tail_lines(log, root=root)}
     if outcome != "ok" and _app_update_turn(root, cur.get("turn_id")):
         # the Mac app was replaced while this turn ran (app_update.py): like a restart of the Mac, not the member's
@@ -969,6 +1013,18 @@ def ended_why(root: Path, cur: dict, outcome: str, rc, log: str | None, t0: floa
         if adv.get("command"):
             out["advice_command"] = adv["command"]      # the owner's one tap (never run by Turtle itself)
         return out
+    if outcome == "context_too_small" and not stop:
+        # 0.1.8-test.4: the start of the session alone filled the model's context (run_session HOPELESS): another
+        # session would only start and run out again (owner at ~14K: "it just keeps looping"). The request waits on
+        # the model, like a model that cannot run, with the plain reason; never continued on this model
+        c = (_usage_for(root, cur.get("turn_id")) or {}).get("context") or {}
+        # the hold's line stays the same from one try to the next (the hold doubles and the owner is told once)
+        line = ("its context is too small for this work (the start of a session alone fills it); choose a model that "
+                "runs here with at least 32K of context")
+        out.update(engine_problem=True, engine_line=line, waiting_on="model", context=c,
+                   reason=engine_reason(line) + f" (the start used about {int(c.get('first') or 0):,} of "
+                                                f"{int(c.get('budget') or 0):,} tokens)")
+        return out
     if outcome == "context_budget" and not stop:
         # the session used its context budget (core/water/run_session.py, both run modes): the work goes on in the
         # next session from its handoff; the owner's request stays open (same path as a cut-off answer)
@@ -992,7 +1048,8 @@ def ended_why(root: Path, cur: dict, outcome: str, rc, log: str | None, t0: floa
     if stop and not by_you:
         reason = stop[0].upper() + stop[1:]
     elif stop:
-        reason = "You stopped it." if stop == "stopped by you" else "You sent urgent input, so it wrapped up early."
+        reason = ("You stopped it." if stop == "stopped by you" else "You abandoned it." if stop == "abandoned by you"
+                  else "You sent urgent input, so it wrapped up early.")
     pipe = str(cur.get("pipe") or "")
     eline = engine_failure(root, cur, outcome, log, t0)
     if eline:     # the engine / its model is broken: its own line is the reason, the request waits on the model (C3)
@@ -1584,6 +1641,10 @@ class Loop:
         self.save_stats(st)
 
     def recover(self) -> None:
+        try:
+            abandon.sweep(self.root, sys.modules[__name__])     # what an abandoned task's turns queued late
+        except Exception:      # noqa: BLE001 -- the gate in sense.candidates still skips it
+            pass
         ic = rj(self.s / "image_current.json", {})
         if ic.get("status") == "RUNNING":       # the loop stopped while a picture was being made: ask for it again
             pid = ic.get("pid")
@@ -1761,6 +1822,8 @@ class Loop:
             return False
         c = q["ready"][0]
         c["_phase"] = ph
+        # what this turn is for, in the person's words (panel, Watch window, feed, notifications; 0.1.8-test.5)
+        c["activity"] = activity.describe(root, c["member"], c.get("items"))
         limits = self.limits(c, cfg, ph)
 
         miss = pipe_missing(c.get("pipe") or "", env_values(root))
@@ -1777,7 +1840,7 @@ class Loop:
             swap = self.switch_model(c, ph)
             self.set_state(status="preparing", member=c["member"], phase=ph, since=oc.utc_now(),
                            why="checking the local model server (starting it if needed; it then stays warm)",
-                           why_asked=c.get("why"), request=next((_request_words(root, Path(x).stem)
+                           why_asked=c.get("why"), activity=c.get("activity"), request=next((_request_words(root, Path(x).stem)
                                                                  for x in c.get("refs") or []
                                                                  if isinstance(x, str) and x.startswith(sense.OWNER_REF)),
                                                                 None))
@@ -1835,7 +1898,8 @@ class Loop:
         cur = (mm.choice(self.root) or {}).get("model")
         if want == cur:
             return None
-        self.set_state(status="preparing", member=c["member"], phase=ph, why=f"switching the model to {want} for this step")
+        self.set_state(status="preparing", member=c["member"], phase=ph, why=f"switching the model to {want} for this step",
+                       why_asked=c.get("why"), activity=c.get("activity"))
         t0 = time.time()
         ctx = next((m.get("context") for m in mm.roster(self.root)["models"] if m.get("id") == want), None)
         try:
@@ -1857,6 +1921,8 @@ class Loop:
         Otherwise steps on the loaded model go first (fewer loads)."""
         try:
             pend = _imagemod().jobs(self.root, "PENDING")
+            g = abandon.gate(self.root)
+            pend = [(f, j) for f, j in pend if not abandon.picture_gone(g, j)]     # an abandoned task's: never
         except (Exception, SystemExit):     # noqa: BLE001
             return None
         if not pend:
@@ -2013,6 +2079,8 @@ class Loop:
              "text_model_unloaded": bool(unloaded)}]
         self.save_stats(st)
         events.emit(root, "image_done", member=member, job=j["id"], ok=bool(res.get("ok")), by="turtle", via="turtle")
+        # the follow-up belongs to the task whose turn asked for the picture (Abandon Task closes it with that task)
+        pic_from = {"from_turn": j["turn"]} if j.get("turn") else None
         if res.get("ok"):
             try:           # the Files tab: a picture is a file the turtle made (for the request it was asked for)
                 reqs = list(j.get("for_requests") or [])
@@ -2024,14 +2092,14 @@ class Loop:
                 pass
             notice(root, f"picture made for {member}: {res['path']}", "result")
             enqueue(root, member, "again", by="turtle", why=f"the picture you asked for is ready: {res['path']} "
-                    f"(prompt: {_short(j.get('prompt'), 200)}); use it and finish the task")
+                    f"(prompt: {_short(j.get('prompt'), 200)}); use it and finish the task", extra=pic_from)
         elif res.get("stopped"):
             enqueue(root, member, "again", by="turtle", why="the owner stopped the picture you asked for; finish the "
-                    "task without it, or ask again only if it is still needed")
+                    "task without it, or ask again only if it is still needed", extra=pic_from)
         elif not retry:
             notice(root, f"a picture for {member} could not be made: {err}", "error")
             enqueue(root, member, "again", by="turtle", why=f"the picture you asked for could not be made "
-                    f"({_short(err, 240)}); finish the task without it or say what is needed")
+                    f"({_short(err, 240)}); finish the task without it or say what is needed", extra=pic_from)
 
     def limits(self, c: dict, cfg: dict, ph: str) -> dict:
         local = bool(c.get("local"))
@@ -2101,7 +2169,7 @@ class Loop:
         alts = [{"member": x["member"], "score": x["score"], "why": x["why"]} for x in q["ready"][1:4]]
         cur = {"turn_id": tid, "member": mid, "pipe": c["pipe"], "credential": c.get("credential"),
                "billing": c.get("billing"), "kinds": c["kinds"], "why": c["why"], "score": c["score"],
-               "parts": c["parts"], "alternatives": alts, "refs": c["refs"], "phase": ph, "limits": limits,
+               "activity": c.get("activity"), "parts": c["parts"], "alternatives": alts, "refs": c["refs"], "phase": ph, "limits": limits,
                "status": "PLANNED", "planned_at": oc.utc_now()}
         save_cur(self.root, cur)
         s = slotmod.try_take(root, f"turn {mid}", tid)
@@ -2130,7 +2198,13 @@ class Loop:
                     "ORGANISM_ACTOR": "turtle", "ORGANISM_TURTLE_LIMITS": f"{limits['minutes']:.0f}m/{limits['steps']}",
                     "PATH": f"{KIT / 'core' / 'turtle' / 'shims'}:{env.get('PATH', '')}"})
         cmd = [str(KIT / "bin" / "organism"), "water", mid, "--task-file", str(tf), "--wait"]
-        sbx = access.sandbox_prefix(self.s, root, KIT, str(cfg.get("sandbox", "on")) != "off")
+        move_mesh_home(root)       # 0.1.8-test.6: the mesh keys leave the turtle folder before any task runs there
+        # Claude Code signed in with an account keeps that sign-in in the Keychain: only those sessions may reach it
+        # (every other turn, a Claude API-key one too: no Keychain at all, so no program a task runs can read a saved
+        # key; 0.1.8-test.6). Known gap, said in the release notes: such a session can reach the app's saved keys too.
+        sbx = access.sandbox_prefix(self.s, root, KIT, str(cfg.get("sandbox", "on")) != "off",
+                                    keychain=str(c.get("pipe") or "").split(":")[0] == "claude"
+                                    and c.get("billing") != "api")
         if sbx:                    # macOS: the turn only writes in its folders; Chromium runs inside this sandbox
             cmd = sbx + cmd
             env["BROWSER_NO_SANDBOX"] = "1"
@@ -2140,6 +2214,7 @@ class Loop:
         env["ORGANISM_CAP_BROWSER"] = "1" if cap.get("browser") else "0"
         env["ORGANISM_CAP_PICTURES"] = "1" if cap.get("pictures") else "0"
         env["ORGANISM_ALLOWED_DIRS"] = json.dumps(access.allowed_forms(self.s, root))    # (a name may hold ':')
+        env["ORGANISM_GIVEN_FOLDERS"] = json.dumps([f["path"] for f in access.folders(self.s)])   # run_session's notes
         tap = start_tap(root, c["pipe"]) if c.get("billing") == "local" else None
         if tap:         # the live view sees the answer as it is written; the session's requests pass unchanged
             env["ORGANISM_OPEN_TAP"] = tap["url"]
@@ -2161,7 +2236,8 @@ class Loop:
             if len(st.get(key, {})) > 3000:
                 st[key] = dict(list(st[key].items())[-1500:])
         self.save_stats(st)
-        self.set_state(status="working", member=mid, turn=tid, why=c["why"], started_at=cur["started_at"], phase=ph,
+        self.set_state(status="working", member=mid, turn=tid, why=c["why"], activity=c.get("activity"),
+                       started_at=cur["started_at"], phase=ph,
                        limits=limits, billing=c.get("billing"))
         events.emit(root, "turn_started", member=mid, turn=tid, why=c["why"], by="turtle", via="turtle")
         if not self.subreaper:
@@ -2258,7 +2334,9 @@ class Loop:
             ctl = control(root)
             usd, _src = meter.usd()
             why = None
-            if ctl.get("stop_turn") in (cur["turn_id"], "current"):
+            if ctl.get("abandon_turn") == cur["turn_id"]:      # Abandon Task: stop now, no wind-down, no handoff
+                why = "abandoned by you"
+            elif ctl.get("stop_turn") in (cur["turn_id"], "current"):
                 why = "stopped by you"
             elif ctl.get("wrap_now") in (cur["turn_id"], True):
                 why = "you sent urgent input"
@@ -2289,15 +2367,20 @@ class Loop:
                     ctl.pop("wrap_now", None)
                     save_control(root, ctl)
                 self.set_state(**{**self.state, "status": "stopping", "stop_reason": why})
-                grace = (300 if why.startswith("you sent") else 30 if "spending limit" in why
+                grace = (300 if why.startswith("you sent") else 3 if why == "abandoned by you"
+                         else 30 if "spending limit" in why
                          else 20 if why.startswith("this Mac ran short")
                          else 60 if why == "the turtle is stopping" else float(cfg["stop_grace_sec"]))
                 kill_after = (90 if why == "the turtle is stopping" else 60 if why.startswith("this Mac ran short")
+                              else 10 if why == "abandoned by you"
                               else float(cfg["stop_grace_sec"]) + 330)    # the model is gone: no slow wind-down
                 threading.Thread(target=lambda: subprocess.run(
                     [str(KIT / "bin" / "organism"), "stop", mid, "--grace", str(grace), "--from", "root", "--message",
-                     f"Turn ending ({why}): finish the current step, write .swarms/HANDOFF.md, update state.json, "
-                     "then end the session."], capture_output=True,
+                     ("The owner abandoned this task: end the session now. Do not continue it and do not write a "
+                      "handoff or next steps for it." if why == "abandoned by you" else
+                      f"Turn ending ({why}): finish the current step, write {where_lines(root, mid)[0]}/HANDOFF.md, "
+                      f"update {where_lines(root, mid)[0]}/state.json, then end the session. "
+                      f"{where_lines(root, mid)[1]}".strip())], capture_output=True,
                     env={**os.environ, "ORGANISM_ROOT": str(root)}), daemon=True).start()
             elif not warned and not stopping and (el > cap_s * float(cfg["wrap_up_at"])
                                                   or meter.sleeps >= int(cfg["sleep_polls"])
@@ -2305,8 +2388,9 @@ class Loop:
                 warned = True
                 msg = ("You are waiting or polling: nothing else runs while you work, so end the session now; you will "
                        "be started again when there is something new." if meter.sleeps >= int(cfg["sleep_polls"]) else
-                       "This turn is close to its limit: wrap up, write .swarms/HANDOFF.md and your report wall, then "
-                       "end (organism turtle again --why ... for more).")
+                       f"This turn is close to its limit: wrap up, write {where_lines(root, mid)[0]}/HANDOFF.md and "
+                       "your report wall, then end (organism turtle again --why ... for more). "
+                       + where_lines(root, mid)[1]).strip()
                 subprocess.run([str(KIT / "bin" / "organism"), "urgent", "send", mid, "--message", msg],
                                capture_output=True, env={**os.environ, "ORGANISM_ROOT": str(root)})
             if stopping and self.stop_ev.is_set() and not cur.get("stop_capped"):
@@ -2423,8 +2507,25 @@ class Loop:
             usd, csrc = float(u["cost_usd_reported"]), "reported"
         prog: dict = {}
         quarantined: list[str] = []
+        # the granted folders' before/after, once: progress counts work done there (bench v4: work in a folder added
+        # with `turtle folders add` was invisible, so correct work was held as '8 turns without changing any work')
+        self.files_changed = None
+        self.files_before_set = None
+        fb = getattr(self, "files_before", None)
+        if fb is not None:
+            try:
+                self.files_changed = artifacts.changed_since(
+                    fb, access.allowed_roots(self.s, root)[:1 + len(access.folders(self.s))])
+            except Exception:      # noqa: BLE001 -- a file scan must never fail a turn
+                self.files_changed = None
+            self.files_before = None
+            self.files_before_set = set(fb)
         if before is not None:
-            prog = progress.diff(root, mid, before)
+            try:
+                given = [f["path"] for f in access.folders(self.s)]
+            except Exception:      # noqa: BLE001
+                given = []
+            prog = progress.diff(root, mid, before, folder_changes=self.files_changed, folders=given)
         else:
             for f in (root / "walls").glob(f"{mid}-to-*/*.json"):
                 try:
@@ -2440,9 +2541,9 @@ class Loop:
         quarantined = prog.get("walls_unparseable", []) + quarantined
         loop_ids = sorted({rj(sense.ref_file(root, r), {}).get("loop_id") for r in cur.get("refs", [])
                            if isinstance(r, str) and r.startswith(sense.OWNER_REF)} - {None})
-        rec = {"turn_id": tid, "member": mid, "loop_ids": loop_ids, "pipe": cur.get("pipe"), "credential": cur.get("credential"),
+        rec = {"turn_id": tid, "member": mid, "refs": cur.get("refs") or [], "loop_ids": loop_ids, "pipe": cur.get("pipe"), "credential": cur.get("credential"),
                "billing": cur.get("billing"), "kinds": cur.get("kinds"), "why": cur.get("why"),
-               "score": cur.get("score"), "parts": cur.get("parts"), "alternatives": cur.get("alternatives"),
+               "activity": cur.get("activity"), "score": cur.get("score"), "parts": cur.get("parts"), "alternatives": cur.get("alternatives"),
                "phase": cur.get("phase"), "limits": cur.get("limits"), "started_at": cur.get("started_at"),
                "ended_at": oc.utc_now(), "seconds": secs, "rc": rc, "outcome": outcome,
                "refused_why": (" ".join(cur.get("water_out") or [])[-300:] or f"exit {rc}") if outcome == "refused" else None,
@@ -2473,6 +2574,9 @@ class Loop:
         if ctl.get("stop_turn") in (tid, "current"):
             ctl.pop("stop_turn", None)
             dirty = True
+        if ctl.get("abandon_turn") == tid:
+            ctl.pop("abandon_turn", None)
+            dirty = True
         if ctl.get("pin") == mid:
             ctl.pop("pin", None)
             dirty = True
@@ -2496,10 +2600,12 @@ class Loop:
                 base = root
             tool = artifacts.from_log(Path(log), Path(base)) if log else []
             items = list(tool) + [(str(root / rel), "edited") for rel in changed_sample if isinstance(rel, str)]
-            fb = getattr(self, "files_before", None)
-            if fb is not None:
-                items += artifacts.changed_since(fb, access.allowed_roots(self.s, root)[:1 + len(access.folders(self.s))])
-                self.files_before = None
+            fchg = getattr(self, "files_changed", None)
+            if fchg is not None:
+                items += fchg
+                self.files_changed = None
+            fb = getattr(self, "files_before_set", None)
+            self.files_before_set = None
             roots = access.allowed_roots(self.s, root)
             files = artifacts.ranked(items, roots, {os.path.normpath(p) for p, _a in tool})
             try:
@@ -2509,7 +2615,7 @@ class Loop:
             except (Exception, SystemExit):      # noqa: BLE001
                 apps = []
             main, kind = artifacts.main_result(final_text(root, log) if log else None, files, apps, roots)
-            out.update(items=items, before=set(fb) if fb else None, main=main, main_kind=kind, files=files[:40])
+            out.update(items=items, before=fb or None, main=main, main_kind=kind, files=files[:40])
         except Exception as e:      # noqa: BLE001 -- a record of files must never fail a turn
             notice(root, f"could not list this turn's files: {type(e).__name__}", "info")
         return out
@@ -2523,7 +2629,7 @@ class Loop:
             words = next((w for w in (_request_words(root, r) for r in reqs) if w), None)
             artifacts.record(self.s, tf.get("items") or [], access.allowed_roots(self.s, root), before=tf.get("before"),
                              meta={"turn_id": cur["turn_id"], "member": mid, "request": reqs[0] if reqs else None,
-                                   "title": (words or _asked(cur.get("why")) or mid)[:120]})
+                                   "title": (words or activity.label(cur, _asked(cur.get("why")))[1] or mid)[:120]})
         except Exception as e:      # noqa: BLE001 -- a record of files must never fail a turn
             notice(root, f"could not record this turn's files: {type(e).__name__}", "info")
 
@@ -2538,6 +2644,8 @@ class Loop:
             self.save_stats(st)
             return
         ms = st.setdefault("members", {}).setdefault(mid, {})
+        ms["last_turn_id"] = rec.get("turn_id")
+        gone = abandon.gate(root).turn(rec.get("turn_id"))     # the owner abandoned this turn's task while it ran
         out = rec["outcome"]
         cred = rec.get("credential") or rec.get("pipe") or "claude"
         pipe = str(rec.get("pipe") or "claude")
@@ -2605,7 +2713,27 @@ class Loop:
             ms["last_outcome"] = "context_budget" if rec.get("context_full") else "cut_off"
             ms["last_stop"] = ""
             ms["cut_streak"] = int(ms.get("cut_streak", 0)) + 1       # continuations without an owner request
-            left = []
+            # 0.1.8-test.4: context-full sessions that change no work in a row are a loop, not progress (owner at
+            # ~14K: "it just keeps looping, running out of context before it can start on anything")
+            # Counted only when the session's own start already took at least STALL_START of its budget (the room
+            # left was too small to do a step): a session with room that changed no file (reading, planning) is not a
+            # loop (check M3); never for a plan part, whose end the plan gate tracks itself (check M2). (A start of
+            # 70% or more is never budget-ended; 90% or more ends at once as context_too_small: run_session.)
+            part = False
+            try:
+                part = _plan_mod().owner_of(root, mid) is not None
+            except Exception:      # noqa: BLE001
+                part = False
+            cx = rec.get("context") or {}
+            tight_start = int(cx.get("first") or 0) >= STALL_START * int(cx.get("budget") or 0) > 0
+            if rec.get("context_full") and tight_start and not part:
+                ms["ctx_stall"] = 0 if (rec.get("progress") or {}).get("progress") else int(ms.get("ctx_stall", 0)) + 1
+            else:
+                ms.pop("ctx_stall", None)
+            stall = int(ms.get("ctx_stall", 0)) >= CTX_STALL_MAX
+            if stall:
+                ms.pop("ctx_stall", None)      # the next request starts counting from zero (check M1)
+            left, conts = [], []
             for r in cur.get("refs", []):
                 if not sense.is_request_ref(r):
                     continue
@@ -2617,8 +2745,25 @@ class Loop:
                     q = {}
                 if not q:
                     continue
+                if q.get("kind") == "again" and q.get("continuation") and not (q.get("plan_join")
+                                                                                and not rec.get("plan_wait")):
+                    # the turtle's own continuation note: the next one replaces it. Kept open it was pasted into every
+                    # later task as well (bench v4: task 895 -> 7,623 bytes over 9 sessions at 8K); one open per member
+                    conts.append(r)
+                    q.update(outcome="superseded", turn_id=cur.get("turn_id"), ended_at=rec.get("ended_at"),
+                             reason="replaced by the next continuation")
+                    q.pop("waiting_on", None)
+                    try:
+                        wj(src, q)
+                        dst = src.parent / "done" / src.name
+                        no_links(dst)
+                        dst.parent.mkdir(parents=True, exist_ok=True)
+                        tree_move(src, dst)
+                    except OSError:
+                        pass
+                    continue
                 n = int(q.get("continuations") or 0) + 1
-                if n <= CUT_MAX:
+                if n <= CUT_MAX and not stall:
                     q.update(waiting_on="continue", reason=rec.get("reason"), continuations=n,
                              turn_id=cur.get("turn_id"),
                              continue_kind="plan" if rec.get("plan_next") else
@@ -2636,7 +2781,9 @@ class Loop:
                             except OSError:
                                 pass
                     q.update(outcome="cut_off", turn_id=cur.get("turn_id"), ended_at=rec.get("ended_at"),
-                             reason=(f"The sessions kept using their whole context budget ({CUT_MAX} continuations); "
+                             reason=(STALL_WHY.format(n=CTX_STALL_MAX, ctx=int((rec.get("context") or {}).get("budget")
+                                                                               or 0)) if stall else
+                                     f"The sessions kept using their whole context budget ({CUT_MAX} continuations); "
                                      "the work is not finished. Ask again in smaller steps, or choose a model with "
                                      "a larger context." if rec.get("context_full") else
                                      f"The model's answers kept reaching its length limit ({CUT_MAX} continuations); "
@@ -2650,34 +2797,68 @@ class Loop:
                         tree_move(src, dst)
                     except OSError:
                         pass
-            if left or not any(sense.is_request_ref(r) for r in cur.get("refs", [])) and \
-                    int(ms.get("cut_streak", 0)) < CUT_MAX:
+            asked = [r for r in cur.get("refs", []) if sense.is_request_ref(r) and r not in conts]
+            if left or not asked and int(ms.get("cut_streak", 0)) < CUT_MAX and not stall:
                 cap = rec.get("cap")
                 c = rec.get("context") or {}
+                sw, given = where_lines(root, mid)
+                for f2, q2 in sense.open_requests(root):      # newest wins: one open continuation per member
+                    if q2.get("kind") == "again" and q2.get("member") == mid and q2.get("continuation") \
+                            and q2.get("by") == "turtle" and f2.parent == sense.requests_dir(root) \
+                            and not (q2.get("plan_join") and not rec.get("plan_wait")):
+                        try:
+                            no_links(f2)
+                            q2.update(outcome="superseded", ended_at=rec.get("ended_at"),
+                                      reason="replaced by the next continuation")
+                            wj(f2, q2)
+                            dst = f2.parent / "done" / f2.name
+                            dst.parent.mkdir(parents=True, exist_ok=True)
+                            tree_move(f2, dst)
+                        except OSError:
+                            pass
                 why = (rec["plan_next"] if rec.get("plan_next") else
                        "the parts of your plan have ended (the harness ran each part's check; the results are in "
                        "your prompt). Join them now: run the check of the whole job, fix small seams, then mark the "
-                       "plan done in HANDOFF.md ('Plan: done')." if rec.get("plan_wait") else
+                       f"plan done in {sw}/HANDOFF.md ('Plan: done')." if rec.get("plan_wait") else
                        "your previous session used its context budget (about "
                        f"{int(c.get('peak') or 0):,} of {int(c.get('budget') or 0):,} tokens) before the work was "
-                       "finished. Continue the same work: read .swarms/HANDOFF.md and .swarms/state.json first, check "
-                       "files the previous session was writing (they may be half-written), then do the next step. Keep "
-                       "reads small (read files in parts, search before reading). "
-                       + CONTEXT_SPLIT.replace("<you>", mid) + "If the work is finished, say so in HANDOFF.md and end."
+                       f"finished. Continue the same work: read {sw}/HANDOFF.md and {sw}/state.json first, check "
+                       "files the previous session was writing (they may be half-written), then do the next step. "
+                       + given + "Keep reads small (read files in parts, search before reading). "
+                       + CONTEXT_SPLIT.replace("<you>", mid).replace(".swarms/HANDOFF.md", f"{sw}/HANDOFF.md")
+                       + f"If the work is finished, say so in {sw}/HANDOFF.md and end."
                        if rec.get("context_full") else
                        "your last answer was cut off at the model's length limit"
                        + (f" (about {cap} tokens)" if cap else "") + " before the work was finished. Continue "
-                       "where it stopped: look at what was written (files, HANDOFF.md), then go on. Write long "
+                       f"where it stopped: look at what was written (files, {sw}/HANDOFF.md), then go on. " + given +
+                       "Write long "
                        "files in parts: create with the first part, then add the rest with further edits.")
-                enqueue(root, mid, "again", by="turtle", why=why,
-                        extra={"turn": cur.get("turn_id"), "continuation": True,
-                               **({"plan_join": True} if rec.get("plan_wait") else {})})
+                if not gone:
+                    enqueue(root, mid, "again", by="turtle", why=why,
+                            extra={"turn": cur.get("turn_id"), "continuation": True,
+                                   **({"plan_join": True} if rec.get("plan_wait") else {})})
+            elif conts and not asked:      # a member's own chain reached CUT_MAX: its last note ends with the reason
+                for r in conts:
+                    d = sense.ref_file(root, r)
+                    d = d.parent / "done" / d.name
+                    q = rj(d, {}) if d.is_file() and not d.is_symlink() else {}
+                    if q:
+                        q.update(outcome="cut_off", reason=STALL_WHY.format(n=CTX_STALL_MAX, ctx=int(
+                                 (rec.get("context") or {}).get("budget") or 0)) if stall else
+                                 f"{CUT_MAX} continuations in a row: not continued again; "
+                                 "split the work into smaller pieces or use a model with a larger context")
+                        wj(d, q)
         else:
             holds.pop(cred, None)
             ms.pop("cut_streak", None)
+            ms.pop("ctx_stall", None)
             if out == "ok":
                 st.pop("engine_broken", None)
-            ms["needs_recovery"] = out in ("crash", "unknown") or bool(rec.get("crashed_loop")) or bool(rec.get("stop_reason"))
+            # a turn you stopped (Stop) is not resumed by a recovery turn: you stopped it (owner 2026-12-23: "turtle is
+            # trying to go back and finish old tasks even when I asked it not to"); Try Again starts it anew
+            ms["needs_recovery"] = (out in ("crash", "unknown") or bool(rec.get("crashed_loop"))
+                                    or bool(rec.get("stop_reason"))) \
+                and rec.get("stop_reason") not in ("stopped by you", "abandoned by you")
             ms["last_outcome"] = out
             ms["last_stop"] = rec.get("stop_reason") or ""
             ms["quarantined"] = rec.get("quarantined") or []
@@ -2745,6 +2926,12 @@ class Loop:
             notice(root, f"root wrote its handover near your limit; {turtle_name(root)} is parked until you raise the limit, "
                          "move the end date or the period rolls over", "budget")
         self._circles(st, rec)
+        if gone:      # nothing of an abandoned task is resumed: no recovery turn, no continuation (above), and
+            ms["needs_recovery"] = False      # whatever the turn queued while it was being stopped is closed
+            try:
+                abandon.after_turn(root, rec.get("turn_id"), sys.modules[__name__])
+            except Exception:      # noqa: BLE001 -- the gate in sense.candidates still skips it
+                pass
         st["accounted"] = (st.get("accounted", []) + [rec.get("turn_id")])[-50:]
         self.save_stats(st)
 
@@ -3091,6 +3278,9 @@ def enqueue(root: Path, member: str, kind: str, task: str = "", why: str = "", b
         return f
     q = {"member": member, "kind": kind, "task": task, "why": why, "by": "owner" if owner else by,
          "created_at": oc.utc_now(), "urgency": urgency, "pin": pin, **(extra or {})}
+    t = abandon.turn_from_env()
+    if t and not owner and not q.get("from_turn"):
+        q["from_turn"] = t     # the turn that queued it: Abandon Task closes what an abandoned task's turns queued
     p = d / f"{oc.utc_stamp()}_{kind}_{member}_{key}.json"
     wj(p, q)
     kick(root)
@@ -3445,7 +3635,7 @@ def status(root: Path) -> dict:
     cur = cur_of(root)
     st = rj(sdir(root) / "stats.json", {})
     now = {k: cur.get(k) for k in ("turn_id", "member", "why", "started_at", "limits", "live", "pipe", "billing",
-                                   "stop_reason")} if cur.get("status") == "RUNNING" else None
+                                   "stop_reason", "activity")} if cur.get("status") == "RUNNING" else None
     ic = rj(sdir(root) / "image_current.json", {}) if now is None else {}
     if ic.get("status") == "RUNNING" and _pid_alive(ic.get("loop_pid")):        # a picture is being made
         now = {k: ic.get(k) for k in ("turn_id", "member", "why", "started_at", "kind", "log")}
@@ -3600,7 +3790,8 @@ def results(root: Path, limit: int = 10) -> list[dict]:
         if not (isinstance(main, str) and (main_kind == "app" and re.match(r"^http://127\.0\.0\.1:\d+/", main)
                                            or main_kind == "file" and artifacts.shown(main) and os.path.isfile(main))):
             main, main_kind = (files[0], "file") if files else (None, None)
-        asked = _asked(t.get("why"))
+        asked = activity.label(t, _asked(t.get("why")))[1]     # the work by name, never "a message from root"
+        again = activity.again(t, _asked(t.get("why")))          # Try Again: your own task's full words, else none
         member = t.get("member") or "root"
         try:
             mdir = reg.member_dir(root, reg.must_get(reg.load(root), member)) if member != "root" else root
@@ -3611,8 +3802,8 @@ def results(root: Path, limit: int = 10) -> list[dict]:
         word = "Done: " if ok else "Stopped: " if t.get("stopped_by_you") or legacy_stop else "Did not finish: "
         out.append({"turn_id": t["turn_id"], "member": member, "outcome": t.get("outcome"),
                     "ended_at": t.get("ended_at"), "seconds": t.get("seconds"), "cost_usd": t.get("cost_usd"),
-                    "asked": asked, "summary": text,
-                    "title": _title(text, word + (asked or member)) if ok else word + (asked or member),
+                    "asked": asked, "again": again, "summary": text,
+                    "title": _title(text, word + (asked or "the next step")) if ok else word + (asked or "the next step"),
                     "reason": None if ok or legacy_stop and not t.get("stop_reason") else t.get("reason") or _old_reason(t),
                     "stopped_by_you": bool(t.get("stopped_by_you")) or legacy_stop,
                     "details": None if ok else (t.get("model_log_tail") or []) + (t.get("log_tail") or []),
@@ -3742,6 +3933,7 @@ def live(root: Path, max_events: int = 14) -> dict:
             ld = model_live.load_status(root)
             t0 = sense._ts(hb.get("since")) or None
             return {"running": True, "preparing": True, "asked": _asked(hb.get("why_asked") or ""),
+                    "activity": hb.get("activity"),
                     "request": hb.get("request"), "started_at": hb.get("since"),
                     "minutes": round((time.time() - t0) / 60, 1) if t0 else 0, "steps": None,
                     "last_activity_sec": 0, "stall_after_sec": int(float(cfg_of(root)["stall_minutes"]) * 60),
@@ -3762,6 +3954,7 @@ def live(root: Path, max_events: int = 14) -> dict:
         now = time.time()
         text = "Making the picture" if pr else "Getting the picture model ready"
         return {"running": True, "kind": "image", "asked": _asked(cur.get("why")), "request": _working_request(root, st),
+                "activity": cur.get("activity"),
                 "progress": {"step": pr["step"], "steps": pr["steps"]} if pr else None,
                 "started_at": cur.get("started_at"),
                 "minutes": round((now - started) / 60, 1), "steps": None,
@@ -3835,7 +4028,7 @@ def live(root: Path, max_events: int = 14) -> dict:
             if (mdl.get("since_sec") or 0) < stall_s:
                 act.append(0)
     return {"running": True, "asked": _asked(cur.get("why")), "request": _working_request(root, st),
-            "started_at": cur.get("started_at"),
+            "activity": activity.live(root, cur.get("member"), cur.get("activity")), "started_at": cur.get("started_at"),
             "minutes": round((now - started) / 60, 1), "steps": lv.get("steps"),
             "last_activity_sec": int(min(act)) if act else None,
             "stall_after_sec": int(float(cfg_of(root)["stall_minutes"]) * 60),
@@ -3889,6 +4082,13 @@ def feed(root: Path, st: dict, wait: dict | None, limit: int = 10) -> list[dict]
                         row.update(waiting_on="continue", reason=str(q["reason"])[:400],
                                    continuations=q.get("continuations"),
                                    continue_kind=q.get("continue_kind") or "length")
+                        if row["continue_kind"] == "parts":     # "Split into 3 steps: 1 done; next: step 2 (...)"
+                            pp = activity.plan_progress(root, q.get("member"))
+                            if pp:
+                                row["detail"] = pp["line"]
+            elif q.get("outcome") == "abandoned":       # Abandon Task: closed for good until you resume it
+                row.update({"state": "abandoned", "outcome": "abandoned", "reason": q.get("reason"),
+                            "ended_at": q.get("abandoned_at") or q.get("ended_at"), "turn_id": q.get("turn_id")})
             else:
                 ok = q.get("outcome") in ("ok", None)       # answered before turns were recorded here: done
                 tr = ended.get(q.get("turn_id")) or {}
@@ -3904,7 +4104,7 @@ def feed(root: Path, st: dict, wait: dict | None, limit: int = 10) -> list[dict]
                         row["reason"] = (f"It wanted to use {tr['needs_folder']}, which {turtle_name(root)} may not "
                                          "use yet.")
             pj = pics.get(f.stem)
-            if pj:
+            if pj and row.get("state") != "abandoned":
                 if pj.get("status") in ("PENDING", "RUNNING"):
                     row["state"], row["detail"] = "working", "making the picture"
                 elif pj.get("status") == "DONE" and (pj.get("result") or {}).get("path"):
@@ -4003,7 +4203,9 @@ def app_state(root: Path) -> dict:
             "waiting_on": (wait := waiting_on(root, st)), "requests": feed(root, st, wait),
             "mode": st["mode"], "loop_running": st["loop_running"], "loop_why": st["loop_why"], "paused": st["paused"],
             "parked_reason": st["parked_reason"],
-            "now": {"member": cur.get("member"), "asked": _asked(cur.get("why")), "started_at": cur.get("started_at"),
+            "now": {"member": cur.get("member"), "asked": _asked(cur.get("why")),
+                    "activity": activity.live(root, cur.get("member"), cur.get("activity")),
+                    "started_at": cur.get("started_at"),
                     "kind": cur.get("kind") or "turn",
                     "minutes": round((time.time() - started) / 60, 1) if started else None,
                     "steps": (cur.get("live") or {}).get("steps")} if cur else None,
@@ -4314,7 +4516,7 @@ def main(argv: list[str]) -> int:
               f"phase {out['phase']}"
               + (f" ({out['phase_why']})" if out["phase_why"] else ""))
         if out["now"]:
-            print(f"now: {out['now']['why']} (since {out['now'].get('started_at')})")
+            print(f"now: {activity.label(out['now'], out['now'].get('why'))[0]} (since {out['now'].get('started_at')})")
         elif out["loop"] and out["loop_running"]:
             print(f"now: {out['loop'].get('status')}: {out['loop'].get('why') or 'no detail'}")
         elif out["loop_why"]:
@@ -4357,6 +4559,44 @@ def main(argv: list[str]) -> int:
                   f"progress={(t.get('progress') or {}).get('progress')}, ${t.get('cost_usd')} ({t.get('cost_source')})"
                   f" — {t.get('why')}")
         return 0
+    if cmd in ("abandon", "resume-task"):      # Abandon Task (owner 2026-12-23): a hard state, see core/turtle/abandon.py
+        _owner_only(f"turtle {cmd}")
+        if not a or a[0].startswith("--"):
+            oc.die(f"usage: organism turtle {cmd} <task id> [--reason TEXT] [--json]", 2)
+        try:
+            out = (abandon.abandon_task(root, a[0], _flag(a, "--reason") or "", sys.modules[__name__])
+                   if cmd == "abandon" else abandon.resume_task(root, a[0], sys.modules[__name__]))
+        except LookupError as e:
+            oc.die(f"turtle: {e}", 1)
+        if "--json" in a:
+            print(json.dumps(out))
+        elif cmd == "abandon":
+            print(f"turtle: abandoned {out['id']}" + (" (stopped it)" if out["stopped"] else "")
+                  + f"; closed {len(out['closed'])} queued step(s)"
+                  + (f", dropped the plan of {', '.join(out['plans'])}" if out["plans"] else "")
+                  + (f", set aside {', '.join(out['set_aside'])}" if out["set_aside"] else "")
+                  + f". It will not be resumed. Undo: organism turtle resume-task {out['id']}")
+        else:
+            print(f"turtle: resumed {out['id']}; reopened {len(out['reopened'])} step(s)"
+                  + (f", restored {', '.join(out['restored'])}" if out["restored"] else "")
+                  + (f"; the old handoff is next to the newer one: {', '.join(out['kept_next_to'])}"
+                     if out["kept_next_to"] else ""))
+        return 0
+    if cmd == "abandoned":
+        rows = [{"id": k, **{x: v.get(x) for x in ("at", "reason", "asked")}, "turns": len(v.get("turns") or [])}
+                for k, v in abandon.active(root).items()]
+        if "--json" in a:
+            print(json.dumps(rows))
+        else:
+            for r in rows or [{"id": "(none)", "at": "", "reason": "", "asked": ""}]:
+                print(f"{r['id']}  {r.get('at') or ''}  {(r.get('asked') or '')[:60]}  {r.get('reason') or ''}")
+        return 0
+    if cmd == "match-abandon":     # the app asks before sending: is this message "stop working on X"?
+        if not a:
+            oc.die('usage: organism turtle match-abandon "<message>"', 2)
+        st = status(root)
+        print(json.dumps(abandon.match(feed(root, st, None, limit=30), a[0])))
+        return 0
     if cmd in ("pause", "resume", "stop-turn", "pin", "hold", "release", "set", "retry-pipe", "urgent"):
         _owner_only(f"turtle {cmd}")
         ctl = control(root)
@@ -4376,6 +4616,16 @@ def main(argv: list[str]) -> int:
         elif cmd == "urgent":
             if not a or a[0].startswith("--"):
                 oc.die('usage: organism turtle urgent "<message>" [--now]', 2)
+            if "--as-task" not in a and sys.stdin.isatty():
+                mm = abandon.match(feed(root, status(root), None, limit=30), a[0])
+                if mm.get("match"):
+                    t = mm["match"]
+                    ans = input(f"Abandon the task \"{(t.get('asked') or '')[:80]}\" for good instead of sending "
+                                "this as a new task? [y/N] ").strip().lower()
+                    if ans in ("y", "yes"):
+                        out = abandon.abandon_task(root, t["id"], a[0], sys.modules[__name__])
+                        print(f"turtle: abandoned {out['id']}. Undo: organism turtle resume-task {out['id']}")
+                        return 0
             enqueue(root, "root", "owner_input", why=a[0], by="owner", urgency="critical", pin=True)
             cur = cur_of(root)
             if "--now" in a and cur.get("status") == "RUNNING":

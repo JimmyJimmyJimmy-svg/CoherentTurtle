@@ -165,7 +165,7 @@ def main() -> int:
           f'(deny file-write* (subpath "{sd.resolve().parent.parent}"))' in prof, prof)
     check("sandbox: Documents unreadable except the granted Taxes folder; Desktop unreadable",
           f'(require-all (subpath "{home / "Documents"}") (require-not (subpath "{taxes}")))' in prof
-          and f'(subpath "{home / "Desktop"}")' in prof.split("deny file-read*")[1], prof)
+          and f'(subpath "{home / "Desktop"}")' in prof.split("deny file-read* file-write* (require-any")[-1], prof)
     xs = Path(env["XDG_STATE_HOME"])
     check("sandbox: OpenCode's folders follow XDG_STATE_HOME (bench v2: EPERM on $XDG_STATE_HOME/opencode)",
           f'(subpath "{xs / "opencode"}")' in prof and f'(subpath "{xs}")' not in prof, prof)

@@ -9,6 +9,14 @@ public struct ModelFinder: Decodable, Equatable {
     public var rows: [Row]
     public var advice: Advice?
     public var suggestion: Suggestion?
+    /// 0.1.8-test.4: what the Hugging Face lookup said (e.g. it could not be reached and the kept list is shown)
+    public var hubNotes: [String]?
+    /// the context Turtle wants for work (32768): a model that runs only below it is listed with why
+    public var workContext: Int?
+    enum CodingKeys: String, CodingKey {
+        case machine, current, rows, advice, suggestion
+        case hubNotes = "hub_notes", workContext = "work_context"
+    }
 
     public struct Machine: Decodable, Equatable {
         public var totalMb: Int?
@@ -72,9 +80,18 @@ public struct ModelFinder: Decodable, Equatable {
         /// the model in use only: the context it runs at, and whether its engine is loaded now
         public var context: Int?
         public var loaded: Bool?
+        /// source "hub" only (a trusted Hugging Face account): the model family, who made the quant, its repo, the
+        /// catalog model it matches, and the other sizes of the same model with their fit on this Mac
+        public var family: String?
+        public var account: String?
+        public var repo: String?
+        public var catalogId: String?
+        public var otherSizes: [OtherSize]?
         enum CodingKeys: String, CodingKey {
             case id, name, badge, format, quant, fit, here, source, experimental, tested, licence, tags, context, loaded
+            case family, account, repo
             case sizeGb = "size_gb", contextMax = "context_max", inUse = "in_use", forWhat = "for"
+            case catalogId = "catalog_id", otherSizes = "other_sizes"
         }
         public init(id: String, name: String, badge: Badge, format: String? = "gguf", quant: String? = nil,
                     sizeGb: Double? = nil, contextMax: Int? = nil, fit: Fit, here: Bool = false, inUse: Bool = false,
@@ -95,6 +112,15 @@ public struct ModelFinder: Decodable, Equatable {
             return p.joined(separator: " · ")
         }
         public var isTested: Bool { tested != false }
+        /// Downloaded (or imported) and usable from this Mac: the picker's "On this Mac".
+        public var isHere: Bool { here && source != "server" }
+        /// "from unsloth · 16.4 GB download": who made it and what it costs to get (models not here yet).
+        public var sourceLine: String? {
+            var p: [String] = []
+            if let pub = account, !pub.isEmpty { p.append("from \(pub)") }
+            if !here, let s = sizeGb, s > 0 { p.append(String(format: "%.1f GB download", s)) }
+            return p.isEmpty ? nil : p.joined(separator: " · ")
+        }
         public var deletable: Bool { here && !inUse && source != "server" }
         /// What the action button says (nil = no button).
         public var actionLabel: String? {
@@ -102,6 +128,35 @@ public struct ModelFinder: Decodable, Equatable {
             if here { return "Use" }
             return "Download and Use"
         }
+    }
+
+    /// Another size of a hub model ("other_sizes"): its own id for `organism model use`, and its fit here.
+    public struct OtherSize: Decodable, Equatable, Identifiable {
+        public var id: String
+        public var quant: String?
+        public var sizeGb: Double?
+        public var fit: Fit?
+        enum CodingKeys: String, CodingKey { case id, quant, fit; case sizeGb = "size_gb" }
+        public init(id: String, quant: String? = nil, sizeGb: Double? = nil, fit: Fit? = nil) {
+            self.id = id; self.quant = quant; self.sizeGb = sizeGb; self.fit = fit
+        }
+        public var runs: Bool { fit?.runs ?? false }
+        /// "UD-Q8_K_XL · 21.3 GB · 128K", or the reason it can't run here.
+        public var label: String {
+            var p: [String] = [quant ?? id]
+            if let s = sizeGb, s > 0 { p.append(String(format: "%.1f GB", s)) }
+            if runs, let c = fit?.context, c > 0 { p.append("\(c / 1024)K") }
+            let line = p.joined(separator: " · ")
+            if !runs, let why = fit?.why, !why.isEmpty { return line + ": " + why }
+            return line
+        }
+    }
+
+    /// "Runs at 256K context": the context a model will run at on this Mac, shown before it is loaded.
+    public static func contextLine(_ fit: Fit, inUse: Int? = nil) -> String? {
+        if let c = inUse, c > 0 { return "Runs at \(c / 1024)K context" }
+        guard let c = fit.context, c > 0 else { return nil }
+        return fit.runs ? "Runs at \(c / 1024)K context" : "Would run at only \(c / 1024)K context"
     }
 
     public struct Advice: Decodable, Equatable {
@@ -143,22 +198,29 @@ public struct ModelFinder: Decodable, Equatable {
     }
 
     public init(machine: Machine? = nil, current: Row? = nil, rows: [Row], advice: Advice? = nil,
-                suggestion: Suggestion? = nil) {
+                suggestion: Suggestion? = nil, hubNotes: [String]? = nil, workContext: Int? = nil) {
         self.machine = machine; self.current = current; self.rows = rows; self.advice = advice
-        self.suggestion = suggestion
+        self.suggestion = suggestion; self.hubNotes = hubNotes; self.workContext = workContext
     }
 
     public static func decode(_ data: Data) throws -> ModelFinder { try JSONDecoder().decode(ModelFinder.self, from: data) }
 
     /// Models on this Mac (Settings > Downloaded models), the one in use first.
-    public var downloaded: [Row] { rows.filter { $0.here && $0.source != "server" } }
+    public var downloaded: [Row] { rows.filter { $0.isHere } }
+
+    /// The picker's "Recommended for this Mac": models Turtle can download (catalog and trusted Hugging Face
+    /// accounts), split into those that run here and those that don't (shown only on request, with why).
+    public static func toGet(_ rows: [Row]) -> (runs: [Row], wontRun: [Row]) {
+        let get = rows.filter { !$0.here && $0.source != "server" && $0.source != "imported" }
+        return (get.filter { $0.fit.runs }, get.filter { !$0.fit.runs })
+    }
 
     /// The finder's list after the search box and the filters (done here, so typing needs no toolkit call).
     public static func filter(_ rows: [Row], search: String, fitsOnly: Bool, tag: String?) -> [Row] {
         let q = search.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return rows.filter { r in
             if !q.isEmpty {
-                let hay = [r.name, r.id, r.badge.label, r.quant ?? "", r.forWhat ?? ""].joined(separator: " ").lowercased()
+                let hay = [r.name, r.id, r.badge.label, r.quant ?? "", r.forWhat ?? "", r.account ?? ""].joined(separator: " ").lowercased()
                 if !hay.contains(q) { return false }
             }
             if fitsOnly && !(r.fit.state == "fits" || r.fit.state == "tight") { return false }

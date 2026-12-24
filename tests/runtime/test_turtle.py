@@ -230,9 +230,15 @@ def main():
     ok("queueing work for another member counts as progress (found in the real Claude run)",
        any(x["member"] == "sub-support" and x["progress"].get("turns_queued", 0) >= 1 for x in t),
        [(x["member"], x["progress"].get("turns_queued")) for x in t])
-    ok("every turn records memory, the loop stays small", all((x.get("memory") or {}).get("loop_rss_mb", 999) < 60
+    # macOS counts more of the same Python as resident: the loop measured 62-64 MB on every mac-app run from 0.1.7 to
+    # 0.1.8-test.6 (runs 50936393009, 51261047825, 51270978697), steady, never growing; Linux stays under 60
+    loop_cap = 80 if sys.platform == "darwin" else 60
+    ok("every turn records memory, the loop stays small", all((x.get("memory") or {}).get("loop_rss_mb", 999) < loop_cap
                                                               and "peak_rss_mb" in x["memory"] for x in t),
        [x.get("memory") for x in t][:3])
+    rss = [(x.get("memory") or {}).get("loop_rss_mb") for x in t]
+    rss = [v for v in rss if isinstance(v, (int, float))]
+    ok("the loop's memory does not grow from turn to turn", rss and max(rss) - min(rss) <= 15, rss)
     ok("usage records carry the turn id", all(json.loads(l).get("turn") for l in
                                               (o.root / "logs/usage.jsonl").read_text().splitlines()))
     ok("every started turn is in the spend ledger with a cost", all(

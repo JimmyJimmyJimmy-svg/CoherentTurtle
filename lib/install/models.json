@@ -12,7 +12,7 @@
    "url": "https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/e87f176479d0855a907a41277aca2f8ee7a09523/Qwen3.5-4B-Q4_K_M.gguf",
    "min_total_mb": 0,
    "kv_mb_per_1k": 17,
-   "context": 32768,
+   "context": 65536,
    "for": "8-15 GB machines: proves the loop, small jobs"
   },
   {
@@ -26,7 +26,7 @@
    "url": "https://huggingface.co/unsloth/Qwen3.5-9B-GGUF/resolve/3885219b6810b007914f3a7950a8d1b469d598a5/Qwen3.5-9B-Q4_K_M.gguf",
    "min_total_mb": 14500,
    "kv_mb_per_1k": 17,
-   "context": 65536,
+   "context": 131072,
    "for": "16-47 GB machines: real work, leaves room for your apps"
   },
   {
@@ -38,10 +38,11 @@
    "size": 22016023168,
    "sha256": "3b46d1066bc91cc2d613e3bc22ce691dd77e6f0d33c9060690d24ce6de494375",
    "url": "https://huggingface.co/unsloth/Qwen3.5-35B-A3B-GGUF/resolve/bc014a17be43adabd7066b7a86075ff935c6a4e2/Qwen3.5-35B-A3B-Q4_K_M.gguf",
-   "min_total_mb": 45000,
+   "min_total_mb": 30000,
    "kv_mb_per_1k": 11,
-   "context": 65536,
-   "for": "48 GB and more: the strongest that runs fast (mixture of experts)"
+   "context": 262144,
+   "for": "32 GB and more: the strongest that runs well (mixture of experts; on 32 GB part of it runs on the CPU)",
+   "expert_share": 0.9
   },
   {
    "id": "lamq-qwen4-35b-a3b-3.5gb",

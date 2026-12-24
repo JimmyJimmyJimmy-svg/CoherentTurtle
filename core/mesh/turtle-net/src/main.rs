@@ -11,6 +11,11 @@
 //!                  [--bind <ip:port>]... [--relay-only]
 //!   turtle-net relay --http <ip:port> --bind <ip:port> --key <file>   (feature "relay": tests and self-hosting)
 //!
+//! Jimmy's door (0.1.8): a second ALPN, `turtle-net/knock/1`, accepted only while the toolkit turned the door on
+//! (only on the turtle whose mesh key is Jimmy's). A knock is one small JSON card (at most 16 KiB) that is queued in
+//! memory for the toolkit, which checks it; nothing a knock carries is acted on here. The knocker dials Jimmy's
+//! endpoint id from Jimmy's signed binding, so the QUIC handshake proves it reached Jimmy's transport key.
+//!
 //! Control: JSON lines over <dir>/ctl.sock (mode 0600, in a 0700 directory). Spec: docs/mesh/NET.md.
 
 mod pair;
@@ -39,6 +44,13 @@ use tokio::{
 };
 
 pub const SYNC_ALPN: &[u8] = b"turtle-net/sync/1";
+pub const KNOCK_ALPN: &[u8] = b"turtle-net/knock/1";
+const KNOCK_MAX: usize = 16 * 1024; // one knock card
+const KNOCK_QUEUE: usize = 256; // knocks waiting for the toolkit (drained on every sync)
+const KNOCKS_PER_HOUR: u32 = 10; // per knocking endpoint id
+const KNOCK_WAIT: Duration = Duration::from_secs(10); // the knock must arrive within this time
+const KNOCKS_AT_ONCE: usize = 8; // knock connections served at once after the handshake (more are closed at once)
+const SYNC_AT_ONCE: usize = 32; // peers pulled at once (Jimmy may list hundreds of joined turtles)
 pub const MAX_FILE: usize = 65536;
 const MAX_LIST: usize = 4096;
 const MAX_REQ: usize = 4096;
@@ -63,6 +75,11 @@ const HANDSHAKE_WAIT: Duration = Duration::from_secs(10);
 struct Peer {
     accept: Vec<String>,
     relay: Option<RelayUrl>,
+    // 0.1.8: per-peer budgets the toolkit may set tighter (Jimmy's joined turtles); defaults are the 0.1.6 ones
+    day_bytes: u64,
+    day_files: u64,
+    max_file: usize,
+    pull_every: u64, // seconds between pulls of this peer (0 = every sync): back-off for peers that went quiet
 }
 
 #[derive(Clone, Debug, Default)]
@@ -80,6 +97,10 @@ struct Counters {
     requests: HashMap<EndpointId, u32>,
     refused_unknown: u64,
     refused_busy: u64, // incoming handshakes refused because HANDSHAKES_MAX were already running
+    seen: HashMap<EndpointId, u64>, // last request from each peer (unix seconds): Jimmy's "online" dot
+    hour: u64,
+    knocks_by: HashMap<EndpointId, u32>,
+    refused_knocks: u64,
 }
 
 pub struct Shared {
@@ -101,6 +122,13 @@ pub struct Shared {
     /// Relay only, iroh still sends hole-punching packets to direct addresses a peer reports, and (F9, measured in
     /// 0.1.7, tests/m3.rs f9_evidence_*) it can do so for a stranger too, before the allow-list check refuses it.)
     peer_relays: HashSet<RelayUrl>,
+    /// Jimmy's door: knocks accepted only while the toolkit's config says so
+    door: Arc<std::sync::atomic::AtomicBool>,
+    /// the door answers new turtles "not taking new turtles right now" (Jimmy is full for today or for good)
+    door_full: std::sync::atomic::AtomicBool,
+    knocks: Mutex<Vec<Value>>,
+    knock_slots: Arc<tokio::sync::Semaphore>,
+    last_pull: Mutex<HashMap<EndpointId, u64>>,
 }
 
 fn unix_now() -> u64 {
@@ -113,6 +141,7 @@ fn unix_now() -> u64 {
 struct AllowList {
     allowed: Arc<Mutex<HashSet<EndpointId>>>,
     counters: Arc<Mutex<Counters>>,
+    door: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl EndpointHooks for AllowList {
@@ -124,7 +153,8 @@ impl EndpointHooks for AllowList {
             if conn.side() == Side::Client {
                 return AfterHandshakeOutcome::accept();
             }
-            let ok = conn.alpn() == SYNC_ALPN && self.allowed.lock().unwrap().contains(&conn.remote_id());
+            let ok = (conn.alpn() == SYNC_ALPN && self.allowed.lock().unwrap().contains(&conn.remote_id()))
+                || (conn.alpn() == KNOCK_ALPN && self.door.load(std::sync::atomic::Ordering::SeqCst));
             if ok {
                 AfterHandshakeOutcome::accept()
             } else {
@@ -274,6 +304,32 @@ impl Shared {
             c.minute = minute;
             c.requests.clear();
         }
+        if c.hour != minute / 60 {
+            c.hour = minute / 60;
+            c.knocks_by.clear();
+        }
+    }
+
+    /// A knock arrived at the door: queue it for the toolkit (which checks everything), within the caps.
+    fn queue_knock(&self, remote: EndpointId, card: Value) -> Value {
+        if !self.door.load(std::sync::atomic::Ordering::SeqCst) {
+            return json!({"error": "this turtle takes no knocks"});
+        }
+        let mut c = self.counters.lock().unwrap();
+        Shared::day_roll(&mut c);
+        let n = c.knocks_by.entry(remote).or_insert(0);
+        *n += 1;
+        let mut q = self.knocks.lock().unwrap();
+        if self.door_full.load(std::sync::atomic::Ordering::SeqCst) && !self.allowed.lock().unwrap().contains(&remote) {
+            c.refused_knocks += 1;
+            return json!({"error": "Jimmy is not taking new turtles right now"});
+        }
+        if *n > KNOCKS_PER_HOUR || q.len() >= KNOCK_QUEUE {
+            c.refused_knocks += 1;
+            return json!({"error": "busy; try again later"});
+        }
+        q.push(json!({"from": remote.to_string(), "card": card}));
+        json!({"ok": true})
     }
 
     /// The config: {"tags": {tag: {"serve": [prefix], "peers": {endpoint hex: {"accept": [prefix], "relay": url}}}}}
@@ -303,14 +359,40 @@ impl Shared {
                     Some(r) if !r.is_empty() => Some(r.parse::<RelayUrl>().map_err(|_| "bad relay url")?),
                     _ => None,
                 };
-                tc.peers.insert(id, Peer { accept: strs(pv.get("accept"))?, relay });
+                let num = |k: &str, default: u64, max: u64| -> u64 {
+                    pv.get(k).and_then(|x| x.as_u64()).map(|x| x.min(max)).unwrap_or(default)
+                };
+                tc.peers.insert(
+                    id,
+                    Peer {
+                        accept: strs(pv.get("accept"))?,
+                        relay,
+                        day_bytes: num("day_bytes", DAY_BYTES_IN, DAY_BYTES_IN),
+                        day_files: num("day_files", DAY_FILES_IN, DAY_FILES_IN),
+                        max_file: num("max_file", MAX_FILE as u64, MAX_FILE as u64) as usize,
+                        pull_every: num("pull_every", 0, 86400),
+                    },
+                );
             }
             cfg.insert(tag.clone(), tc);
+        }
+        let door = v.get("door").and_then(|d| d.as_bool()).unwrap_or(false);
+        self.door.store(door, std::sync::atomic::Ordering::SeqCst);
+        let full = v.get("door_full").and_then(|d| d.as_bool()).unwrap_or(false);
+        self.door_full.store(full, std::sync::atomic::Ordering::SeqCst);
+        if !door {
+            self.knocks.lock().unwrap().clear();
         }
         let allowed: HashSet<EndpointId> = cfg.values().flat_map(|t: &TagCfg| t.peers.keys().copied()).collect();
         let n = allowed.len();
         *self.cfg.lock().unwrap() = cfg;
         *self.allowed.lock().unwrap() = allowed.clone();
+        // forget what we know about peers that are no longer listed (Jimmy's joined turtles come and go)
+        {
+            let mut c = self.counters.lock().unwrap();
+            c.seen.retain(|id, _| allowed.contains(id));
+        }
+        self.last_pull.lock().unwrap().retain(|id, _| allowed.contains(id));
         // a peer that is no longer listed (cut, removed, binding expired or revoked) is closed at once
         let mut conns = self.conns.lock().unwrap();
         conns.retain(|id, c| {
@@ -345,6 +427,7 @@ fn serve_req(sh: &Shared, remote: EndpointId, req: &[u8]) -> Vec<u8> {
     {
         let mut c = sh.counters.lock().unwrap();
         Shared::day_roll(&mut c);
+        c.seen.insert(remote, unix_now());
         let n = c.requests.entry(remote).or_insert(0);
         *n += 1;
         if *n > MIN_REQUESTS {
@@ -373,6 +456,72 @@ fn serve_req(sh: &Shared, remote: EndpointId, req: &[u8]) -> Vec<u8> {
             sh.read_file(tag, path).unwrap_or_default()
         }
         _ => br#"{"error":"unknown op"}"#.to_vec(),
+    }
+}
+
+/// Jimmy's door: one bi stream, one length-prefixed JSON card, one JSON line back; then the connection closes.
+async fn take_knock(sh: Arc<Shared>, conn: Connection) {
+    let remote = conn.remote_id();
+    let Ok(_slot) = sh.knock_slots.clone().try_acquire_owned() else {
+        sh.counters.lock().unwrap().refused_knocks += 1;
+        conn.close(503u32.into(), b"busy");
+        return;
+    };
+    let _ = tokio::time::timeout(KNOCK_WAIT * 2, async {
+        let got = tokio::time::timeout(KNOCK_WAIT, async {
+            let (send, mut recv) = conn.accept_bi().await.map_err(|e| e.to_string())?;
+            let b = wire::read_frame(&mut recv, KNOCK_MAX).await?;
+            Ok::<_, String>((send, b))
+        })
+        .await;
+        let Ok(Ok((mut send, b))) = got else { return };
+        let reply = match serde_json::from_slice::<Value>(&b) {
+            Ok(v) if v.is_object() => sh.queue_knock(remote, v),
+            _ => json!({"error": "bad knock"}),
+        };
+        let _ = wire::write_line(&mut send, &reply).await;
+        wire::close_send(&mut send).await;
+    })
+    .await;
+    conn.close(0u32.into(), b"done");
+}
+
+/// Knock on another turtle's door (Jimmy's): dial its endpoint id with the knock ALPN, send the card, read the answer.
+async fn knock(ep: &Endpoint, sh: &Arc<Shared>, v: &Value) -> Value {
+    let Some(id) = v.get("endpoint").and_then(|e| e.as_str()).and_then(|e| e.parse::<EndpointId>().ok()) else {
+        return json!({"error": "bad endpoint"});
+    };
+    let relay = v.get("relay").and_then(|r| r.as_str()).filter(|r| !r.is_empty()).and_then(|r| r.parse::<RelayUrl>().ok());
+    let card = match v.get("card").map(serde_json::to_vec) {
+        Some(Ok(b)) if b.len() <= KNOCK_MAX && v["card"].is_object() => b,
+        _ => return json!({"error": "card missing or too big"}),
+    };
+    let mut addrs = Vec::new();
+    if let Some(r) = relay_for_peer(sh, relay) {
+        addrs.push(TransportAddr::Relay(r));
+    }
+    let addr = EndpointAddr::from_parts(id, addrs);
+    let r = tokio::time::timeout(CONNECT_TIMEOUT + KNOCK_WAIT, async {
+        let conn = tokio::time::timeout(CONNECT_TIMEOUT, ep.connect(addr, KNOCK_ALPN))
+            .await
+            .map_err(|_| "no answer".to_string())?
+            .map_err(|e| format!("could not connect: {e}"))?;
+        let r = async {
+            let (mut send, mut recv) = conn.open_bi().await.map_err(|e| e.to_string())?;
+            wire::write_frame(&mut send, &card).await?;
+            let _ = send.finish();
+            wire::read_line(&mut recv, 512).await
+        }
+        .await;
+        conn.close(0u32.into(), b"done");
+        r
+    })
+    .await
+    .unwrap_or_else(|_| Err("no answer".into()));
+    match r {
+        Ok(v) if v.get("ok").and_then(|o| o.as_bool()) == Some(true) => json!({"ok": true}),
+        Ok(v) => json!({"error": v.get("error").and_then(|e| e.as_str()).unwrap_or("refused").chars().take(120).collect::<String>()}),
+        Err(e) => json!({"error": e}),
     }
 }
 
@@ -463,7 +612,7 @@ async fn pull_peer(ep: &Endpoint, sh: &Arc<Shared>, tag: &str, id: EndpointId, p
         if size == 0 {
             continue; // nothing to fetch (and never a miss: an honest peer may list an empty file)
         }
-        if size as usize > MAX_FILE {
+        if size as usize > peer.max_file {
             refused.push(json!([path, "too big"]));
             continue;
         }
@@ -476,12 +625,12 @@ async fn pull_peer(ep: &Endpoint, sh: &Arc<Shared>, tag: &str, id: EndpointId, p
             Shared::day_roll(&mut c);
             let b = *c.bytes_in.get(&id).unwrap_or(&0);
             let n = *c.files_in.get(&id).unwrap_or(&0);
-            if b + size > DAY_BYTES_IN || n + 1 > DAY_FILES_IN {
+            if b + size > peer.day_bytes || n + 1 > peer.day_files {
                 refused.push(json!([path, "daily limit for this peer reached"]));
                 break;
             }
         }
-        let answer = ask(&conn, json!({"op": "get", "tag": tag, "path": path}), MAX_FILE, GET_TIMEOUT.min(left)).await;
+        let answer = ask(&conn, json!({"op": "get", "tag": tag, "path": path}), peer.max_file, GET_TIMEOUT.min(left)).await;
         let data = match answer {
             Ok(d) if !d.is_empty() => d,
             Ok(_) => continue, // gone since the listing (or not served): quick, no miss, not charged
@@ -510,6 +659,8 @@ async fn pull_peer(ep: &Endpoint, sh: &Arc<Shared>, tag: &str, id: EndpointId, p
 async fn sync(ep: &Endpoint, sh: &Arc<Shared>, only: Option<Vec<String>>) -> Value {
     let cfg = sh.cfg.lock().unwrap().clone();
     let mut tasks = Vec::new();
+    let slots = Arc::new(tokio::sync::Semaphore::new(SYNC_AT_ONCE));
+    let now = unix_now();
     for (tag, tc) in cfg {
         if let Some(o) = &only {
             if !o.contains(&tag) {
@@ -517,8 +668,18 @@ async fn sync(ep: &Endpoint, sh: &Arc<Shared>, only: Option<Vec<String>>) -> Val
             }
         }
         for (id, peer) in tc.peers {
-            let (ep, tag, sh) = (ep.clone(), tag.clone(), sh.clone());
+            if peer.pull_every > 0 {
+                // a peer that went quiet is pulled only every `pull_every` seconds (it still reaches us, which the
+                // toolkit sees in `seen`, and then gets pulled every sync again)
+                let mut lp = sh.last_pull.lock().unwrap();
+                if now.saturating_sub(*lp.get(&id).unwrap_or(&0)) < peer.pull_every {
+                    continue;
+                }
+                lp.insert(id, now);
+            }
+            let (ep, tag, sh, slots) = (ep.clone(), tag.clone(), sh.clone(), slots.clone());
             tasks.push(tokio::spawn(async move {
+                let _slot = slots.acquire_owned().await;
                 let r = pull_peer(&ep, &sh, &tag, id, &peer).await;
                 json!({"tag": tag, "result": r})
             }));
@@ -547,7 +708,23 @@ async fn control(ep: Endpoint, sh: Arc<Shared>, line: &str) -> Value {
             json!({"ok": true, "endpoint": ep.id().to_string(), "relay": sh.relay.as_ref().map(|r| r.to_string()),
                    "relay_only": sh.relay_only, "bound": bound, "allowed": sh.allowed.lock().unwrap().len(),
                    "refused_unknown": c.refused_unknown, "refused_busy": c.refused_busy,
-                   "handshakes_max": HANDSHAKES_MAX, "pid": std::process::id()})
+                   "handshakes_max": HANDSHAKES_MAX, "pid": std::process::id(),
+                   "door": sh.door.load(std::sync::atomic::Ordering::SeqCst), "refused_knocks": c.refused_knocks})
+        }
+        "knock" => knock(&ep, &sh, &v).await,
+        // the toolkit drains the queue (each knock handed over once)
+        "knocks" => json!({"ok": true, "knocks": std::mem::take(&mut *sh.knocks.lock().unwrap())}),
+        // when each listed peer last asked us for anything (unix seconds)
+        "seen" => {
+            let allowed = sh.allowed.lock().unwrap().clone();
+            let c = sh.counters.lock().unwrap();
+            let m: serde_json::Map<String, Value> = c
+                .seen
+                .iter()
+                .filter(|(id, _)| allowed.contains(*id))
+                .map(|(id, t)| (id.to_string(), json!(t)))
+                .collect();
+            json!({"ok": true, "seen": m})
         }
         "config" => match sh.set_config(&v) {
             Ok(n) => json!({"ok": true, "allowed": n}),
@@ -640,10 +817,11 @@ async fn run(args: Vec<String>) -> Result<(), String> {
     let key = load_key(&dir).map_err(|e| format!("transport key: {e}"))?;
     let allowed = Arc::new(Mutex::new(HashSet::new()));
     let counters = Arc::new(Mutex::new(Counters::default()));
+    let door = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let mut b = Endpoint::builder(presets::Minimal)
         .secret_key(key)
-        .alpns(vec![SYNC_ALPN.to_vec()])
-        .hooks(AllowList { allowed: allowed.clone(), counters: counters.clone() });
+        .alpns(vec![SYNC_ALPN.to_vec(), KNOCK_ALPN.to_vec()])
+        .hooks(AllowList { allowed: allowed.clone(), counters: counters.clone(), door: door.clone() });
     if let Some(r) = &relay {
         b = b.relay_mode(RelayMode::custom([r.clone()]));
     }
@@ -670,6 +848,11 @@ async fn run(args: Vec<String>) -> Result<(), String> {
         rendezvous,
         relay_only,
         peer_relays,
+        door,
+        door_full: std::sync::atomic::AtomicBool::new(false),
+        knocks: Mutex::new(Vec::new()),
+        knock_slots: Arc::new(tokio::sync::Semaphore::new(KNOCKS_AT_ONCE)),
+        last_pull: Mutex::new(HashMap::new()),
     });
     let sock = dir.join("ctl.sock");
     let _ = std::fs::remove_file(&sock);
@@ -716,7 +899,11 @@ async fn run(args: Vec<String>) -> Result<(), String> {
                     let conn = tokio::time::timeout(HANDSHAKE_WAIT, acc).await;
                     drop(permit);
                     if let Ok(Ok(conn)) = conn {
-                        serve_conn(sh, conn).await;
+                        if conn.alpn() == KNOCK_ALPN {
+                            take_knock(sh, conn).await;
+                        } else {
+                            serve_conn(sh, conn).await;
+                        }
                     }
                 });
             }
@@ -795,6 +982,11 @@ mod tests {
             rendezvous: None,
             relay_only,
             peer_relays,
+            door: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            door_full: std::sync::atomic::AtomicBool::new(false),
+            knocks: Mutex::new(Vec::new()),
+            knock_slots: Arc::new(tokio::sync::Semaphore::new(KNOCKS_AT_ONCE)),
+            last_pull: Mutex::new(HashMap::new()),
         }
     }
 

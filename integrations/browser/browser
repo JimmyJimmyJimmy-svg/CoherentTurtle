@@ -50,7 +50,7 @@ fi
 # just works. doctor, help and the internal commands only report. BROWSER_AUTO_SETUP=0: off.
 if [[ "${BROWSER_AUTO_SETUP:-1}" != 0 && -z "${BROWSER_PLAYWRIGHT:-}" && ! -d "$HERE/node_modules/playwright-core" ]] \
    && [[ "$(uname -s)" == Darwin || -z "$NODE" ]] \
-   && case "${1:-help}" in help|-h|--help|doctor|__node|fixture) false ;; *) true ;; esac; then
+   && case "${1:-help}" in help|-h|--help|doctor|__node|fixture|assess-brief) false ;; *) true ;; esac; then
   echo "organism browser: first use: downloading the pinned browser (Node.js, playwright-core, Chrome Headless Shell; ~152 MB, sha256-checked) ..." >&2
   python3 -B "$HERE/lib/pinned.py" setup >&2 || { echo "organism browser: the download did not finish; run: organism browser setup" >&2; exit 5; }
   BROWSER_AUTO_SETUP=0 exec "$0" "$@"

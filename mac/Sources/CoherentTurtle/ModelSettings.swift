@@ -1,8 +1,9 @@
 import SwiftUI
 import TurtleCore
 
-// Settings > Model (0.1.7 M2): the model in use (badge, size, context, fit) with Unload and Change...; the advisor's
-// words when it has measured a better setup for this Mac; the downloaded models (Use, Delete...); the model finder.
+// Settings > Model (0.1.7 M2, one picker 0.1.8): the model in use (badge, size, the context it runs at, fit) with
+// Unload and Change...; the advisor's words when it has measured a better setup for this Mac. Change... opens the
+// one model picker (ModelPickerSheet): recommended models, the models on this Mac (Use, Delete...), other apps.
 // No fixed "Download <model>" button: a download is offered only when it makes the result better (no model, the
 // model in use does not fit, or a measured gain), from `organism model finder --json` (core/model/finder.py).
 
@@ -121,7 +122,8 @@ struct AdvisorNote: View {
 
 struct ModelSection: View {
     @EnvironmentObject var m: AppModel
-    @Binding var finderShown: Bool
+    /// set to .use to open the model picker (SettingsView presents it)
+    @Binding var picker: PickerMode?
 
     var body: some View {
         Section("Model") {
@@ -146,7 +148,12 @@ struct ModelSection: View {
     @ViewBuilder var current: some View {
         if let c = m.finder?.current {
             HStack(alignment: .top) {
-                ModelLine(row: c, showWhy: true)
+                VStack(alignment: .leading, spacing: 3) {
+                    ModelLine(row: c, showWhy: true)
+                    if let line = ModelFinder.contextLine(c.fit, inUse: c.context) {
+                        Text(line).font(.caption.weight(.semibold)).padding(.leading, 30)
+                    }
+                }
                 Spacer()
                 HStack(spacing: 6) {
                     // the toolkit refuses while a task uses the model; the button says so before that
@@ -155,7 +162,7 @@ struct ModelSection: View {
                         .controlSize(.small).disabled(busy || c.source == "server")
                         .help(busy ? "Turtle is working on a task with this model; unload it when the task ends."
                               : "Stop the model now: its memory goes back to your apps. The next task loads it again.")
-                    Button("Change...") { finderShown = true }.controlSize(.small)
+                    Button("Change...") { picker = .use }.controlSize(.small)
                 }
             }
         } else {
@@ -163,41 +170,8 @@ struct ModelSection: View {
                 Text(m.finder == nil ? (m.finderNote ?? "Reading the models...") : "No model yet.")
                     .font(.callout).foregroundColor(.secondary)
                 Spacer()
-                Button("Find Models...") { finderShown = true }.controlSize(.small)
+                Button("Find Models...") { picker = .use }.controlSize(.small)
             }
-        }
-    }
-}
-
-struct DownloadedModelsSection: View {
-    @EnvironmentObject var m: AppModel
-    @Binding var finderShown: Bool
-    @Binding var plan: DeletePlan?
-
-    var body: some View {
-        Section("Downloaded models") {
-            let rows = m.finder?.downloaded ?? []
-            if rows.isEmpty {
-                Text("None yet.").font(.callout).foregroundColor(.secondary)
-            }
-            ForEach(rows) { r in
-                HStack(alignment: .top) {
-                    ModelLine(row: r)
-                    Spacer()
-                    if r.inUse {
-                        Text("In use").font(.caption).foregroundColor(.secondary)
-                    } else {
-                        Button("Use") { Task { _ = await m.useModel(r.id) } }
-                            .controlSize(.small).disabled(!r.fit.runs || m.downloadCancel != nil)
-                            .help(r.fit.runs ? "" : (r.fit.why ?? ""))
-                        Button(r.source == "imported" ? "Forget..." : "Delete...") {
-                            Task { plan = await m.deletePlan(r.id) }
-                        }
-                        .controlSize(.small).disabled(!r.deletable)
-                    }
-                }
-            }
-            Button("Find Models...") { finderShown = true }.controlSize(.small)
         }
     }
 }
@@ -234,58 +208,130 @@ struct DeleteModelSheet: View {
     }
 }
 
-/// Find models: search, filters, rows grouped by family with the fit badge; models other apps keep on this Mac
-/// below (used where they are, never copied).
-struct ModelFinderSheet: View {
+/// What the model picker does with a model: use it now (Settings > Model, Choose a Model...), or add it to
+/// "Models for each step".
+enum PickerMode: String, Identifiable {
+    case use, addToRoster
+    var id: String { rawValue }
+}
+
+/// The one model picker (0.1.8): models recommended for this Mac (Turtle's list and trusted Hugging Face
+/// accounts, one size each, with the context each runs at here), the models on this Mac, and a model another app
+/// is serving. Opened from Settings > Model, Choose a Model..., the engine fixes and "Models for each step".
+struct ModelPickerSheet: View {
     @EnvironmentObject var m: AppModel
-    @Binding var shown: Bool
-    // not private: Views.swift and Checks.swift build this sheet (a private stored property makes the init private)
+    let mode: PickerMode
+    let close: () -> Void
+    // not private: Checks.swift builds this sheet (a private stored property makes the init private)
     @State var search = ""
-    @State var fitsOnly = true
-    @State var tag = ""
+    @State var showAll = false
+    @State var deletePlan: DeletePlan?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("Find models").font(.headline)
-                Spacer()
-                Button("Done") { shown = false }.keyboardShortcut(.defaultAction)
-            }
-            TextField("Search by name or family", text: $search).textFieldStyle(.roundedBorder)
-            HStack {
-                Toggle("Fits this Mac", isOn: $fitsOnly).toggleStyle(.checkbox)
-                Spacer()
-                Picker("Show", selection: $tag) {
-                    Text("All").tag("")
-                    Text("Coding").tag("coding")
-                    Text("Small").tag("small")
-                }
-                .pickerStyle(.segmented).labelsHidden().frame(width: 200)
-            }
+            header
+            TextField("Search by name or account", text: $search).textFieldStyle(.roundedBorder)
             if m.downloadFor == "model" { DownloadRow() }
-            ScrollView { list.padding(.trailing, 6) }
+            if let e = m.error { Text(e).font(.caption).foregroundColor(.red).fixedSize(horizontal: false, vertical: true) }
+            ScrollView { content.padding(.trailing, 6) }
         }
-        .padding(18).frame(width: 560, height: 600)
+        .padding(18).frame(width: 580, height: 640)
+        .onAppear {
+            Task { await m.loadUnsloth() }
+            Task { await m.refreshHub() }
+        }
+        .sheet(item: Binding(get: { deletePlan.map { PlanBox(plan: $0) } }, set: { deletePlan = $0?.plan })) { box in
+            DeleteModelSheet(plan: box.plan) { deletePlan = nil }.environmentObject(m)
+        }
     }
 
-    @ViewBuilder var list: some View {
-        let rows = ModelFinder.filter(m.finder?.rows ?? [], search: search, fitsOnly: fitsOnly, tag: tag.isEmpty ? nil : tag)
-        VStack(alignment: .leading, spacing: 12) {
-            if rows.isEmpty {
-                Text(fitsOnly ? "No model here matches that and fits this Mac. Turn off Fits this Mac to see all."
-                     : "No model matches that.")
-                    .font(.callout).foregroundColor(.secondary)
+    var header: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(mode == .use ? "Choose a model" : "Add a model for the steps").font(.headline)
+                Spacer()
+                Button("Done") { close() }.keyboardShortcut(.defaultAction)
             }
-            ForEach(ModelFinder.groups(rows)) { g in
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(g.label).font(.caption.weight(.semibold)).foregroundColor(.secondary)
-                    ForEach(g.rows) { r in finderRow(r) }
+            Text("Each model shows the context it will run at on this Mac.")
+                .font(.caption).foregroundColor(.secondary)
+            ForEach(m.finder?.hubNotes ?? [], id: \.self) { n in
+                Text(n).font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            if m.hubLooking {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.small)
+                    Text("Looking up models on Hugging Face...").font(.caption).foregroundColor(.secondary)
                 }
             }
+        }
+    }
+
+    var rows: [ModelFinder.Row] {
+        ModelFinder.filter(m.finder?.rows ?? [], search: search, fitsOnly: false, tag: nil)
+    }
+
+    @ViewBuilder var content: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            if m.finder == nil {
+                Text(m.finderNote ?? "Reading the models...").font(.callout).foregroundColor(.secondary)
+            }
+            recommended
             Divider()
-            FoundModelsList(useLabel: "Use") { f in Task { if await m.useFound(f) { shown = false } } }
+            onThisMac
+            if mode == .use && !m.unslothServers.isEmpty {
+                Divider()
+                otherApp
+            }
+        }
+    }
+
+    @ViewBuilder var recommended: some View {
+        let get = ModelFinder.toGet(rows)
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Recommended for this Mac").font(.subheadline.weight(.semibold))
+            if get.runs.isEmpty {
+                Text(search.isEmpty ? "No other model to download fits this Mac." : "No model to download matches that.")
+                    .font(.callout).foregroundColor(.secondary)
+            }
+            ForEach(get.runs) { r in
+                PickerModelRow(row: r, mode: mode, close: close, askDelete: askDelete)
+            }
+            if !get.wontRun.isEmpty {
+                Toggle("Show models that don't fit (\(get.wontRun.count))", isOn: $showAll).toggleStyle(.checkbox)
+                    .font(.caption)
+                if showAll {
+                    ForEach(get.wontRun) { r in
+                        PickerModelRow(row: r, mode: mode, close: close, askDelete: askDelete)
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder var onThisMac: some View {
+        let here = rows.filter { $0.isHere }
+        VStack(alignment: .leading, spacing: 10) {
+            Text("On this Mac").font(.subheadline.weight(.semibold))
+            if here.isEmpty {
+                Text(search.isEmpty ? "No model downloaded yet." : "No model on this Mac matches that.")
+                    .font(.callout).foregroundColor(.secondary)
+            }
+            ForEach(here) { r in
+                PickerModelRow(row: r, mode: mode, close: close, askDelete: askDelete)
+            }
+            if mode == .use {
+                FoundModelsList(useLabel: "Use") { f in Task { if await m.useFound(f) { close() } } }
+            } else {
+                FoundModelsList(useLabel: "Add") { f in Task { if await m.addFoundToRoster(f) { close() } } }
+            }
             HStack {
-                Button("Choose a File...") { Task { if await m.importOrPick() { shown = false } } }
+                Button("Choose a File...") {
+                    Task {
+                        var ok = false
+                        if mode == .use { ok = await m.importOrPick() } else { ok = await m.addFileToRoster() }
+                        if ok { close() }
+                    }
+                }
                 Button("Look in a Folder...") { Task { await m.lookInFolder() } }
             }
             .controlSize(.small)
@@ -294,15 +340,101 @@ struct ModelFinderSheet: View {
         }
     }
 
-    func finderRow(_ r: ModelFinder.Row) -> some View {
+    @ViewBuilder var otherApp: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Running in another app").font(.subheadline.weight(.semibold))
+            ForEach(m.unslothServers) { u in
+                HStack(alignment: .top) {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(Presenter.friendlyName(u.name ?? "Unsloth Studio")).font(.callout).lineLimit(1)
+                            .truncationMode(.middle)
+                        Text("Served by Unsloth Studio. Keep it open while Turtle works.")
+                            .font(.caption).foregroundColor(.secondary)
+                    }
+                    Spacer()
+                    if m.state?.model?.engine == "unsloth" {
+                        Text("In use").font(.caption).foregroundColor(.secondary)
+                    } else {
+                        Button("Use") { Task { await m.useUnsloth() } }
+                            .controlSize(.small).disabled(m.busy != nil)
+                    }
+                }
+            }
+        }
+    }
+
+    func askDelete(_ id: String) {
+        Task { deletePlan = await m.deletePlan(id) }
+    }
+}
+
+/// One model in the picker: the model line, the context it runs at here, who made it, and its buttons.
+struct PickerModelRow: View {
+    @EnvironmentObject var m: AppModel
+    let row: ModelFinder.Row
+    let mode: PickerMode
+    let close: () -> Void
+    let askDelete: (String) -> Void
+
+    var body: some View {
         HStack(alignment: .top) {
-            ModelLine(row: r, showWhy: true)
+            VStack(alignment: .leading, spacing: 3) {
+                ModelLine(row: row, showWhy: true)
+                if let line = ModelFinder.contextLine(row.fit) {
+                    Text(line).font(.caption.weight(.semibold))
+                        .foregroundColor(row.fit.runs ? .primary : .secondary).padding(.leading, 30)
+                }
+                if let src = row.sourceLine {
+                    Text(src).font(.caption).foregroundColor(.secondary).padding(.leading, 30)
+                }
+            }
             Spacer()
-            if let label = r.actionLabel {
-                Button(label) { Task { if await m.useModel(r.id) { shown = false } } }
-                    .controlSize(.small).disabled(!r.fit.runs || m.downloadCancel != nil)
+            VStack(alignment: .trailing, spacing: 4) {
+                if row.here { hereActions } else { getActions }
+            }
+        }
+    }
+
+    /// Models to download: Download and Use (and the other sizes), or a note in the steps picker.
+    @ViewBuilder var getActions: some View {
+        if mode == .addToRoster {
+            Text("Download it first").font(.caption).foregroundColor(.secondary)
+        } else {
+            if row.fit.runs {
+                Button("Download and Use") { Task { if await m.useModel(row.id) { close() } } }
+                    .controlSize(.small).disabled(m.downloadCancel != nil)
+            }
+            if let others = row.otherSizes, !others.isEmpty {
+                Menu("Other sizes") {
+                    ForEach(others) { o in
+                        Button(o.label) { Task { if await m.useModel(o.id) { close() } } }
+                            .disabled(!o.runs || m.downloadCancel != nil)
+                    }
+                }
+                .controlSize(.small).fixedSize()
+            }
+        }
+    }
+
+    /// Models on this Mac: Use (or In use) and Delete.../Forget..., or Add in the steps picker.
+    @ViewBuilder var hereActions: some View {
+        if mode == .addToRoster {
+            if m.roster?.has(row.id) == true {
+                Text("Added").font(.caption).foregroundColor(.secondary)
             } else {
-                Text("In use").font(.caption).foregroundColor(.secondary)
+                Button("Add") { Task { await m.addToRoster(row.id); if m.error == nil { close() } } }
+                    .controlSize(.small).disabled(!row.fit.runs)
+                    .help(row.fit.runs ? "" : (row.fit.why ?? ""))
+            }
+        } else if row.inUse {
+            Text("In use").font(.caption).foregroundColor(.secondary)
+        } else {
+            HStack(spacing: 6) {
+                Button("Use") { Task { if await m.useModel(row.id) { close() } } }
+                    .controlSize(.small).disabled(!row.fit.runs || m.downloadCancel != nil)
+                    .help(row.fit.runs ? "" : (row.fit.why ?? ""))
+                Button(row.source == "imported" ? "Forget..." : "Delete...") { askDelete(row.id) }
+                    .controlSize(.small).disabled(!row.deletable)
             }
         }
     }

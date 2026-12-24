@@ -57,7 +57,7 @@ public struct AppState: Decodable, Equatable {
         public var id: String
         public var asked: String?
         public var at: String?
-        public var state: String?          // waiting | working | done | failed (with reason) | stopped (by you)
+        public var state: String?          // waiting | working | done | failed (with reason) | stopped (by you) | abandoned
         public var reasonKind: String?
         public var reason: String?         // why it did not finish, in plain words
         public var outcome: String?
@@ -120,7 +120,8 @@ public struct AppState: Decodable, Equatable {
         public var startedAt: String?
         public var minutes: Double?
         public var kind: String?           // turn | image
-        enum CodingKeys: String, CodingKey { case member, asked, minutes, kind; case startedAt = "started_at" }
+        public var activity: TurnActivity? // what this step is, in plain words (core/turtle/activity.py)
+        enum CodingKeys: String, CodingKey { case member, asked, minutes, kind, activity; case startedAt = "started_at" }
         public init(member: String? = nil, asked: String? = nil, startedAt: String? = nil, minutes: Double? = nil) {
             self.member = member; self.asked = asked; self.startedAt = startedAt; self.minutes = minutes
         }
@@ -166,9 +167,11 @@ public struct AppState: Decodable, Equatable {
         public var loopName: String?
         public var engineProblem: Bool?    // it failed because the model engine could not run (reason = its line)
         public var waitingOn: String?
+        public var again: String?          // what Try Again sends: your own task's words; nil for a step or a check
         public var id: String { turnId }
         enum CodingKeys: String, CodingKey {
             case member, outcome, seconds, asked, summary, title, changed, open, kind, image, prompt, reason, details, log
+            case again
             case turnId = "turn_id", endedAt = "ended_at", costUsd = "cost_usd", stoppedByYou = "stopped_by_you"
             case reasonKind = "reason_kind", needsFolder = "needs_folder", loopId = "loop_id", loopName = "loop_name"
             case engineProblem = "engine_problem", waitingOn = "waiting_on"
@@ -431,8 +434,26 @@ public struct FoundModel: Decodable, Equatable, Identifiable {
     }
 }
 
+/// What the running step is, in the person's words (core/turtle/activity.py, 0.1.8-test.5): "Step 2 of 3: write the
+/// spending table", never an internal name. `items` are the other things it is doing, by what they are.
+public struct TurnActivity: Decodable, Equatable {
+    public var kind: String?      // task | continue | plan_step | plan_join | plan_result | message | answer | ...
+    public var line: String?
+    public var what: String?
+    public var task: String?      // your words of the task it serves
+    public var step: Int?
+    public var steps: Int?
+    public var items: [String]?
+    public init(kind: String? = nil, line: String? = nil, what: String? = nil, task: String? = nil, step: Int? = nil,
+                steps: Int? = nil, items: [String]? = nil) {
+        self.kind = kind; self.line = line; self.what = what; self.task = task; self.step = step; self.steps = steps
+        self.items = items
+    }
+}
+
 /// The running task as it happens (`organism turtle live`, core/turtle/turtle.py live).
 public struct LiveState: Decodable, Equatable {
+    public var activity: TurnActivity?
     public var running: Bool?
     public var asked: String?
     public var startedAt: String?
@@ -491,7 +512,7 @@ public struct LiveState: Decodable, Equatable {
         public init(step: Int, steps: Int) { self.step = step; self.steps = steps }
     }
     enum CodingKeys: String, CodingKey {
-        case running, asked, minutes, steps, events, kind, request, progress, preparing, model, context
+        case running, asked, minutes, steps, events, kind, request, progress, preparing, model, context, activity
         case startedAt = "started_at", lastActivitySec = "last_activity_sec", stallAfterSec = "stall_after_sec"
     }
     public init() {}

@@ -1,0 +1,24 @@
+<!doctype html>
+<!-- Starter scene for `organism video`. Edit look.js only (colours, type, compositions, subject); engine.js and this
+     page are machinery. Words come from ../video.json and stay in #words so the text checks can measure them. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>scene</title>
+<script type="importmap">{ "imports": { "three": "/_vendor/three.module.min.js", "three/addons/": "/_vendor/" } }</script>
+<style>
+  html, body { margin: 0; overflow: hidden; }
+  body { position: fixed; inset: 0; }
+  canvas { position: absolute; inset: 0; display: block; }   /* sized by the renderer */
+  #words { position: absolute; transform: translateY(-50%); letter-spacing: -0.025em; line-height: 1.02;
+           font-kerning: normal; font-feature-settings: "kern" 1; text-rendering: geometricPrecision; }
+  .line { display: block; overflow: hidden; padding: 0.06em 0; }   /* each line is its own mask */
+  .line > span { display: inline-block; will-change: transform; }
+  .accent { color: var(--accent); }
+</style>
+</head>
+<body>
+<div id="words" aria-live="off"></div>
+<script type="module" src="engine.js"></script>
+</body>
+</html>

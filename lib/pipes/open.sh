@@ -7,7 +7,8 @@
 #   endpoint: 4th argument (from pipe 'open:<name>'), else $OPEN_PIPE_ENDPOINT, else the registry default.
 #   model: 'open:<model-id>' overrides the endpoint's model; any other value is ignored.
 #   The provider config is generated (lib/pipes/open_config.py) and passed in OPENCODE_CONFIG_CONTENT; the key is
-#   referenced as {env:VAR}. Auto-update, the model catalogue fetch and LSP downloads are off, so the harness talks
+#   referenced as {env:VAR}. Auto-update, the model catalogue fetch and LSP downloads are off, and its plugin packages
+#   are copied in from a pinned set before a session (water.sh, lib/install/opencode_deps.py), so the harness talks
 #   only to the chosen endpoint. OpenCode loads the member's AGENTS.md (-> CLAUDE.md). Output: JSON per line.
 build_cmd_open() {
   local model="$1" prompt="$2" root="$3" endpoint="${4:-}" mo="" resolved

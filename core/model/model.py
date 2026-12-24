@@ -9,6 +9,9 @@
   organism model get <id>                  download a model (checked against its sha256; an interrupted download resumes)
   organism model import <path> [--name N]  use a model you already have (GGUF file, or a safetensors folder); never copied
   organism model forget <id>               remove an imported model from the list (the file stays)
+  organism model hub [--refresh] [--json]  models from trusted Hugging Face accounts (lib/install/hub_models.json):
+                                           one recommended quant per model for this machine and the context it gets;
+                                           'organism model use <hub id>' downloads (sha256 + size checked) and uses it
   organism model finder [--search TEXT] [--fits] [--tag coding|small] [--json]
                                            every model Turtle can get or has, with a family badge and whether it fits
                                            this Mac (fits / tight / won't fit, why); a suggestion only when it helps
@@ -928,9 +931,13 @@ def recommend(m: dict | None = None) -> dict:
         if c["min_total_mb"] > total or c.get("experimental") or c.get("format") != "gguf":
             continue
         small = small or c
-        cx = fitmod.fit_context(c["size"] / (1 << 20), c.get("kv_mb_per_1k"), total, c.get("context"))
+        cx = fitmod.fit_context(c["size"] / (1 << 20), c.get("kv_mb_per_1k"), total, c.get("context"),
+                                c["size"] * float(c.get("expert_share") or 0) / (1 << 20))
         # never a model above its own budget (0.1.6): only models that fit at some context count; a bigger one wins
-        # when it fits at >= 16k (or at its own smaller context), or when nothing smaller fits at all
+        # when it fits at >= 16k (or at its own smaller context), or when nothing smaller fits at all; 0.1.8-test.4:
+        # above small Macs never one below WORK_CTX (32K) when a smaller one reaches it
+        if fitmod.below_floor(cx, total) and best is not None:
+            continue
         if cx and (best is None or cx >= min(fitmod.SMALL_CTX, c.get("context") or fitmod.SMALL_CTX)):
             best, ctx = c, cx
     fits = best is not None
@@ -973,6 +980,12 @@ def refit(root: Path, ch: dict | None = None, say=print) -> dict | None:
     cat = {c["id"]: c for c in catalog()}
     want = int(ch.get("context_want") or (cat.get(ch.get("model")) or {}).get("context") or ch.get("context")
                or fitmod.LAUNCH_CTX)
+    # 0.1.8-test.4: choices made before kept the old ceilings (catalog 32K/64K, 32K for files from other apps); the
+    # model's own context now counts (the fit below still lowers it to what this machine holds)
+    own = (cat.get(ch.get("model")) or {}).get("context") or (
+        fitmod.native_context(Path(ch.get("path") or "")) if ch.get("format", "gguf") == "gguf" else None)
+    if own and int(own) > want and (ch.get("model") in cat or want == fitmod.LAUNCH_CTX):
+        want = int(own)
     new = fitted_context(ch.get("path"), ch.get("format"), want)
     if ch.get("context_cap") and not _cap_expired(ch):
         new = min(new, int(ch["context_cap"]))
@@ -1345,8 +1358,13 @@ def activate(root: Path, mid: str, context: int | None = None, port: int | None 
             raise SystemExit(f"model: cannot use {mid}: " + (f["why"] or "not a LookAtMyQuant folder this version "
                                                                          "can read"))
     if mid not in have:
+        import hub as hubmod
         if mid in cat:
             cmd_get(mid)
+            have = present()
+        elif hubmod.parse_id(mid):     # 0.1.8-test.4: a quant from a trusted Hugging Face account (core/model/hub.py)
+            owner_only("get")
+            hubmod.get(sys.modules[__name__], mid)
             have = present()
         else:
             raise SystemExit(f"no model '{mid}' here (organism model list; organism model import <path>)")
@@ -1380,7 +1398,8 @@ def activate(root: Path, mid: str, context: int | None = None, port: int | None 
             raise SystemExit(f"port {port} is in use by another program; pick a free one (or leave --port out)")
     else:
         port = old.get("port") if old.get("port") and old["port"] not in busy else free_port()
-    want = int(e.get("context") or (cat.get(mid) or {}).get("context") or fitmod.LAUNCH_CTX)
+    want = int(e.get("context") or (cat.get(mid) or {}).get("context")
+               or (fitmod.native_context(Path(e["path"])) if e.get("format") == "gguf" else None) or fitmod.LAUNCH_CTX)
     # a context you give is used as it is; otherwise the largest that fits this machine (owner 2026-12-17: 8 GB Macs)
     ctx = int(context) if context else fitted_context(e["path"], e["format"], want)
     if not model_probe.key_ok(local_model.getenv(root, KEY_ENV)):
@@ -1669,10 +1688,27 @@ def serve_argv(root: Path, ch: dict) -> list[str]:
         # user", common/fit.cpp b13171), so a model a little bigger than GPU memory failed. Engines without --fit
         # (older builds) keep -ngl 99.
         place = ["--fit", "on"] if engine_has_fit(b) else ["-ngl", "99"]
-        # small Macs (owner 2026-12-17, 8 GB froze): one request slot (the turtle sends one at a time) and smaller
+        # one request slot on every machine (the turtle sends one request at a time; 0.1.8: bigger Macs ran 4) and a
+        # bounded prompt cache (llama-server keeps up to 8 GB by default: bench v4 engines grew +7.6 GB), only from
+        # memory left after the model at its context (found.prompt_cache_mb; measurement there). Small Macs (owner 2026-12-17, 8 GB froze): also smaller
         # batches. Measured 2026-12-17 (4B at 16k, llama.cpp b13171, CPU box): peak 4165-4343 MB -> 3714 MB.
-        if (proc.memory().get("total_mb") or 0) and (proc.memory().get("total_mb") or 0) <= fitmod.SMALL_MAC_MB:
-            place += ["-np", "1", "-ub", "256", "-b", "1024"]
+        ram = proc.memory().get("total_mb") or 0
+        ncm = _cpu_moe_for(ch, ram)
+        if ncm and not _binary_knows(Path(b).parent, ["--n-cpu-moe"]):
+            raise SystemExit(f"model: {ch.get('model')} needs part of its experts on the CPU at "
+                             f"{int(ch.get('context') or 0) // 1024}K of context and this engine ({b}) cannot do that; "
+                             "choose a smaller version of the model or a smaller context")
+        if ncm:
+            # 0.1.8-test.4 (owner: Unsloth Studio ran the 35B-A3B at ~200K on 32 GB, Turtle at ~14K): on Apple silicon
+            # the experts of the first N layers stay in the mapped file on the CPU so the context fits under Metal's
+            # wired line (found.moe_plan). Placement is set here, not by --fit (it would re-decide it, and 0.1.7's crash
+            # came from a model placed whole on the GPU)
+            place = ["-ngl", "999", "--n-cpu-moe", str(ncm)] + (["--fit", "off"] if engine_has_fit(b) else [])
+        place += ["-np", "1"]
+        if _binary_knows(Path(b).parent, ["--cache-ram"]):
+            place += ["--cache-ram", str(_prompt_cache_for(ch, ram))]
+        if ram and ram <= fitmod.SMALL_MAC_MB:
+            place += ["-ub", "256", "-b", "1024"]
         return [str(b), "-m", ch["path"], "--host", "127.0.0.1", "--port", str(ch["port"]),
                 "-c", str(ch["context"])] + place + ["--jinja", "-a", ch["model"], "--no-webui",
                 "-ctk", "q8_0", "-ctv", "q8_0", "--api-key-file", str(kf)] + (
@@ -1688,6 +1724,52 @@ def serve_argv(root: Path, ch: dict) -> list[str]:
     return [py, str(KIT / "core" / "model" / "keyed_proxy.py"), "--listen", str(ch["port"]), "--key-file", str(kf),
             "--upstream-port", str(up), "--", py, "-m", "mlx_lm.server", "--model", ch["path"], "--host", "127.0.0.1",
             "--port", str(up), "--allowed-origins", "http://127.0.0.1:1"] + extra
+
+
+def _projector_mb(ch: dict) -> float:
+    """MB of the vision projector started next to this choice (--mmproj), 0 when none."""
+    try:
+        pj = projector_for(ch) if ch.get("format", "gguf") == "gguf" else None
+        return pj.stat().st_size / (1 << 20) if pj else 0.0
+    except (OSError, KeyError, TypeError):
+        return 0.0
+
+
+def _cpu_moe_for(ch: dict, ram: int, apple: bool | None = None) -> int:
+    """--n-cpu-moe for this choice on this machine: Apple silicon and a mixture-of-experts GGUF only (found.moe_at at
+    the choice's context, which metal_guard has already checked); 0 when everything fits on the GPU, for dense models,
+    other machines and unreadable headers."""
+    apple = fitmod.APPLE_SILICON if apple is None else apple
+    if not apple or not ram or ch.get("format", "gguf") != "gguf":
+        return 0
+    p = Path(ch.get("path") or "")
+    try:
+        size = fitmod.charged_bytes(p) + int(_projector_mb(ch) * (1 << 20))
+        m = fitmod.moe_split(p) if p.is_file() else None
+    except OSError:
+        return 0
+    if not m or not size:
+        return 0
+    pl = fitmod.moe_at(size / (1 << 20), fitmod.kv_mb_per_1k(p), ram, int(ch.get("context") or fitmod.LAUNCH_CTX),
+                       m["expert_bytes"] / (1 << 20), [b / (1 << 20) for b in m.get("layer_expert_bytes") or []] or None)
+    return int(pl["n_cpu_moe"]) if pl else 0
+
+
+def _prompt_cache_for(ch: dict, ram: int) -> int:
+    """--cache-ram for this choice on this machine (found.prompt_cache_mb); 0 when the model's size cannot be read."""
+    p = Path(ch.get("path") or "")
+    try:
+        w = fitmod.charged_bytes(p) / (1 << 20)
+    except OSError:
+        return 0
+    if not w:
+        return 0
+    try:                       # a vision projector is loaded next to the model (--mmproj): counted with it
+        pj = projector_for(ch)
+        w += pj.stat().st_size / (1 << 20) if pj else 0
+    except OSError:
+        pass
+    return fitmod.prompt_cache_mb(w, fitmod.kv_mb_per_1k(p), int(ch.get("context") or fitmod.LAUNCH_CTX), ram)
 
 
 def engine_has_fit(b: Path) -> bool:
@@ -1754,8 +1836,9 @@ def metal_guard(root: Path, ch: dict, apple: bool | None = None, ram_mb: int | N
         return ch
     if ch.get("format", "gguf") != "gguf":
         return ch
-    try:
-        w = sum(x.stat().st_size for x in fitmod.split_parts(p) if x.is_file()) / (1 << 20)
+    try:       # 0.1.8-test.4: lookup tables read from disk on demand (Qwen4's n-gram table) are not loaded; a vision
+        w = fitmod.charged_bytes(p) / (1 << 20)          # projector started next to the model is (check B1)
+        w += _projector_mb(ch)
     except OSError:
         return ch
     ram = ram_mb if ram_mb is not None else (proc.memory().get("total_mb") or 0)
@@ -1763,7 +1846,13 @@ def metal_guard(root: Path, ch: dict, apple: bool | None = None, ram_mb: int | N
         return ch
     want = int(ch.get("context") or fitmod.LAUNCH_CTX)
     kv1k = fitmod.kv_mb_per_1k(p)
-    c = fitmod.metal_context(w, kv1k, ram, want)
+    m = fitmod.moe_split(p) if p.is_file() else None
+    if m:     # 0.1.8-test.4: part of the experts may stay on the CPU, only the rest is wired (found.moe_plan)
+        em, lm = m["expert_bytes"] / (1 << 20), [b / (1 << 20) for b in m.get("layer_expert_bytes") or []] or None
+        pl = fitmod.moe_at(w, kv1k, ram, want, em, lm) or fitmod.moe_plan(w, kv1k, ram, want, em, lm)
+        c = pl["context"] if pl else None
+    else:
+        c = fitmod.metal_context(w, kv1k, ram, want)
     if c is None:
         need = fitmod.need_mb(w, kv1k, fitmod.MIN_CTX)
         line = (f"{ch.get('model')} needs about {need // 1024 + 1} GB and this Mac can safely give a model about "
@@ -2800,6 +2889,9 @@ def main(argv: list[str]) -> int:
         return advice.cli(root, rest, as_json)
     if cmd == "list":
         return cmd_list(root, as_json)
+    if cmd == "hub":             # 0.1.8-test.4: trusted Hugging Face accounts, one quant per model (core/model/hub.py)
+        import hub
+        return hub.cli(sys.modules[__name__], rest, as_json)
     if cmd in ("finder", "unload", "delete"):     # 0.1.7 M2: Settings > Model (core/model/finder.py)
         import finder
         return finder.cli(sys.modules[__name__], cmd, root, rest, as_json)

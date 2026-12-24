@@ -2,7 +2,7 @@
 //   node integrations/browser/fixtures/serve.mjs [PORT]     (0 or none = a free port; prints the URL)
 // Pages: / (passes check), /broken.html (fails on purpose), /signup.html (form; ?bug=nested sends the wrong body
 // shape), /thanks.html, /login.html -> /account.html (cookie), /app.html (app shell that scrolls inside <main>),
-// /boom (HTTP 500), /hang (never answers). API: POST /api/signup, GET /api/submissions, POST /api/login, GET /api/items (slow on purpose).
+// /leave.html (a link off the site, for assess), /boom (HTTP 500), /hang (never answers). API: POST /api/signup, GET /api/submissions, POST /api/login, GET /api/items (slow on purpose).
 // Binds 127.0.0.1 only. Keeps submissions in memory.
 import http from "node:http";
 import fs from "node:fs";

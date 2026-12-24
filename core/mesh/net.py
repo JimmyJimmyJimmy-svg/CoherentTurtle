@@ -159,12 +159,17 @@ def pid_path() -> Path:
 def stop_stale():
     """F7: a turtle-net that no longer answers (hung, or left from an earlier run) is stopped before a new one starts.
     Only a process whose program name is turtle-net is signalled."""
+    stop_pidfile(pid_path())
+
+
+def stop_pidfile(pf: Path):
+    """Stop the turtle-net named by this pid file (also the one of the pre-test.6 mesh folder, mesh._move_old)."""
     try:
-        pid = int(pid_path().read_text().strip())
+        pid = int(pf.read_text().strip())
     except (OSError, ValueError):
         return
     try:
-        name = subprocess.run(["ps", "-p", str(pid), "-o", "comm="], capture_output=True, text=True,
+        name = subprocess.run(["ps", "-ww", "-p", str(pid), "-o", "comm="], capture_output=True, text=True,
                               timeout=5).stdout.strip()
     except (OSError, subprocess.SubprocessError):
         return
@@ -180,7 +185,7 @@ def stop_stale():
                 break
             time.sleep(0.1)
     try:
-        pid_path().unlink()
+        pf.unlink()
     except OSError:
         pass
 
@@ -268,7 +273,7 @@ def needed(h) -> bool:
     if h.consent.get("net_agreed") != P.NET_EXPLAIN_VERSION:
         return False
     tags, waiting = _mesh().net_links()
-    return bool(tags) or waiting
+    return bool(tags) or waiting or _mesh().jimmy_door()
 
 
 def config(h) -> dict:
@@ -280,6 +285,9 @@ def config(h) -> dict:
     for t in cfg["tags"].values():
         for peer in t["peers"].values():
             peer["relay"] = ok.get(_norm(peer.get("relay")))
+    # Jimmy's door (0.1.8): open only on Jimmy's own turtle, with the mesh on and the internet yes given
+    cfg["door"] = h.consent.get("net_agreed") == P.NET_EXPLAIN_VERSION and _mesh().jimmy_door()
+    cfg["door_full"] = bool(cfg["door"]) and _mesh().jimmy_door_full()
     return cfg
 
 
@@ -337,13 +345,117 @@ def ping_upkeep(st, pull=False) -> dict:
         elif r.get("state") == "failed" or link.get("pair_until", 0) < time.time() - 60 \
                 or (r.get("state") == "unknown" and link.get("pair_until", 0) < time.time() + 590):
             M.pairing_failed(st, lid, r.get("why", "the code was not used"))
+    if alive and M.is_me_jimmy(st):        # Jimmy: take the knocks that arrived, and who reached us when
+        for k in (ask({"op": "knocks"}).get("knocks") or [])[:512]:
+            if isinstance(k, dict):
+                M.jimmy_take(st, k.get("from"), k.get("card"))
+        M.jimmy_seen(st, ask({"op": "seen"}).get("seen") or {})
     st.save()
+    jimmy_upkeep(st)                       # the user's side: queue a knock on Jimmy's door, or a goodbye
     with P.Home(P.home()) as h:
         upkeep(h)                          # the allow-list, under the project lock
     if not pull or not running():
         return {}
     tags = list(M.net_links()[0])          # pull ping links only, after the project lock is released (C1)
     return ask({"op": "sync", "tags": tags}) if tags else {}
+
+
+def jimmy_upkeep(st, force=False):
+    """The user's side of Connect to Jimmy (caller holds the mesh lock; nothing here waits on the network: knocks and
+    goodbyes are queued in mesh.AFTER and sent by run_after once the lock is released).
+
+    Wanted (mesh on, the Jimmy yes given): open the link and knock on Jimmy's door; while no hello came back (or the knock
+    failed) knock again after 5, 15, then every 60 minutes; once connected, once a day. Not wanted any more (Disconnect,
+    mesh off or paused, Remove Jimmy, Leave): a signed goodbye, and the link is cut here whatever happens to it. Paused
+    by you (block jimmy): a goodbye, the link stays paused here; Resume joins again."""
+    M = _mesh()
+    link = st.links.get("jimmy") or {}
+    joined = bool(link.get("jimmy_joined"))
+    wanted = M.jimmy_wanted(st)
+    if joined and (not wanted or link.get("state") == "blocked"):
+        if not link.get("bye_sent"):
+            bye = M.jimmy_bye_card(st)
+            if bye:
+                M.AFTER["jobs"].append({"op": "bye", "net": link["net_peer"], "card": bye})
+            link["bye_sent"] = True
+            st.save()
+        if not wanted:
+            M.jimmy_close(st, "disconnected from Jimmy")
+        return
+    if not wanted:
+        return
+    if not joined:
+        M.jimmy_link_open(st)
+        force = True
+    link = st.links["jimmy"]
+    if link.get("state") not in ("waiting", "live"):
+        return                            # paused because a different key answered: shown, never knocked again
+    if link.pop("bye_sent", None):
+        force = True                      # resumed after you paused it: join again
+    t = int(time.time())
+    tries = int(link.get("knock_tries") or 0)
+    if link["state"] == "live":
+        tries = 0
+    every = M.JIMMY_KNOCK_EVERY if link["state"] == "live" and not link.get("knock_error") \
+        else M.KNOCK_BACKOFF[min(max(tries - 1, 0), len(M.KNOCK_BACKOFF) - 1)]
+    if not (force or t - int(link.get("knocked_at") or 0) >= every):
+        st.save()
+        return
+    try:
+        me_ = status()
+        card = M.jimmy_knock_card(st, me_["endpoint"], settings().get("relay"))
+    except (P.Refused, M.Refused) as e:
+        link.update(knocked_at=t, knock_tries=tries + 1)
+        M.jimmy_knock_result(st, {"op": "knock", "tag": link["tag"]}, str(e.args[0] if e.args else e))
+        st.save()
+        return
+    link.update(knocked_at=t, knock_tries=tries + 1)
+    st.save()
+    M.AFTER["jobs"].append({"op": "knock", "net": link["net_peer"], "card": card, "tag": link["tag"]})
+
+
+def run_after():
+    """Send the queued knocks and goodbyes (the mesh lock is not held), record what happened, then settle turtle-net.
+    A goodbye is sent only if turtle-net is already running: it is not started just to say goodbye."""
+    M = _mesh()
+    jobs, settle_ = M.AFTER["jobs"], M.AFTER["settle"]
+    M.AFTER.update(jobs=[], settle=False)
+    done = []
+    for j in jobs:
+        err = None
+        try:
+            if j["op"] == "bye" and not running():
+                err = "turtle-net was not running"
+            else:
+                r = ask({"op": "knock", "endpoint": j["net"]["endpoint"], "relay": j["net"].get("relay") or None,
+                         "card": j["card"]}, timeout=45)
+                err = None if r.get("ok") else str(r.get("error") or "no answer")
+        except (P.Refused, KeyError, TypeError) as e:
+            err = str(e.args[0] if e.args else e)
+        if not j.get("quiet"):
+            done.append((j, err))
+    if done and M.home().is_dir():
+        with M.Store(M.home()) as st:
+            for j, err in done:
+                M.jimmy_knock_result(st, j, err)
+            st.save()
+    if settle_:
+        settle()
+
+
+def jimmy_export(st) -> dict:
+    """This turtle's public card with a transport binding signed by its mesh key: what jimmy.json holds for Jimmy
+    (run on Jimmy's own turtle; the binding is good for a year and names this turtle's turtle-net key)."""
+    M = _mesh()
+    need_ready(st)
+    with P.Home(P.home()) as h:
+        P.need_net_consent(h)
+        me_ = status()
+    ident = st.identity()
+    return {"note": "Jimmy, the Originator turtle: public contact card (public key, fingerprint and internet binding "
+                    "only), exported from the originator turtle with `organism mesh jimmy export`.",
+            "name": "Jimmy", "subtitle": "Originator turtle", "public_key": ident["pub"],
+            "fingerprint": M.fingerprint(ident["pub"]), "net": M.make_binding(st, me_["endpoint"], settings().get("relay"))}
 
 
 def need_ready(st):
