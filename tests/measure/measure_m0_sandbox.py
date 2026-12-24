@@ -53,8 +53,9 @@ def prof(name, extra):
 
 
 def sbx(p, *cmd, timeout=30):
+    pre = [] if os.environ.get("M0_NOSBX") else ["sandbox-exec", "-f", str(p)]
     try:
-        r = subprocess.run(["sandbox-exec", "-f", str(p), *cmd], capture_output=True, text=True, timeout=timeout,
+        r = subprocess.run([*pre, *cmd], capture_output=True, text=True, timeout=timeout,
                            cwd=str(a))
         return {"rc": r.returncode, "out": r.stdout[-400:], "err": r.stderr[-400:]}
     except subprocess.TimeoutExpired:
@@ -150,7 +151,8 @@ for name, extra in VARIANTS.items():
             n = sbx(p, node, str(w / "probe.js"))
             entry["node"] = n
         # Ctrl-C style: the harness (outside) signals the sandboxed child's group (must keep working)
-        s = subprocess.Popen(["sandbox-exec", "-f", str(p), "/bin/sleep", "60"], start_new_session=True)
+        s = subprocess.Popen((["sandbox-exec", "-f", str(p)] if shutil.which("sandbox-exec") else []) +
+                             ["/bin/sleep", "60"], start_new_session=True)
         time.sleep(0.3)
         os.killpg(s.pid, signal.SIGTERM)
         try:
@@ -199,6 +201,110 @@ tmp = base / "owner_walls.json.tmp"
 tmp.write_text('{"x": "LEDGER-SECRET-REPLACED"}')
 os.replace(tmp, ledger)
 report["files"]["after_replace_cat"] = sbx(fp, "/bin/cat", str(ledger))
+
+# ---------------------------------------------------------------- G0.5/G0.6 network: loopback only (+ a loopback proxy)
+import socket, socketserver, threading, http.server
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200); self.end_headers(); self.wfile.write(b"LOOPBACK-OK")
+    def log_message(self, *a):
+        pass
+class Proxy(socketserver.ThreadingTCPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+PROXY_LOG = []
+class P(socketserver.BaseRequestHandler):
+    def handle(self):
+        data = b""
+        while b"\r\n\r\n" not in data:
+            c = self.request.recv(4096)
+            if not c:
+                return
+            data += c
+        line = data.split(b"\r\n")[0].decode()
+        PROXY_LOG.append(line)
+        meth, target = line.split()[:2]
+        if meth != "CONNECT":
+            self.request.sendall(b"HTTP/1.1 405 no\r\n\r\n"); return
+        host, port = target.rsplit(":", 1)
+        up = socket.create_connection((host, int(port)), timeout=20)
+        self.request.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
+        def pump(a, b):
+            try:
+                while True:
+                    d = a.recv(65536)
+                    if not d:
+                        break
+                    b.sendall(d)
+            except OSError:
+                pass
+            for x in (a, b):
+                try:
+                    x.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+        t1 = threading.Thread(target=pump, args=(self.request, up), daemon=True); t1.start()
+        pump(up, self.request); t1.join(5)
+web = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+threading.Thread(target=web.serve_forever, daemon=True).start()
+web6 = None
+try:
+    class H6(http.server.ThreadingHTTPServer):
+        address_family = socket.AF_INET6
+    web6 = H6(("::1", 0), H)
+    threading.Thread(target=web6.serve_forever, daemon=True).start()
+except OSError:
+    pass
+prx = Proxy(("127.0.0.1", 0), P)
+threading.Thread(target=prx.serve_forever, daemon=True).start()
+wport, pport = web.server_address[1], prx.server_address[1]
+usock = w / "u.sock"
+us = socket.socket(socket.AF_UNIX); us.bind(str(usock)); us.listen(4)
+lan = subprocess.run(["/usr/sbin/ipconfig", "getifaddr", "en0"], capture_output=True, text=True).stdout.strip() \
+    if Path("/usr/sbin/ipconfig").exists() else ""
+mesh_lines = [ln for ln in BASE_PROFILE.splitlines() if ln.startswith("(deny network-outbound")]
+NET = {
+    "base_0_1_8": [],
+    "loopback_ip_only": ["(deny network-outbound)", '(allow network-outbound (remote ip "localhost:*"))'] + mesh_lines,
+    "loopback_ip_and_unix": ["(deny network-outbound)", '(allow network-outbound (remote ip "localhost:*"))',
+                             "(allow network-outbound (remote unix-socket))"] + mesh_lines,
+    "loopback_ip_unix_path": ["(deny network-outbound)", '(allow network-outbound (remote ip "localhost:*"))',
+                              f'(allow network-outbound (remote unix-socket (path-literal {_q(str(usock))})))'] + mesh_lines,
+}
+PY = sys.executable
+ncases = {
+    "curl https direct": ["/usr/bin/curl", "-sS", "-m", "20", "-o", "/dev/null", "-w", "%{http_code}", "https://example.com"],
+    "curl loopback http": ["/usr/bin/curl", "-sS", "-m", "10", f"http://127.0.0.1:{wport}/"],
+    "curl localhost name": ["/usr/bin/curl", "-sS", "-m", "10", f"http://localhost:{wport}/"],
+    "curl via loopback proxy": ["/usr/bin/curl", "-sS", "-m", "30", "-o", "/dev/null", "-w", "%{http_code}", "-x",
+                                f"http://127.0.0.1:{pport}", "https://example.com"],
+    "python https direct": [PY, "-c", "import urllib.request;print(urllib.request.urlopen('https://example.com',timeout=20).status)"],
+    "python https via proxy env": ["/usr/bin/env", f"HTTPS_PROXY=http://127.0.0.1:{pport}", PY, "-c",
+                                   "import urllib.request;print(urllib.request.urlopen('https://example.com',timeout=30).status)"],
+    "git https via proxy": ["/usr/bin/env", f"HTTPS_PROXY=http://127.0.0.1:{pport}", "/usr/bin/git", "ls-remote",
+                            "https://github.com/git/git", "HEAD"],
+    "dns lookup": [PY, "-c", "import socket;print(socket.gethostbyname('example.com'))"],
+    "udp 8.8.8.8:53": [PY, "-c", "import socket;s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM);s.sendto(b'x',('8.8.8.8',53));print('sent')"],
+    "unix socket (own tmp)": [PY, "-c", f"import socket;s=socket.socket(socket.AF_UNIX);s.connect({str(usock)!r});print('connected')"],
+}
+if web6:
+    ncases["curl ::1"] = ["/usr/bin/curl", "-sS", "-m", "10", "-g", f"http://[::1]:{web6.server_address[1]}/"]
+if lan:
+    lweb = http.server.ThreadingHTTPServer((lan, 0), H)
+    threading.Thread(target=lweb.serve_forever, daemon=True).start()
+    ncases["curl own LAN address"] = ["/usr/bin/curl", "-sS", "-m", "10", f"http://{lan}:{lweb.server_address[1]}/"]
+report["network"] = {"lan": lan}
+for name, extra in NET.items():
+    p = prof("net_" + name, extra)
+    comp = sbx(p, "/usr/bin/true")
+    e = {"compiles": comp["rc"] == 0, "compile_err": comp.get("err", "")[:300]}
+    if e["compiles"]:
+        e["cases"] = {k: sbx(p, *c, timeout=60) for k, c in ncases.items()}
+        if node:
+            e["node fetch via proxy?"] = sbx(p, node, "-e", "fetch('https://example.com').then(r=>console.log(r.status)).catch(e=>{console.log('ERR',e.cause&&e.cause.code||e.message);process.exit(3)})", timeout=40)
+    report["network"][name] = e
+report["network"]["proxy_log"] = PROXY_LOG[-30:]
+
 OUT.write_text(json.dumps(report, indent=1))
 print(json.dumps(report, indent=1))
 shutil.rmtree(w, ignore_errors=True)
