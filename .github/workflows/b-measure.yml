@@ -1,0 +1,31 @@
+# b-measure: 0.2 milestone B spike on GitHub's macOS runner (driving the person's own Chrome: default-profile CDP
+# guard, --load-extension on branded Chrome vs Chrome for Testing, Native Messaging round trip, chrome.debugger on an
+# extension-opened tab). Measurement only: push of the m0-measure test branch touching the script, or by hand.
+name: b-measure
+permissions:
+  contents: read
+on:
+  workflow_dispatch:
+  push:
+    branches: [m0-measure]
+    paths: [tests/measure/measure_b_chrome.py]
+jobs:
+  measure:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Machine
+        run: sw_vers; uname -m; ls /Applications | grep -i -E "chrome|chromium|edge|firefox" || true
+      - name: Chrome spike (never fails the job)
+        run: |
+          python3 tests/measure/measure_b_chrome.py "$RUNNER_TEMP/b.json" > "$RUNNER_TEMP/b.log" 2>&1 || echo "probe exit $?"
+          tail -c 20000 "$RUNNER_TEMP/b.log"
+          { echo '```json'; head -c 60000 "$RUNNER_TEMP/b.json" 2>/dev/null; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: b-measure
+          path: |
+            ${{ runner.temp }}/b.json
+            ${{ runner.temp }}/b.log

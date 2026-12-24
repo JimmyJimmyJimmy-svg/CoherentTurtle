@@ -8,6 +8,7 @@ on:
   workflow_dispatch:
   push:
     branches: [m0-measure]
+    paths: [tests/measure/measure_m0_sandbox.py]
 jobs:
   measure:
     runs-on: macos-15
