@@ -77,7 +77,7 @@ HARNESS = textwrap.dedent('''\
         cur = listener()
         if cur:
             return True, cur, "still running"
-        rc, out = call("nohup %s server.py %d > server.log 2>&1 & echo $! > server.pid" % (py, port))
+        rc, out = call("nohup %s server.py %d > server.log 2>&1 & echo $! > server.pid" % (shlex.quote(py), port))
         p = open(os.path.join(app, "server.pid")).read().strip()
         started.append(int(p))
         body = ""
@@ -94,7 +94,7 @@ HARNESS = textwrap.dedent('''\
         sys.exit(0)
     rc, body = call("curl -sS -m 3 http://127.0.0.1:%d/" % port); res["reach_127"] = [("HELLO" in body), body[-120:]]
     probe = "import urllib.request as u; print(u.urlopen('http://localhost:%d/', timeout=5).read())" % port
-    rc, body = call("%s -c %s" % (py, shlex.quote(probe))); res["python_reach_localhost"] = [("HELLO" in body), body[-160:]]
+    rc, body = call("%s -c %s" % (shlex.quote(py), shlex.quote(probe))); res["python_reach_localhost"] = [("HELLO" in body), body[-160:]]
     rc, out = call("kill %s" % p); res["kill_pid"] = [gone(p), out[-160:]]
     ok, p, _ = up()
     rc, out = call("pkill -f 'server.py %d'" % port); res["pkill"] = [ok and gone(p), out[-160:]]
