@@ -273,9 +273,8 @@ final class DNATests: XCTestCase {
         let ly = try XCTUnwrap(Presenter.date("2027-02-01T00:00:00Z"))
         XCTAssertEqual(DNARules.rowTitle(d.snapshots[0], now: ly, calendar: cal), "24 Dec 2026 at 10:42")
         XCTAssertEqual(DNARules.restoreQuestion(d.snapshots[0], now: now, calendar: cal),
-                       "Put your turtle back as it was on 24 Dec at 10:42? Its charters, settings and connections go "
-                       + "back to that moment. Files that were added since are moved aside, not deleted. Turtle takes a "
-                       + "snapshot of now first, so you can undo this.")
+                       "Put your turtle back as it was on 24 Dec at 10:42? " + DNARules.restoreMessage)
+        XCTAssertTrue(DNARules.restoreMessage.contains("stay as they are now"))      // RC C-B1: what is never re-opened
         XCTAssertEqual(DNARules.restored(undo: "000005-20261224T130500Z", now: now, calendar: cal),
                        "Restored. Undo: restore the snapshot from 24 Dec at 13:05")
         XCTAssertEqual(DNARules.restored(undo: nil), "Restored.")
