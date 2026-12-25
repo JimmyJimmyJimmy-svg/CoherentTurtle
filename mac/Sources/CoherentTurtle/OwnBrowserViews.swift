@@ -47,6 +47,11 @@ struct OwnBrowserAskCard: View {
         VStack(alignment: .leading, spacing: 6) {
             Text(OwnBrowser.question(ask, turtle: m.turtleName)).font(.callout.weight(.semibold))
                 .fixedSize(horizontal: false, vertical: true)
+            if let t = OwnBrowser.typedLine(ask) {
+                Text(t).font(.system(.callout, design: .monospaced)).lineLimit(8)
+                    .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                    .accessibilityLabel(t)
+            }
             if ask.kind == "risky", let w = ask.why, !w.isEmpty {
                 Text("Turtle asks first because \(w).").font(.caption).foregroundColor(.secondary)
                     .fixedSize(horizontal: false, vertical: true)

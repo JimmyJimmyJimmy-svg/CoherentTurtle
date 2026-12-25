@@ -142,15 +142,51 @@ def classify_goto(url: str) -> str | None:
     return None
 
 
+def _secret_field(el: dict) -> bool:
+    """A password, code or card field (what the page says the element is)."""
+    words = " ".join(str(el.get(k) or "") for k in ("text", "name", "id")).lower()
+    ac = str(el.get("autocomplete") or "").lower()
+    return bool(el.get("type") == "password" or ac in SECRET_AUTOCOMPLETE or ac.startswith("cc-") or
+                re.search(r"(pass|otp|cvv|cvc|\bpin\b|card|ssn|iban|secret|token)", words))
+
+
+TYPED_MAX = 200
+
+
+def _typed(kind: str, step: dict, el: dict) -> str:
+    """What the person is shown before saying yes to a fill/select (RC 020 B-M2): the value itself, shortened and
+    in plain characters (no control or invisible format characters, line breaks shown). Only a field the browser itself
+    hides (type=password, or a password / one-time-code / card autocomplete) shows dots and the length: the step's own
+    words or a "secret" flag come from the helper and must not let it hide what it types. The yes still binds the whole
+    step (risky_subject), so a value longer than the line shown is said to be longer."""
+    v = step.get(kind) if isinstance(step, dict) else None
+    if kind not in ("fill", "select") or not isinstance(v, dict):
+        return ""
+    raw = str(v.get("value") if v.get("value") is not None else "").replace("\r\n", "\n")
+    n = len(raw)
+    verb = "type" if kind == "fill" else "choose"
+    if n == 0:
+        return "It will clear the field." if kind == "fill" else "It will choose an empty option."
+    ac = str(el.get("autocomplete") or "").lower()
+    if el.get("type") == "password" or ac in SECRET_AUTOCOMPLETE or ac.startswith("cc-"):
+        return f"It will {verb} a secret: {'•' * min(n, 8)} ({n} character{'s' if n != 1 else ''}, hidden)."
+    import unicodedata
+    shown = "".join("⏎" if c in "\r\n" else (" " if c == "\t" else c) for c in raw
+                    if c in "\r\n\t" or unicodedata.category(c) not in ("Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp"))
+    shown = re.sub(r"\s{2,}", " ", shown)
+    more = ""
+    if len(shown) > TYPED_MAX:
+        more = f" ... and {len(shown) - TYPED_MAX} more characters"
+        shown = shown[:TYPED_MAX]
+    return f'It will {verb}: "{shown}"{more}.'
+
+
 def classify_element(kind: str, el: dict, page_url: str = "", tainted: bool = False) -> str | None:
     """Decide on what the extension found on the page (tag, type, text, form, link), not on the words of the step."""
     if not el.get("found"):
         return None                                        # nothing is done: the step fails
-    words = " ".join(str(el.get(k) or "") for k in ("text", "name", "id")).lower()
-    ac = str(el.get("autocomplete") or "").lower()
     if kind in ("fill", "select", "check"):
-        if el.get("type") == "password" or ac in SECRET_AUTOCOMPLETE or ac.startswith("cc-") or \
-                re.search(r"(pass|otp|cvv|cvc|\bpin\b|card|ssn|iban|secret|token)", words):
+        if _secret_field(el):
             return "it fills a password, code or card field"
         if el.get("type") == "file":
             return "it uploads a file"
@@ -278,7 +314,7 @@ class Paused(Exception):
 
 
 def _ask(root: Path, kind: str, site: str, member: str, turn: str, url: str, step=None, why: str = "",
-         fingerprint: str = "", what: str = "") -> str:
+         fingerprint: str = "", what: str = "", typed: str = "") -> str:
     d = state(root)
     now = time.time()
     d["asks"] = {k: v for k, v in d["asks"].items() if now - v.get("ts", 0) < ASK_TTL or v.get("answer")}
@@ -288,7 +324,8 @@ def _ask(root: Path, kind: str, site: str, member: str, turn: str, url: str, ste
             return k
     aid = secrets.token_hex(6)
     d["asks"][aid] = {"kind": kind, "site": site, "member": member, "turn": turn, "url": url, "step": step,
-                      "why": why, "ts": now, "fingerprint": fingerprint, "what": str(what)[:300]}
+                      "why": why, "ts": now, "fingerprint": fingerprint, "what": str(what)[:300],
+                      "typed": str(typed)[:400]}
     _wj(_sd(root) / STATE, d)
     return aid
 
@@ -316,14 +353,14 @@ def gate_site(root: Path, member: str, turn: str, url: str, tainted: bool = Fals
 
 
 def need_yes(root: Path, member: str, turn: str, why: str | None, site: str, step: dict, url: str,
-             fingerprint: str = "", what: str = "") -> None:
+             fingerprint: str = "", what: str = "", typed: str = "") -> None:
     if not why:
         return
     import owner_seal
     if not owner_seal.require(root, "browser_risky", risky_subject(site, step, url, fingerprint)):
         raise Paused(f"waiting for the person's yes: {why}",
                      _ask(root, "risky", site, member, turn, url, step, why, fingerprint,
-                          what or ("open " + url[:150])))
+                          what or ("open " + url[:150]), typed))
 
 
 def answer(root: Path, ask_id: str, choice: str) -> dict:
@@ -670,7 +707,8 @@ class Broker:
                 why = classify(step, url) if kind == "press" else classify_element(kind, el, url, tainted)
                 self._sensed("action", member, turn, site, _step_words(step), why)
                 need_yes(self.root, member, turn, why, site, step, url, str(el.get("fingerprint") or ""),
-                         what=_what(el) if kind != "press" else f"press {step.get('press')}")
+                         what=_what(el) if kind != "press" else f"press {step.get('press')}",
+                         typed=_typed(kind, step, el))
                 r = self.link.call({"cmd": "act", "step": step, "site": site, "fingerprint": el.get("fingerprint"),
                                     "tab": body.get("tab")})
             if r.get("ok") and r.get("landed") and r.get("landed") != site_of(url):
@@ -708,7 +746,8 @@ def app_state(root: Path) -> dict:
     beat = _rj(_sd(root) / BEAT, {})
     fresh = time.time() - float(beat.get("at", 0) or 0) < 10
     now = time.time()
-    asks = [{"id": k, **{x: str(v.get(x) or "")[:300] for x in ("kind", "site", "url", "why", "member", "what")}}
+    asks = [{"id": k, **{x: str(v.get(x) or "")[:300] for x in ("kind", "site", "url", "why", "member", "what")},
+             "typed": str(v.get("typed") or "")[:400]}
             for k, v in d["asks"].items() if not v.get("answer") and now - v.get("ts", 0) < ASK_TTL]
     rows = []
     try:

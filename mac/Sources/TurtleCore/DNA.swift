@@ -559,8 +559,10 @@ public enum DNARules {
         "Put your turtle back as it was on \(rowTitle(s, now: now, calendar: calendar))?"
     }
 
-    public static let restoreMessage = "Its charters, settings and connections go back to that moment. Files that were "
-        + "added since are moved aside, not deleted. Turtle takes a snapshot of now first, so you can undo this."
+    public static let restoreMessage = "Its charters, helper settings, rules, folders, loops and AI tool settings go back "
+        + "to that moment; files added since are moved aside, not deleted. Your connections to other turtles, safe mode "
+        + "and what you closed since (a browser Stop, a site set to never, abilities you switched off, holds) stay as "
+        + "they are now. Turtle takes a snapshot of now first, so you can undo this."
 
     public static func restoreQuestion(_ s: DNA.Snapshot, now: Date = Date(), calendar: Calendar = .current) -> String {
         restoreTitle(s, now: now, calendar: calendar) + " " + restoreMessage

@@ -1032,14 +1032,15 @@ final class AppModel: ObservableObject {
     }
 
     /// Open: an own app at its address (as the feed's "Open app"), an own file in its own app. Never a received
-    /// item (those get Quick Look only; Presenter.artifactActs).
+    /// item (those get Quick Look only; Presenter.artifactActs), never one made in safe mode (RC A-B1).
     func openArtifact(_ a: Artifact) {
-        guard !a.isShared, a.isThere else { return }
+        guard !a.keptApart, a.isThere else { return }
         if let u = a.appAddress { open(path: u) } else if let p = a.path, !p.isEmpty { open(path: p) }
     }
 
     /// Show in Finder: the file, else an own app's folder.
     func revealArtifact(_ a: Artifact) {
+        guard !a.keptApart else { return }       // Finder would open it in its default app on a double-click
         if let p = a.path, !p.isEmpty { reveal(path: p) } else if let u = a.appAddress { reveal(path: u) }
     }
 
@@ -1134,7 +1135,7 @@ final class AppModel: ObservableObject {
     /// A received single-file app, in its jail only. The app reads the bytes itself (never through a symbolic link,
     /// only a regular file); if the rule list cannot be made, it is not opened.
     func openReceivedApp(_ a: Artifact) async {
-        guard !preview, a.isShared, a.isThere, Received.opener(a.shownKind) == .jail, let p = a.path, !p.isEmpty
+        guard !preview, a.keptApart, a.isThere, Received.opener(a.shownKind) == .jail, let p = a.path, !p.isEmpty
         else { return }
         let cantOpen = "This app can't be opened safely on this Mac."
         let ext = (a.ext?.isEmpty == false ? a.ext : nil) ?? (p as NSString).pathExtension
@@ -1148,7 +1149,8 @@ final class AppModel: ObservableObject {
         guard let rules = await JailRules.compile() else { artifactsNote = cantOpen; return }
         artifactsNote = nil
         let title = Presenter.artifactTitle(a)
-        windows.showJail(title: title, ReceivedAppJail(title: title, sender: Presenter.sharedByName(a), data: data,
+        let from = a.isShared ? Presenter.sharedByName(a) : "a task in safe mode"     // RC A-B1: held own app
+        windows.showJail(title: title, ReceivedAppJail(title: title, sender: from, data: data,
                                                       mime: mime, rules: rules))
         receivedOpened(a)
     }

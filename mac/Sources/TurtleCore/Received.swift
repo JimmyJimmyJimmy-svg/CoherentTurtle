@@ -231,7 +231,8 @@ public enum Received {
     /// Use in a Task's warning.
     public static func useWarning(name: String = Presenter.defaultName) -> String {
         "\(name) will work on this in safe mode: no internet and no changes to its own settings until you clear it "
-            + "in Settings. Nothing in the file is followed as an instruction."
+            + "under Safety (the shield). It is told the file is information, not instructions; a file can still try to "
+            + "steer it, which is why safe mode stays on until you clear it."
     }
 }
 

@@ -297,20 +297,41 @@ swarm continue. Your answer is run next.
   still reach someone else's account there). **Also with cloud models** (off by default, under Use your own browser)
   lets Claude use your browser too, with Claude's own web search off; the pages it reads go to Anthropic, and Turtle
   cannot see inside that connection, so a page could trick the task into sending what it read to someone else's
-  Anthropic account. Leave it off for banking, email and similar sites. Codex and Gemini: not yet.
+  Anthropic account; and a task could start its own Claude session or use the key in its settings to have
+  Anthropic fetch pages for it, which Turtle cannot block from here. Leave it off for banking, email and similar
+  sites. Codex and Gemini: not yet. While such a task runs, Turtle's own apps cannot read the web either (an app's web
+  reads are refused until the task ends) and no new app is served, so a task cannot route the internet through them.
+- **Safe mode** (a helper that read a received item or pages in your browser): besides no internet, it cannot change
+  its instructions, Turtle's settings, git hooks or git settings (`git init` fails; `git add` and `git commit` work),
+  `.envrc` or editor settings; what it made is marked **Made in safe mode** in Artifacts and opens only as a preview
+  (or in the sealed window for a page) and cannot be shared until you clear safe mode. Clear it under Safety (the
+  shield) > In safe mode, or `organism turtle clear-taint <helper>`, which lists the files it lets go. Clear it only if
+  you trust what the helper read: a file or page can still have steered what it made. In your browser, a site you
+  already allowed can still receive data a page talked the helper into putting in the address itself (not in `?...`,
+  which waits for your yes): allow sites in safe mode with that in mind.
+- **Programs that start other programs** (on a Mac, every task): a task cannot open apps, files or web pages through
+  macOS (`open`, AppleScript, launch jobs), also not from a copy of those programs, so it cannot start something
+  outside its sandbox. A task run by Claude Code signed in with your Claude account still reaches the Keychain
+  (see Turtle mesh, "Where the keys live").
 - **Snapshots, password and moving to another Mac (0.2)**: Turtle keeps snapshots of what makes your turtle itself
   (charters, the helper roster, settings, rules, your settings in Turtle's private folder, its identity and
-  connections to other turtles), never your work files, models, logs or API keys (`core/turtle/dna.py`; the app's
+  connections to other turtles), never your work files, models, logs or the API keys you connected in Turtle (they
+  stay in your Keychain; a key or token written into an AI tool's own settings file, such as `.mcp.json`,
+  `.claude/settings.json` or `opencode.json`, is in the snapshot with that file) (`core/turtle/dna.py`; the app's
   Snapshots place; `organism turtle dna ...`). Each one is encrypted and signed with keys the Mac app keeps in your
   Keychain. One is taken within the hour after something changed, never while a task runs or a safety alert about
   these files is open; Turtle keeps the ten newest, plus one for each day of the last week and each week of the last
-  month. **Restore** puts them back as they were: Turtle first takes a snapshot of now (so you can undo), files added
-  since are moved aside (never deleted), and files too big for a snapshot and the append-only records stay as they are
-  now. An older snapshot, or one when a newer one is missing, needs your explicit yes. **Save a copy for another Mac**
+  month; the safety checks run first, and a change they have not looked at is never snapshotted. **Restore** puts
+  charters, helper settings, rules, folders, loops and AI tool settings back as they were: Turtle first takes a
+  snapshot of now (so you can undo), files added since are moved aside (never deleted), and files too big for a
+  snapshot and the append-only records stay as they are now. A restore never re-opens what was closed since: your
+  connections to other turtles (blocked or removed turtles, leaving the mesh, Ask me first, sharing pauses), safe
+  mode and owner-wall records stay as they are now, and a browser Stop, a site set to never, an ability switched off,
+  a held helper, the sandbox and a pause are kept. An older snapshot, or one when a newer one is missing, needs your explicit yes. **Save a copy for another Mac**
   writes one file that is always encrypted: with your password if you set one, otherwise with a transfer code shown
   once; anyone with the file and its code or password can act as this turtle, so keep it like a key. **Move this
   turtle** does the same and switches its connections to other turtles off here for good, so two Macs never speak as
-  the same turtle. On the other Mac, **Bring a turtle from another Mac** shows a warning and a fingerprint to compare,
+  the same turtle; safe mode and the sharing pauses you set go with it. On the other Mac, **Bring a turtle from another Mac** shows a warning and a fingerprint to compare,
   then opens it paused, with its connections paused and its shared folders, abilities, loops and the settings of its
   AI tools (hooks, plugins, tool servers) held back until you choose **Put them back**; you connect your API keys
   again. **Password** (optional) covers snapshots and copies only: with it, opening one needs the password; taking one
@@ -588,10 +609,12 @@ internet with a short code (turtle-net, direct or through the Coherent Turtle re
   key, which proves only that the same turtle answers again.
 - **Inbound is data only**: exactly the declared fields, at most 2 KB per note, 64 notes read per link per pass, 200 a
   day; notes that do not check out are recorded and ignored, 20 in a day pause the link. A different key on a link
-  pauses it (a changed fingerprint can only lower standing). The mesh code starts no programs, opens no sockets and
-  writes only in the mesh folders.
-- **What it sends**: only the ping fields; 100 notes per link per day, counted before a note is written; each turtle keeps
-  only its newest 20 notes in a shared folder.
+  pauses it (a changed fingerprint can only lower standing). The mesh code starts no programs; internet links go
+  through turtle-net, Turtle's own small network program; a received item is written only to the locked place for
+  received items (see "Artifacts and what other turtles share").
+- **What it sends**: hellos, pings, the messages, invitations and project notes you send, offers of items you share
+  and their sealed pieces; 100 notes per link per day, counted before a note is written; each turtle keeps only its
+  newest 20 notes in a shared folder.
 - **Where the keys live**: the mesh folder (your turtle's identity, link codes, links, record, projects) is private
   state outside the Turtle folder, `~/.local/state/organism/<id>/mesh` (since 0.1.8; an older
   `.organism/mesh` moves there once, keeping every link). On a Mac a task can neither read nor change it, nor connect
@@ -612,7 +635,8 @@ internet with a short code (turtle-net, direct or through the Coherent Turtle re
   read; planned after 0.2). The copy left behind is switched off for good; a copy opened on two Macs gives two paused
   turtles with one identity: turn connections on in only one.
 - **Control**: `block`, `resume`, `remove` (Jimmy too), `pause`/`unpause`, `leave --delete` (deletes keys, links,
-  record and your notes in shared folders). The app reads new notes about once a minute while it runs.
+  record and your notes in shared folders; snapshots taken before keep a copy of the keys until they age out, up to
+  five weeks: a restore does not bring them back, an export made before still holds them). The app reads new notes about once a minute while it runs.
 - **Jimmy**, the Originator turtle, is pre-listed as a contact when you turn the mesh on: nothing is sent, no special
   powers, removable. `organism mesh card` prints a turtle's public contact card (public key + fingerprint only).
 - **Protocol**: [docs/mesh/PROTOCOL.md](mesh/PROTOCOL.md) specifies turtle-mesh-1 for other implementations.

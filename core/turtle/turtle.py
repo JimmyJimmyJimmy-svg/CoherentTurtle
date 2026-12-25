@@ -2610,6 +2610,7 @@ class Loop:
                                             and "config" in str(p)])
         except Exception:      # noqa: BLE001 -- an unreadable record already makes every turn tainted
             pass
+        cur["made_safe"] = made_in_safe_mode(root, cur)      # RC A-B1: what it made is held (artifacts, Open)
         # 0.2 M4 safety checks: what the task changed in the DNA (recorded; an alert in safe mode), work nobody asked
         # for, and what its network tried through the proxy (refusals are alerts)
         try:
@@ -2719,7 +2720,7 @@ class Loop:
                "tokens_out": meter.tout if meter else None, "sleep_polls": meter.sleeps if meter else None,
                "leftovers_killed": len(leftovers), "i1_violations": cur.get("i1_violations", []),
                "memory": {**(cur.get("memory") or {}), "loop_rss_mb": machine.self_rss_mb()},
-               "scope": cur.get("scope")}
+               "scope": cur.get("scope"), "safe_mode": cur.get("made_safe")}
         tf = self.turn_files(cur, log, prog.get("sample") or [])
         rec.update(main=tf.get("main"), main_kind=tf.get("main_kind"), files=tf.get("files"))
         # the record first (idempotent by turn id), then DONE: a crash in between re-appends on restart (F23)
@@ -2803,7 +2804,7 @@ class Loop:
                                       items=tf.get("items") or [], before=tf.get("before"), apps=tf.get("apps") or [],
                                       roots=access.allowed_roots(self.s, root), started_at=cur.get("started_at"),
                                       meta={"turn_id": cur["turn_id"], "request": reqs[0] if reqs else None,
-                                            "from_task": title})
+                                            "from_task": title, "safe_mode": cur.get("made_safe")})
         except Exception as e:      # noqa: BLE001 -- a record of files must never fail a turn
             notice(root, f"could not record this turn's files: {type(e).__name__}", "info")
 
@@ -3921,12 +3922,51 @@ def _old_reason(t: dict) -> str | None:
     return None
 
 
+def made_in_safe_mode(root: Path, cur: dict) -> dict | None:
+    """RC A-B1: the safe-mode mark for what this turn made (None = an ordinary turn). A turn that started in safe mode
+    or whose member is in safe mode at its end (it read the person's browser, a received item, during the turn), and
+    any turn when the record cannot be read (fail closed). The mark holds its artifacts and its Open until the person
+    clears that member's safe mode after it (artifact_ledger.safe_hold)."""
+    mid = cur.get("member") or "root"
+    why = None
+    try:
+        t = taint.member_taint(root, mid)
+        why = (t or {}).get("reason") or ("safe mode" if t else None)
+    except Exception:      # noqa: BLE001 -- unreadable: held
+        why = "the safe-mode record could not be read"
+    if not why and cur.get("tainted"):
+        why = "safe mode"
+    if not why:
+        return None
+    return {"member": mid, "turn_id": cur.get("turn_id"), "ts": time.time(), "why": str(why)[:200]}
+
+
+def _taint_record(root: Path):
+    try:
+        return taint.load(root)
+    except Exception:      # noqa: BLE001 -- unreadable: every mark holds
+        return None
+
+
+def _held_artifacts(root: Path) -> list[tuple[str, str]]:
+    """(member, path or title) of every artifact still held as made in safe mode."""
+    try:
+        s = sdir(root)
+        trec = _taint_record(root)
+        cur, _m = artifact_ledger.fold(s)
+        return [((r.get("safe_mode") or {}).get("member") or "root", str(r.get("path") or r.get("title") or r["id"]))
+                for r in cur.values() if r.get("origin") != "shared" and artifact_ledger.safe_hold(r, trec)]
+    except Exception:      # noqa: BLE001 -- a list to show, never a reason to fail the verb
+        return []
+
+
 def results(root: Path, limit: int = 10) -> list[dict]:
     """Finished turns, newest first, as a person reads them: what was asked, how it ended, what it said, the files it
     changed (that still exist) and the one thing to open."""
     out = []
     notify = {lp["id"]: lp for lp in owner_loops.load(sdir(root))}
     seen_loop: set = set()
+    trec: list = []          # the taint record, read once when a turn carries a safe-mode mark
     for t in reversed(turns(root, max(limit * 10, 60))):
         if t.get("outcome") in RESULT_SKIP:
             continue
@@ -3983,6 +4023,13 @@ def results(root: Path, limit: int = 10) -> list[dict]:
             mdir = reg.member_dir(root, reg.must_get(reg.load(root), member)) if member != "root" else root
         except SystemExit:
             mdir = root
+        held = None
+        if isinstance(t.get("safe_mode"), dict):     # RC A-B1: no Open / file list for what a safe-mode turn made
+            if not trec:
+                trec.append(_taint_record(root))
+            held = artifact_ledger.safe_hold({"safe_mode": t["safe_mode"]}, trec[0])
+            if held:
+                files, main, main_kind = [], None, None
         ok = t.get("outcome") == "ok" and not t.get("reason")
         legacy_stop = "reason" not in t and t.get("outcome") == "stopped"    # recorded before reasons were kept
         word = "Done: " if ok else "Stopped: " if t.get("stopped_by_you") or legacy_stop else "Did not finish: "
@@ -3999,7 +4046,8 @@ def results(root: Path, limit: int = 10) -> list[dict]:
                     "engine_problem": bool(t.get("engine_problem")),
                     "waiting_on": t.get("waiting_on"),
                     "log": u.get("log") if isinstance(u.get("log"), str) else None,
-                    "changed": files, "files": files, "open": main or str(mdir), "open_kind": main_kind or "folder",
+                    "changed": files, "files": files, "open": None if held else main or str(mdir),
+                    "open_kind": None if held else main_kind or "folder", "safe_mode": bool(held),
                     "loop_id": lids[0] if lids else None,
                     "loop_name": (notify.get(lids[0]) or {}).get("name") if lids else None})
         if len(out) >= limit:
@@ -4570,21 +4618,26 @@ def _artifacts_cli(root: Path, s: Path, a: list[str]) -> int:
         which = _flag(a, "--which") or "all"
         if which not in ("all", "mine", "shared"):
             oc.die("artifacts --which all|mine|shared", 2)
-        out = artifact_ledger.listing(s, apps, n, which, None if _in_session() else quarantine.peer_text(s))
+        trec = _taint_record(root)
+        out = artifact_ledger.listing(s, apps, n, which, None if _in_session() else quarantine.peer_text(s),
+                                      held=lambda r: artifact_ledger.safe_hold(r, trec))
         if js:
             print(json.dumps(out, indent=1, ensure_ascii=False))
         else:
             for r in out["artifacts"]:
                 who = f"  shared by {(r.get('shared_by') or {}).get('name')}" if r.get("origin") == "shared" else ""
                 gone = "" if r.get("exists") is not False else "  (no longer there)"
-                print(f"  {r['id']}  {r['kind']:8} {r.get('title')}  {r.get('url') or r.get('path')}{who}{gone}")
+                held = "  (made in safe mode: held until you clear it)" if r.get("safe_mode") else ""
+                print(f"  {r['id']}  {r['kind']:8} {r.get('title')}  {r.get('url') or r.get('path')}{who}{gone}{held}")
             if not out["artifacts"]:
                 print("  no artifacts yet")
         return 0
     if len(a) < 2:
         oc.die(f"usage: organism turtle artifacts {sub} <{'path' if sub == 'promote' else 'id'}>", 2)
     if sub == "show":
-        out = artifact_ledger.listing(s, apps, 100000, "all", None if _in_session() else quarantine.peer_text(s))
+        trec = _taint_record(root)
+        out = artifact_ledger.listing(s, apps, 100000, "all", None if _in_session() else quarantine.peer_text(s),
+                                      held=lambda r: artifact_ledger.safe_hold(r, trec))
         row = next((r for r in out["artifacts"] if r["id"] == a[1]), None)
         if not row:
             oc.die(f"no artifact {a[1]}", 2)
@@ -5032,7 +5085,16 @@ def main(argv: list[str]) -> int:
     if cmd in ("taint", "clear-taint"):        # 0.2 M0 G0.5 capability taint (core/turtle/taint.py)
         if cmd == "clear-taint":
             _owner_only("turtle clear-taint")
+        held_before = _held_artifacts(root)
         rc = taint.cli(root, cmd, a)
+        if rc == 0 and "--json" not in a:      # RC A-B1: the person clears knowing which files it made
+            now_held = _held_artifacts(root)
+            if cmd == "taint":
+                for m, t in now_held:
+                    print(f"  made by {m} in safe mode (opens as a preview only until cleared): {t}")
+            else:
+                for m, t in [x for x in held_before if x not in now_held]:
+                    print(f"  made by {m} in safe mode, now opens as your own file: {t}")
         if cmd == "clear-taint" and rc == 0:       # lift the holds safe mode placed (never the owner's own holds)
             ctl = control(root)
             th = set(ctl.get("taint_held", []))

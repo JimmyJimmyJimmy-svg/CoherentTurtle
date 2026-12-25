@@ -314,6 +314,16 @@ def _art(root: Path, art_id: str) -> dict:
     r = cur.get(str(art_id))
     if not r:
         raise Refused("no artifact with that id (it may have been removed)")
+    if r.get("origin") != "shared" and isinstance(r.get("safe_mode"), dict):     # RC A-B1: made in safe mode
+        try:                                    # the taint record (core/turtle/taint.py STORE) next to the ledger
+            rec = json.loads((state_dir(root) / "taint.json").read_text())
+        except FileNotFoundError:
+            rec = {"members": {}, "refs": {}, "cleared": [], "cleared_at": {}}
+        except (OSError, ValueError):
+            rec = None                          # unreadable: held (fail closed)
+        if al.safe_hold(r, rec if isinstance(rec, dict) else None):
+            raise Refused("it was made in safe mode; if you trust what that helper read, clear safe mode under "
+                          "Safety first")
     return r
 
 

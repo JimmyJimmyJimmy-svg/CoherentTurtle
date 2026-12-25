@@ -442,6 +442,12 @@ def sandbox_profile(state_dir: Path, org_root: Path, kit: Path, keychain: bool =
     lines.append('(deny process-exec (require-any (literal "/bin/launchctl") (literal "/usr/bin/open") '
                  '(literal "/usr/bin/osascript") (literal "/usr/bin/at") (literal "/usr/bin/crontab") '
                  '(literal "/usr/bin/security")))')
+    # review 020 RC B-B2: a COPY of those tools (or Python ctypes) reaches the same system services, so the services
+    # are shut, whatever program asks: Launch Services opening an app, file or URL (lsopen: `open`, LSOpenCFURLRef),
+    # Apple events to other apps (osascript driving Terminal), and new launchd jobs (launchctl submit/load). Every turn.
+    lines.append("(deny lsopen)")
+    lines.append("(deny appleevent-send)")
+    lines.append("(deny job-creation)")
     if priv:
         lines.append(f"(deny file-read* file-write* (require-any {' '.join(priv)}))")
     # a denied folder must not be reachable under another name: a task that renames a WRITABLE ancestor (~/.local/state

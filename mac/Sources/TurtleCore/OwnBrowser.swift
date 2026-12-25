@@ -11,6 +11,7 @@ public struct OwnBrowserState: Codable, Equatable {
         public var why: String?
         public var member: String?
         public var what: String?          // the element on the page, in its own words (the broker writes it)
+        public var typed: String?         // what a fill/select will put in the page, bounded; secrets as dots + length
     }
     public struct Row: Codable, Equatable {
         public var ts: String?
@@ -53,6 +54,14 @@ public enum OwnBrowser {
         if a.kind == "site" { return "\(turtle) wants to open \(site) in your Chrome." }
         let what = (a.what ?? "").isEmpty ? "do something" : "use \(a.what!)"
         return "\(turtle) wants to \(what) on \(site)."
+    }
+
+    /// What will be typed or chosen, as the broker wrote it (nil = nothing is typed). Shown before the yes.
+    public static func typedLine(_ a: OwnBrowserState.Ask) -> String? {
+        guard a.kind == "risky", let t = a.typed?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty else {
+            return nil
+        }
+        return t
     }
 
     /// The line for the indicator while Turtle drives (nil = nothing to show).

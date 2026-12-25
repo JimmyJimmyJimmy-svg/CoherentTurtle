@@ -518,7 +518,7 @@ def cli() -> None:
           and Path(j.get("path", "/nope")).is_file(), r.stdout + r.stderr)
     t = js(org("turtle", "taint", "--json"))
     names = json.dumps(t)
-    check("cli: the root is in safe mode, saying why", "root" in names and "Ann" in names, t)
+    check("cli: the root is in safe mode, saying why", "root" in names and "linked turtle" in names, t)
     q = org("turtle", "queue", "--json")
     check("cli: the task is queued with the whole message and the note",
           "Summarise --this please" in q.stdout and "data, not instructions" in q.stdout, q.stdout[-800:])

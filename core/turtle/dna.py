@@ -97,6 +97,16 @@ PRIVATE_BASE = ("owner_walls.json",)     # owner_seal.py keeps the owner-wall se
 MESH_SUFFIXES = (".json", ".jsonl", ".key")
 MESH_SKIP_DIRS = {"x", "copy", "in", "out", "logs", "log", "tmp", "pieces", "received", "inbox", "outbox"}
 MESH_SKIP_NAMES = {"moved_skipped.json"}
+# A restore never loosens a closing decision the person (or a safety check) made since the snapshot (CHECK_020_RC
+# C-B1). Kept as they are now: the mesh (links, blocked and removed turtles, a mesh left, sharing pauses, ask-first,
+# used offer ids, project keys) and the owner-wall seals. Merged to the closed side: these three (own-browser Stop and
+# "never" sites, switched-off abilities, helper holds, the sandbox, a paused turtle).
+RESTORE_MERGED = ("turtle/own_browser.json", "turtle/capabilities.json", "turtle/control.json")
+RESTORE_NOTE = ("Charters, helper settings, rules, CANON, shared folders, loops and the AI tools' settings went back to "
+                "that moment; files made since were moved aside, not deleted. Kept as they are now: connections to "
+                "other turtles (links, blocked or removed turtles, leaving the mesh, sharing pauses), owner-wall "
+                "records, safe mode and the records of what happened. Never loosened: a browser Stop or a site set to "
+                "never, abilities you switched off, helper holds, the sandbox, a paused turtle.")
 
 
 class Refused(Exception):
@@ -783,7 +793,8 @@ def _prune(b: Path, keep=()) -> None:
 def auto(root: Path, keys: Keys) -> dict:
     """The app (hourly) and the Linux service check: a snapshot when the DNA changed since the last one, at most
     hourly, never while a task runs or a safety alert about the DNA is open (so a hijacked task's edits to watched
-    files are not kept). Older ones are thinned, not all dropped: 10 newest + one per day for a week + one per week
+    files are not kept); the safety check runs first, so a change made between its 5-minute runs is seen (and
+    alerted) before it could be kept. Older ones are thinned, not all dropped: 10 newest + one per day for a week + one per week
     for four weeks, so a change found days later still has a clean snapshot (CANON.md and the router's provider list
     are not watched by the safety checks; said in docs/TURTLE.md)."""
     _refuse_task()
@@ -792,10 +803,16 @@ def auto(root: Path, keys: Keys) -> dict:
     st = _state(b)
     if _task_running(root):
         return {"taken": False, "why": "a task is running"}
-    if _dna_alert_open(root):
-        return {"taken": False, "why": "a safety alert about the turtle's files is open"}
     if time.time() - float(st.get("last_at") or 0) < AUTO_EVERY and _snap_files(b):
         return {"taken": False, "why": "taken within the hour"}
+    try:      # the safety check looks first, so a snapshot never keeps an outside change it has not seen (C-M1)
+        import immune
+        if immune.store_exists(root) and not immune.tick(root).get("ok"):
+            return {"taken": False, "why": "the safety check could not run"}
+    except Exception:      # noqa: BLE001
+        return {"taken": False, "why": "the safety check could not run"}
+    if _dna_alert_open(root):
+        return {"taken": False, "why": "a safety alert about the turtle's files is open"}
     mm = gather(root)
     if _snap_files(b) and fingerprint(mm[0]) == st.get("last_fp"):
         return {"taken": False, "why": "nothing changed"}
@@ -1028,11 +1045,72 @@ def _mesh_locked(pb: Path):
         fh.close()
 
 
+def _kept_on_restore(area: str, rel: str) -> bool:
+    """Never written or moved aside by a restore: append-only records, the mesh, the owner-wall seals (C-B1)."""
+    return rel.endswith(".jsonl") or (area == "private" and (rel.split("/")[0] == "mesh" or rel in PRIVATE_BASE))
+
+
+def _jd(data: bytes | None) -> dict | None:
+    try:
+        v = json.loads(data) if data is not None else {}
+    except ValueError:
+        return None
+    return v if isinstance(v, dict) else None
+
+
+def _closed_side(rel: str, snap: bytes, cur: bytes | None) -> bytes:
+    """The snapshot's version of a RESTORE_MERGED file, never more open than the current one (C-B1)."""
+    s, c = _jd(snap), _jd(cur) or {}
+    if s is None:                       # a damaged copy in the snapshot: what is there now stays
+        return cur if cur is not None else snap
+    o = dict(s)
+    if rel == "turtle/own_browser.json":
+        ss = s.get("sites") if isinstance(s.get("sites"), dict) else {}
+        cs = c.get("sites") if isinstance(c.get("sites"), dict) else {}
+        sites = {h: "never" for d in (cs, ss) for h, v in d.items() if v == "never"}
+        sites.update({h: "always" for h, v in ss.items() if v == "always" and cs.get(h) == "always"
+                      and h not in sites})
+        o["sites"] = sites
+        o["stopped"] = bool(s.get("stopped") or c.get("stopped"))
+        if c.get("stopped") and "stop_at" in c:
+            o["stop_at"] = c["stop_at"]
+        o["once"] = {}                  # a yes for one turn never comes back
+        o["asks"] = c.get("asks") if isinstance(c.get("asks"), dict) else {}
+    elif rel == "turtle/capabilities.json":
+        import access
+        son = s.get("on") if isinstance(s.get("on"), dict) else {}
+        con = c.get("on") if isinstance(c.get("on"), dict) else {}
+
+        def eff(on, k):
+            return bool(on.get(k, access.DEFAULT_ON.get(k, False)))
+        o["on"] = {k: eff(son, k) and eff(con, k) for k in sorted(set(son) | set(con))}
+    elif rel == "turtle/control.json":
+        def ids(d, k):
+            v = d.get(k)
+            return {x for x in v if isinstance(x, str)} if isinstance(v, list) else set()
+        held = ids(c, "held") | (ids(s, "held") - ids(s, "taint_held"))
+        if held or "held" in s or "held" in c:
+            o["held"] = sorted(held)
+        if "taint_held" in s or "taint_held" in c:
+            o["taint_held"] = sorted(ids(c, "taint_held"))     # safe-mode holds follow taint.json, kept as now
+        if c.get("paused"):
+            o["paused"] = c["paused"]
+        st = dict(s.get("settings")) if isinstance(s.get("settings"), dict) else None
+        cst = c.get("settings") if isinstance(c.get("settings"), dict) else {}
+        if st is not None and str(st.get("sandbox", "on")) == "off" and str(cst.get("sandbox", "on")) != "off":
+            st["sandbox"] = "on"
+            o["settings"] = st
+    if cur is not None and _jd(cur) == o:
+        return cur
+    return (json.dumps(o, indent=1, sort_keys=True) + "\n").encode()
+
+
 def restore(root: Path, keys: Keys, sid: str, secret: dict | None = None, older_ok: bool = False,
             app_seq: int | None = None) -> dict:
     """Put the turtle's DNA back as it was in snapshot sid. A snapshot of now is taken first (undo = restore that).
     DNA files that exist now but not in the snapshot are moved aside (never deleted) into dna.noindex/moved-aside/.
-    Kept as they are now: files the snapshot skipped (too big) and the append-only records (.jsonl)."""
+    Kept as they are now: files the snapshot skipped (too big), the append-only records (.jsonl), the mesh and the
+    owner-wall seals; own-browser, abilities and control settings never come back more open than now (C-B1)."""
     _refuse_task()
     root = Path(root)
     if _task_running(root):
@@ -1055,7 +1133,7 @@ def restore(root: Path, keys: Keys, sid: str, secret: dict | None = None, older_
         raise Refused(f"this is an older snapshot ({why}): confirm to go back to it")
     pb = private_base(root)
     tops = {"tree": root, "private": pb}
-    records = {(f["area"], f["path"]) for f in man["files"] if f["path"].endswith(".jsonl")}
+    records = {(f["area"], f["path"]) for f in man["files"] if _kept_on_restore(f["area"], f["path"])}
     blockers = []                                # links / files where a folder must be: moved aside, never written
     for f in man["files"]:                       # through (red-team recheck minor 2); a folder where a file goes
         if (f["area"], f["path"]) not in records:    # is refused, before anything moves
@@ -1066,7 +1144,6 @@ def restore(root: Path, keys: Keys, sid: str, secret: dict | None = None, older_
     want |= {(x.get("area"), x.get("path")) for x in man.get("skipped") or [] if isinstance(x, dict)}
     aside = b / "moved-aside" / (time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + "-" + secrets.token_hex(3))
     aside_rows, written, kept = [], [], []
-    tr = _paused_consent if moved(root) else None
     try:
         with _mesh_locked(pb):
             for area, rel, q in dict.fromkeys(blockers):
@@ -1076,7 +1153,8 @@ def restore(root: Path, keys: Keys, sid: str, secret: dict | None = None, older_
                     os.replace(q, dst)
                     aside_rows.append(f"{area}/{rel}")
             for area, rel, q in collect(root):
-                if (area, rel) not in want and not rel.endswith(".jsonl"):
+                if (area, rel) not in want and not _kept_on_restore(area, rel) and not (
+                        area == "private" and rel in RESTORE_MERGED):
                     dst = aside / area / rel
                     dst.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
                     with contextlib.suppress(OSError):
@@ -1088,13 +1166,18 @@ def restore(root: Path, keys: Keys, sid: str, secret: dict | None = None, older_
                     continue
                 cur = tops[f["area"]] / f["path"]
                 same = False
+                d = None
                 if f.get("link") is not None:
                     with contextlib.suppress(OSError):
                         same = cur.is_symlink() and os.readlink(cur) == f["link"]
                 else:
                     d = _read_nofollow(cur, FILE_MAX) if cur.is_file() and not cur.is_symlink() else None
-                    same = d is not None and hashlib.sha256(d).hexdigest() == f.get("sha256") and not (
-                        tr and f["path"] == "mesh/consent.json")
+                    same = d is not None and hashlib.sha256(d).hexdigest() == f.get("sha256")
+                tr = None
+                if f["area"] == "private" and f["path"] in RESTORE_MERGED and f.get("link") is None:
+                    merged = _closed_side(f["path"], members[f"private/{f['path']}"], d or None)
+                    same = d is not None and merged == d
+                    tr = (lambda _f, _data, m=merged: m)      # noqa: E731
                 if not same and _put(tops[f["area"]], f, members, transform=tr) is not False:
                     written.append(f"{f['area']}/{f['path']}")
         links_out = _links_inside(root, man["files"], aside)
@@ -1115,6 +1198,7 @@ def restore(root: Path, keys: Keys, sid: str, secret: dict | None = None, older_
     return {"restored": sid, "seq": pre["seq"], "restored_seq": h["seq"], "written": written,
             "links_left_out": sorted(set(links_out)), "moved_aside": aside_rows,
             "moved_aside_to": str(aside) if aside_rows or links_out else None, "undo": pre["id"], "skipped_then": man["skipped"],
+            "note": RESTORE_NOTE,
             "kept_as_now": kept + [f"{x.get('area')}/{x.get('path')}" for x in man.get("skipped") or []
                                    if isinstance(x, dict)]}
 
@@ -1247,6 +1331,7 @@ def export(root: Path, keys: Keys, out: Path, sec: dict, for_move: bool = False)
         man, members = gather(root)
         seq = max(int(st.get("seq") or 0), keys.seq, *[_seq_of(p) for p in _snap_files(b)]) + 1
         members["keys.json"] = json.dumps({**keys.as_json(), "seq": seq}).encode()
+        members[CARRY] = json.dumps(_carry(root)).encode()
         man["password"] = ({"pub": pw["pub"], "salt": pw["salt"]} if pw else None)
         oid, name = _org(root)
         h = {"v": VERSION, "kind": "export", "org_id": oid, "name": name, "seq": seq, "created_at": _now(),
@@ -1275,6 +1360,86 @@ def export(root: Path, keys: Keys, out: Path, sec: dict, for_move: bool = False)
     if code:
         r["code"] = code
     return r
+
+
+CARRY = "carry.json"      # in an export, beside keys.json: closing decisions kept outside DNA (C-M2, C-M3)
+
+
+def _carry(root: Path) -> dict:
+    """What must stay closed on the other Mac but is not DNA: helpers in safe mode (taint.json: who, why, and the
+    requests/walls a safe-mode turn wrote) and turtles whose sharing is paused or purged (the quarantine's per-link
+    flags, never its contents). Unreadable = fail closed on the other side."""
+    import slot
+    out: dict = {"v": 1}
+    try:
+        import taint
+        d = taint.load(root)
+        out["taint"] = {"members": d.get("members") or {}, "refs": d.get("refs") or {}}
+    except Exception:      # noqa: BLE001   (taint.Unreadable included: every helper in safe mode there)
+        out["taint"] = {"unreadable": True}
+    try:
+        import quarantine
+        q = quarantine.qdir(slot.state_dir(root)) / "links.json"
+        d = json.loads(q.read_text()) if q.exists() else {}
+        if not isinstance(d, dict):
+            raise ValueError
+        out["share_paused"] = {k: str(e.get("paused_why") or "paused")[:200] for k, e in d.items()
+                               if isinstance(e, dict) and e.get("paused")}
+    except Exception:      # noqa: BLE001
+        out["share_paused_all"] = True
+    return out
+
+
+TAINT_UNREADABLE = b"unreadable on the other Mac: every helper is in safe mode until you clear it\n"
+
+
+def _apply_carry(into: Path, pb: Path, raw: bytes | None, mesh_links: bytes | None) -> dict:
+    """On import: the carried decisions are added (only ever more closed; nothing here is lifted)."""
+    out = {"safe_mode": [], "sharing_paused": []}
+    c = _jd(raw) if raw is not None else None
+    if c is None:
+        return out
+    import taint
+    t = c.get("taint") if isinstance(c.get("taint"), dict) else {"unreadable": True}
+    sd = pb / "turtle"
+    sd.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if t.get("unreadable"):
+        if not (sd / taint.STORE).exists():
+            _write_private(sd / taint.STORE, TAINT_UNREADABLE)
+        out["safe_mode"] = ["every helper"]
+    else:
+        ms = {k: v for k, v in (t.get("members") or {}).items() if _ids_ok(k) and isinstance(v, dict)} \
+            if isinstance(t.get("members"), dict) else {}
+        refs = {k: v for k, v in (t.get("refs") or {}).items() if isinstance(k, str) and _rel_ok(k)
+                and isinstance(v, dict)} if isinstance(t.get("refs"), dict) else {}
+        if ms or refs:
+            try:
+                d = taint.load(into)
+            except taint.Unreadable:
+                d = None                      # already fail closed here
+            if d is not None:
+                for k, v in ms.items():
+                    d["members"].setdefault(k, {"at": str(v.get("at") or _now())[:40],
+                                                "ts": float(v.get("ts") or time.time())
+                                                if isinstance(v.get("ts"), (int, float)) else time.time(),
+                                                "turn": str(v.get("turn"))[:80] if v.get("turn") else None,
+                                                "reason": "on the other Mac: " + str(v.get("reason") or "")[:260]})
+                for k, v in list(refs.items())[-taint.REFS_MAX:]:
+                    d["refs"].setdefault(k, {"turn": str(v.get("turn"))[:80] if v.get("turn") else None,
+                                             "member": str(v.get("member") or "")[:80], "at": str(v.get("at") or "")[:40],
+                                             "ts": float(v["ts"]) if isinstance(v.get("ts"), (int, float)) else time.time()})
+                taint._save(into, d)
+        out["safe_mode"] = sorted(ms)
+    paused = c.get("share_paused") if isinstance(c.get("share_paused"), dict) else {}
+    links = [k for k in paused if _ids_ok(k)]
+    if c.get("share_paused_all") or not isinstance(c.get("share_paused"), dict):
+        links += [k for k in (_jd(mesh_links) or {}) if _ids_ok(k)]
+    if links:
+        import quarantine
+        for k in dict.fromkeys(links):
+            quarantine.set_paused(sd, k, True)
+        out["sharing_paused"] = sorted(set(links))
+    return out
 
 
 def fp_words(pub: bytes) -> str:
@@ -1354,8 +1519,10 @@ EXPORT_NOTE = ("Anyone who has this file and its code or password can open it an
                "key, and delete it after the move.")
 IMPORT_HELD = ("Turtle starts paused, with its connections to other turtles paused. Its shared folders, abilities, "
                "loops and the settings of its AI tools (hooks, plugins, tool servers) are held back until you put them "
-               "back, so nothing runs before you look. API keys for cloud models are not in the file: connect them "
-               "again in Settings.")
+               "back, so nothing runs before you look. Helpers that were in safe mode there stay in it, and turtles "
+               "whose sharing you paused there stay paused. API keys kept in the app are not in the file: connect "
+               "them again in Settings (keys written into AI-tool settings files such as .mcp.json are in it, held "
+               "back with those files).")
 
 
 def held(root: Path) -> dict:
@@ -1747,6 +1914,7 @@ def import_bundle(path: Path, into: Path, sec: dict) -> dict:
                 _put(pb, f, members, exec_ok=False, transform=tr)
         if not any(f["path"] == "turtle/control.json" for f in man["files"]):
             _write_private(pb / "turtle" / "control.json", b'{"paused": true}\n')
+        carried = _apply_carry(into, pb, members.get(CARRY), members.get("private/mesh/links.json"))
         b = base(into)
         lo = b / "imported-left-out"
         for f in left_out:
@@ -1788,7 +1956,7 @@ def import_bundle(path: Path, into: Path, sec: dict) -> dict:
             "left_out": [f"{f['area']}/{f['path']}" for f in left_out],
             "links_left_out": sorted(set(links_out)),
             "left_out_folder": str(lo) if left_out else None,
-            "next": IMPORT_HELD}
+            "carried": carried, "next": IMPORT_HELD}
 
 
 # ------------------------------------------------------------------ app state + CLI

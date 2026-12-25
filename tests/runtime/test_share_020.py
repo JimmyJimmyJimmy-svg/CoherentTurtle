@@ -388,6 +388,20 @@ class Folder(Base):
         self.assertFalse(list((self.w / "a" / "mesh" / "share" / "out").glob("*.bin")))
         self.assertFalse(self.lists("a")["active"] or self.lists("b")["active"])
 
+    def test_rc_made_in_safe_mode_cannot_be_shared_until_cleared(self):
+        self.link()
+        p = self.files / "summary.png"
+        p.write_bytes(png_with_text())
+        sd = self.w / "a" / "turtle"
+        sd.mkdir(parents=True, exist_ok=True)
+        row = al.file_row(str(p), "promoted", promoted=True)
+        row["safe_mode"] = {"member": "root", "ts": time.time(), "why": "read a shared item"}
+        al._append(sd, [row])
+        self.assertIn("safe mode", self.mesh_("a", "share", "prepare", row["id"], ok=False))
+        (sd / "taint.json").write_text(json.dumps({"v": 1, "members": {}, "refs": {}, "cleared": ["root"],
+                                                   "cleared_at": {"root": time.time() + 1}}))
+        self.assertTrue(self.mesh_("a", "share", "prepare", row["id"])["can_send"])
+
     def test_keep_details_sends_the_original(self):
         self.link()
         data = jpeg_with_details()

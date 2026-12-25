@@ -13,7 +13,9 @@ WIP files stay in the turtle folder and in the file activity record (turtle_file
 Record: <private state>/artifact_ledger.jsonl, append-only events, folded at read time (last event per id wins):
   {"op": "add", "id", "key", "kind", "title", "path"?, "app_id"?, "bytes"?, "sha256"?, "made_at", "turn_id"?,
    "request"?, "from_task"?, "origin": "own"|"shared", "shared_by"?: {"name", "fingerprint"}, "promoted": bool,
-   "why": "main_result"|"app"|"picture"|"video"|"promoted"|"migrated", "kind_warning"?}
+   "why": "main_result"|"app"|"picture"|"video"|"promoted"|"migrated", "kind_warning"?,
+   "safe_mode"?: {"member", "turn_id", "ts", "why"}}   made by a turn in safe mode (core/turtle/taint.py; review
+                                         RC A-B1): HELD until the person clears that member's safe mode after it
   {"op": "demote", "id", "t"}            the person took it off the list (the file stays where it is)
   {"op": "migrated", "t"}                old turns' main results and pictures were imported once
   {"op": "opened"|"saved"|"used", "id", "t"}   a received item was looked at / saved out / given to a task (M2)
@@ -23,7 +25,11 @@ One record type serves own and received artifacts (origin "shared" is written by
 `organism turtle artifacts --json` (the app's only reader) prints:
   {"v": 2, "total": N, "more": bool, "artifacts": [{"id", "kind", "title", "path"?, "app_id"?, "url"?,
     "app_name"?, "bytes"?, "sha256"?, "made_at", "from_task"?, "turn_id"?, "origin", "shared_by"?, "promoted",
-    "why", "exists": true|false|null, "kind_warning"?}]}   newest first
+    "why", "exists": true|false|null, "kind_warning"?, "safe_mode"?: true, "safe_mode_why"?}]}   newest first
+  A held artifact (safe_mode true) is treated like a received item by the app: never opened with its default app or
+  revealed in the Finder, never thumbnailed in-process, never shared; Quick Look, or the jail for an app. The mark is
+  kept on every later add of the same file (a promote or a clean turn's re-declare never lifts it); only clearing the
+  member's safe mode after the mark was made does (safe_hold reads the taint record: one store).
 Kinds (from content, never only from the name): video, image, document, table, app, audio, other.
 Stdlib only.
 """
@@ -266,6 +272,7 @@ def file_row(p: str, why: str, title: str | None = None, meta: dict | None = Non
            "sha256": sha256_of(p) if look else None,
            "made_at": m.get("made_at") or now(), "turn_id": m.get("turn_id"), "request": m.get("request"),
            "from_task": (m.get("from_task") or "")[:120] or None, "origin": "own", "promoted": promoted, "why": why}
+    _mark(row, m)
     w = kind_warning(p, kind)
     if w:
         row["kind_warning"] = w
@@ -275,10 +282,65 @@ def file_row(p: str, why: str, title: str | None = None, meta: dict | None = Non
 def app_row(app: dict, why: str, meta: dict | None = None) -> dict:
     m = meta or {}
     key = "app:" + str(app.get("id"))
-    return {"op": "add", "key": key, "id": _id(key), "kind": "app", "title": str(app.get("name") or "App")[:120],
-            "app_id": app.get("id"), "made_at": m.get("made_at") or now(), "turn_id": m.get("turn_id"),
-            "request": m.get("request"), "from_task": (m.get("from_task") or "")[:120] or None, "origin": "own",
-            "promoted": False, "why": why}
+    return _mark({"op": "add", "key": key, "id": _id(key), "kind": "app", "title": str(app.get("name") or "App")[:120],
+                  "app_id": app.get("id"), "made_at": m.get("made_at") or now(), "turn_id": m.get("turn_id"),
+                  "request": m.get("request"), "from_task": (m.get("from_task") or "")[:120] or None, "origin": "own",
+                  "promoted": False, "why": why}, m)
+
+
+def _mark(row: dict, meta: dict) -> dict:
+    """The safe-mode mark (meta["safe_mode"], set by the harness for a turn in safe mode) on an own artifact."""
+    sm = meta.get("safe_mode") if isinstance(meta, dict) else None
+    if isinstance(sm, dict):
+        row["safe_mode"] = {"member": str(sm.get("member") or "root"), "turn_id": sm.get("turn_id"),
+                            "ts": float(sm.get("ts") or time.time()), "why": str(sm.get("why") or "")[:200]}
+    return row
+
+
+def _newer_mark(a, b):
+    """Of two safe-mode marks the later one (the one a clear must come after); None when neither is a mark."""
+    ma = a if isinstance(a, dict) else None
+    mb = b if isinstance(b, dict) else None
+    if not ma or not mb:
+        return ma or mb
+    try:
+        return ma if float(ma.get("ts") or 0) >= float(mb.get("ts") or 0) else mb
+    except (TypeError, ValueError):
+        return ma
+
+
+def _ts_of(utc) -> float:
+    try:
+        import calendar
+        return float(calendar.timegm(time.strptime(str(utc), "%Y-%m-%dT%H:%M:%SZ")))
+    except (TypeError, ValueError, OverflowError):
+        return 0.0
+
+
+def safe_hold(row: dict, rec) -> str | None:
+    """Why this artifact is still held as made in safe mode (None = it is the person's own like any other). rec is
+    the taint record (taint.load) or None when it cannot be read (held: fail closed). Released only by a clear of
+    the member that made it (or of all) AFTER the mark: a clear before it, or the member being clean now, is not one."""
+    sm = row.get("safe_mode")
+    if not isinstance(sm, dict):
+        return None
+    why = "made in safe mode" + (f": {str(sm.get('why'))[:160]}" if sm.get("why") else "")
+    if not isinstance(rec, dict):
+        return why
+    try:
+        ts = float(sm.get("ts") or 0)
+    except (TypeError, ValueError):
+        return why
+    m = sm.get("member")
+    last = 0.0
+    try:
+        last = float((rec.get("cleared_at") or {}).get(m, 0) or 0)
+    except (TypeError, ValueError, AttributeError):
+        pass
+    for c in rec.get("cleared") or []:
+        if isinstance(c, dict) and c.get("member") in (m, "*"):
+            last = max(last, _ts_of(c.get("at")))
+    return None if last > ts else why
 
 
 def _title_from_name(p: str) -> str:
@@ -308,6 +370,9 @@ def fold3(state_dir: Path) -> tuple[dict[str, dict], bool, set[str]]:
             row = {k: v for k, v in e.items() if k != "op"}
             if prev and prev.get("promoted") and not row.get("promoted"):
                 row["promoted"] = True
+            sm = _newer_mark(prev.get("safe_mode") if prev else None, row.get("safe_mode"))
+            if sm and row.get("origin") != "shared":       # a later add never lifts the mark (A-B1)
+                row["safe_mode"] = sm
             cur[i] = row                       # re-inserted: newest last
             if row.get("promoted"):
                 demoted.discard(i)
@@ -373,6 +438,12 @@ def from_turn(state_dir: Path, *, main: str | None, main_kind: str | None, items
         if r and r["kind"] == "video":
             rows.append(r)
             seen.add(p)
+    if isinstance(meta.get("safe_mode"), dict):     # a turn in safe mode changed a file already listed: held again
+        by_path = {r.get("path"): r for r in _cur.values() if r.get("origin") != "shared" and r.get("path")}
+        for p, _act in items:
+            old = by_path.get(os.path.normpath(p))
+            if old and old["id"] not in {x["id"] for x in rows}:
+                rows.append(_mark({**old, "op": "add"}, meta))
     rows = [r for r in rows if r["id"] not in demoted]
     _append(state_dir, rows)
     return len(rows)
@@ -475,10 +546,12 @@ def migrate(state_dir: Path, turns: list[dict], apps: list[dict], declared=None)
 
 
 # ------------------------------------------------------------------------------------------------ listing
-def listing(state_dir: Path, apps: list[dict], limit: int = 200, which: str = "all", merge=None) -> dict:
+def listing(state_dir: Path, apps: list[dict], limit: int = 200, which: str = "all", merge=None,
+            held=None) -> dict:
     """The app's view: newest first; apps resolved to their current address (a revoked app is not listed).
     merge(row) -> row: the person's view adds a received item's own title and note (quarantine.peer_text); never
-    inside a task."""
+    inside a task. held(row) -> why or None: whether a safe-mode mark still holds (safe_hold with the taint record);
+    not given: every marked row is held (fail closed)."""
     cur, _m = fold(state_dir)
     if merge:
         cur = {i: merge(dict(r)) for i, r in cur.items()}
@@ -504,6 +577,10 @@ def listing(state_dir: Path, apps: list[dict], limit: int = 200, which: str = "a
              if r.get(k) is not None}
         x.setdefault("origin", "own")
         x.setdefault("promoted", False)
+        if r.get("safe_mode") and x["origin"] != "shared":
+            why = held(r) if held else safe_hold(r, None)
+            if why:
+                x["safe_mode"], x["safe_mode_why"] = True, why
         if r.get("kind") == "app" and r.get("app_id") is not None:
             a = by_id.get(r["app_id"])
             if not a or a.get("revoked"):

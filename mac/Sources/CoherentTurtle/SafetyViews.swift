@@ -239,6 +239,7 @@ struct SafetyView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     alertList
+                    SafeModeSection()
                     changes
                     unasked
                 }
@@ -340,6 +341,76 @@ struct SafetyView: View {
                 }
             }
         }
+    }
+}
+
+/// 0.2 RC: helpers in safe mode (they read something received, or pages in your browser) and the person's way to
+/// clear it here, knowing what that lets go (`organism turtle taint --json` / `clear-taint <member> --json`).
+struct SafeModeSection: View {
+    @EnvironmentObject var m: AppModel
+    struct Row: Hashable { let member: String; let reason: String }
+    @State private var rows: [Row] = []
+    @State private var ask: String?
+    @State private var busy = false
+    @State private var problem: String?
+
+    var heldCount: Int { (m.artifacts ?? []).filter { $0.isHeld }.count }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if !rows.isEmpty {
+                Text("In safe mode").font(.caption).foregroundColor(.secondary).textCase(.uppercase)
+                Text("These read something they did not make. Until you clear it they have no internet, cannot change "
+                     + "their own instructions or settings, and what they made opens as a preview only.")
+                    .font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+                ForEach(rows, id: \.member) { r in
+                    HStack(alignment: .top) {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(verbatim: SafetyRules.memberWords(r.member, turtle: m.turtleName)).font(.callout)
+                            if !r.reason.isEmpty {
+                                Text(verbatim: r.reason).font(.caption).foregroundColor(.secondary).lineLimit(2)
+                            }
+                        }
+                        Spacer()
+                        Button("Clear Safe Mode...") { ask = r.member }.controlSize(.small).disabled(busy)
+                    }
+                }
+                if let p = problem { Text(verbatim: p).font(.caption).foregroundColor(.red) }
+            }
+        }
+        .task { await load() }
+        .alert("Clear safe mode?", isPresented: Binding(get: { ask != nil }, set: { if !$0 { ask = nil } }),
+               presenting: ask) { member in
+            Button("Clear Safe Mode", role: .destructive) { Task { await clear(member) } }
+            Button("Cancel", role: .cancel) {}
+        } message: { member in
+            Text("\(SafetyRules.memberWords(member, turtle: m.turtleName)) gets the internet and can change its own "
+                 + "settings again, and the files it made in safe mode open like your own files"
+                 + (heldCount > 0 ? " (\(heldCount) in Artifacts are marked Made in safe mode)" : "")
+                 + ". Clear it only if you trust what it read. Instructions hidden in a file or page can still have "
+                 + "steered what it made.")
+        }
+    }
+
+    func load() async {
+        guard !m.preview else { return }
+        let r = await m.toolkit.run(["turtle", "taint", "--json"], timeout: 30)
+        guard r.ok, let d = r.out.data(using: .utf8),
+              let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+              let ms = o["members"] as? [[String: Any]] else { rows = []; return }
+        rows = ms.compactMap { x in
+            guard let id = x["member"] as? String else { return nil }
+            return Row(member: id, reason: (x["reason"] as? String) ?? "")
+        }
+    }
+
+    func clear(_ member: String) async {
+        busy = true
+        defer { busy = false }
+        let r = await m.toolkit.run(["turtle", "clear-taint", member, "--json"], timeout: 30)
+        problem = r.ok ? nil : "That didn't work: \(r.message)"
+        await load()
+        await m.refreshSafety()
     }
 }
 

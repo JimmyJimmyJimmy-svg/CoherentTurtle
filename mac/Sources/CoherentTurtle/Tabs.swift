@@ -177,8 +177,9 @@ struct LoopEditor: View {
 /// Shared with me; "Add a file..." puts any file the person picks on the list.
 ///
 /// Received items (shared by another turtle) carry "Shared by <name>", never get a thumbnail and are never opened
-/// with their default app: Quick Look in the "Turtle" window, Show in Finder in the menu-bar window
-/// (Presenter.artifactActs). Quick Look is not offered in the menu-bar window (review M9: its panel takes the
+/// with their default app: Quick Look (or the jail) in the "Turtle" window, Details and Delete in the menu-bar window
+/// (Presenter.artifactActs). What a task in safe mode made is held the same way until the person clears safe mode
+/// (RC A-B1: no default app, no Finder, no thumbnail, no share). Quick Look is not offered in the menu-bar window (review M9: its panel takes the
 /// keyboard and the menu-bar window closes).
 ///
 /// 0.2 M2: received items also get Details, Save a Copy, Use in a Task and Delete; a single-file app opens only in
@@ -414,11 +415,14 @@ struct ArtifactCard: View {
     var hint: String {
         switch Presenter.artifactPrimary(a, window: inPanelWindow) {
         case .open?: return a.appAddress != nil ? "Open the app" : "Open"
-        case .preview?: return a.isShared ? "Preview (shared files open as a preview only)" : "Preview"
-        case .jail?: return "Open (a shared app runs in its own window, cut off from the internet and your files)"
+        case .preview?: return a.isShared ? "Preview (shared files open as a preview only)"
+            : a.isHeld ? "Preview (made in safe mode: a preview only until you clear safe mode)" : "Preview"
+        case .jail?: return a.isHeld
+            ? "Open (made in safe mode: runs in its own window, cut off from the internet and your files)"
+            : "Open (a shared app runs in its own window, cut off from the internet and your files)"
         case .details?: return "Details"
         case .reveal?: return "Show in Finder"
-        default: return "No longer there"
+        default: return a.isHeld && a.isThere ? "Made in safe mode: open it from the Turtle window" : "No longer there"
         }
     }
 
@@ -429,6 +433,10 @@ struct ArtifactCard: View {
                 .fixedSize(horizontal: false, vertical: true)
             Text(Presenter.artifactMeta(a)).font(.caption).foregroundColor(.secondary).lineLimit(1)
             if a.isShared { sharedLine }
+            if let h = Presenter.artifactHeldLine(a) {
+                Text(h).font(.caption2).foregroundColor(.orange).lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if let w = Presenter.artifactWarning(a) {
                 Text(w).font(.caption2).foregroundColor(.orange).lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)
@@ -508,6 +516,7 @@ struct ArtifactCard: View {
     }
 
     @ViewBuilder var ownMenu: some View {
+        if acts.contains(.jail) { Button("Open") { run(.jail) } }        // made in safe mode (RC A-B1)
         if acts.contains(.open) { Button(a.appAddress != nil ? "Open App" : "Open") { run(.open) } }
         if acts.contains(.preview) { Button("Preview") { run(.preview) } }
         if acts.contains(.reveal) { Button("Show in Finder") { run(.reveal) } }
@@ -518,7 +527,7 @@ struct ArtifactCard: View {
 
     /// 0.2 M3: Share... (the Turtle window only: its sheet needs an ordinary window) and, once shared, Shared With...
     @ViewBuilder var shareItems: some View {
-        if Share.canShare(a, window: inPanelWindow) {
+        if Share.canShare(a, window: inPanelWindow) && !a.isHeld {       // never what a safe-mode task made
             Divider()
             Button("Share...") { run(.share) }
             if !Share.outgoing(m.shares, artifact: a.id).isEmpty {

@@ -15,8 +15,11 @@ What is done, per kind of file (stdlib only; the original is never touched):
   WebP      EXIF and XMP chunks dropped, their flags cleared, the RIFF size fixed
   HEIC/AVIF Exif and XMP items overwritten with zeros in place (offsets stay valid; rotation lives elsewhere)
   MP4/MOV/M4A  'udta' and 'meta' boxes of the movie and its tracks renamed to 'free' (same size: offsets stay valid)
-  docx/xlsx/pptx  author, last-modified-by, company and manager emptied in docProps; comment/tracked-change names kept
-  PDF       nothing removed (rewriting a PDF safely needs a PDF writer): its author/creator fields are reported kept
+  docx/xlsx/pptx  author, last-modified-by, company and manager emptied in docProps; comment/tracked-change names kept;
+            every picture stored inside (word/media, ppt/media, xl/media, the thumbnail, ...) stripped as above, and
+            one that cannot be read reported kept (RC 020 A-M2: an Office file's photos carried their location)
+  PDF       nothing removed (rewriting a PDF safely needs a PDF writer): its author/creator fields are reported kept,
+            and so are the details (location, camera, date) of the photos written into it as they are
   others    copied as they are (plain text, tables, html, audio other than m4a: nothing hidden is looked for)
 A file the stripper cannot read as its kind is copied unchanged and reported kept ("could not be checked").
 Scope: known, common places only (F-CT-4): pixels and visible text are never changed, and a detail written into the
@@ -43,6 +46,7 @@ EXTRA_IMAGE = "an extra picture stored inside it"
 CUSTOM = "custom document properties"
 NAMES = "names on comments or tracked changes"
 PATHS = "the folder it was saved in"
+PICTURES = "details inside its pictures that could not be checked (such as where they were taken)"
 XMP_UUID = bytes.fromhex("be7acfcb97a942e89c71999491e3afac")
 
 
@@ -497,6 +501,8 @@ def _office(src: Path, dst: Path, rep: dict) -> None:
                     re.search(rb"<w:(ins|del|moveFrom|moveTo)\b[^>]*w:author=", raw):
                 _add(rep["found"], NAMES)
                 _add(rep["kept"], NAMES)
+            if not info.is_dir() and _image_fn(raw) is not None:     # a picture stored inside: stripped like one
+                raw = _inner_picture(raw, rep)
             if info.filename in ("docProps/core.xml", "docProps/app.xml"):
                 for tag, what in OFFICE_EMPTY:
                     pat = re.compile(rb"(<" + re.escape(tag) + rb"(?:\s[^>]*)?>)([^<]+)(</" + re.escape(tag) + rb">)")
@@ -509,6 +515,52 @@ def _office(src: Path, dst: Path, rep: dict) -> None:
             _add(rep["kept"], NAMES)
 
 
+def _inner_picture(raw: bytes, rep: dict) -> bytes:
+    """A picture inside another file (an Office zip): its stripped bytes; what it carried goes into rep (found).
+    One that cannot be read stays as it is and is reported kept."""
+    fn = _image_fn(raw)
+    sub: dict = {"found": [], "removed": [], "kept": []}
+    try:
+        out = fn(raw, sub) if fn else raw
+    except (ValueError, struct.error, IndexError):
+        _add(rep["found"], PICTURES)
+        _add(rep["kept"], PICTURES)
+        return raw
+    for f in sub["found"]:
+        _add(rep["found"], f)
+    for f in sub["kept"]:
+        _add(rep["kept"], f)
+    return out
+
+
+def _image_fn(data: bytes):
+    """The stripper for a picture's bytes (None when they are not a picture it rewrites; TIFF is reported only)."""
+    if data[:2] == b"\xff\xd8":
+        return _jpeg
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        return _png
+    if data[:6] in (b"GIF87a", b"GIF89a"):
+        return _gif
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return _webp
+    if data[4:8] == b"ftyp" and data[8:12] in HEIF_BRANDS:
+        return _heif
+    if data[:4] in (b"II*\x00", b"MM\x00*"):
+        return _tiff_report
+    return None
+
+
+def _tiff_report(data: bytes, rep: dict) -> bytes:
+    """TIFF / DNG: the picture IS an EXIF structure; not rewritten, what it carries is reported kept."""
+    for f in _exif_facts(data)[0]:
+        _add(rep["found"], f)
+        _add(rep["kept"], f)
+    return data
+
+
+HEIF_BRANDS = (b"heic", b"heix", b"mif1", b"msf1", b"heim", b"heis", b"avif", b"avis", b"hevc", b"hevx")
+
+
 # --------------------------------------------------------------------------------------------------------- PDF
 def _pdf_report(data: bytes, rep: dict) -> None:
     head = data[:2 * 1024 * 1024] + data[-2 * 1024 * 1024:]
@@ -517,6 +569,16 @@ def _pdf_report(data: bytes, rep: dict) -> None:
         if re.search(key, head):
             _add(rep["found"], what)
             _add(rep["kept"], what)
+    i = data.find(b"Exif\x00\x00")                    # photos are written into a PDF as they are (DCT streams):
+    n = 0                                              # their EXIF travels with it and is not removed (RC 020 A-M2)
+    while i >= 0 and n < 256:
+        n += 1
+        t = data[i + 6:i + 6 + 65536]
+        facts = _exif_facts(t)[0] if t[:4] in (b"II*\x00", b"MM\x00*") else []
+        for f in facts:
+            _add(rep["found"], f)
+            _add(rep["kept"], f)
+        i = data.find(b"Exif\x00\x00", i + 6)
 
 
 # ---------------------------------------------------------------------------------------------------- dispatch
@@ -535,8 +597,7 @@ def strip(src, dst, kind: str = "", ext: str = "") -> dict:
         fn = _gif
     elif data[:4] == b"RIFF" and data[8:12] == b"WEBP":
         fn = _webp
-    elif data[4:8] == b"ftyp" and data[8:12] in (b"heic", b"heix", b"mif1", b"msf1", b"heim", b"heis", b"avif",
-                                                    b"avis", b"hevc", b"hevx"):
+    elif data[4:8] == b"ftyp" and data[8:12] in HEIF_BRANDS:
         fn = _heif
     elif data[4:8] in (b"ftyp", b"moov", b"wide", b"mdat", b"free", b"skip"):
         fn = _movie

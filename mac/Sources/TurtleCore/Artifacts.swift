@@ -32,6 +32,10 @@ public struct Artifact: Decodable, Equatable, Identifiable {
     public var note: String?
     public var link: String?
     public var openedAt: String?
+    // RC A-B1: made by a task in safe mode and not yet cleared by the person (core/turtle/artifact_ledger.py
+    // safe_hold): treated like a received item (no default app, no Finder, no thumbnail, no share)
+    public var safeMode: Bool?
+    public var safeModeWhy: String?
 
     /// Who shared a received item (a turtle in the person's mesh).
     public struct Sender: Decodable, Equatable {
@@ -43,6 +47,7 @@ public struct Artifact: Decodable, Equatable, Identifiable {
     enum CodingKeys: String, CodingKey {
         case id, kind, title, path, url, bytes, sha256, origin, promoted, why, exists, ext, note, link
         case openedAt = "opened_at"
+        case safeMode = "safe_mode", safeModeWhy = "safe_mode_why"
         case appId = "app_id", appName = "app_name", madeAt = "made_at", fromTask = "from_task", turnId = "turn_id",
              sharedBy = "shared_by", kindWarning = "kind_warning"
     }
@@ -50,11 +55,12 @@ public struct Artifact: Decodable, Equatable, Identifiable {
     public init(id: String, kind: String? = "other", title: String? = nil, path: String? = nil, url: String? = nil,
                 bytes: Int64? = nil, madeAt: String? = nil, origin: String? = "own", sharedBy: Sender? = nil,
                 exists: Bool? = true, kindWarning: String? = nil, ext: String? = nil, note: String? = nil,
-                link: String? = nil, sha256: String? = nil) {
+                link: String? = nil, sha256: String? = nil, safeMode: Bool? = nil) {
         self.id = id; self.kind = kind; self.title = title; self.path = path; self.url = url; self.bytes = bytes
         self.madeAt = madeAt; self.origin = origin; self.sharedBy = sharedBy; self.exists = exists
         self.kindWarning = kindWarning
         self.ext = ext; self.note = note; self.link = link; self.sha256 = sha256
+        self.safeMode = safeMode
     }
 
     public init(from d: Decoder) throws {
@@ -81,16 +87,23 @@ public struct Artifact: Decodable, Equatable, Identifiable {
         note = try? c.decodeIfPresent(String.self, forKey: .note)
         link = try? c.decodeIfPresent(String.self, forKey: .link)
         openedAt = try? c.decodeIfPresent(String.self, forKey: .openedAt)
+        safeMode = try? c.decodeIfPresent(Bool.self, forKey: .safeMode)
+        safeModeWhy = try? c.decodeIfPresent(String.self, forKey: .safeModeWhy)
     }
 
     /// Received from another turtle (shown with who shared it; never thumbnailed, never opened with its default app).
     public var isShared: Bool { origin == "shared" }
+    /// Made by a task in safe mode (it read something it did not make), not yet cleared: opened like a received
+    /// item (Quick Look or the jail), never with its default app, never shown in the Finder, thumbnailed or shared.
+    public var isHeld: Bool { !isShared && safeMode == true }
+    /// Kept apart: received, or made in safe mode.
+    public var keptApart: Bool { isShared || isHeld }
     /// One of the seven kinds; anything else (a newer toolkit's kind, nothing) is "other".
     public var shownKind: String { Artifact.kinds.contains(kind ?? "") ? kind! : "other" }
     public static let kinds = ["video", "image", "document", "table", "app", "audio", "other"]
     /// An app Turtle runs here, opened at its address (own apps only).
     public var appAddress: String? {
-        guard !isShared, let u = url, Presenter.isAppURL(u) else { return nil }
+        guard !keptApart, let u = url, Presenter.isAppURL(u) else { return nil }
         return u
     }
     /// exists null = not looked at (Desktop, Documents, Downloads, iCloud Drive, another disk: looking would make
@@ -264,6 +277,12 @@ extension Presenter {
         return parts.joined(separator: " · ")
     }
 
+    /// The line under a card made in safe mode (RC A-B1): why it is held and how it is let go.
+    public static func artifactHeldLine(_ a: Artifact) -> String? {
+        guard a.isHeld else { return nil }
+        return "Made in safe mode: opens as a preview only until you clear safe mode"
+    }
+
     /// The small orange line under a card (the file's name says one kind, its content another), cleaned to show.
     public static func artifactWarning(_ a: Artifact) -> String? { shownText(a.kindWarning, max: 140) }
 
@@ -271,7 +290,7 @@ extension Presenter {
     /// (reading a file in Documents or Desktop just to draw a card would make macOS ask). Received items never: the
     /// app does not parse received bytes. `preview`: the screenshot checks (their sample picture is elsewhere).
     public static func artifactThumbnail(_ a: Artifact, ownFolder: String?, preview: Bool = false) -> Bool {
-        guard !a.isShared, a.shownKind == "image", a.seenThere, let p = a.path, !p.isEmpty else { return false }
+        guard !a.keptApart, a.shownKind == "image", a.seenThere, let p = a.path, !p.isEmpty else { return false }
         if preview { return true }
         guard let own = ownFolder, !own.isEmpty else { return false }
         return p.hasPrefix(own.hasSuffix("/") ? own : own + "/")
@@ -285,6 +304,14 @@ extension Presenter {
     /// Details and Delete only; a missing one Details and Delete.
     public static func artifactActs(_ a: Artifact, window: Bool) -> [ArtifactAct] {
         let hasPath = !(a.path ?? "").isEmpty
+        if a.isHeld {          // RC A-B1: made in safe mode: Quick Look or the jail (the window only), Remove
+            guard window, a.isThere, hasPath else { return [.remove] }
+            switch Received.opener(a.shownKind) {
+            case .quickLook: return [.preview, .remove]
+            case .jail: return [.jail, .remove]
+            case .none: return [.remove]
+            }
+        }
         if a.isShared {
             guard window, a.isThere else { return [.details, .delete] }
             var out: [ArtifactAct] = []

@@ -36,7 +36,10 @@ import organism_common as oc  # noqa: E402
 STORE = "taint.json"
 REFS_MAX = 2000
 SCAN_MAX = 20000          # files looked at per tainted turn end (organism tree + given folders)
+# big folders the scan does not list file by file: it looks in them only for the FIRST changed file (one is enough to
+# taint the member that owns it), so code planted there is still seen (review 020 RC B-M1: hooks, .pth, packages)
 SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "__pycache__", ".next", "dist", "build", ".cache"}
+DEEP_MAX = 200000         # files looked at inside those folders per scan; running out counts as a change (fail closed)
 # paths under the organism root the harness itself writes all the time (logs, runner state): never work a member
 # reads as instructions (review 020 r2 #1). One list.
 HARNESS_PATHS = ("logs/", ".organism/")
@@ -106,6 +109,23 @@ def member_taint(root: Path, member: str) -> dict | None:
     return load(root)["members"].get(member)
 
 
+def locked_turn(root: Path) -> dict | None:
+    """The running turn when it is network-locked (safe mode, or using the person's own browser), else None. Read from
+    the turtle's private copy of the running turn (core/turtle/turtle.py save_cur; a task cannot write it). For helpers
+    OUTSIDE the sandbox that could fetch for a task (core/runtime: an app port opened after the turn started is not
+    shut to it; review 020 RC B1). An unreadable record counts as locked (fail closed); none = no turn."""
+    p = slotmod.state_dir(root) / "current.json"
+    try:
+        cur = json.loads(p.read_text())
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError):
+        return {"status": "RUNNING", "net_locked": True, "why": "the running turn's record cannot be read"}
+    if not isinstance(cur, dict):
+        return {"status": "RUNNING", "net_locked": True, "why": "the running turn's record cannot be read"}
+    return cur if cur.get("status") == "RUNNING" and cur.get("net_locked") else None
+
+
 def tainted(root: Path, member: str, refs=()) -> str | None:
     """Why this member's next turn is tainted (None = it is not): the member itself, or a ref it serves that a tainted
     turn created or changed after the person last cleared this member. Raises Unreadable (callers: tainted)."""
@@ -121,14 +141,41 @@ def tainted(root: Path, member: str, refs=()) -> str | None:
     return None
 
 
-def _changed_since(base: Path, since: float, budget: list, skip_under: Path | None = None) -> list[Path]:
-    """Files under base whose ctime (which a task cannot set back) is at or after since; never follows links.
-    budget[0] counts down; budget[1] is set True when it ran out (callers fail closed)."""
-    out: list[Path] = []
+def _first_changed(base: Path, since: float, budget: list) -> Path | None:
+    """The first entry under base (a SKIP_DIRS folder; the folder itself too) whose ctime is at or after since; never
+    follows links. budget[2] counts down; running out returns base (fail closed)."""
     try:
         for dirpath, dirnames, filenames in os.walk(base, followlinks=False):
-            dirnames[:] = [x for x in dirnames if x not in SKIP_DIRS
-                           and not (skip_under and Path(dirpath, x) == skip_under)]
+            for n in (".", *filenames, *dirnames):
+                if budget[2] <= 0:
+                    return base
+                budget[2] -= 1
+                p = Path(dirpath) if n == "." else Path(dirpath) / n
+                try:
+                    if p.lstat().st_ctime >= since:
+                        return p
+                except OSError:
+                    continue
+    except OSError:
+        pass
+    return None
+
+
+def _changed_since(base: Path, since: float, budget: list, skip_under: Path | None = None) -> list[Path]:
+    """Files under base whose ctime (which a task cannot set back) is at or after since; never follows links.
+    budget[0] counts down; budget[1] is set True when it ran out (callers fail closed). In a SKIP_DIRS folder only its
+    first changed entry is listed (budget[2], _first_changed)."""
+    out: list[Path] = []
+    if len(budget) < 3:
+        budget.append(DEEP_MAX)
+    try:
+        for dirpath, dirnames, filenames in os.walk(base, followlinks=False):
+            dirnames[:] = [x for x in dirnames if not (skip_under and Path(dirpath, x) == skip_under)]
+            for x in [x for x in dirnames if x in SKIP_DIRS]:
+                dirnames.remove(x)
+                hit = _first_changed(Path(dirpath) / x, since, budget)
+                if hit is not None:
+                    out.append(hit)
             for fn in filenames:
                 if budget[0] <= 0:
                     budget[1] = True
@@ -295,6 +342,15 @@ def profile_rules(org_root: Path) -> list[str]:
         for p in {str(r / f), str(org_root.absolute() / f)}:
             if '"' not in p:
                 lines.append(f'(deny file-write* (regex #"^{_ci(_rx(p))}{"(/|$)" if f in SETTINGS_DIRS else "$"}"))')
+    # review 020 RC B-M1: what runs by itself later, outside this turn (a later task with network, or the person's own
+    # git, editor, shell or Python, with all their rights): git hooks and config (core.fsmonitor, core.hooksPath,
+    # aliases), a new .git (or a gitfile pointing elsewhere), direnv's .envrc, editor tasks (.vscode), Python's
+    # sitecustomize/usercustomize. Anywhere, any case; a package's own copy under node_modules is exempt. (*.pth is
+    # not denied: making a venv writes one; the end-of-turn scan sees it, _first_changed.) So `git init` / `git config`
+    # fail in safe mode; `git add/commit` in an existing repo still work.
+    for rx in (r"/\.git(/(.*/)?(hooks(/|$)|config$)|$)", r"/\.envrc$", r"/\.vscode(/|$)",
+               r"/(sitecustomize|usercustomize)\.py$"):
+        lines.append(f'(deny file-write* (require-all (regex #"{_ci(rx)}") (require-not (regex #"/node_modules/"))))')
     return lines
 
 

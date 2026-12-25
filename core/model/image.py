@@ -1041,8 +1041,7 @@ def _work_one(root: Path, f: Path, j: dict, wait_min: float) -> None:
             and not any(w in err for w in ("needs macOS", "needs glibc", "no image engine", "REFUSED"))
         j.update(status="DONE" if res.get("ok") else "PENDING" if retry else "FAILED", result=res,
                  ended_at=oc.utc_now())
-        save_job(f, j)
-        events.emit(root, "image_done", member=member, job=j["id"], ok=bool(res.get("ok")), by="image", via="organism")
+        # the wall first, then the job's end: whoever sees DONE/FAILED also finds the wall (was a race)
         if res.get("ok"):
             _tell(root, member, "IMAGE_READY", f"the picture you asked for is ready: {res['path']} (prompt: "
                   f"{str(j.get('prompt'))[:200]}); use it and finish the task",
@@ -1050,6 +1049,8 @@ def _work_one(root: Path, f: Path, j: dict, wait_min: float) -> None:
         elif not retry:
             _tell(root, member, "IMAGE_FAILED", f"the picture you asked for could not be made ({err[:240]}); finish "
                   "the task without it or say what is needed", {"job": j["id"], "prompt": str(j.get("prompt"))[:300]})
+        save_job(f, j)
+        events.emit(root, "image_done", member=member, job=j["id"], ok=bool(res.get("ok")), by="image", via="organism")
     finally:
         for s in holder:
             s.release()
