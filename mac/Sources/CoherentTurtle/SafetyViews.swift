@@ -132,10 +132,7 @@ struct SafetyShield: View {
     var stopped: Bool { m.safetyHealth == .late || m.safetyHealth == .unreadable }
 
     var body: some View {
-        Button {
-            m.safetyShown.toggle()
-            if m.safetyShown { m.snapshotsShown = false }     // one place at a time (0.2 M5)
-        } label: {
+        Button { toggle() } label: {
             HStack(spacing: 3) {
                 Image(systemName: badge != nil || stopped ? "exclamationmark.shield" : "checkmark.shield")
                     .foregroundColor(tint)
@@ -151,7 +148,13 @@ struct SafetyShield: View {
         }
         .buttonStyle(.bordered)
         .help(m.safetyShown ? "Back to \(m.turtleName)" : "Safety")
+        .uiProbe("safety") { toggle() }
         .accessibilityLabel(spoken)
+    }
+
+    func toggle() {
+        m.safetyShown.toggle()
+        if m.safetyShown { m.snapshotsShown = false }     // one place at a time (0.2 M5)
     }
 
     var tint: Color {

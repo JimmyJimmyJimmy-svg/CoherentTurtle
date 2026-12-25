@@ -1286,6 +1286,7 @@ struct SettingsView: View {
                     TextField("Your turtle's name", text: $m.nameDraft, prompt: Text(Presenter.defaultName))
                         .onSubmit { if !bad { Task { await m.setTurtleName(m.nameDraft) } } }
                     Button("Save") { Task { await m.setTurtleName(m.nameDraft) } }
+                        .uiProbe("name-save") {}
                         .disabled(bad || (Presenter.cleanName(typed) ?? Presenter.defaultName) == m.turtleName)
                 }
                 Text(bad ? Presenter.nameRule : m.nameError ?? "Shown in the Turtle window, notifications and messages. "

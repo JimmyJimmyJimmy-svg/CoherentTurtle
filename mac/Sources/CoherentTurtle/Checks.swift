@@ -142,14 +142,16 @@ enum Checks {
     // MARK: --ui-check FILE (0.2.0-test.9; mac-app.yml fails the job when it does not hold)
 
     /// Owner 2026-12-25: the window could not be found from the menu bar, Share was right-click only, the password
-    /// was not in Settings, and the menu-bar UI and the window must be one. This drives the real app objects the way
-    /// a person and VoiceOver do (status-item clicks, the accessibility tree of the real SwiftUI views on screen,
-    /// presses): the menu-bar turtle shows THE Turtle window under it (the same window every other opening shows, so
-    /// no control can exist in one and not the other), a second click hides it; Snapshots and Safety are labelled
-    /// buttons in it; sheets opened in the icon-opened window (Abandon, Snapshots > Set Password, Share, Details)
-    /// keep the window; a Share button on every card of All, Mine and Shared with me (off for what safe mode made);
-    /// Settings > Set Password... sits right under the name and opens its sheet. Writes {ok, steps} to `report`.
+    /// was not in Settings, and the menu-bar UI and the window must be one. This drives the real app objects: clicks
+    /// on a real status item; the real SwiftUI views on screen, whose controls are found through UIProbe (each
+    /// registers its on-screen view and the same action its button runs; SwiftUI shows a runner's accessibility API
+    /// only a few unnamed nodes, run 51816404757). Checked: the menu-bar turtle shows THE Turtle window under it (the
+    /// window every other opening shows), a second click hides it; Snapshots and Safety in it; sheets opened there
+    /// (Abandon, Snapshots > Set Password, Share) keep the window; a Share control on every card of All, Mine and
+    /// Shared with me (off for what safe mode made); Settings > Set Password... between the name and the folders and
+    /// opening its sheet. Writes {ok, steps} to `report`.
     static func uiCheck(report: URL) async -> Bool {
+        UIProbe.on = true
         var steps: [[String: Any]] = []
         var allOK = true
         var opened: [NSWindow] = []
@@ -177,7 +179,9 @@ enum Checks {
         func endSheet(_ w: NSWindow?) {
             if let w = w, let sh = w.attachedSheet { w.endSheet(sh) }
         }
-        func names(_ w: NSWindow) -> String { axButtonNames(w).prefix(40).joined(separator: ", ") }
+        func seen(_ w: NSWindow) -> String {
+            UIProbe.entries.keys.sorted().map { "\($0) \(UIProbe.find($0, in: w).count)" }.joined(separator: ", ")
+        }
         func item(_ id: String, _ kind: String, _ origin: String, held: Bool = false) -> Artifact {
             if kind == "app" && origin == "own" && !held {
                 return Artifact(id: id, kind: kind, title: "Sample " + id, url: "http://127.0.0.1:8123/", bytes: 1200,
@@ -224,9 +228,10 @@ enum Checks {
         _ = await waitFor(6) { pm.windows.panelShown != nil }
         if let w = pm.windows.panelShown {
             await settle(1.5)
-            let snap = axButtons(w, DNAWords.title), safe = axButtons(w, "Safety")
-            rec("window: Snapshots and Safety are labelled buttons", snap.count == 1 && safe.count == 1,
-                "Snapshots \(snap.count), Safety \(safe.count); buttons: \(names(w))")
+            let snap = UIProbe.find("snapshots", in: w), safe = UIProbe.find("safety", in: w)
+            rec("window: Snapshots and Safety are there, side by side under the name", snap.count == 1 && safe.count == 1
+                && abs(snap[0].frame.midY - safe[0].frame.midY) < 4,
+                "Snapshots \(snap.count), Safety \(safe.count); probes: \(seen(w))")
             // the Abandon question: a sheet on this window, the window kept
             if let rq = (pm.state?.requests ?? []).first(where: { Presenter.canAbandon($0) }) {
                 pm.askAbandon(rq)
@@ -241,46 +246,54 @@ enum Checks {
             } else {
                 rec("sheet in the menu-bar window: Abandon question, window kept", false, "no task to abandon in the sample")
             }
-            // Snapshots > Set Password... (the button found again: the alert above redrew the window)
-            if let b = axButtons(w, DNAWords.title).first {
-                b.accessibilityPerformAction(.press)
-                await settle(1.5)
-                let setB = axButtons(w, "Set Password...")
-                setB.first?.accessibilityPerformAction(.press)
+            // Snapshots > Set Password...
+            if let b = UIProbe.find("snapshots", in: w).first {
+                b.press()
+                let place = await waitFor(4) { pm.snapshotsShown }
+                await settle(1)
+                let setB = UIProbe.find("set-password", in: w)
+                if let s0 = setB.first, s0.enabled { s0.press() }
                 let ok = await waitFor(6) { w.attachedSheet != nil }
                 rec("sheet in the menu-bar window: Snapshots > Set Password..., window kept",
-                    setB.count == 1 && ok && w.isVisible, "button \(setB.count), sheet \(w.attachedSheet != nil); buttons: \(names(w))")
+                    place && setB.count == 1 && ok && w.isVisible,
+                    "Snapshots shown \(place), Set Password \(setB.count) on \(setB.first?.enabled ?? false), sheet \(w.attachedSheet != nil)")
                 endSheet(w)
                 await settle(1)
                 pm.snapshotsShown = false
             }
-            // Artifacts: Share and Details sheets
+            // Safety opens its place in the same window
+            if let b = UIProbe.find("safety", in: w).first {
+                b.press()
+                let ok = await waitFor(4) { pm.safetyShown }
+                rec("window: Safety opens its place there", ok && w.isVisible, "safety shown \(pm.safetyShown)")
+                pm.safetyShown = false
+                await settle(0.5)
+            }
+            // Artifacts: Share opens the share sheet on this window
             pm.tab = .artifacts
             pm.artifactFilter = .all
             pm.artifacts = [item("o1", "image", "own"), item("r1", "document", "shared")]
             await settle(1.5)
-            if let b = axButtons(w, "Share").first {
-                b.accessibilityPerformAction(.press)
+            let share = UIProbe.find("share", in: w)
+            if let b = share.first(where: { $0.enabled }) {
+                b.press()
                 let ok = await waitFor(6) { w.attachedSheet != nil }
                 rec("sheet in the menu-bar window: Share, window kept", ok && w.isVisible, "sheet \(w.attachedSheet != nil)")
                 endSheet(w)
                 await settle(1)
             } else {
-                rec("sheet in the menu-bar window: Share, window kept", false, "no Share button; buttons: \(names(w))")
+                rec("sheet in the menu-bar window: Share, window kept", false, "no Share control; probes: \(seen(w))")
             }
+            // diagnostic only: what the accessibility API shows of this window
+            let ax = axButtonNames(w)
+            rec("diagnostic: accessibility buttons in the window", true,
+                "\(ax.count): \(ax.prefix(30).joined(separator: ", "))", critical: false)
             w.close()
         } else {
             rec("menu-bar turtle: the window comes back on a click", false, "not shown")
         }
 
-        // the accessibility tree must not be empty here (else every "not found" below is the harness, not the app)
-        let probe = model(state())
-        let pw = host(PanelView(), probe, CGSize(width: 380, height: 700))
-        await settle(1.5)
-        let seen = axButtonNames(pw)
-        rec("harness: the accessibility tree is readable", seen.count >= 5, "\(seen.count) buttons: \(names(pw))")
-
-        // 2. a Share button on every card of the three lists; off for what safe mode made
+        // 2. a Share control on every card of the three lists; off for what safe mode made
         let lists: [(ArtifactFilter, [Artifact])] = [
             (.all, [item("o1", "image", "own"), item("h1", "document", "own", held: true), item("r1", "document", "shared")]),
             (.mine, [item("o2", "document", "own"), item("h2", "image", "own", held: true), item("p2", "app", "own")]),
@@ -293,28 +306,32 @@ enum Checks {
             m.artifacts = items
             let w = host(ArtifactsView(), m, CGSize(width: 400, height: 760))
             await settle(1.5)
-            let share = axButtons(w, "Share")
-            let on = share.filter { ($0.accessibilityAttributeValue(.enabled) as? Bool) != false }
+            let share = UIProbe.find("share", in: w)
+            let on = share.filter { $0.enabled }
             let heldN = items.filter { $0.isHeld }.count
-            rec("\(f.rawValue): a Share button on every card", share.count == items.count && on.count == items.count - heldN,
-                "cards \(items.count), Share buttons \(share.count), on \(on.count), safe-mode cards \(heldN); buttons: \(names(w))")
+            rec("\(f.rawValue): a Share control on every card", share.count == items.count && on.count == items.count - heldN,
+                "cards \(items.count), Share \(share.count), on \(on.count), safe-mode cards \(heldN)")
         }
 
-        // 3. Settings: Password right under Name; Set Password... opens its sheet
+        // 3. Settings: Password between Name and Folders; Set Password... opens its sheet
         let sm = model(st)
-        let sw = host(SettingsView(), sm, CGSize(width: 560, height: 900))
+        let sw = host(SettingsView(), sm, CGSize(width: 560, height: 1000))
         await settle(1.5)
-        let all = axButtonNames(sw)
-        let saveAt = all.firstIndex(of: "Save") ?? -1
-        let setAt = all.firstIndex(of: "Set Password...") ?? -1
-        let foldersAt = all.firstIndex(of: "Add Folder...") ?? Int.max
-        rec("Settings: Set Password... right under the name", saveAt >= 0 && setAt > saveAt && setAt < foldersAt,
-            "Save at \(saveAt), Set Password at \(setAt), Add Folder at \(foldersAt); buttons: \(names(sw))")
-        if let b = axButtons(sw, "Set Password...").first {
-            b.accessibilityPerformAction(.press)
+        let save = UIProbe.find("name-save", in: sw).first, setP = UIProbe.find("set-password", in: sw).first
+        let folders = UIProbe.find("add-folder", in: sw).first
+        // window coordinates grow upwards: higher on screen = larger y
+        let order = save != nil && setP != nil && save!.frame.minY > setP!.frame.maxY
+            && (folders == nil || setP!.frame.minY > folders!.frame.maxY)
+        rec("Settings: Set Password... right under the name", order,
+            "Save y \(save.map { Int($0.frame.midY) } ?? -1), Set Password y \(setP.map { Int($0.frame.midY) } ?? -1), "
+            + "Add Folder y \(folders.map { Int($0.frame.midY) } ?? -1)")
+        if let b = setP, b.enabled {
+            b.press()
             let ok = await waitFor(6) { sw.attachedSheet != nil }
             rec("Settings: Set Password... opens the password sheet", ok, "sheet \(sw.attachedSheet != nil)")
             endSheet(sw)
+        } else {
+            rec("Settings: Set Password... opens the password sheet", false, "control \(setP != nil), on \(setP?.enabled ?? false)")
         }
 
         for w in opened { w.orderOut(nil) }
@@ -325,7 +342,7 @@ enum Checks {
         return allOK
     }
 
-    /// Every accessibility element under a view, depth first (the order a person reads them).
+    /// Every accessibility element under a view, depth first (diagnostic only; see uiCheck).
     static func axAll(_ root: NSObject, depth: Int = 0) -> [NSObject] {
         guard depth < 80 else { return [] }
         var out: [NSObject] = [root]
@@ -335,27 +352,15 @@ enum Checks {
         return out
     }
 
-    static func axName(_ o: NSObject) -> String {
-        for a in [NSAccessibility.Attribute.description, .title] {
-            if let s = o.accessibilityAttributeValue(a) as? String, !s.isEmpty { return s }
-        }
-        return ""
-    }
-
-    static func axIsButton(_ o: NSObject) -> Bool {
-        let r = o.accessibilityAttributeValue(.role) as? String
-        return r == NSAccessibility.Role.button.rawValue || r == NSAccessibility.Role.menuButton.rawValue
-            || r == NSAccessibility.Role.popUpButton.rawValue
-    }
-
-    static func axButtons(_ w: NSWindow, _ name: String) -> [NSObject] {
-        guard let v = w.contentView else { return [] }
-        return axAll(v).filter { axIsButton($0) && axName($0) == name }
-    }
-
     static func axButtonNames(_ w: NSWindow) -> [String] {
         guard let v = w.contentView else { return [] }
-        return axAll(v).filter { axIsButton($0) }.map { axName($0) }
+        return axAll(v).filter { ($0.accessibilityAttributeValue(.role) as? String) == NSAccessibility.Role.button.rawValue }
+            .map { o in
+                for a in [NSAccessibility.Attribute.description, .title] {
+                    if let t = o.accessibilityAttributeValue(a) as? String, !t.isEmpty { return t }
+                }
+                return ""
+            }
     }
 
     // MARK: --render-states DIR
@@ -1494,5 +1499,58 @@ enum DNASamples {
          "fingerprint": "\(fingerprint)", "signature_ok": true}
         """
         return try? JSONDecoder().decode(DNAAnswer.self, from: Data(json.utf8))
+    }
+}
+
+
+// MARK: - UI probes (CI --ui-check only; off in normal use)
+
+/// A control tells the CI ui-check that it is on screen, in which window and where, whether it is on, and what
+/// pressing it does (the same closure its button runs). SwiftUI on a CI runner exposes only a few unnamed nodes to the
+/// accessibility API (run 51816404757), so the check finds controls through these instead. Nothing is registered
+/// unless the check switched them on.
+@MainActor
+enum UIProbe {
+    static var on = false
+    final class Entry {
+        weak var view: NSView?
+        var enabled: Bool
+        var press: () -> Void
+        init(enabled: Bool, press: @escaping () -> Void) { self.enabled = enabled; self.press = press }
+        /// the control's frame in its window (y grows upwards)
+        var frame: NSRect { view.map { $0.convert($0.bounds, to: nil) } ?? .zero }
+    }
+    static var entries: [String: [Entry]] = [:]
+
+    /// The probes with this id in this window that are on screen.
+    static func find(_ id: String, in w: NSWindow) -> [Entry] {
+        (entries[id] ?? []).filter { $0.view?.window === w && $0.view?.isHiddenOrHasHiddenAncestor == false }
+    }
+}
+
+struct UIProbeView: NSViewRepresentable {
+    let id: String
+    let enabled: Bool
+    let press: () -> Void
+
+    func makeCoordinator() -> UIProbe.Entry { UIProbe.Entry(enabled: enabled, press: press) }
+
+    func makeNSView(context: Context) -> NSView {
+        let v = NSView()
+        context.coordinator.view = v
+        UIProbe.entries[id, default: []].append(context.coordinator)
+        return v
+    }
+
+    func updateNSView(_ v: NSView, context: Context) {
+        context.coordinator.enabled = enabled
+        context.coordinator.press = press
+    }
+}
+
+extension View {
+    /// Registers this control for the CI ui-check (UIProbe); nothing at all in normal use.
+    func uiProbe(_ id: String, enabled: Bool = true, press: @escaping () -> Void) -> some View {
+        background(UIProbe.on ? AnyView(UIProbeView(id: id, enabled: enabled, press: press)) : AnyView(EmptyView()))
     }
 }

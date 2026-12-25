@@ -235,9 +235,7 @@ struct SnapshotsButton: View {
     @EnvironmentObject var m: AppModel
 
     var body: some View {
-        Button {
-            if m.snapshotsShown && !m.safetyShown { m.snapshotsShown = false } else { m.showSnapshots() }
-        } label: {
+        Button { toggle() } label: {
             HStack(spacing: 3) {
                 Image(systemName: "clock.arrow.circlepath").foregroundColor(.secondary)
                 Text(DNAWords.title)
@@ -245,7 +243,12 @@ struct SnapshotsButton: View {
         }
         .buttonStyle(.bordered)
         .help(m.snapshotsShown ? "Back to \(m.turtleName)" : "Snapshots and the password")
+        .uiProbe("snapshots") { toggle() }
         .accessibilityLabel(DNAWords.title)
+    }
+
+    func toggle() {
+        if m.snapshotsShown && !m.safetyShown { m.snapshotsShown = false } else { m.showSnapshots() }
     }
 }
 
@@ -666,6 +669,7 @@ struct PasswordControls: View {
             } else {
                 Text(DNAWords.passwordTitle).font(.callout)
                 Button("Set Password...") { open(.set) }.controlSize(.small)
+                    .uiProbe("set-password", enabled: m.dnaBusy == nil && dna?.orgId != nil) { open(.set) }
             }
             Text(DNAWords.passwordNote).font(.caption).foregroundColor(.secondary)
                 .fixedSize(horizontal: false, vertical: true)

@@ -470,6 +470,7 @@ struct ArtifactCard: View {
         return Button { run(.share) } label: { Label("Share", systemImage: "square.and.arrow.up") }
             .controlSize(.small)
             .disabled(!on)
+            .uiProbe("share", enabled: on) { run(.share) }
             .help(Share.cardShareHelp(a))
             .accessibilityLabel("Share")
             .accessibilityHint(Share.cardShareHelp(a))
@@ -626,6 +627,7 @@ struct FoldersSection: View {
             }
             HStack(spacing: 10) {
                 Button("Add Folder...") { Task { await m.addFolder() } }.disabled(m.checkingFolders)
+                    .uiProbe("add-folder") {}
                 if !list.isEmpty {
                     Button("Check Access") { Task { await m.checkFolders() } }
                         .disabled(m.checkingFolders || m.folders?.checking == true)
