@@ -25,12 +25,16 @@ extension AppModel {
 
     /// This turtle's snapshot keys (made and kept the first time they are needed). nil: they cannot be reached, and
     /// the note says so unless quiet (an existing Keychain item is never replaced: DNARules.keysPlan).
-    func dnaKeys(quiet: Bool = false) -> (org: String, keys: DNAKeys)? {
+    /// Read off the main thread: after an update macOS may ask once whether this build may read the item, and that
+    /// question must never freeze the app (mac-app 51683925014: Sparkle could not install while it waited).
+    func dnaKeys(quiet: Bool = false) async -> (org: String, keys: DNAKeys)? {
         guard let org = dna?.orgId, !org.isEmpty else {
             if !quiet { dnaSay("Snapshots cannot be read right now. Try again in a moment.", error: true) }
             return nil
         }
-        guard let k = DNAKeyStore.keys(for: org, startSeq: dna?.seq ?? 0) else {
+        let seq = dna?.seq ?? 0
+        let found = await Task.detached(priority: .utility) { DNAKeyStore.keys(for: org, startSeq: seq) }.value
+        guard let k = found else {
             if !quiet { dnaSay(DNAWords.keysUnreachable + ". " + DNAWords.keysHelp, error: true) }
             return nil
         }
@@ -44,7 +48,9 @@ extension AppModel {
         guard let a = args else { return .refused("That can't be done from here.") }
         let r = await toolkit.run(a, timeout: timeout, input: DNARules.input(keys: keys?.keys, secret: secret))
         let o = DNARules.outcome(r)
-        if let k = keys, let answer = o.answer { DNAKeyStore.noteSeq(k.org, k.keys, answer: answer) }
+        if let k = keys, let answer = o.answer {
+            await Task.detached(priority: .utility) { _ = DNAKeyStore.noteSeq(k.org, k.keys, answer: answer) }.value
+        }
         return o
     }
 
@@ -52,7 +58,7 @@ extension AppModel {
 
     /// At launch and hourly (DNARules.autoDue, from poll): silent. The toolkit takes one only when something changed.
     func dnaAuto() async {
-        guard !preview, let k = dnaKeys(quiet: true) else { return }
+        guard !preview, let k = await dnaKeys(quiet: true) else { return }
         let o = await dnaRun(DNARules.autoArgs, keys: k, secret: nil)
         if o.answer?.taken == true { await refreshSafety() }
     }
@@ -72,7 +78,7 @@ extension AppModel {
     }
 
     func dnaTakeSnapshot() async {
-        guard !preview, dnaBusy == nil, let k = dnaKeys() else { return }
+        guard !preview, dnaBusy == nil, let k = await dnaKeys() else { return }
         dnaBusy = "take"
         defer { dnaBusy = nil }
         let o = await dnaRun(DNARules.snapshotArgs, keys: k, secret: nil)
@@ -86,7 +92,7 @@ extension AppModel {
 
     func dnaRestore(_ s: DNA.Snapshot, password: String?, olderOk: Bool) async -> DNAOutcome {
         guard !preview else { return .ok(DNAAnswer()) }
-        guard let k = dnaKeys() else { return keysProblem }
+        guard let k = await dnaKeys() else { return keysProblem }
         dnaBusy = s.id
         defer { dnaBusy = nil }
         let o = await dnaRun(DNARules.restoreArgs(s.id, olderOk: olderOk), keys: k,
@@ -101,7 +107,7 @@ extension AppModel {
 
     func dnaPassword(_ action: DNARules.PasswordAction, secret: [String: String]) async -> DNAOutcome {
         guard !preview else { return .ok(DNAAnswer()) }
-        guard let k = dnaKeys() else { return keysProblem }
+        guard let k = await dnaKeys() else { return keysProblem }
         dnaBusy = "password"
         defer { dnaBusy = nil }
         let o = await dnaRun(DNARules.passwordArgs(action), keys: k, secret: secret, timeout: 600)
@@ -136,7 +142,7 @@ extension AppModel {
     /// password + sentence: when a password is set (typed every time); nil: a transfer code is made and shown once.
     func dnaExport(to url: URL, forMove: Bool, password: String?, sentence: String) async -> DNAOutcome {
         guard !preview else { return .ok(DNAAnswer()) }
-        guard let k = dnaKeys() else { return keysProblem }
+        guard let k = await dnaKeys() else { return keysProblem }
         dnaBusy = "export"
         defer { dnaBusy = nil }
         let o = await dnaRun(DNARules.exportArgs(out: url.path, forMove: forMove), keys: k,

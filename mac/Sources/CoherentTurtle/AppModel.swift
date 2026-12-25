@@ -537,8 +537,10 @@ final class AppModel: ObservableObject {
         if safetyLateWatch.update(s == nil ? nil : safetyHealth), config.firstRunDone {
             Notifier.shared.postSafetyStopped()
         }
-        // 0.2 M5: an automatic snapshot at launch and hourly (silent; the toolkit takes one only when something changed)
-        if DNARules.autoDue(lastTried: dnaAutoTried, setUp: config.firstRunDone, dna: s?.dna) {
+        // 0.2 M5: an automatic snapshot hourly, the first one 10 minutes after launch (never during an update's own
+        // launch; silent; the toolkit takes one only when something changed)
+        if Date().timeIntervalSince(appStarted) >= 600,
+           DNARules.autoDue(lastTried: dnaAutoTried, setUp: config.firstRunDone, dna: s?.dna) {
             dnaAutoTried = Date()
             Task { await self.dnaAuto() }
         }
