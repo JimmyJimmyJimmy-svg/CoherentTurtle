@@ -425,6 +425,12 @@ def sandbox_profile(state_dir: Path, org_root: Path, kit: Path, keychain: bool =
     # shells start detached children; bash job control). Not covered: a grandchild in a new session, from above.
     lines.append("(deny signal (target others))")
     lines.append("(allow signal (target children))")
+    # 0.2.1 (owner 2026-12-25: tasks could no longer stop the servers they started): an agent starts a server in one
+    # shell call (`python3 server.py &`; that shell exits, the server is no longer anyone's child) and stops it from a
+    # later call (kill <pid>, pkill -f, lsof -ti | xargs kill). Every process of THIS turn runs in this turn's sandbox,
+    # so it may be signalled; processes outside it (the app, the loop, turtle-net, the engine, another task, which
+    # runs in a sandbox of its own) stay refused. Measured: tests/runtime/test_build_run_021.py (mac-app, fails the job).
+    lines.append("(allow signal (target same-sandbox))")
     if not keychain:
         lines.append("(deny mach-lookup " + " ".join(f'(global-name "{n}")' for n in KEYCHAIN_SERVICES) + ")")
     # the machine dir (slot lock, the pinned organism ids that name the private state) is fixed from HOME and can
