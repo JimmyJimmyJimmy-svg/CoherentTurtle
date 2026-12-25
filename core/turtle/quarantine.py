@@ -224,6 +224,10 @@ FTYP_IMAGE = {b"heic": "heic", b"heix": "heic", b"mif1": "heic", b"msf1": "heic"
               b"avif": "avif", b"avis": "avif"}
 FTYP_AUDIO = {b"M4A ", b"M4B "}
 MARKUP = re.compile(rb"<\s*(script|html|svg|iframe|object|embed|\?php)\b|<!doctype\s+html", re.I)
+# past the first 64 KB of a picture (browsers sniff only the start; a saved copy keeps the picture's extension) only
+# unmistakable markup: the short words above match random compressed bytes about once per 300 MB, which refused ~1%
+# of real multi-MB photos (mac-app 51711829779); a tag word must be followed by a space, '>' or '/' here
+MARKUP_DEEP = re.compile(rb"<\s*(script|html|svg|iframe|object|embed)[\s>/]|<\?php[\s]|<!doctype\s+html", re.I)
 PDF_BAD = {b"javascript": "runs script", b"js": "runs script", b"launch": "starts other programs",
            b"embeddedfile": "carries other files inside it", b"embeddedfiles": "carries other files inside it",
            b"richmedia": "carries embedded media players", b"xfa": "carries an XFA form (it can run script)",
@@ -990,7 +994,7 @@ def _inspect(p: Path, declared: str | None, name_hint: str) -> dict:
         _polyglot(primary, head, tail, size)
         if kind == "image" and size > HEAD:            # a web page further in (browsers sniff past 64 KB)
             for c in _chunks(p, overlap=32):
-                if MARKUP.search(c):
+                if MARKUP_DEEP.search(c):
                     raise Refused("it reads as more than one kind of file (a picture and a web page); such files "
                                   "are a known disguise")
     if ext == "pdf":
