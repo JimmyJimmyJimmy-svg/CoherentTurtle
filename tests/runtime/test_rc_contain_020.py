@@ -260,7 +260,8 @@ class B2Profile(Org):
         copies = {}
         for b in ("/usr/bin/open", "/usr/bin/osascript", "/bin/launchctl"):
             copies[Path(b).name] = tmp / f"c_{Path(b).name}"
-            shutil.copy2(b, copies[Path(b).name])
+            shutil.copyfile(b, copies[Path(b).name])     # copy2 would copy /usr/bin flags (EPERM)
+            os.chmod(copies[Path(b).name], 0o755)
 
         def marker_cmd(m):
             s = tmp / f"{m.name}.command"
