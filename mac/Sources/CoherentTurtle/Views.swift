@@ -27,10 +27,11 @@ struct WindowReader: NSViewRepresentable {
     func updateNSView(_ v: Reader, context: Context) { v.onWindow = onWindow }
 }
 
-/// Where the panel is shown: the menu-bar window (closes when another window takes the keyboard) or the "Turtle"
-/// window (an ordinary window). Quick Look is offered only in the ordinary window (review M9).
+/// Where the panel is shown. Since 0.2.0-test.9 there is one surface: the Turtle window, shown by a click on the
+/// menu-bar turtle (StatusItemController), so this is always true. The key stays for views that still ask; a view
+/// rendered for checks is the same window's view.
 private struct InPanelWindowKey: EnvironmentKey {
-    static let defaultValue = false
+    static let defaultValue = true
 }
 
 extension EnvironmentValues {
@@ -130,6 +131,7 @@ struct Card<Content: View>: View {
 
 struct PanelView: View {
     @EnvironmentObject var m: AppModel
+    @Environment(\.inPanelWindow) var inPanelWindow
     @ObservedObject private var updater = Updater.shared
     @FocusState private var taskFocused: Bool
 
@@ -137,20 +139,21 @@ struct PanelView: View {
         VStack(alignment: .leading, spacing: 12) {
             header
             if m.config.firstRunDone || m.preview {
+                places
                 meshBar
                 if m.routerWaiting > 0 { RouterWaitingButton() }
-                tabSwitch
-                switch m.tab {
-                case .now:
-                    taskBox
-                    current
-                    ForEach(m.state.map(Presenter.openDecisions) ?? []) { d in DecisionCard(d: d) }
-                    requests
-                    results
-                case .loops:
-                    LoopsView()
-                case .files:
-                    FilesView()
+                OwnBrowserBar()
+                // 0.2 M4: safety alerts: the Safety button under the header carries the count; the place itself
+                if !m.safetyShown { SafetyStoppedBanner(compact: true) }
+                // 0.2 M5: moved to another Mac, and the Snapshots place
+                MovedBanner()
+                if m.safetyShown {
+                    SafetyView()
+                } else if m.snapshotsShown {
+                    SnapshotsView()
+                } else {
+                    tabSwitch
+                    tabContent
                 }
                 Divider()
                 footer
@@ -174,12 +177,27 @@ struct PanelView: View {
         .onChangeOf(m.focusTask) { v in if v { m.tab = .now; taskFocused = true; m.focusTask = false } }
     }
 
-    /// Now · Loops · Files (P2.6). Files says how many are new since it was last opened.
+    @ViewBuilder var tabContent: some View {
+        switch m.tab {
+        case .now:
+            taskBox
+            current
+            ForEach(m.state.map(Presenter.openDecisions) ?? []) { d in DecisionCard(d: d) }
+            requests
+            results
+        case .loops:
+            LoopsView()
+        case .artifacts:
+            ArtifactsView()
+        }
+    }
+
+    /// Now · Loops · Artifacts (P2.6; 0.2 M1). Artifacts says how many are new since it was last opened.
     var tabSwitch: some View {
         Picker("Show", selection: $m.tab) {
             ForEach(PanelTab.allCases) { t in
-                if t == .files, m.tab != .files, let n = m.filesNew {
-                    Text("Files (\(n))").tag(t)
+                if t == .artifacts, m.tab != .artifacts, let n = m.artifactsNew {
+                    Text("Artifacts (\(n))").tag(t)
                 } else {
                     Text(t.rawValue).tag(t)
                 }
@@ -200,6 +218,17 @@ struct PanelView: View {
             Spacer()
             MoodPill(mood: m.mood, paused: m.state?.paused == true)
         }
+    }
+
+    /// owner 2026-12-25 ("I have no idea how to find any of the UI elements"): right under the header, in words:
+    /// Snapshots (and the password) and Safety (0.2 M4/M5 places), not icons alone.
+    var places: some View {
+        HStack(spacing: 8) {
+            Spacer(minLength: 0)
+            SnapshotsButton()                         // 0.2 M5: Snapshots
+            SafetyShield()                            // 0.2 M4: the Safety place, with the open alerts' count
+        }
+        .controlSize(.small)
     }
 
     /// the turtle's ID and the mesh menu, right under its name (owner 2026-12-17)
@@ -586,24 +615,25 @@ enum ThumbnailStore {
     /// path -> last made image, read on the main thread without touching the disk
     static let memo = NSCache<NSString, NSImage>()
     /// path + modification time: a picture Turtle changes in place gets a new thumbnail (review m11)
-    static func key(_ path: String) -> NSString {
+    /// pixels: the longest side made (96 for rows; the Artifacts cards ask for more)
+    static func key(_ path: String, _ pixels: Int = 96) -> NSString {
         let t = (try? FileManager.default.attributesOfItem(atPath: path)[.modificationDate] as? Date)?
             .timeIntervalSince1970 ?? 0
-        return "\(path)|\(t)" as NSString
+        return "\(path)|\(t)|\(pixels)" as NSString
     }
-    static func load(_ path: String) -> NSImage? {
-        let k = key(path)
+    static func load(_ path: String, pixels: Int = 96) -> NSImage? {
+        let k = key(path, pixels)
         if let i = cache.object(forKey: k) { return i }
         // a small thumbnail straight from the file (ImageIO: safe off the main thread, never decodes the full picture)
         guard let src = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil),
               let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, [
                   kCGImageSourceCreateThumbnailFromImageAlways: true,
                   kCGImageSourceCreateThumbnailWithTransform: true,
-                  kCGImageSourceThumbnailMaxPixelSize: 96,
+                  kCGImageSourceThumbnailMaxPixelSize: pixels,
               ] as CFDictionary) else { return nil }
         let t = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
         cache.setObject(t, forKey: k)
-        memo.setObject(t, forKey: path as NSString)
+        if pixels == 96 { memo.setObject(t, forKey: path as NSString) }       // what Thumbnail reads first
         return t
     }
 }
@@ -679,6 +709,7 @@ struct FlowButtons: View {
 struct SetupView: View {
     @EnvironmentObject var m: AppModel
     @State private var confirmFresh = false
+    @State private var bringTurtle = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
@@ -708,7 +739,15 @@ struct SetupView: View {
                  + "Nothing you write leaves your Mac unless you connect an online AI yourself.")
                 .fixedSize(horizontal: false, vertical: true)
             Spacer()
-            HStack { Spacer(); Button("Continue") { Task { await m.createFresh() } }.keyboardShortcut(.defaultAction) }
+            HStack {
+                // 0.2 M5: a turtle saved on another Mac (Snapshots > Save a copy / Move) instead of a new one
+                Button("Bring a Turtle from Another Mac...") { bringTurtle = true }
+                Spacer()
+                Button("Continue") { Task { await m.createFresh() } }.keyboardShortcut(.defaultAction)
+            }
+            .sheet(isPresented: $bringTurtle) {
+                ImportTurtleSheet(shown: $bringTurtle).environmentObject(m)
+            }
         case .existing(let orgs):
             Text("Turtle is already set up on this Mac.").font(.headline)
             Text("Keep it: your folder, tasks and settings stay exactly as they are, and this app keeps Turtle running. "
@@ -733,6 +772,8 @@ struct SetupView: View {
             if let n = m.freshNote, !confirmFresh {
                 Text(n).font(.callout).foregroundColor(.red).fixedSize(horizontal: false, vertical: true)
             }
+            Text(DNAWords.bringAfterFresh).font(.caption).foregroundColor(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
             Spacer()
             HStack {
                 Spacer()
@@ -1245,13 +1286,15 @@ struct SettingsView: View {
                     TextField("Your turtle's name", text: $m.nameDraft, prompt: Text(Presenter.defaultName))
                         .onSubmit { if !bad { Task { await m.setTurtleName(m.nameDraft) } } }
                     Button("Save") { Task { await m.setTurtleName(m.nameDraft) } }
+                        .uiProbe("name-save") {}
                         .disabled(bad || (Presenter.cleanName(typed) ?? Presenter.defaultName) == m.turtleName)
                 }
-                Text(bad ? Presenter.nameRule : m.nameError ?? "Shown in the menu bar panel, notifications and messages. "
+                Text(bad ? Presenter.nameRule : m.nameError ?? "Shown in the Turtle window, notifications and messages. "
                      + "Leave it empty for \(Presenter.defaultName).")
                     .font(.caption).foregroundColor(bad || m.nameError != nil ? .red : .secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            PasswordSettingsSection()             // owner 2026-12-25: right under the turtle's name
             FoldersSection()
             CapabilitiesSection()
             AppsSection()
@@ -1297,6 +1340,8 @@ struct SettingsView: View {
                 Button("Start Fresh...") { confirmFresh = true }
                 Text("Moves \(m.turtleName)'s folder, tasks, history and this app's settings into one backup folder "
                      + "(nothing is deleted), then setup starts as on a new Mac.")
+                    .font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+                Text(DNAWords.bringAfterFresh)          // 0.2 M5: a turtle from another Mac comes in through setup
                     .font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
                 if let n = m.freshNote, !confirmFresh {
                     Text(n).font(.caption).foregroundColor(.red).fixedSize(horizontal: false, vertical: true)

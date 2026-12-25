@@ -14,13 +14,15 @@ public enum Post: Equatable {
     case finished(AppState.TurnResult)
     case decision(AppState.Decision)
     case problem(cause: String, text: String)
+    /// 0.2 M3: another turtle shares an item (SharePlanner decides which)
+    case shared(SharePost)
 }
 
 /// Decides which notifications to raise from one state read to the next. The first read only records what exists
 /// (no flood of old results when the app starts); each result and decision is shown once; each problem cause at
 /// most once an hour.
 public enum NotificationPlanner {
-    public static let problemKinds: Set<String> = ["breaker", "held", "provider"]
+    public static let problemKinds: Set<String> = ["breaker", "held", "provider", "alert"]
     static let keep = 300
 
     public static func plan(_ s: AppState, seen: inout Seen, appProblems: [(cause: String, text: String)] = [],
@@ -87,6 +89,8 @@ public enum NotificationPlanner {
             return ("\(name) needs your decision", d.question ?? "")
         case .problem(_, let text):
             return ("\(name) has a problem", text)
+        case .shared(let s):
+            return s.words
         }
     }
 }

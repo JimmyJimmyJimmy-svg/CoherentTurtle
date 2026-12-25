@@ -1,8 +1,9 @@
 import AppKit
+import Combine
 import SwiftUI
 
-/// The app's few windows, made by hand (the menu-bar panel is SwiftUI's MenuBarExtra): first run, settings, and a
-/// window named after the turtle with the same panel for notification clicks.
+/// The app's few windows, made by hand: first run, settings, and the Turtle window (named after the turtle), which is
+/// what a click on the menu-bar turtle shows (StatusItemController; one surface since 0.2.0-test.9).
 @MainActor
 final class Windows {
     unowned let model: AppModel
@@ -11,6 +12,9 @@ final class Windows {
     private var panel: NSWindow?
     private var live: NSWindow?
     private var asks: NSWindow?
+    /// 0.2 M2: the window a received single-file app runs in (one at a time; a new open is a fresh window and view)
+    private var jail: NSWindow?
+    private let jailCloser = JailWindowCloser()
 
     init(model: AppModel) { self.model = model }
 
@@ -40,8 +44,8 @@ final class Windows {
         }
     }
 
-    private func show(_ w: NSWindow) {
-        if !w.isVisible { Windows.place(w) }
+    private func show(_ w: NSWindow, place: Bool = true) {
+        if !w.isVisible && place { Windows.place(w) }
         NSApp.activate(ignoringOtherApps: true)
         w.makeKeyAndOrderFront(nil)
     }
@@ -76,14 +80,131 @@ final class Windows {
         show(live!)
     }
 
-    func showPanel(focusTask: Bool = false) {
+    /// A received app in its jail (ReceivedAppJail.swift). The previous one is closed first: its page stops.
+    func showJail<V: View>(title: String, _ view: V) {
+        jail?.close()
+        let w = make(title, view)
+        w.styleMask.insert(.resizable)
+        w.delegate = jailCloser                     // on close the content (and its web view) is dropped
+        jail = w
+        show(w)
+    }
+
+    func closeJail() {
+        jail?.close()
+        jail = nil
+    }
+
+    /// safety: open on the Safety place (0.2 M4); any other opening shows Now / Loops / Artifacts.
+    /// snapshots: open on Snapshots (0.2 M5).
+    func showPanel(focusTask: Bool = false, safety: Bool = false, snapshots: Bool = false) {
         if !model.config.firstRunDone { showSetup(); return }
+        model.safetyShown = safety
+        model.snapshotsShown = snapshots && !safety
         // an ordinary window: Quick Look may take the keyboard here without closing it (review M9)
-        if panel == nil { panel = make("", PanelView().environment(\.inPanelWindow, true)) }
+        if panel == nil {
+            panel = make("", PanelView().environment(\.inPanelWindow, true))
+            // shown on the desktop (Space) where the menu-bar turtle was clicked, also over a full-screen app
+            panel?.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
+        }
         panel?.title = model.turtleName
         model.focusTask = focusTask
-        show(panel!)
+        let away = panel!.isVisible && !panel!.isOnActiveSpace
+        let under = (!panel!.isVisible || away) && placeUnderStatusItem(panel!)
+        show(panel!, place: !under)
     }
+
+    /// The menu-bar turtle's button (StatusItemController): the Turtle window opens just under it.
+    weak var statusButton: NSStatusBarButton?
+
+    /// A click on the menu-bar turtle: show the Turtle window under it; a second click while it is in front hides it
+    /// (it never hides by itself: a sheet, picker or question taking the keyboard leaves it where it is).
+    func togglePanelFromStatusItem() {
+        if let p = panel, p.isVisible, NSApp.isActive, p.isKeyWindow || p.attachedSheet?.isKeyWindow == true {
+            p.orderOut(nil)
+            return
+        }
+        showPanel()
+    }
+
+    /// Whether the Turtle window is on screen (CI ui-check).
+    var panelShown: NSWindow? { panel?.isVisible == true ? panel : nil }
+
+    /// Size the window to its content, then put its top edge under the status item, centred on it, inside the screen.
+    func placeUnderStatusItem(_ w: NSWindow) -> Bool {
+        guard let b = statusButton, let bw = b.window else { return false }
+        if let v = w.contentViewController?.view {
+            let fit = v.fittingSize
+            if fit.width > 0 && fit.height > 0 { w.setContentSize(fit) }
+        }
+        let r = bw.convertToScreen(b.convert(b.bounds, to: nil))
+        var f = w.frame
+        f.origin.x = r.midX - f.width / 2
+        f.origin.y = r.minY - f.height - 4
+        if let vis = (bw.screen ?? NSScreen.main)?.visibleFrame {
+            f.origin.x = max(vis.minX + 4, min(f.origin.x, vis.maxX - f.width - 4))
+            // the top (title bar, tabs) always on screen; only a window taller than the screen runs off the bottom
+            f.origin.y = min(vis.maxY - f.height, max(vis.minY, f.origin.y))
+        }
+        w.setFrame(f, display: false)
+        return true
+    }
+}
+
+/// The menu-bar turtle (AppKit status item): its picture follows the turtle's mood (MoodIcon's images); a click
+/// shows or hides the Turtle window under it.
+@MainActor
+final class StatusItemController: NSObject {
+    let item: NSStatusItem
+    unowned let model: AppModel
+    private var watch: AnyCancellable?
+
+    init(model: AppModel) {
+        self.model = model
+        item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        super.init()
+        item.button?.target = self
+        item.button?.action = #selector(click)
+        item.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
+        item.button?.setAccessibilityLabel(Brand.name)
+        model.windows.statusButton = item.button
+        refresh()
+        watch = model.objectWillChange.sink { [weak self] _ in
+            Task { @MainActor in self?.refresh() }        // after the change (objectWillChange fires before it)
+        }
+    }
+
+    func refresh() {
+        let icon = MoodIcon(mood: model.mood, paused: model.state?.paused == true)
+        item.button?.image = MoodIcon.images[icon.key]
+            ?? NSImage(systemSymbolName: icon.fallback, accessibilityDescription: Brand.name)
+        item.button?.toolTip = model.turtleName
+    }
+
+    /// A click shows or hides the window; a right-click (or Control-click) offers the window and Quit, also before
+    /// setup is done (setup has no Quit of its own until something fails).
+    @objc func click() {
+        let e = NSApp.currentEvent
+        if e?.type == .rightMouseUp || e?.modifierFlags.contains(.control) == true {
+            let menu = NSMenu()
+            let open = NSMenuItem(title: "Open \(model.turtleName)", action: #selector(openWindow), keyEquivalent: "")
+            open.target = self
+            menu.addItem(open)
+            menu.addItem(.separator())
+            let quit = NSMenuItem(title: "Quit \(Brand.name)", action: #selector(quit), keyEquivalent: "q")
+            quit.target = self
+            menu.addItem(quit)
+            item.menu = menu
+            item.button?.performClick(nil)       // shows the menu under the turtle
+            item.menu = nil                       // a left click shows the window again
+            return
+        }
+        model.windows.togglePanelFromStatusItem()
+    }
+
+    @objc func openWindow() { model.windows.showPanel() }
+
+    @objc func quit() { model.quit() }
 }
 
 /// Draws a view into a PNG without the screen (CI screenshots of every window state; no screen-recording grant).

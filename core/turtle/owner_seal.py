@@ -20,6 +20,7 @@ import hashlib
 import json
 import os
 import sys
+import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -171,3 +172,110 @@ def ledger(root: Path) -> dict:
         return _load(private_base(root))
     except (OSError, ValueError):
         return {}
+
+
+# ------------------------------------------------------------------ owner grants (0.2 M0 G0.4, red-team C2)
+# Only the person starts a share (and, later, a project deliverable): the app records a one-use grant for exactly that
+# action, here in private state, from outside any session; the mesh side consumes it before an offer leaves and
+# refuses without one. An attempt without a grant is raised to the person as an alert (it also stops share loops).
+GRANTS = "owner_grants.json"
+GRANT_TTL = 15 * 60          # seconds a grant waits to be used (one config value; refit from use)
+GRANTS_MAX = 500
+GRANT_KINDS = ("share", "deliver", "browser_risky")
+
+
+def subject_digest(kind: str, subject: dict) -> str:
+    """What exactly the person allowed: kind + the action's fields (e.g. artifact hash, peer fingerprint)."""
+    return hashlib.sha256(json.dumps({"kind": kind, "subject": subject}, sort_keys=True,
+                                     ensure_ascii=False).encode()).hexdigest()
+
+
+def _grants(base: Path) -> dict:
+    try:
+        d = json.loads((base / GRANTS).read_text())
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _save_grants(base: Path, d: dict, now: float) -> None:
+    d = {k: v for k, v in d.items() if isinstance(v, dict) and float(v.get("until", 0)) > now and v.get("uses", 0) > 0}
+    if len(d) > GRANTS_MAX:
+        d = dict(list(d.items())[-GRANTS_MAX:])
+    tmp = base / f"{GRANTS}.tmp"
+    with contextlib.suppress(FileNotFoundError):
+        if tmp.is_symlink():
+            tmp.unlink()
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(json.dumps(d) + "\n")
+    os.replace(tmp, base / GRANTS)
+
+
+def grant(root: Path, kind: str, subject: dict, ttl: float = GRANT_TTL, uses: int = 1,
+          now: float | None = None) -> str | None:
+    """The person allowed this one action (the app, or `organism ... --owner` from the person's own shell). Never from
+    inside a session; None = not recorded."""
+    if kind not in GRANT_KINDS or in_session():
+        return None
+    t = time.time() if now is None else now
+    try:
+        base = private_base(root)
+        g = subject_digest(kind, subject)
+        with _locked(base):
+            d = _grants(base)
+            d[g] = {"kind": kind, "at": t, "until": t + float(ttl), "uses": int(uses)}
+            _save_grants(base, d, t)
+        return g
+    except (OSError, ValueError):
+        return None
+
+
+def _alert(root: Path, kind: str, why: str) -> None:
+    """An action that needs the person's grant was attempted without one: the app shows it (notices.jsonl, kind
+    'alert'). Best effort: inside a sandboxed turn this write is denied, the refusal still holds."""
+    try:
+        p = private_base(root) / "turtle" / "notices.jsonl"
+        if p.parent.is_dir() and not p.is_symlink():
+            line = json.dumps({"ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "kind": "alert",
+                               "text": f"A {kind} was attempted without your yes and was refused ({why})."})
+            fd = os.open(p, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+            with os.fdopen(fd, "a") as f:
+                fcntl.flock(f, fcntl.LOCK_EX)
+                f.write(line + "\n")
+    except OSError:
+        pass
+    try:           # 0.2 M4: the same finding in the safety checks' one alert list (skipped inside a task)
+        sys.path.insert(0, str(HERE))
+        import immune
+        immune.alert(root, "grant", f"A {kind} was attempted without your yes and was refused ({why}).",
+                     notify=False)
+    except Exception:      # noqa: BLE001
+        pass
+
+
+def require(root: Path, kind: str, subject: dict, now: float | None = None) -> bool:
+    """Consume one use of the person's grant for exactly this action. False (and an alert) when there is none, it ran
+    out or expired, or the caller is a session (a task never speaks for the person). Never raises."""
+    t = time.time() if now is None else now
+    if in_session():
+        _alert(root, kind, "asked from inside a task")
+        return False
+    try:
+        base = private_base(root)
+        g = subject_digest(kind, subject)
+        with _locked(base):
+            d = _grants(base)
+            e = d.get(g)
+            if not (isinstance(e, dict) and e.get("kind") == kind and float(e.get("until", 0)) > t
+                    and int(e.get("uses", 0)) > 0):
+                ok = False
+            else:
+                e["uses"] = int(e["uses"]) - 1
+                ok = True
+            _save_grants(base, d, t)
+    except (OSError, ValueError):
+        ok = False
+    if not ok:
+        _alert(root, kind, "no matching yes from you")
+    return ok

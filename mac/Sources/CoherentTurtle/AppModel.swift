@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import TurtleCore
+import UniformTypeIdentifiers
 
 /// One row of setup's last step: what is being done, and how far (a real percentage only when one is measured).
 struct SetupItem: Identifiable, Equatable {
@@ -26,7 +27,7 @@ enum SetupStep: Equatable {
 
 /// The panel's three views: today's panel, the loops, the files Turtle made or changed.
 enum PanelTab: String, CaseIterable, Identifiable {
-    case now = "Now", loops = "Loops", files = "Files"
+    case now = "Now", loops = "Loops", artifacts = "Artifacts"
     var id: String { rawValue }
 }
 
@@ -135,14 +136,52 @@ final class AppModel: ObservableObject {
     @Published var loops: [TurtleLoop]?
     @Published var loopsNote: String?       // why the loops could not be read or a change did not work
     @Published var loopDraft: LoopDraft?    // the New Loop / Edit form, when open
-    @Published var fileGroups: [ArtifactList.Group]?
-    @Published var filesNote: String?
-    /// Files tab paging: how many files are asked for, and whether the list has more (owner 2026-12-17)
-    @Published var filesWanted = 20
-    @Published var filesMore = false
+    /// The Artifacts tab (0.2 M1; was Files): finished outputs, newest first
+    @Published var artifacts: [Artifact]?
+    /// why the list couldn't be read, or why Add / Remove didn't work (the toolkit's own sentence)
+    @Published var artifactsNote: String?
+    /// paging: how many are asked for, and whether the list has more (20 at a time, more on scroll)
+    @Published var artifactsWanted = 20
+    @Published var artifactsMore = false
+    /// a file being added from "Add a file..."
+    @Published var artifactAdding = false
+    /// All / Mine / Shared with me (--which); a change reads the list again from its first page
+    @Published var artifactFilter: ArtifactFilter = .all {
+        didSet {
+            guard artifactFilter != oldValue, !preview else { return }
+            artifactsWanted = AppModel.artifactsPage
+            artifacts = nil
+            Task {
+                await self.loadArtifacts()
+                if self.artifactFilter == .shared {
+                    await self.loadReceived()      // 0.2 M2: refusals, paused
+                    await self.loadShares()        // 0.2 M3: items waiting for Accept or on the way
+                }
+            }
+        }
+    }
+    /// 0.2 M2: what other turtles shared (`received list`): refusals and paused connections. Read only when Shared
+    /// with me, the refused list or a received item's details are shown, never on a poll.
+    @Published var received: ReceivedList?
+    /// the "N items were refused" list is open
+    @Published var refusedOpen = false {
+        didSet { if refusedOpen && !oldValue && !preview { Task { await self.loadReceived() } } }
+    }
+    /// what an action on a received item did ("Saved to ~/Desktop/Menu.pdf"), shown under the Artifacts header
+    @Published var artifactsFlash: String?
     /// a mesh action chosen in the menu-bar window, done by the Turtle window (sheets need an ordinary window)
     @Published var meshAction: String?
-    static let filesPage = 20
+    /// 0.2 M3: `mesh share list` (what you shared, what others share with you). Read after each mesh sync while
+    /// something travels or Shared with me / a Share sheet is shown; otherwise at most once a minute (notices).
+    @Published var shares: ShareList?
+    /// a Share sheet is open (the list is then read after every sync)
+    var shareSheetOpen = false
+    /// something was just sent: sync often until a list read says nothing travels
+    var shareActiveHint = false
+    private var meshSyncing = false
+    private var sharesLoading = false
+    private var sharesReadAt: Date?
+    static let artifactsPage = 20
     @Published var folders: FolderList?
     @Published var foldersNote: String?
     @Published var capabilities: [CapabilityList.Capability]?
@@ -208,6 +247,37 @@ final class AppModel: ObservableObject {
     let router = RouterModel()
     /// asks waiting for the person's yes (the main window's line); from `router status`
     @Published var routerWaiting = 0
+    @Published var ownBrowser: OwnBrowserState?          // 0.2 B: the person's Chrome (indicator, asks, activity)
+    @Published var ownBrowserNote: String?
+    // 0.2 M4: Turtle's safety checks (SafetyViews.swift; the rules are TurtleCore Safety.swift)
+    /// the Turtle window shows the Safety place instead of Now / Loops / Artifacts
+    @Published var safetyShown = false
+    /// what the last safety action did, or why it did not work (shown at the top of the Safety place)
+    @Published var safetyNote: String?
+    @Published var safetyNoteIsError = false
+    /// the alert (or "check") a command is running for
+    @Published var safetyBusy: String?
+    /// alerts the person acted on (pause / stop): their card then shows what was done and Dismiss
+    @Published var safetyActed: [String: String] = [:]
+    /// a helper paused from an alert, for "Let <helper> work again"
+    @Published var safetyPaused: String?
+    /// the stopped-checks notice is decided from one read to the next, in memory only
+    var safetyLateWatch = SafetyLateWatch()
+    // 0.2 M5: snapshots, password, move to another Mac (SnapshotViews.swift; the rules are TurtleCore DNA.swift)
+    /// the Turtle window shows Snapshots instead of Now / Loops / Artifacts (Safety, when shown, comes first)
+    @Published var snapshotsShown = false
+    /// what the last snapshot action did, or why it did not work (shown at the top of Snapshots)
+    @Published var dnaNote: String?
+    @Published var dnaNoteIsError = false
+    /// what a snapshot command is running for ("take", a snapshot id, "export", ...)
+    @Published var dnaBusy: String?
+    /// the snapshot to point at (a safety alert's "Restore a snapshot from before this")
+    @Published var dnaHighlight: String?
+    /// a transfer code not yet shown (kept here, not in the view: leaving Snapshots mid-export must not lose it)
+    @Published var dnaPendingCode: DNAPendingCode?
+    /// when `dna auto` was last tried (at launch, then hourly: DNARules.autoDue)
+    var dnaAutoTried: Date?
+    let appStarted = Date()
     lazy var windows = Windows(model: self)
     private var timer: Timer?
     private var polling = false
@@ -395,23 +465,43 @@ final class AppModel: ObservableObject {
         error = stateError
         // turtle mesh (opt-in): read new notes and answer pings about once a minute; a no-op while it is off
         meshTick += 1
-        if meshTick % 12 == 1 {
+        // 0.2 M3: every 2nd tick while an item is being sent or is arriving (never two syncs at once), and the
+        // share list after the sync while that lasts or while Shared with me / a Share sheet is shown
+        let shareActive = shares?.active == true || shareActiveHint
+        if SharePoll.syncDue(tick: meshTick, active: shareActive, syncing: meshSyncing) {
+            meshSyncing = true
+            let full = meshTick % SharePoll.quietEvery == 1
             Task {
-                if abilityOn == nil {
-                    let (c, _) = await PlanCall.run(toolkit, AbilityCommands.show, as: AbilityCard.self, timeout: 60)
-                    abilityOn = c?.on ?? false
+                if full {
+                    if abilityOn == nil {
+                        let (c, _) = await PlanCall.run(toolkit, AbilityCommands.show, as: AbilityCard.self, timeout: 60)
+                        abilityOn = c?.on ?? false
+                    }
+                    if abilityOn == true {
+                        _ = await PlanCall.run(toolkit, AbilityCommands.refresh, as: AbilityCard.self, timeout: 60)
+                    }
                 }
-                if abilityOn == true {
-                    _ = await PlanCall.run(toolkit, AbilityCommands.refresh, as: AbilityCard.self, timeout: 60)
+                // 0.2 M3: a sync that completes a shared item checks the whole file (up to ~60 s after a 40 s pull)
+                _ = await Mesh.call(toolkit, ["sync"], as: MeshOK.self, timeout: 150)
+                self.meshSyncing = false
+                if SharePoll.listAfterSync(active: shareActive, watching: self.sharesWatched)
+                    || SharePoll.listDue(last: self.sharesReadAt) {
+                    await self.loadShares()
                 }
-                _ = await Mesh.call(toolkit, ["sync"], as: MeshOK.self)
             }
+        } else if !meshSyncing && SharePoll.listDue(last: sharesReadAt) {
+            Task { await self.loadShares() }
         }
         // internet projects (0.1.6): fetch from the other members too (a no-op refusal while projects are off)
         if meshTick % 12 == 7 { Task { _ = await ProjectsModel.call(toolkit, ["sync"], timeout: 120) } }
         // frontier models (0.1.8-test.1, opt-in): asks waiting for a yes. Every tick (5 s) while something waits;
         // about once a minute otherwise
         if routerActive || meshTick % 12 == 3 { Task { await self.readRouter() } }
+        // own browser (0.2 B, opt-in): every tick while it is on, so the indicator, Stop and asks stay current
+        let ownBrowserOn = capabilities?.first(where: { $0.id == "own_browser" })?.on == true
+        if ownBrowserOn || ownBrowser != nil || meshTick % 12 == 5 {
+            Task { await self.readOwnBrowser() }
+        }
         // an engine problem: look once per problem for Unsloth Studio's server (offered as a fix)
         if let i = Presenter.engineIssue(s) {
             if i.line != unslothCheckedFor {
@@ -421,8 +511,11 @@ final class AppModel: ObservableObject {
         } else if s != nil {
             unslothCheckedFor = nil
         }
-        if config.filesSeen == nil, let t = s?.filesTotal {
-            config.filesSeen = Presenter.seedFilesSeen(seen: config.filesSeen, total: t)     // review m9
+        if config.artifactsSeen == nil, let t = s?.artifactsTotal {
+            config.artifactsSeen = Presenter.seedArtifactsSeen(seen: config.artifactsSeen, total: t)     // review m9
+        } else if panelShowing, tab == .artifacts, let t = s?.artifactsTotal, config.artifactsSeen != t {
+            config.artifactsSeen = t          // added while the person is looking at the tab: not "new" later
+            saveConfig(onlyIfChanged: true)
         }
         panelVisibilityChanged()
         if panelShowing && tab != .now && Date().timeIntervalSince(tabReadAt) >= Self.tabPollSeconds {
@@ -437,6 +530,17 @@ final class AppModel: ObservableObject {
         }
         if let free = freeDiskGB(), free < 3 {
             problems.append(("disk", "Your disk is almost full (\(Int(free)) GB free). \(turtleName) may stop."))
+        }
+        // 0.2 M4: one notice when the safety checks stop running (alerts themselves come through the notices)
+        if safetyLateWatch.update(s == nil ? nil : safetyHealth), config.firstRunDone {
+            Notifier.shared.postSafetyStopped()
+        }
+        // 0.2 M5: an automatic snapshot hourly, the first one 10 minutes after launch (never during an update's own
+        // launch; silent; the toolkit takes one only when something changed)
+        if Date().timeIntervalSince(appStarted) >= 600,
+           DNARules.autoDue(lastTried: dnaAutoTried, setUp: config.firstRunDone, dna: s?.dna) {
+            dnaAutoTried = Date()
+            Task { await self.dnaAuto() }
         }
         if let s = s {
             var seen = config.seen
@@ -692,29 +796,29 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// A panel was opened (none was showing before): show Now unless a loop form is open, and read the tab shown.
+    /// The window came on screen (none was showing before): read the tab shown. Since 0.2.0-test.9 the window keeps
+    /// the tab it had, like any window (the old menu-bar popover started on Now each time; with one window that
+    /// reset also undid "Shared with me" from a notice and the tab after an opened file covered the window).
     func panelVisibilityChanged() {
         let showing = panelShowing
         defer { panelWasShowing = showing }
         guard showing, !panelWasShowing, !preview else { return }
-        if tab != .now && loopDraft == nil {
-            tab = .now                      // review m10: the task box first; didSet reads the tab
-        } else {
-            Task { await self.tabOpened() }
-        }
+        Task { await self.tabOpened() }
     }
 
-    /// Files new since the Files tab was last opened (nil = nothing to say).
-    var filesNew: Int? { Presenter.filesNew(total: state?.filesTotal, seen: config.filesSeen) }
+    /// Artifacts added since the Artifacts tab was last opened (nil = nothing to say).
+    var artifactsNew: Int? { Presenter.artifactsNew(total: state?.artifactsTotal, seen: config.artifactsSeen) }
 
-    /// A tab was opened: read what it shows now, and remember the files seen.
+    /// A tab was opened: read what it shows now, and remember the artifacts seen.
     func tabOpened() async {
         guard !preview else { return }
-        if tab == .files, let t = state?.filesTotal, config.filesSeen != t {
-            config.filesSeen = t
+        if tab == .artifacts, let t = state?.artifactsTotal, config.artifactsSeen != t {
+            config.artifactsSeen = t
             saveConfig(onlyIfChanged: true)
         }
         await refreshTab()
+        if tab == .artifacts && (artifactFilter == .shared || refusedOpen) { await loadReceived() }
+        if tab == .artifacts && artifactFilter == .shared { await loadShares() }
     }
 
     func refreshTab() async {
@@ -728,7 +832,7 @@ final class AppModel: ObservableObject {
             switch tab {
             case .now: break
             case .loops: await loadLoops()
-            case .files: await loadFiles()       // files seen move on only in tabOpened, never on a poll (M9)
+            case .artifacts: await loadArtifacts()   // "seen" moves on only in tabOpened, never on a poll (M9)
             }
         } while tabAgain
     }
@@ -865,31 +969,247 @@ final class AppModel: ObservableObject {
         await poll()
     }
 
-    func loadFiles() async {
+    func loadArtifacts() async {
         guard !preview else { return }
-        let want = filesWanted
-        let (a, e) = await toolkit.artifacts(limit: 200, files: want + 1)
+        let want = artifactsWanted, which = artifactFilter
+        let (a, e) = await toolkit.artifacts(limit: want + 1, which: which)
+        // the filter or the page size changed meanwhile: that change's own read follows (a stale read never shrinks it)
+        guard which == artifactFilter, want == artifactsWanted else { return }
         if let a = a {
-            let p = ArtifactList.page(a.newestFirst, want)
-            if fileGroups != p.groups { fileGroups = p.groups }
-            if filesMore != p.more { filesMore = p.more }
-            if filesNote != nil { filesNote = nil }
+            let p = ArtifactList.page(a, want)
+            if artifacts != p.items { artifacts = p.items }
+            if artifactsMore != p.more { artifactsMore = p.more }
+            if artifactsNote != nil { artifactsNote = nil }
         } else if let e = e {
-            filesNote = "The files list couldn't be read: \(e)"
+            artifactsNote = "The list couldn't be read: \(e)"
         } else {
-            filesNote = "The files list couldn't be read. \(turtleName) will try again in a moment."      // review m1
+            artifactsNote = "The list couldn't be read. \(turtleName) will try again in a moment."      // review m1
         }
     }
 
-    /// The next page of files, when the end of the list scrolls into view.
-    func moreFiles() async {
-        guard filesMore, !loadingMoreFiles else { return }
-        loadingMoreFiles = true
-        defer { loadingMoreFiles = false }
-        filesWanted += AppModel.filesPage
-        await loadFiles()
+    /// The next page, when the end of the grid scrolls into view.
+    func moreArtifacts() async {
+        guard artifactsMore, !loadingMoreArtifacts else { return }
+        loadingMoreArtifacts = true
+        defer { loadingMoreArtifacts = false }
+        artifactsWanted += AppModel.artifactsPage
+        await loadArtifacts()
     }
-    private var loadingMoreFiles = false
+    private var loadingMoreArtifacts = false
+
+    /// "Add a file...": the person picks one file (files only) and it joins Artifacts. A refusal (a program, a
+    /// launcher, not a file) is the toolkit's sentence, shown as it is.
+    func addArtifact() async {
+        guard !preview, !artifactAdding else { return }
+        let p = NSOpenPanel()
+        p.title = "Add a file to Artifacts"
+        p.prompt = "Add"
+        p.canChooseFiles = true
+        p.canChooseDirectories = false
+        p.allowsMultipleSelection = false
+        NSApp.activate(ignoringOtherApps: true)
+        guard p.runModal() == .OK, let u = p.url else { return }
+        artifactAdding = true
+        defer { artifactAdding = false }
+        let (_, e) = await toolkit.promoteArtifact(u.path)
+        if let e = e { artifactsNote = "That file wasn't added: \(e)"; return }
+        artifactsNote = nil
+        if artifactFilter == .shared { artifactFilter = .all } else { await loadArtifacts() }
+    }
+
+    /// "Remove from Artifacts": off the list; the file stays where it is.
+    func removeArtifact(_ a: Artifact) async {
+        guard !preview else { artifacts?.removeAll { $0.id == a.id }; return }
+        let (_, e) = await toolkit.demoteArtifact(a.id)
+        if let e = e { artifactsNote = "That didn't work: \(e)"; return }
+        artifactsNote = nil
+        artifacts?.removeAll { $0.id == a.id }
+        await loadArtifacts()
+    }
+
+    /// Open: an own app at its address (as the feed's "Open app"), an own file in its own app. Never a received
+    /// item (those get Quick Look only; Presenter.artifactActs), never one made in safe mode (RC A-B1).
+    func openArtifact(_ a: Artifact) {
+        guard !a.keptApart, a.isThere else { return }
+        if let u = a.appAddress { open(path: u) } else if let p = a.path, !p.isEmpty { open(path: p) }
+    }
+
+    /// Show in Finder: the file, else an own app's folder.
+    func revealArtifact(_ a: Artifact) {
+        guard !a.keptApart else { return }       // Finder would open it in its default app on a double-click
+        if let p = a.path, !p.isEmpty { reveal(path: p) } else if let u = a.appAddress { reveal(path: u) }
+    }
+
+    // MARK: 0.2 M3: sharing (core/mesh/share.py; ShareViews.swift)
+
+    /// Shared with me or a Share sheet is on screen: the list is read after every sync.
+    var sharesWatched: Bool {
+        shareSheetOpen || (panelShowing && tab == .artifacts && artifactFilter == .shared)
+    }
+
+    /// `mesh share list`; new incoming items are told about once (SharePlanner), and an item that just arrived is
+    /// put on the grid.
+    func loadShares() async {
+        guard !preview, toolkit.organism != nil, !sharesLoading else { return }
+        sharesLoading = true
+        defer { sharesLoading = false }
+        let (l, _) = await Mesh.call(toolkit, Share.listArgs, as: ShareList.self)
+        sharesReadAt = Date()
+        guard let l = l else { return }          // mesh off or unreadable: the lines just stay as they were
+        let before = shares
+        if shares != l { shares = l }
+        shareActiveHint = false
+        var seen = config.sharesSeen ?? ShareSeen()
+        let posts = SharePlanner.plan(l, seen: &seen)
+        config.sharesSeen = seen
+        for p in posts { Notifier.shared.post(.shared(p), name: turtleName) }
+        saveConfig(onlyIfChanged: true)
+        func received(_ x: ShareList?) -> Set<String> {
+            Set((x?.incoming ?? []).filter { $0.state == "received" }.map { $0.offer })
+        }
+        if before != nil, !received(l).subtracting(received(before)).isEmpty, tab == .artifacts {
+            await loadArtifacts()
+        }
+    }
+
+    /// Read the list now, after an action (waits for a read already running).
+    func reloadShares() async {
+        for _ in 0..<50 where sharesLoading { try? await Task.sleep(nanoseconds: 100_000_000) }
+        await loadShares()
+    }
+
+    /// Accept or Decline an incoming item: nil when done, else the toolkit's sentence.
+    func answerShare(_ r: ShareList.In, accept: Bool) async -> String? {
+        guard !preview else { return nil }
+        let (_, e) = await Mesh.call(toolkit, Share.answerArgs(r.offer, accept: accept), as: ShareOK.self)
+        if let e = e { return MeshModel.plain(e) }
+        if accept { shareActiveHint = true }
+        await reloadShares()
+        return nil
+    }
+
+    /// Withdraw an item not yet delivered, or ask for a delivered copy to be deleted.
+    func withdrawShare(_ o: ShareList.Out, delete: Bool) async -> String? {
+        guard !preview else { return nil }
+        let (_, e) = await Mesh.call(toolkit, Share.withdrawArgs(o.offer, delete: delete), as: ShareOK.self)
+        if let e = e { return MeshModel.plain(e) }
+        await reloadShares()
+        return nil
+    }
+
+    /// "Ask me before receiving shared items" for one linked turtle.
+    func setAskFirst(_ link: String, on: Bool) async -> String? {
+        guard !preview else { return nil }
+        let (_, e) = await Mesh.call(toolkit, Share.askFirstArgs(link, on: on), as: ShareOK.self)
+        if let e = e { return MeshModel.plain(e) }
+        await reloadShares()
+        return nil
+    }
+
+    /// A notice about a shared item was clicked: Shared with me in the Turtle window.
+    func showSharedWithMe() {
+        tab = .artifacts
+        if artifactFilter != .shared { artifactFilter = .shared }
+        windows.showPanel()
+    }
+
+    // MARK: 0.2 M2: received items (core/turtle/quarantine.py; ReceivedViews.swift, ReceivedAppJail.swift)
+
+    func loadReceived() async {
+        guard !preview else { return }
+        let (r, _) = await toolkit.receivedList()
+        if let r = r, received != r { received = r }      // unreadable: the lines just stay as they were
+    }
+
+    /// Quick Look or the jail showed a received item (oldest unopened items make room first).
+    func receivedOpened(_ a: Artifact) {
+        guard !preview, a.isShared else { return }
+        let id = a.id
+        Task { _ = await self.toolkit.receivedOpened(id) }
+    }
+
+    /// A received single-file app, in its jail only. The app reads the bytes itself (never through a symbolic link,
+    /// only a regular file); if the rule list cannot be made, it is not opened.
+    func openReceivedApp(_ a: Artifact) async {
+        guard !preview, a.keptApart, a.isThere, Received.opener(a.shownKind) == .jail, let p = a.path, !p.isEmpty
+        else { return }
+        let cantOpen = "This app can't be opened safely on this Mac."
+        let ext = (a.ext?.isEmpty == false ? a.ext : nil) ?? (p as NSString).pathExtension
+        guard let mime = ReceivedJail.mimeType(ext: ext) else {
+            artifactsNote = cantOpen
+            return
+        }
+        let read = await Task.detached(priority: .userInitiated) { ReceivedJail.readFile(p) }.value
+        guard let data = read.0 else { artifactsNote = read.1 ?? cantOpen; return }
+        guard JailPrefs.mayOpen else { artifactsNote = cantOpen; return }       // WebRTC must be switchable off
+        guard let rules = await JailRules.compile() else { artifactsNote = cantOpen; return }
+        artifactsNote = nil
+        let title = Presenter.artifactTitle(a)
+        let from = a.isShared ? Presenter.sharedByName(a) : "a task in safe mode"     // RC A-B1: held own app
+        windows.showJail(title: title, ReceivedAppJail(title: title, sender: from, data: data,
+                                                      mime: mime, rules: rules))
+        receivedOpened(a)
+    }
+
+    /// "Save a Copy...": the person picks where; the toolkit copies (never over a file; the extension is the
+    /// content's own; tables made inert; the downloaded-file mark kept).
+    func saveReceived(_ a: Artifact) async {
+        guard !preview, a.isShared else { return }
+        let p = NSSavePanel()
+        p.title = "Save a Copy"
+        p.prompt = "Save"
+        p.message = "The copy keeps the downloaded-file mark: your Mac treats it as a file from the internet."
+        p.nameFieldStringValue = Received.suggestedName(title: a.title, ext: a.ext)
+        if let e = Received.cleanExt(a.ext), let t = UTType(filenameExtension: e) { p.allowedContentTypes = [t] }
+        p.canCreateDirectories = true
+        NSApp.activate(ignoringOtherApps: true)
+        guard p.runModal() == .OK, let u = p.url else { return }
+        let (r, e) = await toolkit.saveReceived(a.id, to: u.path)
+        if let e = e { artifactsNote = "The copy wasn't saved: \(e)"; return }
+        artifactsNote = nil
+        artifactsFlash = "Saved to \(Presenter.tilde(r?.path ?? u.path))"
+    }
+
+    /// "Use in a Task...": nil when it was sent, else the toolkit's sentence (shown in the sheet).
+    func useReceived(_ a: Artifact, message: String) async -> String? {
+        let words = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !words.isEmpty else { return "Say what \(turtleName) should do with it." }
+        guard !preview else { return nil }
+        let (_, e) = await toolkit.useReceived(a.id, message: words)
+        if let e = e { return e }
+        artifactsFlash = "Sent. \(turtleName) works on it in safe mode."
+        await poll()
+        return nil
+    }
+
+    /// "Delete": gone from this Mac.
+    func deleteReceived(_ a: Artifact) async {
+        guard !preview else { artifacts?.removeAll { $0.id == a.id }; return }
+        let (_, e) = await toolkit.deleteReceived(a.id)
+        if let e = e { artifactsNote = "That didn't work: \(e)"; return }
+        artifactsNote = nil
+        artifacts?.removeAll { $0.id == a.id }
+        await loadArtifacts()
+        if received != nil { await loadReceived() }
+    }
+
+    /// Stop accepting from / Accept again / Delete everything from a connection. Nil = done, else the sentence.
+    func receivedLink(_ act: ReceivedLinkAct, _ link: String, name: String) async -> String? {
+        guard !preview else { return nil }
+        let (r, e) = await toolkit.receivedLink(act, link)
+        if let e = e { return e }
+        switch act {
+        case .pause: artifactsFlash = "Not accepting anything from \(name) until you accept again."
+        case .resume: artifactsFlash = "Accepting from \(name) again."
+        case .purge:
+            let n = r?.removed ?? 0
+            artifactsFlash = "Deleted \(n) item\(n == 1 ? "" : "s") from \(name). Nothing more is accepted from them."
+        }
+        await loadReceived()
+        if act == .purge { await loadArtifacts() }
+        return nil
+    }
+
 
     func loadAccess() async {
         guard !preview else { return }
@@ -1070,6 +1390,35 @@ final class AppModel: ObservableObject {
             if let u = r?.url, Presenter.isAppURL(u) { target = u }
         }
         if let u = URL(string: target) { NSWorkspace.shared.open(u) }
+    }
+
+    // MARK: own browser (0.2 milestone B)
+    func readOwnBrowser() async {
+        guard !preview else { return }
+        let r = await toolkit.run(OwnBrowser.stateArgs, timeout: 30)
+        let s = r.ok ? OwnBrowserState.decode(Data(r.out.utf8)) : nil
+        if s != ownBrowser { ownBrowser = (s?.enabled == true) ? s : nil }
+    }
+
+    func answerOwnBrowser(_ id: String, _ choice: String) async {
+        guard !preview else { return }
+        let r = await toolkit.run(OwnBrowser.answerArgs(id, choice), timeout: 30)
+        ownBrowserNote = r.ok ? nil : "That answer didn't reach \(turtleName): \(r.message)"
+        await readOwnBrowser()
+    }
+
+    func stopOwnBrowser() async {
+        guard !preview else { return }
+        let r = await toolkit.run(OwnBrowser.stopArgs, timeout: 30)
+        ownBrowserNote = r.ok ? nil : "Stop didn't reach \(turtleName): \(r.message)"
+        await readOwnBrowser()
+    }
+
+    func resumeOwnBrowser() async {
+        guard !preview else { return }
+        let r = await toolkit.run(OwnBrowser.resumeArgs, timeout: 30)
+        ownBrowserNote = r.ok ? nil : "That didn't reach \(turtleName): \(r.message)"
+        await readOwnBrowser()
     }
 
     func setCapability(_ id: String, on: Bool) async {
@@ -1882,8 +2231,8 @@ final class AppModel: ObservableObject {
         roster = nil
         recommendation = nil
         loops = nil
-        fileGroups = nil
-        filesWanted = AppModel.filesPage; filesMore = false
+        artifacts = nil
+        artifactsWanted = AppModel.artifactsPage; artifactsMore = false
         folders = nil
         capabilities = nil
         apps = nil
@@ -1895,6 +2244,10 @@ final class AppModel: ObservableObject {
         needsApproval = false
         serviceNote = ""
         tab = .now
+        snapshotsShown = false
+        dnaNote = nil
+        dnaHighlight = nil
+        dnaAutoTried = nil         // the next turtle gets its first snapshot when it is set up
         saveConfig()
         freshDone = out.outcome(home: homeURL)
         freshPlan = nil

@@ -54,7 +54,10 @@ KINDS = {"hello": {"name", "version", "pub", "sig"}, "ping": {"nonce"}, "pong": 
          # 0.1.7: a short message the person typed, and a project invitation (its code) sent to a linked turtle
          "msg": {"text"}, "invite": {"project", "part", "code", "expires"},
          # 0.1.7 M4: the opt-in ability card (what this turtle can do, signed) and its withdrawal
-         "card": {"model", "ctx", "tools", "avail", "until", "sig"}, "uncard": set()}
+         "card": {"model", "ctx", "tools", "avail", "until", "sig"}, "uncard": set(),
+         # 0.2 M3: sharing an artifact (share.py): what is coming, the answer, a withdrawal
+         "offer": {"offer", "what", "title", "bytes", "sha256", "chunks", "note", "via"},
+         "got": {"offer", "result", "why"}, "withdraw": {"offer", "delete"}}
 TEXT_MAX = 500            # bytes (UTF-8) of one typed message
 KEEP_MESSAGES = 50        # messages (both ways) kept per link for the app
 MESSAGES_FROM = (0, 1, 7)  # Turtle version that reads msg/invite (older ones refuse unknown kinds and count them)
@@ -87,20 +90,30 @@ EXPLAIN = [
     ["What turtle mesh is",
      "Turtle mesh lets your turtle say hello to turtles run by people you know. Turtles can ping each other "
      "(\"are you there?\" and \"yes, I'm here\", with each turtle's name and Turtle version), and you can send a "
-     "turtle you are linked with a short message or an invitation to one of your projects. Nothing else. It is off "
-     "unless you turn it on."],
+     "turtle you are linked with a short message, an invitation to one of your projects, or a finished piece of work "
+     "you choose to share (an artifact: a picture, video, document, table or app, up to 100 MB). Nothing else. It is "
+     "off unless you turn it on."],
     ["What is shared",
      "Each message carries only: the name you give your turtle, the Turtle version, a public code that lets the "
      "other turtle recognise yours next time, a random number, and the time. A message you send carries the words "
      "you typed (up to 500 bytes); an invitation carries the project's name, the part offered and a one-time code. "
-     "Your turtle never sends anything of its own accord: never your files, folders, prompts, chats, results, "
-     "models, keys or anything your turtle is working on."],
+     "An artifact you share carries that one file, its title and your note; its hidden details (such as where a "
+     "photo was taken, the camera, the author) are removed first unless you choose to keep them, and you see what "
+     "leaves before it goes. Your turtle never sends anything of its own accord: never your files, folders, prompts, "
+     "chats, results, models, keys or anything your turtle is working on. Only an artifact you choose to share "
+     "leaves, and only to the turtle you pick."],
     ["How messages travel",
      "Turtles linked with a code connect over the internet, directly or through a relay (see Internet connections "
      "below). Turtles linked through a shared folder, for example a shared iCloud Drive or Dropbox folder, leave small "
      "locked notes there for each other. Either way only the two linked turtles can read the messages; the relay or "
      "the folder service sees only scrambled notes (that they exist, how big they are and when they were sent). Your "
      "turtle checks for messages while Turtle is running."],
+    ["What others share with you",
+     "Artifacts a linked turtle shares with you arrive in quarantine, apart from your files and out of reach of your "
+     "turtle's tasks, after Turtle has checked them (programs, scripts, archives and documents that can run code are "
+     "refused). They open only as a preview, and shared apps only in a sealed window without internet. At most "
+     "100 MB per item and 1 GB a day from each turtle. You can choose \"Ask me first\" for any turtle, and stop "
+     "accepting from it at any time."],
     ["What an incoming ping or message can do",
      "Nothing except be recorded and shown to you as plain text. A note from another turtle cannot run anything, open or change your files, change "
      "your settings or reach your turtle's model. Notes that are too big, come too often or don't check out are "
@@ -130,6 +143,9 @@ EXPLAIN_PRIOR = ("5186cabc09b7",)
 # The 0.1.6 text (pings and internet links, no messages). Pings keep working on an agreement to it, folder and
 # internet alike; messages and invitations need the current text (a new surface needs a yes).
 EXPLAIN_PINGS_ONLY = ("2deceb36de94",)
+# The 0.1.7-0.1.8 text (pings, messages and invitations, no sharing). Pings and messages keep working on an
+# agreement to it; sharing artifacts (0.2 M3) needs the current text.
+EXPLAIN_MESSAGES = ("0a90b773d51d",)
 
 # One consent, once (owner 2026-12-17: "the additional details need to be optional"). The three lines are what a
 # person reads before agreeing; everything else (pings, projects, internet connections: the full texts above and in
@@ -138,7 +154,7 @@ CONSENT_LINES = [
     "Link your turtle with people you choose.",
     "Your Mac connects directly to people you link with; they can see your internet address.",
     "It accepts connections only from them, while needed.",
-    "You can send them short messages and project invitations.",
+    "You can send them messages and share work; what they share is kept apart.",
 ]
 NET_KEEP_PEER = 40        # the other turtle's notes kept in our private net folder (it keeps its newest 20)
 CARD_CTX = b"turtle-mesh-1|card|"
@@ -169,7 +185,8 @@ EVICT_OFFLINE = 7 * 86400   # when full, a joiner offline this long may make roo
 QUIET_S, QUIET_PULL = 3600, 900   # a joiner quiet for an hour is pulled every 15 minutes, not every 30 s
 JOINED_KEEP = 8             # a joiner's notes Jimmy keeps
 JOINED_BUDGET = {"day_bytes": 65536, "day_files": 64, "max_file": 4096}   # turtle-net per-peer budget for joiners
-AFTER = {"jobs": [], "settle": False}   # knocks/goodbyes and turtle-net settling, run by net.py after the lock
+AFTER = {"jobs": [], "settle": False}
+SHARE_JOBS = []                     # 0.2 M3: received items to check outside the lock (share.finish), then recorded   # knocks/goodbyes and turtle-net settling, run by net.py after the lock
 
 
 class Refused(Exception):
@@ -205,6 +222,18 @@ def private_home(root: Path) -> Path:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "core" / "turtle"))
     import slot                    # noqa: E402
     return slot.state_base() / slot.org_id(root) / "mesh"
+
+
+def _moved_away() -> bool:
+    """0.2 M5: exported for a move (core/turtle/dna.py): two Macs must never speak as the same turtle."""
+    try:
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "core" / "turtle"))
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "lib"))
+        import dna                    # noqa: E402
+        from organism_common import org_root
+        return dna.moved(org_root()) is not None
+    except (Exception, SystemExit):      # noqa: BLE001
+        return False
 
 
 def _in_task() -> bool:
@@ -347,6 +376,9 @@ class Store:
         fcntl.flock(self.lockf, fcntl.LOCK_EX)
         self.consent = _read(self.root / "consent.json", {"on": False})
         self.links = _read(self.root / "links.json", {})
+        if self.consent.get("on") and not self.consent.get("paused") and _moved_away():
+            self.consent["paused"] = True     # 0.2 M5: moved to another Mac; one gate for every verb (red-team M2)
+            _write(self.root / "consent.json", self.consent)
         fill_jimmy(self)
         return self
 
@@ -356,6 +388,8 @@ class Store:
             self.lockf.close()
 
     def save(self):
+        if self.consent.get("on") and not self.consent.get("paused") and _moved_away():
+            self.consent["paused"] = True     # 0.2 M5: unpause / on --agree-all / on cannot wake a moved turtle
         _write(self.root / "consent.json", self.consent)
         _write(self.root / "links.json", self.links, private=True)
 
@@ -511,6 +545,24 @@ def typed(body) -> dict:
                 and len(set(t)) == len(t) and body["avail"] in ("", "free", "busy")
                 and type(body["until"]) is int and _hex(body["sig"], 128)):
             raise Refused("bad card")
+    elif k == "offer":
+        S = _share()
+        if not (_hex(body["offer"], 16) and body["what"] in S.al.KINDS and type(body["bytes"]) is int
+                and 0 < body["bytes"] <= S.ARTIFACT_MAX and _hex(body["sha256"], 64) and type(body["chunks"]) is int
+                and isinstance(body["title"], str) and len(body["title"].encode()) <= S.TITLE_MAX
+                and isinstance(body["note"], str) and len(body["note"].encode()) <= S.NOTE_MAX
+                and isinstance(body["via"], str) and len(body["via"]) <= 19):
+            raise Refused("bad offer")
+        body.update(title=clean_name(body["title"])[:S.TITLE_MAX], note=clean_text(body["note"]),
+                    via=re.sub(r"[^0-9A-F-]", "", body["via"]))
+    elif k == "got":
+        if not (_hex(body["offer"], 16) and body["result"] in ("received", "refused", "declined")
+                and isinstance(body["why"], str) and len(body["why"]) <= 200):
+            raise Refused("bad answer")
+        body["why"] = clean_text(body["why"])
+    elif k == "withdraw":
+        if not (_hex(body["offer"], 16) and type(body["delete"]) is bool):
+            raise Refused("bad withdrawal")
     return body
 
 
@@ -798,6 +850,8 @@ def handle(st: Store, lid: str, seq: int, body: dict, blob: bytes):
             pause(st, lid, "A different turtle answered on this link (its fingerprint changed), so Turtle paused it. "
                            "If you expected this, remove the link and send a new invite.", identity=True)
             return
+        # 0.2 M3: the name the person knew it by (a link from before 0.2 keeps the name it had, not a new hello's)
+        link.setdefault("first_name", link.get("name") if link.get("peer_pub") and link.get("name") else body["name"])
         link.update(peer_pub=body["pub"], fingerprint=fp, version=body["version"])
         if link.get("name") != body["name"]:
             link["name"] = body["name"]
@@ -813,6 +867,15 @@ def handle(st: Store, lid: str, seq: int, body: dict, blob: bytes):
             send(st, lid, "pong", reply_to=body["nonce"])
         except Refused:
             pass
+        return
+    if k in ("offer", "got", "withdraw"):
+        st.save()
+        if link.get("via_jimmy") or link.get("jimmy_joined"):
+            st.log(lid, "in", k, "ignored", **meta, note="not kept on a connection through Jimmy")
+            return
+        if link["state"] != "live":
+            raise Refused("sharing needs a live link")
+        _share().handle(st, lid, body)
         return
     if k in ("msg", "invite") and (link.get("via_jimmy") or link.get("jimmy_joined")):
         st.save()                 # Jimmy's connection carries names, online state and ability cards only
@@ -868,12 +931,17 @@ def need_on(st: Store):
 
 
 def agreed_ok(st: Store, internet=False) -> bool:
-    ok = (EXPLAIN_VERSION, *EXPLAIN_PINGS_ONLY) + (() if internet else EXPLAIN_PRIOR)
+    ok = (EXPLAIN_VERSION, *EXPLAIN_MESSAGES, *EXPLAIN_PINGS_ONLY) + (() if internet else EXPLAIN_PRIOR)
     return st.consent.get("agreed") in ok
 
 
 def messages_ok(st: Store) -> bool:
     """Messages and invitations (0.1.7) need the agreement to the text that describes them."""
+    return st.consent.get("agreed") in (EXPLAIN_VERSION, *EXPLAIN_MESSAGES)
+
+
+def share_ok(st: Store) -> bool:
+    """Sharing artifacts (0.2 M3) needs the agreement to the text that describes it."""
     return st.consent.get("agreed") == EXPLAIN_VERSION
 
 
@@ -989,6 +1057,8 @@ def fill_jimmy(st) -> None:
 
 
 def cmd_on(st: Store, agree: str, name: str):
+    if _moved_away():
+        raise Refused("this turtle was moved to another Mac: the turtle there uses this identity now")
     if agree != EXPLAIN_VERSION:
         raise Refused("please read the current explanation first (`organism mesh explain`); "
                       f"agree with --agree {EXPLAIN_VERSION}")
@@ -1019,8 +1089,9 @@ def cmd_invite(st: Store, folder: str, label: str):
     secret = secrets.token_bytes(32)
     lid = new_id(st)
     st.links[lid] = {"id": lid, "role": "a", "secret": secret.hex(), "tag": tag_of(secret),
-                     "folder": check_folder(folder, st.root), "state": "waiting", "name": clean_name(label or "") or
-                     "Invited turtle", "created_at": iso()}
+                     "folder": check_folder(folder, st.root), "state": "waiting",
+                     **({"label": clean_name(label)} if clean_name(label or "") else {}),
+                     "name": clean_name(label or "") or "Invited turtle", "created_at": iso()}
     st.save()
     st.log(lid, "local", "invite", "made", folder_name=Path(folder).name[:60])
     send_hello(st, lid)
@@ -1036,6 +1107,7 @@ def cmd_join(st: Store, code: str, folder: str, label: str):
     lid = new_id(st)
     st.links[lid] = {"id": lid, "role": "b", "secret": secret.hex(), "tag": tag,
                      "folder": check_folder(folder, st.root), "state": "waiting",
+                     **({"label": clean_name(label)} if clean_name(label or "") else {}),
                      "name": clean_name(label or "") or "New turtle", "created_at": iso()}
     st.save()
     st.log(lid, "local", "join", "made", folder_name=Path(folder).name[:60])
@@ -1065,8 +1137,10 @@ def keep_message(link: dict, item: dict):
 
 
 def version_tuple(v) -> tuple:
-    m = re.match(r"([0-9]+)\.([0-9]+)\.([0-9]+)", v or "")
-    return tuple(int(x) for x in m.groups()) if m else (0, 0, 0)
+    """(major, minor, patch); '0.2' reads as (0, 2, 0). 0.1.x turtles read only X.Y.Z (a bare '0.2' is (0, 0, 0)
+    to them), so the app itself always says three parts (0.2.0)."""
+    m = re.match(r"([0-9]+)\.([0-9]+)(?:\.([0-9]+))?", v if isinstance(v, str) else "")
+    return (int(m.group(1)), int(m.group(2)), int(m.group(3) or 0)) if m else (0, 0, 0)
 
 
 def need_messages(st: Store, lid: str) -> dict:
@@ -1165,13 +1239,18 @@ def cmd_shared(st: Store, lid: str):
             projects = []
     sent = sum(1 for mm in link.get("messages") or [] if mm["dir"] == "out")
     got = sum(1 for mm in link.get("messages") or [] if mm["dir"] == "in")
-    return {"id": lid, "name": link.get("name"), "carrier": link.get("carrier", "folder"),
+    try:                       # 0.2 M6: what this connection gave you (counts from local records; value.py)
+        import value
+        val = value.tally(st).get(lid)
+    except Exception:      # noqa: BLE001  (a damaged record never hides the rest of the sheet)
+        val = None
+    return {"id": lid, "value": val, "name": link.get("name"), "carrier": link.get("carrier", "folder"),
             "fingerprint": link.get("fingerprint"), "their_version": link.get("version"),
             "since": link.get("created_at"), "last_seen": link.get("last_seen"),
             "messages_sent": sent, "messages_received": got, "projects": projects,
             "what_travels": ["your turtle's name and Turtle version", "pings and replies",
-                             "messages and project invitations you send"],
-            "never": "files, folders, prompts, chats, results, models or keys"}
+                             "messages and project invitations you send", "artifacts you choose to share"],
+            "never": "other files, folders, prompts, chats, results, models or keys"}
 
 
 # ---------------------------------------------------------------- the ability card (0.1.7 M4)
@@ -1314,6 +1393,10 @@ def cmd_sync(st: Store):
                 st.log(lid, "in", "unknown", "error", note=type(e).__name__)
             except Exception:      # noqa: BLE001
                 pass
+    try:                           # 0.2 M3: start the next offer, read arrived pieces (finished outside the lock)
+        SHARE_JOBS.extend(_share().upkeep(st))
+    except Exception as e:         # noqa: BLE001
+        st.log(None, "local", "share", "error", note=type(e).__name__)
     return {"accepted": n}
 
 
@@ -1395,6 +1478,10 @@ def public_link(link: dict) -> dict:
     keep = ("id", "name", "subtitle", "state", "fingerprint", "version", "last_seen", "last_ping", "last_pong",
             "note", "created_at")
     out = {k: link.get(k) for k in keep if link.get(k) is not None}
+    # 0.2 M3 (check M6): the name the person knew it by; a later self-chosen name is shown beside it, never instead
+    known = link.get("label") or link.get("first_name")
+    if known and link.get("name") and known != link.get("name"):
+        out["name"], out["says_name"] = known, link["name"]
     out["carrier"] = link.get("carrier", "folder") if link["state"] != "contact" else None
     # verified: the other turtle's key came inside the code-locked pairing card and its hello matched it, so the
     # fingerprint compare already happened (the code is the shared secret); folder links compare by hand
@@ -1407,6 +1494,10 @@ def public_link(link: dict) -> dict:
     if out.get("note", "").startswith("Blocked by you."):         # links paused before 0.1.7 said "Blocked"
         out["note"] = "Paused by you." + out["note"][len("Blocked by you."):]
     out["reads_messages"] = version_tuple(link.get("version")) >= MESSAGES_FROM
+    try:
+        out["reads_shares"] = _share().reads_shares(link.get("version"))
+    except Exception:              # noqa: BLE001
+        out["reads_shares"] = False
     c = link.get("card")
     if c and c.get("until", 0) > now():          # what that turtle shares about itself (a claim, not a trust mark)
         out["card"] = {f: c[f] for f in ("model", "ctx", "tools", "avail")}
@@ -1454,7 +1545,16 @@ def cmd_status(st: Store) -> dict:
             "pairing": [{"id": l["id"], "code": l.get("pair_code"), "until": l.get("pair_until")}
                         for l in st.links.values() if l["state"] == "pairing" and l.get("pair_until", 0) > now()],
             "limits": {"message_bytes": MAX_MSG, "in_per_day": IN_DAY, "out_per_day": OUT_DAY,
-                       "bad_notes_before_pause": SLIP_DAY}}
+                       "bad_notes_before_pause": SLIP_DAY},
+            "share_active": _share_active(st)}
+
+
+def _share_active(st: Store) -> bool:
+    """Something is being sent or arriving (the app syncs more often then)."""
+    try:
+        return bool(st.consent.get("on")) and _share().active(st.root)
+    except Exception:              # noqa: BLE001
+        return False
 
 
 def cmd_card(st: Store) -> dict:
@@ -1468,11 +1568,15 @@ def cmd_card(st: Store) -> dict:
 
 NEW_LINE = "New: your Mac connects directly to people you link with; they can see your internet address."
 NEW_LINE_MESSAGES = "New: you can send turtles you link with short messages and invitations to your projects."
+NEW_LINE_SHARING = ("New: you can share finished work (a picture, a video, a document, an app) with turtles you link with; "
+                    "what they share with you is checked and kept apart.")
 
 
 def new_line(st: Store) -> str:
     """The one line shown when asking once more: what is new since what this person agreed to."""
     pc = project_consent(st.root)
+    if pc.get("net_agreed") == _project().NET_EXPLAIN_VERSION and st.consent.get("agreed") in EXPLAIN_MESSAGES:
+        return NEW_LINE_SHARING
     if pc.get("net_agreed") == _project().NET_EXPLAIN_VERSION and st.consent.get("agreed") in EXPLAIN_PINGS_ONLY:
         return NEW_LINE_MESSAGES
     return NEW_LINE
@@ -1483,6 +1587,11 @@ def _project():
     return P
 
 
+def _share():
+    import share as S              # noqa: E402  (0.2 M3 sharing artifacts: offers, pieces, the quarantine hand-off)
+    return S
+
+
 def consent_version() -> str:
     P = _project()
     return hashlib.sha256(json.dumps([CONSENT_LINES, EXPLAIN_VERSION, P.EXPLAIN_VERSION,
@@ -1491,7 +1600,7 @@ def consent_version() -> str:
 
 def consent_text() -> dict:
     P = _project()
-    return {"version": consent_version(), "title": "Turtle mesh", "lines": CONSENT_LINES, "new_line": NEW_LINE_MESSAGES,
+    return {"version": consent_version(), "title": "Turtle mesh", "lines": CONSENT_LINES, "new_line": NEW_LINE_SHARING,
             "details": [{"title": "Pings", "version": EXPLAIN_VERSION,
                          "sections": [{"heading": h, "text": t} for h, t in EXPLAIN]},
                         {"title": "Projects", "version": P.EXPLAIN_VERSION,
@@ -1515,6 +1624,8 @@ def consent_current(st: Store) -> bool:
 def cmd_on_all(st: Store, agree: str, name: str):
     """The one consent: pings, projects and internet connections, each recording its own version."""
     P = _project()
+    if _moved_away():
+        raise Refused("this turtle was moved to another Mac: the turtle there uses this identity now")
     if agree != consent_version():
         raise Refused(f"read `organism mesh consent` first; agree with --agree-all {consent_version()}")
     name = clean_name(name or "") or st.consent.get("name") or project_consent(st.root).get("name") or ""
@@ -1539,6 +1650,8 @@ def cmd_switch(st: Store, on: bool):
     when everything is still agreed. Keys, links and records stay."""
     P = _project()
     need_on(st)
+    if on and _moved_away():
+        raise Refused("this turtle was moved to another Mac: the turtle there uses this identity now")
     if on and not agreed_ok(st):
         raise Refused("the explanation changed; agree again first")
     st.consent["paused"] = not on
@@ -1668,7 +1781,7 @@ def net_links(root: Path = None):
     root = root or home()
     consent = _read(root / "consent.json", {"on": False})
     links = _read(root / "links.json", {})
-    if not consent.get("on") or consent.get("paused") or consent.get("agreed") != EXPLAIN_VERSION:
+    if not consent.get("on") or consent.get("paused") or consent.get("agreed") != EXPLAIN_VERSION or _moved_away():
         return {}, False
     tags, waiting = {}, False
     for link in links.values():
@@ -1685,11 +1798,23 @@ def net_links(root: Path = None):
             continue
         peer = "b" if link["role"] == "a" else "a"
         pv = {"accept": [f"{peer}/"], "relay": b["relay"] or None}
+        serve = [f"{link['role']}/"]
+        if not link.get("via_jimmy") and link.get("state") == "live":
+            try:                   # 0.2 M3: a shared item's pieces (one offer at a time per link)
+                x = _share().net_extras(root, link)
+            except Exception:      # noqa: BLE001
+                x = {}
+            if x.get("serve"):
+                serve.append(f"{link['role']}/x/")
+            if x.get("fetch"):
+                S = _share()
+                pv["accept"].append(f"{peer}/x/")
+                pv.update(day_bytes=S.NET_DAY_BYTES, day_files=S.NET_DAY_FILES)
         if link.get("via_jimmy"):
             act = _activity(link)
             quiet = now() - (act or _ts(link.get("created_at"))) > QUIET_S
             pv.update(JOINED_BUDGET, pull_every=QUIET_PULL if quiet else 0)
-        tags[link["tag"][:20]] = {"serve": [f"{link['role']}/"], "peers": {b["endpoint"]: pv}}
+        tags[link["tag"][:20]] = {"serve": serve, "peers": {b["endpoint"]: pv}}
     return tags, waiting
 
 
@@ -2039,6 +2164,10 @@ USAGE = """usage: organism mesh <command>   (opt-in turtle-to-turtle pings and p
   messages ID [--peek]                  the messages with one turtle (marks them read unless --peek)
   invite-to ID --project P --part NAME  send a linked turtle a one-time code for a part of your internet project
   shared ID                             what this link carries and which of your projects that turtle is in
+  value [ID]                            what each connection gave you: counts worked out on this Mac from your own
+                                        records (items, opened/saved, messages, accepted parts); nothing is sent
+  share list|prepare ART|send ART --to ID [--note T] [--keep-details]|accept|decline OFFER|withdraw OFFER [--delete]
+        |ask-first ID on|off            share an artifact with a linked turtle; what others shared (0.2; share.py)
   jimmy show | connect --agree V | disconnect   connect your turtle to Jimmy (its own yes; Jimmy sees your
                                         turtle's name, online state and ability card if shared, nothing else)
   jimmy export                          this turtle's public card with its internet binding (for jimmy.json)
@@ -2145,12 +2274,24 @@ def main(argv):
                                     arg(args, "--project", ""), arg(args, "--part", ""))
             elif cmd == "shared":
                 out = cmd_shared(st, args[0] if args else "")
+            elif cmd == "value":           # 0.2 M6: what each connection gave you (counts only; nothing sent)
+                import value
+                out = value.main(st, [a for a in args if a != "--json"])
+            elif cmd == "share":           # 0.2 M3: share an artifact / what was shared (share.py; the person's only)
+                S = _share()
+                try:
+                    out = S.main(st, args[:-1] if args and args[-1] == "--json" else args)   # a note may say --json
+                except S.Refused as e:
+                    raise Refused(e.args[0] if e.args else "refused")
+                AFTER["settle"] = True     # turtle-net learns at once what to serve or fetch
             elif cmd == "sync":
                 try:
                     pulled, err = (_net().ping_upkeep(st, pull=True) if wants_net(st) else {}), None
                 except (Refused, _project().Refused) as e:   # pings here are still read if a pull fails (C1)
                     pulled, err = {}, str(e.args[0] if e.args else e)
                 out = cmd_sync(st)
+                if _share_active(st):
+                    AFTER["settle"] = True     # what turtle-net serves/fetches for a shared item may have changed
                 if pulled:
                     out["internet"] = _net().summary(pulled)
                 if err:
@@ -2192,6 +2333,16 @@ def main(argv):
                 AFTER["settle"] = True
             else:
                 raise Refused(f"unknown command {cmd}")
+        if SHARE_JOBS:                   # 0.2 M3: whole received files checked outside the lock, then recorded
+            S = _share()
+            done = [(j, S.finish(home(), j)) for j in SHARE_JOBS]
+            SHARE_JOBS.clear()
+            with Store(home()) as st:
+                for j, res in done:
+                    S.record(st, j, res)
+            if cmd == "sync" and isinstance(out, dict):
+                out["shared_in"] = sum(1 for _j, r in done if r.get("result") == "received")
+            AFTER["settle"] = True
         if AFTER["jobs"] or AFTER["settle"]:
             _net().run_after()           # knocks and goodbyes travel outside the mesh lock, then turtle-net settles
             if cmd == "jimmy" and out and "state" in out:

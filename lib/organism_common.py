@@ -161,6 +161,28 @@ def atomic_write(path: Path, text: str) -> None:
             os.close(dfd)
     except OSError:
         pass
+    _settings_written(path)
+
+
+# 0.2 M4: the organism settings the turtle's safety checks watch (core/turtle/immune.py DNA_SETTINGS). When the kit
+# writes one outside a task (the person's model choice, rename, `turtle on`, `organism pipe`), the checks record it as
+# the person's change instead of alerting (review 020 test.6 N2). Inside a task: nothing (the task's end counts it).
+_WATCHED_SETTINGS = ("registry.json", "organism.json", "open_endpoints.json")
+
+
+def _settings_written(path: Path) -> None:
+    if path.name not in _WATCHED_SETTINGS or path.parent.name != ".organism":
+        return
+    try:
+        if os.environ.get("ORGANISM_TURN") or member_session():
+            return
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "core", "turtle"))
+        import immune
+        root = path.parent.parent
+        if immune.store_exists(root):
+            immune.accept_paths(root, [f".organism/{path.name}"], "your settings")
+    except Exception:      # noqa: BLE001 -- the checks never stop a write
+        pass
 
 
 def slug_ok(s: str) -> bool:

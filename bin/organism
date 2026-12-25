@@ -5,6 +5,13 @@ HERE="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || printf %
 # shellcheck source=../lib/common.sh
 source "$HERE/../lib/common.sh"
 PY="python3 -B"
+# macOS: the app's pinned Python (python-build-standalone) carries no CA list, so its HTTPS (model finder, router,
+# package checks) could not verify any server (mac-app run 51639879043: urllib to example.com, CERTIFICATE_VERIFY_FAILED).
+# The app ships the system's trusted roots (mac/build/build_app.sh: .tools/etc/cacert.pem); unless one is set already.
+if [[ "$(uname -s)" == Darwin && -z "${SSL_CERT_FILE:-}" ]]; then
+  if [[ -r "$HERE/../.tools/etc/cacert.pem" ]]; then export SSL_CERT_FILE="$HERE/../.tools/etc/cacert.pem"
+  elif [[ -r /etc/ssl/cert.pem ]]; then export SSL_CERT_FILE=/etc/ssl/cert.pem; fi
+fi
 
 usage() {
   cat <<'EOF'

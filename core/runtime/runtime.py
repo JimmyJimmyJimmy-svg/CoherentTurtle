@@ -524,8 +524,24 @@ def use_status(root: Path, row: dict) -> dict:
         elif u == "web":
             if not c.get("browser", True):
                 why = "the owner turned the browser off"
+            elif net_locked(root):
+                why = LOCKED_WHY
         out[u] = {"granted": granted, "works": why is None, "why": why}
     return out
+
+
+LOCKED_WHY = "paused while a task in safe mode runs (it may not reach the internet); try again when it has finished"
+
+
+def net_locked(root: Path) -> bool:
+    """A network-locked turn (safe mode, or one using the person's own browser) is running now. This runtime is
+    outside the turn's sandbox, so while it runs nothing here may fetch for anyone: an app port that opened after the
+    turn started is not shut to it (review 020 RC B1). Fail closed (core/turtle/taint.locked_turn)."""
+    try:
+        import taint
+        return taint.locked_turn(root) is not None
+    except Exception:      # noqa: BLE001 -- cannot tell: locked
+        return True
 
 
 def build_hint(root: Path) -> list[str]:
@@ -700,6 +716,9 @@ class Runtime:
                     uses = q.get("uses") or []
                     if not isinstance(uses, list):
                         raise ValueError("uses must be a list")
+                    if net_locked(self.root):    # (review 020 RC B1) a new port a locked task asked for: never
+                        raise ValueError("a task in safe mode cannot ask Turtle to serve an app; the person adds it "
+                                         "(organism app add) after the task has finished")
                     row = register(self.root, str(q.get("dir") or ""), str(q.get("name") or ""),
                                    [str(u) for u in uses], by=f"task:{str(q.get('by') or '?')[:64]}")
                     ans = {"ok": True, "app": public(row, calls=False)}
@@ -900,7 +919,7 @@ class Runtime:
         srv.bind(("127.0.0.1", 0))
         srv.listen(64)
         self.proxy_port = srv.getsockname()[1]
-        threading.Thread(target=proxy_loop, args=(srv, self.stop), daemon=True, name="web-proxy").start()
+        threading.Thread(target=proxy_loop, args=(srv, self.stop, self.root), daemon=True, name="web-proxy").start()
 
 
 def clean_env(root: Path) -> dict:
@@ -936,7 +955,7 @@ def public_addr(host: str, port: int) -> tuple | None:
     return None
 
 
-def proxy_loop(srv: socket.socket, stop: threading.Event) -> None:
+def proxy_loop(srv: socket.socket, stop: threading.Event, root: Path | None = None) -> None:
     srv.settimeout(1.0)
     while not stop.is_set():
         try:
@@ -945,7 +964,7 @@ def proxy_loop(srv: socket.socket, stop: threading.Event) -> None:
             continue
         except OSError:
             return
-        threading.Thread(target=proxy_one, args=(c,), daemon=True).start()
+        threading.Thread(target=proxy_one, args=(c, root), daemon=True).start()
 
 
 def _pipe(a: socket.socket, b: socket.socket, limit: int = 200 << 20) -> None:
@@ -966,10 +985,15 @@ def _pipe(a: socket.socket, b: socket.socket, limit: int = 200 << 20) -> None:
         return
 
 
-def proxy_one(c: socket.socket) -> None:
+def proxy_one(c: socket.socket, root: Path | None = None) -> None:
     c.settimeout(30)
     up = None
     try:
+        if root is not None and net_locked(root):   # (review 020 RC B1) a locked task must not find this port
+            msg = (LOCKED_WHY + "\r\n").encode()
+            c.sendall(b"HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\nX-Turtle-Refused: safe-mode\r\n"
+                      b"Connection: close\r\nContent-Length: " + str(len(msg)).encode() + b"\r\n\r\n" + msg)
+            return
         head = b""
         while b"\r\n\r\n" not in head and len(head) < 65536:
             chunk = c.recv(4096)

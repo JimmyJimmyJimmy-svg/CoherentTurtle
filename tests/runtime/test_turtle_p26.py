@@ -342,12 +342,12 @@ def main() -> int:
           g)
     check("files: nothing outside its folders (Desktop), nothing that failed, nothing only read",
           str(home / "Desktop" / "secret.txt") not in paths and str(root / "notes" / "never.md") not in paths, paths)
-    r = org("turtle", "artifacts", "--json")
+    r = org("turtle", "files", "--json")
     gj = js(r).get("groups") or []
     check("files: listed for the app, newest first, grouped by task", r.returncode == 0 and gj and gj[0]["title"]
           == "Sort my taxes" and all(f["exists"] for f in gj[0]["files"]), r.stdout[-400:] + r.stderr)
     (root / "notes" / "summary.md").unlink()
-    gj = js(org("turtle", "artifacts", "--json")).get("groups") or []
+    gj = js(org("turtle", "files", "--json")).get("groups") or []
     check("files: a file removed since is shown as no longer there",
           any(f["name"] == "summary.md" and f["exists"] is False for f in gj[0]["files"]), gj)
     # Files tab paging (owner 2026-12-17): a page looks at (stats) only the files it lists
@@ -368,7 +368,7 @@ def main() -> int:
     check("files: a page of 21 lists 21 files, newest task first, and stats only those",
           sum(len(x["files"]) for x in pg) == 21 and pg[0]["title"] == "Take screenshots" and len(seen) <= 21,
           (sum(len(x["files"]) for x in pg), len(seen)))
-    rj = org("turtle", "artifacts", "--json", "--files", "21")
+    rj = org("turtle", "files", "--json", "--files", "21")
     n21 = sum(len(x["files"]) for x in (js(rj).get("groups") or []))
     check("files: CLI --files caps the listing", rj.returncode == 0 and n21 == 21, rj.stdout[-300:] + rj.stderr)
     check("files: no cap lists every file", sum(len(x["files"]) for x in A.listing(sd)) >= 46)

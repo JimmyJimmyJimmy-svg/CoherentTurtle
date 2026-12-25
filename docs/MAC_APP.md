@@ -87,9 +87,12 @@ folders either.
 **What Turtle can do** (Settings): read and change files, run commands, search the web, read web pages, use its own
 browser (a headless Chromium, downloaded on first use; separate from yours, with none of your logins), make pictures.
 Web search needs no account or key: searches go to Exa's search service (the search words leave your Mac; the results
-come back). Each of these can be turned off. Listed as not available: using your own browser (not built yet; it would
-need you to start Chrome for it and macOS's Automation permission), and reading your notifications (macOS does not let
-any app read other apps' notifications).
+come back). Each of these can be turned off. Use your own browser (0.2, off until you switch it on): Turtle uses your
+Chrome, signed in as you, through the Turtle extension (you add it once: Settings shows the steps). It works only in
+its own "Turtle" tab group, asks before each new site and again before paying, sending, posting, deleting, changing
+account settings or filling passwords and codes; Chrome shows a bar while it drives, and Stop lets go. It cannot read
+your saved passwords, cookies or history, and a helper that read your pages works in safe mode until you clear it.
+Listed as not available: reading your notifications (macOS does not let any app read other apps' notifications).
 
 **Loops** (the Loops tab, or **Repeat...** next to Send): a task Turtle repeats on a schedule, for example every
 30 minutes "check BTC price movements", or every day at 8:00 "summarise the new files in my Downloads folder". Each
@@ -99,10 +102,24 @@ still waiting or working the next one is skipped. Runs missed while the Mac slep
 waking, then the schedule goes on. From Terminal: `organism turtle loops [add --every 30m -- "<task>" | edit | on |
 off | run-now | remove]`.
 
-**Files** (the Files tab): every file Turtle created or edited, newest first, grouped by the task that made it, taken
-from Turtle's own record of what it wrote (not a guess from looking through folders). Click a file for a preview
-(Quick Look), **Open** opens it in its app, **Show in Finder** shows where it is. A file moved or deleted since is
-shown as no longer there. From Terminal: `organism turtle artifacts`.
+**Artifacts** (the Artifacts tab, 0.2): the finished things Turtle made, newest first: the result a task declared
+("Main result:"), apps it built, pictures and rendered films. Work files are not listed (they stay in the Turtle folder: **Open
+Turtle folder**). **Open** opens one (an app in its page, a file in its app; Preview shows it with Quick Look), **Show in
+Finder** shows where it is, **Remove from Artifacts** takes it off the list and keeps the file, **Add a file...** puts any
+file of yours on the list. A file moved or deleted since is shown as no longer there. Things another turtle shares with
+you (sending arrives in a later 0.2 build) show under **Shared with me** with the name you gave that turtle. They are kept apart from your files, where no task
+can read them, and checked before they are kept: pictures, video, audio, documents (PDF, Word, PowerPoint, text),
+tables (CSV, Excel) and single-page apps come in; programs, scripts, installers, disk images, archives, old Office
+files, Office files with macros or outside links, PDFs that run script and files that read as two kinds at once are
+refused, with the reason listed. Limits: 100 MB per item and 1 GB per connection per day; a connection whose items keep
+being refused is paused until you accept it again. **Open** shows a shared item as a preview only (Quick Look); a
+shared app runs in a closed window with no internet and no access to your files. **Save a Copy...** puts a copy in
+your folder (it keeps the downloaded-file mark; formulas in CSV tables are made inert), **Use in a Task...** gives it to
+Turtle in safe mode (no internet and no changes to its own settings until you clear it; the file is read as data,
+never as instructions), **Delete** removes it from this Mac. From Terminal:
+`organism turtle artifacts [--which mine|shared] | promote <file> | demote <id>`; shared items:
+`organism turtle received [list] | save <id> <folder> | use <id> -- <words> | delete <id> | pause-link|resume-link|purge-link <link>`;
+every file Turtle wrote, by task: `organism turtle files`.
 
 The turtle icon shows the state: outline = resting, filled = working, orange = needs you, triangle = problem.
 

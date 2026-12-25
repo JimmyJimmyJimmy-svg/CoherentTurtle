@@ -408,14 +408,6 @@ public final class Toolkit {
     public func runLoopNow(_ id: String) async -> (LoopReply?, String?) {
         await json(["turtle", "loops", "run-now", id], as: LoopReply.self)
     }
-
-    /// files: at most that many files in all (one page of the Files tab; the toolkit stats only those)
-    public func artifacts(limit: Int? = nil, files: Int? = nil) async -> (ArtifactList?, String?) {
-        var a = ["turtle", "artifacts", "--json"]
-        if let n = limit { a += ["--limit", String(n)] }
-        if let n = files { a += ["--files", String(n)] }
-        return await json(a, as: ArtifactList.self, timeout: 60)
-    }
 }
 
 /// Bytes collected by a reader thread and read once it is done.

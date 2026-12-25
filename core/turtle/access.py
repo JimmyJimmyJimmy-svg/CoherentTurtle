@@ -37,7 +37,8 @@ XDG_TOOL = [("XDG_DATA_HOME", "opencode"), ("XDG_STATE_HOME", "opencode"), ("XDG
             ("XDG_CACHE_HOME", "opencode")]
 NEVER_GRANT = ["/", "/System", "/Library", "/Applications", "/usr", "/bin", "/sbin", "/etc", "/private", "/var",
                "/dev", "/opt", "/Volumes"]
-CAPS = ("files", "commands", "web_search", "web_fetch", "browser", "pictures", "own_browser", "notifications")
+CAPS = ("files", "commands", "web_search", "web_fetch", "browser", "pictures", "own_browser", "own_browser_cloud",
+        "notifications")
 DEFAULT_ON = {"web_search": True, "web_fetch": True, "browser": True, "pictures": True}
 
 
@@ -257,6 +258,29 @@ def tool_dirs() -> list[Path]:
     return out
 
 
+def agent_config_dirs() -> list[Path]:
+    """The agent tools' config folders (where OpenCode reads its config, plugins, agents, commands, skills)."""
+    out = [HOME.resolve() / ".config" / "opencode"]
+    v = os.environ.get("XDG_CONFIG_HOME", "")
+    if v and os.path.isabs(v):
+        out.append(Path(os.path.realpath(v)) / "opencode")
+    return list(dict.fromkeys(out))
+
+
+def agent_config_forms() -> list[str]:
+    """Every spelling of those folders a path check may see: as written (also via HOME / XDG_CONFIG_HOME unresolved)
+    and resolved (/tmp is /private/tmp on macOS; links)."""
+    forms = []
+    v = os.environ.get("XDG_CONFIG_HOME", "")
+    raw = [str(HOME / ".config" / "opencode")] + ([os.path.join(v.rstrip("/"), "opencode")] if v and
+                                                   os.path.isabs(v) else [])
+    for p in raw + [str(p) for p in agent_config_dirs()]:
+        for f in (os.path.normpath(p), os.path.realpath(p)):
+            if f not in forms:
+                forms.append(f)
+    return forms
+
+
 def make_tool_dirs() -> None:
     """Create the tool folders before a sandboxed turn: the sandbox lets a tool write INSIDE them, not create their
     parents (a home without ~/.config or ~/.local/share made OpenCode stop at start with EPERM; bench v2 2026-12-21)."""
@@ -267,6 +291,15 @@ def make_tool_dirs() -> None:
             d.mkdir(mode=0o700, parents=True, exist_ok=True)
         except OSError:
             pass
+    # 0.2 M4 (review recheck7): the one file a task in safe mode may write in OpenCode's config folder is its
+    # .gitignore; a link left there would make the next turn's OpenCode write through it. Removed before every turn.
+    for d in agent_config_dirs():
+        g = d / ".gitignore"
+        if g.is_symlink():
+            try:
+                g.unlink()
+            except OSError:
+                pass
 
 
 def _q(s: str) -> str:
@@ -294,10 +327,33 @@ def _rx(p: str) -> str:
     return "".join("\\" + c if c in ".^$*+?()[]{}|\\" else c for c in p)
 
 
-def sandbox_profile(state_dir: Path, org_root: Path, kit: Path, keychain: bool = False) -> str:
+# private-state folders a task may neither read nor write, next to the mesh folder (0.2 M0 G0.1): received items wait
+# in quarantine (M2) until the person promotes them; denied before M2 exists so a task cannot pre-plant or read them
+SEALED = ("quarantine.noindex", "immune.noindex", "dna.noindex")   # immune: 0.2 M4 checks; dna: 0.2 M5 snapshots
+
+
+def received_dirs(state_dir: Path) -> list[str]:
+    """<private state>/<organism id>/received (core/turtle/quarantine.py use_in_task): readable by tainted turns only."""
+    p = state_dir.parent / "received"
+    return list(dict.fromkeys([str(p.absolute()), str(p.resolve())]))
+
+
+def sealed_dirs(state_dir: Path) -> list[str]:
+    out: list[str] = []
+    for n in SEALED:
+        p = state_dir.parent / n
+        for f in (str(p.absolute()), str(p.resolve())):
+            if f not in out:
+                out.append(f)
+    return out
+
+
+def sandbox_profile(state_dir: Path, org_root: Path, kit: Path, keychain: bool = False, tainted: bool = False,
+                    net_extra=()) -> str:
     """Seatbelt profile (SBPL) for a turn. Everything is allowed except: writing outside the allowed folders and the
     tools' own data folders; reading private folders that were not granted; the turtle's keys (mesh folders, app access
-    codes) and the Keychain. keychain=True only for a session whose own sign-in lives in the Keychain (Claude Code)."""
+    codes), the quarantine and the Keychain. keychain=True only for a session whose own sign-in lives in the Keychain
+    (Claude Code). tainted=True (core/turtle/taint.py): loopback-only network, no charter/roster/settings writes."""
     home = HOME.resolve()
     granted = [Path(f["path"]) for f in folders(state_dir)]
     writable = allowed_roots(state_dir, org_root) + tool_dirs() + [Path("/dev")]
@@ -320,7 +376,16 @@ def sandbox_profile(state_dir: Path, org_root: Path, kit: Path, keychain: bool =
     own_state = state_dir.resolve().parent.parent
     data = Path(os.environ.get("SEEDLING_DATA_HOME") or Path(os.environ.get("XDG_DATA_HOME") or home / ".local" /
                                                                       "share") / "seedling")
-    lines = ["(version 1)", "(allow default)",
+    import taint as taintmod
+    lines = ["(version 1)", "(allow default)"]
+    if tainted:                    # first: the later deny rules (mesh socket) still win over its loopback allow
+        # unix sockets only in the organism and the folders the person gave (not /tmp, ~/.cache or the per-user temp
+        # folder, where tmux, screen and ssh-agent listen: review 020 M5)
+        lines += taintmod.net_rules([org_root.resolve(), *[Path(f["path"]) for f in folders(state_dir)]])
+        # 0.2 M4: ports other programs already listen on (a local proxy or tunnel would carry data out) are shut;
+        # Turtle's own (engine, tap, browser broker, its proxy) stay (core/turtle/netproxy.block_rules)
+        lines += list(net_extra)
+    lines += [
              f"(deny file-write* (require-not (require-any {w} (subpath {_q(str(data / 'browser'))}))))",
              f"(deny file-write* (subpath {_q(str(own_state))}))",
              # the access codes of the apps Turtle serves (core/runtime): a task may read the private state, not these
@@ -328,6 +393,8 @@ def sandbox_profile(state_dir: Path, org_root: Path, kit: Path, keychain: bool =
     # the mesh folder (identity seed, link secrets, links, project keys, turtle-net's transport key): neither read nor
     # written by a task (0.1.8-test.6). Its private home next to the turtle state, and the turtle-folder place it had
     # before test.6 (until the app's first mesh command moves it; and so a task cannot plant one there to be read)
+    for q in sealed_dirs(state_dir) + received_dirs(state_dir):     # received: re-allowed for reading in safe mode
+        lines.append(f"(deny file-read* file-write* (subpath {_q(q)}))")
     for m in mesh_dirs(state_dir, org_root):
         lines.append(f"(deny file-read* file-write* (subpath {_q(m)}))")
         # turtle-net's control socket lives there: connecting to a unix socket is checked as network-outbound
@@ -341,12 +408,23 @@ def sandbox_profile(state_dir: Path, org_root: Path, kit: Path, keychain: bool =
     for b in bases:
         if '"' in b:
             continue               # (cannot be written inside an SBPL string; the subpath rules above still hold)
-        rx = _rx(b) + "/[^/]+/(mesh|mesh\\.old-[^/]*|turtle/runtime/keys)(/|$)"
+        rx = _rx(b) + "/[^/]+/(mesh|mesh\\.old-[^/]*|turtle/runtime/keys|quarantine\\.noindex|immune\\.noindex|dna\\.noindex|received)(/|$)"
         lines.append(f'(deny file-read* file-write* (regex #"^{rx}"))')
         lines.append(f'(deny network-outbound (regex #"^{rx}"))')
     o = str(org_root.resolve() / ".organism")
     if '"' not in o:               # a pre-test.6 folder that could not be removed after the move (mesh._move_old)
         lines.append(f'(deny file-read* file-write* (regex #"^{_rx(o)}/mesh\\.moved-"))')
+    # a terminal multiplexer's server runs OUTSIDE this sandbox: a task that drives it (tmux send-keys, screen -X
+    # stuff) runs commands unsandboxed. Their sockets are shut to every turn (review 020 M5; pre-existing gap)
+    lines.append('(deny network-outbound (regex #"^/private/tmp/tmux-[0-9]+/"))')
+    lines.append('(deny network-outbound (regex #"^/private/tmp/(uscreens|screens)/"))')
+    if '"' not in str(home):
+        lines.append(f'(deny network-outbound (regex #"^{_rx(str(home))}/\\.screen/"))')
+    # 0.2 M0 G0.2 (measured on macOS 15.8.3, 2026-12-24): a task may not signal anything outside itself (the app, the
+    # loop, turtle-net, another task, its parent) and may still stop its own children in any process group (agent
+    # shells start detached children; bash job control). Not covered: a grandchild in a new session, from above.
+    lines.append("(deny signal (target others))")
+    lines.append("(allow signal (target children))")
     if not keychain:
         lines.append("(deny mach-lookup " + " ".join(f'(global-name "{n}")' for n in KEYCHAIN_SERVICES) + ")")
     # the machine dir (slot lock, the pinned organism ids that name the private state) is fixed from HOME and can
@@ -354,28 +432,55 @@ def sandbox_profile(state_dir: Path, org_root: Path, kit: Path, keychain: bool =
     mdir = Path(os.environ.get("ORGANISM_MACHINE_DIR") or home / ".local" / "state" / "organism").resolve()
     if mdir != own_state and own_state not in mdir.parents:
         lines.append(f"(deny file-write* (subpath {_q(str(mdir))}))")
+    # 0.2 B: the own-browser broker's socket (the native host Chrome starts connects there): no task reaches it
+    for f in {str(mdir / "browser_own"), str((mdir / "browser_own").absolute())}:
+        lines.append(f"(deny file-read* file-write* (subpath {_q(f)}))")
+        lines.append(f"(deny network-outbound (subpath {_q(f)}))")
     # a program started through launchd, Launch Services or AppleScript runs outside this sandbox and without the
     # task's markers, so it could act as the owner (M10 recheck 2): the usual tools for that are not run from a task
     # /usr/bin/security reads Keychain items whose access list trusts it (0.1.8-test.6): never from a task
     lines.append('(deny process-exec (require-any (literal "/bin/launchctl") (literal "/usr/bin/open") '
                  '(literal "/usr/bin/osascript") (literal "/usr/bin/at") (literal "/usr/bin/crontab") '
                  '(literal "/usr/bin/security")))')
+    # review 020 RC B-B2: a COPY of those tools (or Python ctypes) reaches the same system services, so the services
+    # are shut, whatever program asks: Launch Services opening an app, file or URL (lsopen: `open`, LSOpenCFURLRef),
+    # Apple events to other apps (osascript driving Terminal), and new launchd jobs (launchctl submit/load). Every turn.
+    lines.append("(deny lsopen)")
+    lines.append("(deny appleevent-send)")
+    lines.append("(deny job-creation)")
     if priv:
         lines.append(f"(deny file-read* file-write* (require-any {' '.join(priv)}))")
     # a denied folder must not be reachable under another name: a task that renames a WRITABLE ancestor (~/.local/state
     # is a tool folder) would read <new name>/organism/<id>/mesh. So no folder above a protected one may be renamed,
     # removed or replaced (writing inside it stays allowed: that checks the new file's own path). 0.1.8-test.6
-    guarded = [own_state, state_dir.resolve() / "runtime" / "keys", *map(Path, mesh_dirs(state_dir, org_root))]
+    guarded = [own_state, state_dir.resolve() / "runtime" / "keys", *map(Path, mesh_dirs(state_dir, org_root)),
+               *map(Path, sealed_dirs(state_dir))]
     anc: list[str] = []
     for g in guarded:
         for a in [g, *g.parents]:
             if str(a) != "/" and str(a) not in anc:
                 anc.append(str(a))
     lines.append(f"(deny file-write* (require-any {' '.join(f'(literal {_q(a)})' for a in anc)}))")
+    if tainted:
+        lines += taintmod.profile_rules(org_root)
+        # 0.2 M4 (review recheck5 S1b, recheck6): the agent tools' own config folders hold what they load at start
+        # (OpenCode: config.json, opencode.json, plugins, agents, commands, tools, modes, skills, AGENTS.md): read-only
+        # in safe mode as a whole, every spelling of the path, except the .gitignore OpenCode writes at start
+        for d in agent_config_forms():
+            if '"' not in d:
+                rx = taintmod._ci(_rx(d.rstrip("/")))
+                lines.append(f'(deny file-write* (require-all (regex #"^{rx}(/|$)") '
+                             f'(require-not (regex #"^{rx}/\\.gitignore$"))))')
+        # 0.2 M2: what the person gave a task from a received item (read-only copies next to the quarantine) is
+        # readable only by a turn in safe mode, which is network-locked from its start; every other turn is denied
+        # it above (with every organism's). Last, so it wins over that deny; reading only (own_state is write-denied).
+        for f in received_dirs(state_dir):
+            lines.append(f"(allow file-read* (subpath {_q(f)}))")
     return "\n".join(lines) + "\n"
 
 
-def sandbox_prefix(state_dir: Path, org_root: Path, kit: Path, enabled: bool, keychain: bool = False) -> list[str]:
+def sandbox_prefix(state_dir: Path, org_root: Path, kit: Path, enabled: bool, keychain: bool = False,
+                   tainted: bool = False, net_extra=()) -> list[str]:
     """['sandbox-exec', '-f', <profile>] on macOS when enabled and available, else []."""
     if not enabled or sys.platform != "darwin" or not shutil.which("sandbox-exec"):
         return []
@@ -385,7 +490,7 @@ def sandbox_prefix(state_dir: Path, org_root: Path, kit: Path, enabled: bool, ke
     tmp = p.with_suffix(".tmp")
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w") as f:
-        f.write(sandbox_profile(state_dir, org_root, kit, keychain=keychain))
+        f.write(sandbox_profile(state_dir, org_root, kit, keychain=keychain, tainted=tainted, net_extra=net_extra))
     os.replace(tmp, p)
     return [shutil.which("sandbox-exec"), "-f", str(p)]
 
@@ -399,7 +504,7 @@ def caps_on(state_dir: Path) -> dict:
 
 
 def set_cap(state_dir: Path, cap: str, on: bool) -> None:
-    if cap not in ("web_search", "web_fetch", "browser", "pictures"):
+    if cap not in ("web_search", "web_fetch", "browser", "pictures", "own_browser", "own_browser_cloud"):
         raise ValueError(f"'{cap}' cannot be turned on or off (organism turtle capabilities)")
     with locked(state_dir, "capabilities"):
         d = _rj(state_dir / "capabilities.json", {})
@@ -435,10 +540,21 @@ def capabilities(state_dir: Path, env: dict, browser_status: str | None = None,
                    "sandbox (instead of Chromium's own)."},
         {"id": "pictures", "name": "Make pictures", "on": on["pictures"], "can_switch": True,
          "status": image_status or "needs_setup", "detail": "With the picture model in Settings > Pictures."},
-        {"id": "own_browser", "name": "Use your own browser", "on": False, "can_switch": False,
-         "status": "not_on_this_mac",
-         "detail": "Not built yet. It would need your permission twice: you start Chrome for it (remote debugging) "
-                   "and macOS asks you to let Turtle control it (Automation)."},
+        {"id": "own_browser", "name": "Use your own browser", "on": bool(on.get("own_browser")) and mac,
+         "can_switch": mac, "status": ("works" if on.get("own_browser") else "off") if mac else "not_on_this_mac",
+         "detail": "Turtle uses your Chrome, with your logins, through the Turtle extension. It works only in its "
+                   "own \"Turtle\" tab group, asks before each new site, and asks again before paying, sending, "
+                   "posting, deleting, changing account settings or filling passwords. Chrome shows a bar while "
+                   "Turtle drives; Stop ends it. Turtle never reads your saved passwords, cookies or history."},
+        {"id": "own_browser_cloud", "name": "Also with cloud models", "on": bool(on.get("own_browser_cloud")) and mac
+         and bool(on.get("own_browser")), "can_switch": mac and bool(on.get("own_browser")),
+         "status": ("works" if on.get("own_browser_cloud") and on.get("own_browser") else "off") if mac
+         else "not_on_this_mac",
+         "detail": "Off: only the model on your Mac uses your browser. On: Claude can use it too (Codex and Gemini "
+                   "not yet). The pages it reads go to Anthropic with the rest of the task; while it uses your "
+                   "browser the task can reach only Anthropic, and Claude's own web search is off. Turtle cannot see "
+                   "inside that connection: a page could trick the task into sending what it read to someone else's "
+                   "Anthropic account. Leave this off for banking, email and other sites where that would matter."},
         {"id": "notifications", "name": "Read your notifications", "on": False, "can_switch": False,
          "status": "not_on_this_mac",
          "detail": "macOS does not let apps read other apps' notifications. Turtle can read what you give it "

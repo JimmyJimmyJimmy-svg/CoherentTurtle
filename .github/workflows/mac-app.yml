@@ -85,6 +85,16 @@ jobs:
           rc=0; swift test --package-path mac > "$RUNNER_TEMP/checks/swift-test.log" 2>&1 || rc=$?
           grep -E "error:|failed|Executed" "$RUNNER_TEMP/checks/swift-test.log" | tail -40; exit $rc
 
+      - name: 0.2 app tests must pass (snapshots, safety, share, received, own browser, artifacts) (fails the job)
+        # the step above stays informational for older suites; the 0.2 suites in its log must each have passed
+        run: |
+          L="$RUNNER_TEMP/checks/swift-test.log"; rc=0
+          for s in DNATests SafetyTests ShareTests ReceivedTests OwnBrowserTests OwnBrowserTypedTests ArtifactsTests HeldArtifactTests; do
+            if grep -qE "Test Suite '$s' passed" "$L"; then echo "$s passed"
+            else echo "$s did NOT pass"; grep -E "$s.*(failed|error)" "$L" | head -10; rc=1; fi
+          done
+          exit $rc
+
       - name: Build the app (Swift, toolkit, pinned Python/jq/llama.cpp/OpenCode, ad-hoc signature)
         run: |
           rc=0; BUILD_NUMBER="${{ github.run_number }}" /bin/bash mac/build/build_app.sh "$RUNNER_TEMP/out" > "$RUNNER_TEMP/out/build.log" 2>&1 || rc=$?
@@ -165,6 +175,28 @@ jobs:
           cat "$RUNNER_TEMP/checks/states/index.json"
           test "$(ls "$RUNNER_TEMP/checks/states"/*.png | wc -l)" -ge 30
           ! grep -q '"ok" : "no"' "$RUNNER_TEMP/checks/states/index.json"
+
+      - name: Received-app jail - no WebRTC and no network (0.2 M2, owner decision 3; fails the job)
+        run: |
+          rc=0
+          "$RUNNER_TEMP/out/Coherent Turtle.app/Contents/MacOS/CoherentTurtle" --jail-check "$RUNNER_TEMP/checks/received_jail_webrtc.json" &
+          P=$!; for i in $(seq 90); do kill -0 $P 2>/dev/null || break; sleep 1; done
+          if kill -0 $P 2>/dev/null; then kill $P; echo "the jail check did not finish in 90 s"; rc=1; else wait $P || rc=$?; fi
+          cat "$RUNNER_TEMP/checks/received_jail_webrtc.json" || rc=1
+          grep -q '"ok" : true' "$RUNNER_TEMP/checks/received_jail_webrtc.json" || rc=1
+          exit $rc
+
+      - name: One surface, visible Share, Settings password - clicked as a person would (0.2.0-test.9; fails the job)
+        # owner 2026-12-25: the window could not be found from the menu bar, Share was right-click only, the password
+        # was not in Settings. Status-item clicks + accessibility presses on the real views (Checks.uiCheck).
+        run: |
+          rc=0
+          "$RUNNER_TEMP/out/Coherent Turtle.app/Contents/MacOS/CoherentTurtle" --ui-check "$RUNNER_TEMP/checks/ui-check.json" &
+          P=$!; for i in $(seq 150); do kill -0 $P 2>/dev/null || break; sleep 1; done
+          if kill -0 $P 2>/dev/null; then kill $P; echo "the ui check did not finish in 150 s"; rc=1; else wait $P || rc=$?; fi
+          cat "$RUNNER_TEMP/checks/ui-check.json" || rc=1
+          grep -q '"ok" : true' "$RUNNER_TEMP/checks/ui-check.json" || rc=1
+          exit $rc
 
       - name: For the website - window states at 2x with a real picture, and the measured sizes
         continue-on-error: true
@@ -269,6 +301,142 @@ jobs:
           if grep -q "skipped" "$RUNNER_TEMP/checks/test_keys_018_jimmy.log" || ! grep -q "^Ran 2 tests" "$RUNNER_TEMP/checks/test_keys_018_jimmy.log"; then
             echo "the 2 Jimmy tests did not both run"; rc=1
           fi
+          exit $rc
+
+      - name: 0.2 M0 gates - quarantine, signals, owner grants, capability taint; real sandbox attacks (fails the job)
+        # 0.2-test.1, no continue-on-error: tests/runtime/test_immune_020.py run from inside the built app
+        run: |
+          S="$RUNNER_TEMP/immune"; mkdir -p "$S"
+          ditto "$RUNNER_TEMP/out/Coherent Turtle.app" "$S/Coherent Turtle.app"
+          T="$S/Coherent Turtle.app/Contents/Resources/toolkit"
+          cp -R tests "$T/tests"
+          cd "$T"
+          rc=0; env PATH="$T/.tools/bin:$T/bin:$BASE_PATH" PYTHONDONTWRITEBYTECODE=1 python3 -B tests/runtime/test_immune_020.py -v \
+            > "$RUNNER_TEMP/checks/test_immune_020.log" 2>&1 || rc=$?
+          grep -E " \.\.\. |^Ran |^OK|^FAILED|Error|assert" "$RUNNER_TEMP/checks/test_immune_020.log" | tail -60
+          if grep -q "skipped 'needs macOS sandbox-exec'" "$RUNNER_TEMP/checks/test_immune_020.log"; then echo "the real sandbox test did not run"; rc=1; fi
+          exit $rc
+
+      - name: 0.2 M4 safety checks - alerts, DNA, proxy for locked tasks, local-port block; real sandbox (fails the job)
+        # 0.2-test.6: tests/runtime/test_immune_m4_020.py run from inside the built app (installed path, a space in it)
+        run: |
+          S="$RUNNER_TEMP/m4"; mkdir -p "$S"
+          ditto "$RUNNER_TEMP/out/Coherent Turtle.app" "$S/Coherent Turtle.app"
+          T="$S/Coherent Turtle.app/Contents/Resources/toolkit"
+          cp -R tests "$T/tests"
+          cd "$T"
+          rc=0; env PATH="$T/.tools/bin:$T/bin:$BASE_PATH" PYTHONDONTWRITEBYTECODE=1 python3 -B tests/runtime/test_immune_m4_020.py -v \
+            > "$RUNNER_TEMP/checks/test_immune_m4_020.log" 2>&1 || rc=$?
+          grep -E " \.\.\. |^Ran |^OK|^FAILED|Error|assert|\[node|\[python TLS" "$RUNNER_TEMP/checks/test_immune_m4_020.log" | tail -60
+          if grep -q "skipped 'needs macOS sandbox-exec'" "$RUNNER_TEMP/checks/test_immune_m4_020.log"; then echo "the real sandbox tests did not run"; rc=1; fi
+          exit $rc
+
+      - name: 0.2 M5 snapshots - sign, encrypt, restore, password, export + import on a second home; real sandbox (fails the job)
+        # 0.2-test.7: tests/runtime/test_dna_m5_020.py run from inside the built app (installed path, a space in it)
+        run: |
+          S="$RUNNER_TEMP/m5"; mkdir -p "$S"
+          ditto "$RUNNER_TEMP/out/Coherent Turtle.app" "$S/Coherent Turtle.app"
+          T="$S/Coherent Turtle.app/Contents/Resources/toolkit"
+          cp -R tests "$T/tests"
+          cd "$T"
+          rc=0; env PATH="$T/.tools/bin:$T/bin:$BASE_PATH" PYTHONDONTWRITEBYTECODE=1 python3 -B tests/runtime/test_dna_m5_020.py -v \
+            > "$RUNNER_TEMP/checks/test_dna_m5_020.log" 2>&1 || rc=$?
+          grep -E " \.\.\. |^Ran |^OK|^FAILED|Error|assert" "$RUNNER_TEMP/checks/test_dna_m5_020.log" | tail -60
+          if grep -q "skipped 'needs macOS sandbox-exec'" "$RUNNER_TEMP/checks/test_dna_m5_020.log"; then echo "the real sandbox test did not run"; rc=1; fi
+          exit $rc
+
+      - name: 0.2 B own browser - Turtle extension + native host + broker in a real Chrome (Chrome for Testing) (fails the job)
+        # branded Chrome ignores --load-extension (b-measure 51508114839), so the CI browser is Chrome for Testing (same
+        # engine). Prompt-injection page, fake checkout, fake message form, refused site, foreign tab, Stop
+        run: |
+          S="$RUNNER_TEMP/ownb"; mkdir -p "$S"
+          ditto "$RUNNER_TEMP/out/Coherent Turtle.app" "$S/Coherent Turtle.app"
+          T="$S/Coherent Turtle.app/Contents/Resources/toolkit"
+          cp -R tests "$T/tests"
+          npx -y @puppeteer/browsers@2 install chrome@stable --path "$S/cft" > "$RUNNER_TEMP/checks/cft-install.log" 2>&1 || true
+          CFT="$(find "$S/cft" -type f -name 'Google Chrome for Testing' -perm -u+x | head -1)"
+          echo "Chrome for Testing: $CFT"
+          cd "$T"
+          rc=0
+          env PATH="$T/.tools/bin:$T/bin:$BASE_PATH" PYTHONDONTWRITEBYTECODE=1 python3 -B tests/runtime/test_own_browser_020.py -v \
+            > "$RUNNER_TEMP/checks/test_own_browser_020.log" 2>&1 || rc=1
+          env PATH="$T/.tools/bin:$T/bin:$BASE_PATH" PYTHONDONTWRITEBYTECODE=1 OWN_BROWSER_CHROME="$CFT" \
+            python3 -B tests/runtime/test_own_browser_chrome.py -v > "$RUNNER_TEMP/checks/test_own_browser_chrome.log" 2>&1 || rc=1
+          grep -E " \.\.\. |^Ran |^OK|^FAILED|Error|assert" "$RUNNER_TEMP/checks/test_own_browser_020.log" "$RUNNER_TEMP/checks/test_own_browser_chrome.log" | tail -60
+          if [ -z "$CFT" ] || grep -q "skipped 'set OWN_BROWSER_CHROME" "$RUNNER_TEMP/checks/test_own_browser_chrome.log"; then echo "the real Chrome test did not run"; rc=1; fi
+          exit $rc
+
+      - name: 0.2 M1 Artifacts - finished outputs, kinds from content, promote/demote by the person, migration (fails the job)
+        # inside the built app (paths with a space, /var -> /private/var TMPDIR): tests/runtime/test_artifacts_020.py
+        run: |
+          S="$RUNNER_TEMP/artif"; mkdir -p "$S"
+          ditto "$RUNNER_TEMP/out/Coherent Turtle.app" "$S/Coherent Turtle.app"
+          T="$S/Coherent Turtle.app/Contents/Resources/toolkit"
+          cp -R tests "$T/tests"
+          cd "$T"
+          rc=0; env PATH="$T/.tools/bin:$T/bin:$BASE_PATH" PYTHONDONTWRITEBYTECODE=1 python3 -B tests/runtime/test_artifacts_020.py \
+            > "$RUNNER_TEMP/checks/test_artifacts_020.log" 2>&1 || rc=$?
+          grep -E "FAIL|passed" "$RUNNER_TEMP/checks/test_artifacts_020.log" | tail -40
+          exit $rc
+
+      - name: 0.2 M2 Quarantine - received items checked, kept apart, caps, the person's acts only (fails the job)
+        # inside the built app: tests/runtime/test_quarantine_020.py (xattr download mark, real macOS paths)
+        run: |
+          S="$RUNNER_TEMP/quar"; mkdir -p "$S"
+          ditto "$RUNNER_TEMP/out/Coherent Turtle.app" "$S/Coherent Turtle.app"
+          T="$S/Coherent Turtle.app/Contents/Resources/toolkit"
+          cp -R tests "$T/tests"
+          cd "$T"
+          rc=0; env PATH="$T/.tools/bin:$T/bin:$BASE_PATH" PYTHONDONTWRITEBYTECODE=1 python3 -B tests/runtime/test_quarantine_020.py \
+            > "$RUNNER_TEMP/checks/test_quarantine_020.log" 2>&1 || rc=$?
+          grep -E "FAIL|passed" "$RUNNER_TEMP/checks/test_quarantine_020.log" | tail -40
+          grep -q " passed$" "$RUNNER_TEMP/checks/test_quarantine_020.log" || { tail -30 "$RUNNER_TEMP/checks/test_quarantine_020.log"; rc=1; }
+          exit $rc
+
+      - name: 0.2 M3 Share - an artifact to a linked turtle, details removed, sealed, landing in quarantine (fails the job)
+        # inside the built app: tests/runtime/test_share_020.py; folder links always, internet links over this runner's
+        # loopback relay when the relay build of the informational turtle-net step is there
+        run: |
+          S="$RUNNER_TEMP/share"; mkdir -p "$S"
+          ditto "$RUNNER_TEMP/out/Coherent Turtle.app" "$S/Coherent Turtle.app"
+          T="$S/Coherent Turtle.app/Contents/Resources/toolkit"
+          cp -R tests "$T/tests"
+          cd "$T"
+          NB="$TURTLE_NET_TARGET-relay/debug/turtle-net"; [ -x "$NB" ] || NB="/nonexistent"
+          rc=0; env PATH="$T/.tools/bin:$T/bin:$BASE_PATH" TURTLE_NET_BIN="$NB" PYTHONDONTWRITEBYTECODE=1 \
+            python3 -B tests/runtime/test_share_020.py -v > "$RUNNER_TEMP/checks/test_share_020.log" 2>&1 || rc=$?
+          grep -E " \.\.\. |FAIL|passed|3 MB" "$RUNNER_TEMP/checks/test_share_020.log" | tail -45
+          grep -q " passed$" "$RUNNER_TEMP/checks/test_share_020.log" || { tail -30 "$RUNNER_TEMP/checks/test_share_020.log"; rc=1; }
+          if grep -q "needs turtle-net built with the relay feature" "$RUNNER_TEMP/checks/test_share_020.log"; then echo "the internet-link share tests did not run (relay build missing)"; rc=1; fi
+          exit $rc
+
+      - name: 0.2 M6 what a connection gave you - counts from local records, nothing sent (fails the job)
+        # 0.2-test.8: tests/runtime/test_value_m6_020.py run from inside the built app (two turtles on a folder link)
+        run: |
+          S="$RUNNER_TEMP/m6"; mkdir -p "$S"
+          ditto "$RUNNER_TEMP/out/Coherent Turtle.app" "$S/Coherent Turtle.app"
+          T="$S/Coherent Turtle.app/Contents/Resources/toolkit"
+          cp -R tests "$T/tests"
+          cd "$T"
+          rc=0; env PATH="$T/.tools/bin:$T/bin:$BASE_PATH" PYTHONDONTWRITEBYTECODE=1 python3 -B tests/runtime/test_value_m6_020.py -v \
+            > "$RUNNER_TEMP/checks/test_value_m6_020.log" 2>&1 || rc=$?
+          grep -E " \.\.\. |^Ran |^OK|^FAILED|Error|assert" "$RUNNER_TEMP/checks/test_value_m6_020.log" | tail -30
+          exit $rc
+
+      - name: 0.2 RC fixes - inbound checks, containment (copied open/osascript/launchctl under the real sandbox), snapshots never loosen, typed-text yes, safe-mode results held (fails the job)
+        # tests/runtime/test_rc_*_020.py from inside the built app; the real-sandbox escape test must run, not skip
+        run: |
+          S="$RUNNER_TEMP/rc"; mkdir -p "$S"
+          ditto "$RUNNER_TEMP/out/Coherent Turtle.app" "$S/Coherent Turtle.app"
+          T="$S/Coherent Turtle.app/Contents/Resources/toolkit"
+          cp -R tests "$T/tests"
+          cd "$T"; rc=0
+          for t in inbound contain dna browser artifacts; do
+            env PATH="$T/.tools/bin:$T/bin:$BASE_PATH" PYTHONDONTWRITEBYTECODE=1 python3 -B tests/runtime/test_rc_${t}_020.py -v \
+              > "$RUNNER_TEMP/checks/test_rc_${t}_020.log" 2>&1 || { echo "test_rc_${t}_020 FAILED"; rc=1; }
+            grep -E "^Ran |^OK|^FAILED|FAIL:|ERROR:|skipped" "$RUNNER_TEMP/checks/test_rc_${t}_020.log" | tail -12
+          done
+          if grep -q "skipped 'needs macOS sandbox-exec'" "$RUNNER_TEMP/checks/test_rc_contain_020.log"; then echo "the real sandbox escape test did not run"; rc=1; fi
           exit $rc
 
       - name: macOS's own check of the app (expected to refuse, not notarized yet)

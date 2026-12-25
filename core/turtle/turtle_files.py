@@ -121,6 +121,13 @@ def changed_since(before: dict, roots: list[Path]) -> list[tuple[str, str]]:
     return [(p, "created" if p not in before else "edited") for p, v in after.items() if before.get(p) != v]
 
 
+def _allowed_lexical(p: str, roots: list[Path]) -> bool:
+    """_allowed without resolving links (no file system access)."""
+    if any(part in SKIP_PARTS for part in Path(p).parts) or ".." in Path(p).parts:
+        return False
+    return any(p == str(r) or p.startswith(str(r).rstrip("/") + "/") for r in roots)
+
+
 def _allowed(p: str, roots: list[Path]) -> bool:
     if any(part in SKIP_PARTS for part in Path(p).parts):
         return False
@@ -319,11 +326,10 @@ def ranked(items: list[tuple[str, str]], roots: list[Path], tool_paths: set[str]
     return [p for _s, p in out]
 
 
-def main_result(final: str | None, files: list[str], apps: list[dict], roots: list[Path]) -> tuple[str | None, str | None]:
-    """(what Open opens, its kind: app|file) for a finished turn, or (None, None).
-    1. 'Main result: <path or app address>' in the session's last message, when it names one of this turn's files, a
-       file inside the allowed folders, or an app Turtle serves; 2. an app whose folder this turn wrote; 3. the best
-       ranked file."""
+def declared_main(final: str | None, apps: list[dict], roots: list[Path], look: bool = True) -> tuple[str | None, str | None]:
+    """The session's own 'Main result: <path or app address>' (last of its last three such lines), when it names a
+    file inside the allowed folders or an app Turtle serves: (what to open, app|file), else (None, None). Only this
+    is a DECLARED result (an artifact); main_result's fallbacks are guesses for the feed's Open."""
     by_url = {a["url"].rstrip("/"): a for a in apps if isinstance(a.get("url"), str)}
     rroots = [Path(os.path.realpath(r)) for r in roots]
     for m in reversed(MAIN_LINE.findall(final or "")[-3:]):
@@ -331,6 +337,11 @@ def main_result(final: str | None, files: list[str], apps: list[dict], roots: li
         um = re.match(r"^(https?://(?:127\.0\.0\.1|localhost):\d+)(/\S*)?$", cand)
         if um and um.group(1).replace("localhost", "127.0.0.1") in by_url:
             return um.group(1).replace("localhost", "127.0.0.1") + (um.group(2) or "/"), "app"
+        if not look and cand.startswith("/") and exists(cand) is None:      # upgrade import: never stat a file
+            p = os.path.normpath(cand)                                    # macOS would ask about (Documents...)
+            if _allowed_lexical(p, rroots) and shown(p) and Path(p).suffix.lower() not in {e.lower() for e in LAUNCH_EXT}:
+                return p, "file"
+            continue
         if cand.startswith("/") and os.path.isfile(cand) and not os.path.islink(cand) and _allowed(cand, rroots) \
                 and shown(cand) and openable(cand):
             p = os.path.normpath(cand)
@@ -340,6 +351,16 @@ def main_result(final: str | None, files: list[str], apps: list[dict], roots: li
                     rel = os.path.relpath(p, d)
                     return a["url"].rstrip("/") + "/" + ("" if rel == "index.html" else rel), "app"
             return p, "file"
+    return None, None
+
+
+def main_result(final: str | None, files: list[str], apps: list[dict], roots: list[Path]) -> tuple[str | None, str | None]:
+    """(what Open opens, its kind: app|file) for a finished turn, or (None, None).
+    1. 'Main result: <path or app address>' in the session's last message (declared_main); 2. an app whose folder
+    this turn wrote; 3. the best ranked file."""
+    got = declared_main(final, apps, roots)
+    if got[0]:
+        return got
     for a in apps:
         d = str(a.get("dir") or "").rstrip("/")
         if d and any(f.startswith(d + "/") for f in files):

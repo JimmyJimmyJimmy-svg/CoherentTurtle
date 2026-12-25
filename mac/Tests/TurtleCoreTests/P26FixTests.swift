@@ -80,21 +80,22 @@ final class P26FixTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(Toolkit.folderCheckTimeout, 60)
     }
 
-    // M2: exists null = not looked at
+    // M2: exists null = not looked at (0.2 M1: the same rule on artifacts)
     func testFileNotLookedAtIsThere() throws {
         let j = """
-        {"groups": [{"title": "T", "files": [
-          {"path": "/Users/you/Documents/a.png", "kind": "image", "action": "created", "bytes": 10, "exists": null},
-          {"path": "/Users/you/Turtle/b.png", "kind": "image", "action": "edited", "exists": true},
-          {"path": "/Users/you/Turtle/c.md", "kind": "text", "exists": false}]}]}
+        {"v": 2, "artifacts": [
+          {"id": "a", "path": "/Users/you/Documents/a.png", "kind": "image", "bytes": 10, "exists": null},
+          {"id": "b", "path": "/Users/you/Turtle/b.png", "kind": "image", "exists": true},
+          {"id": "c", "path": "/Users/you/Turtle/c.md", "kind": "document", "exists": false}]}
         """
-        let f = try JSONDecoder().decode(ArtifactList.self, from: Data(j.utf8)).groups[0].files
+        let f = try JSONDecoder().decode(ArtifactList.self, from: Data(j.utf8)).artifacts
         XCTAssertNil(f[0].exists)
         XCTAssertTrue(f[0].isThere)
         XCTAssertFalse(f[0].seenThere)                                  // no thumbnail read for it
-        XCTAssertEqual(Presenter.fileMeta(f[0]), "Created · 10 bytes")  // never "No longer there"
+        XCTAssertFalse(Presenter.artifactThumbnail(f[0], ownFolder: "/Users/you/Turtle"))
+        XCTAssertEqual(Presenter.artifactMeta(f[0]), "Picture · 10 bytes")  // never "No longer there"
         XCTAssertTrue(f[1].seenThere)
-        XCTAssertEqual(Presenter.fileMeta(f[2]), "No longer there")
+        XCTAssertEqual(Presenter.artifactMeta(f[2]), "No longer there")
     }
 
     // M7: a done task that was refused a folder still offers Allow
@@ -152,11 +153,11 @@ final class P26FixTests: XCTestCase {
         XCTAssertFalse(Presenter.runNowSkipped(nil))
     }
 
-    // m9: an install that never opened Files starts counting from the first total it reads
-    func testFilesSeenSeededFromTheFirstCount() {
-        XCTAssertEqual(Presenter.seedFilesSeen(seen: nil, total: 7), 7)
-        XCTAssertEqual(Presenter.seedFilesSeen(seen: 3, total: 7), 3)
-        XCTAssertNil(Presenter.seedFilesSeen(seen: nil, total: nil))
-        XCTAssertEqual(Presenter.filesNew(total: 9, seen: Presenter.seedFilesSeen(seen: nil, total: 7)), 2)
+    // m9: an install that never opened Artifacts starts counting from the first total it reads
+    func testArtifactsSeenSeededFromTheFirstCount() {
+        XCTAssertEqual(Presenter.seedArtifactsSeen(seen: nil, total: 7), 7)
+        XCTAssertEqual(Presenter.seedArtifactsSeen(seen: 3, total: 7), 3)
+        XCTAssertNil(Presenter.seedArtifactsSeen(seen: nil, total: nil))
+        XCTAssertEqual(Presenter.artifactsNew(total: 9, seen: Presenter.seedArtifactsSeen(seen: nil, total: 7)), 2)
     }
 }

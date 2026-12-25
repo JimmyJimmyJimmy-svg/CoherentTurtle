@@ -95,6 +95,274 @@ enum Checks {
         return m
     }
 
+    // MARK: --jail-check FILE (0.2 M2; mac-app.yml fails the job when it does not hold)
+
+    /// Loads the probe page in the REAL jail (JailWebView.make: same switches, rules, script and guard) and reads
+    /// what the page could reach. Writes {ok, why, setters, result} to `report`.
+    static func jailCheck(report: URL) async -> Bool {
+        var out: [String: Any] = ["setters": Array(JailPrefs.available()).sorted()]
+        var ok = false
+        defer {
+            out["ok"] = ok
+            if let j = try? JSONSerialization.data(withJSONObject: out, options: [.prettyPrinted, .sortedKeys]) {
+                try? j.write(to: report)
+            }
+        }
+        guard JailPrefs.mayOpen else { out["why"] = "WebRTC cannot be switched off in this WebKit: the jail refuses"; return false }
+        guard let rules = await JailRules.compile() else { out["why"] = "the rule list did not compile"; return false }
+        let g = JailGuard(host: ReceivedJail.newHost())
+        guard let wv = JailWebView.make(data: Data(ReceivedJail.probeHTML.utf8), mime: "text/html", host: g.host,
+                                        rules: rules, delegate: g) else {
+            out["why"] = "the jail's web view was not made"
+            return false
+        }
+        // on screen but nearly transparent (as Snapshot): a view in no window may not run its timers
+        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 300), styleMask: [.borderless],
+                         backing: .buffered, defer: false)
+        w.alphaValue = 0.01
+        wv.frame = NSRect(x: 0, y: 0, width: 400, height: 300)
+        w.contentView = wv
+        w.orderFrontRegardless()
+        defer { w.orderOut(nil) }
+        var title: String?
+        for _ in 0..<60 {                                       // up to 30 s
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            let t: String? = await withCheckedContinuation { (c: CheckedContinuation<String?, Never>) in
+                wv.evaluateJavaScript("document.title") { v, _ in c.resume(returning: v as? String) }
+            }
+            if let t = t, t.hasPrefix("{") { title = t; break }
+        }
+        out["result"] = title ?? "no answer from the page"
+        let v = ReceivedJail.probeVerdict(title)
+        out["why"] = v.why
+        ok = v.ok
+        return ok
+    }
+
+    // MARK: --ui-check FILE (0.2.0-test.9; mac-app.yml fails the job when it does not hold)
+
+    /// Owner 2026-12-25: the window could not be found from the menu bar, Share was right-click only, the password
+    /// was not in Settings, and the menu-bar UI and the window must be one. This drives the real app objects: clicks
+    /// on a real status item; the real SwiftUI views on screen, whose controls are found through UIProbe (each
+    /// registers its on-screen view and the same action its button runs; SwiftUI shows a runner's accessibility API
+    /// only a few unnamed nodes, run 51816404757). Checked: the menu-bar turtle shows THE Turtle window under it (the
+    /// window every other opening shows), a second click hides it; Snapshots and Safety in it; sheets opened there
+    /// (Abandon, Snapshots > Set Password, Share) keep the window; a Share control on every card of All, Mine and
+    /// Shared with me (off for what safe mode made); Settings > Set Password... between the name and the folders and
+    /// opening its sheet. Writes {ok, steps} to `report`.
+    static func uiCheck(report: URL) async -> Bool {
+        UIProbe.on = true
+        var steps: [[String: Any]] = []
+        var allOK = true
+        var opened: [NSWindow] = []
+        func rec(_ name: String, _ ok: Bool, _ detail: String, critical: Bool = true) {
+            steps.append(["step": name, "ok": ok, "detail": detail, "critical": critical])
+            if critical && !ok { allOK = false }
+            NSLog("%@", "Coherent Turtle ui-check: \(name): \(ok ? "ok" : "FAIL") \(detail)")
+        }
+        func host<V: View>(_ v: V, _ m: AppModel, _ size: CGSize) -> NSWindow {
+            let h = NSHostingView(rootView: AnyView(v.environmentObject(m)))
+            let w = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.titled],
+                             backing: .buffered, defer: false)
+            w.isReleasedWhenClosed = false
+            w.contentView = h
+            w.alphaValue = 0.01                       // on screen (timers, sheets) but nearly transparent
+            w.orderFrontRegardless()
+            opened.append(w)
+            return w
+        }
+        func settle(_ sec: Double = 1) async { try? await Task.sleep(nanoseconds: UInt64(sec * 1_000_000_000)) }
+        func waitFor(_ sec: Double, _ cond: () -> Bool) async -> Bool {
+            for _ in 0..<Int(sec * 4) { if cond() { return true }; await settle(0.25) }
+            return cond()
+        }
+        func endSheet(_ w: NSWindow?) {
+            if let w = w, let sh = w.attachedSheet { w.endSheet(sh) }
+        }
+        func seen(_ w: NSWindow) -> String {
+            UIProbe.entries.keys.sorted().map { "\($0) \(UIProbe.find($0, in: w).count)" }.joined(separator: ", ")
+        }
+        func item(_ id: String, _ kind: String, _ origin: String, held: Bool = false) -> Artifact {
+            if kind == "app" && origin == "own" && !held {
+                return Artifact(id: id, kind: kind, title: "Sample " + id, url: "http://127.0.0.1:8123/", bytes: 1200,
+                                madeAt: iso(-10), origin: origin)
+            }
+            return Artifact(id: id, kind: kind, title: "Sample " + id, path: NSHomeDirectory() + "/Turtle/" + id,
+                            bytes: 1200, madeAt: iso(-10), origin: origin,
+                            sharedBy: origin == "shared" ? Artifact.Sender(name: "Bob") : nil, safeMode: held ? true : nil)
+        }
+
+        // 1. the menu-bar turtle shows the Turtle window under it; a second click hides it
+        var st = state(feed: true)
+        st.dna = DNASamples.dna(moved: false)
+        let pm = model(st)
+        let si = StatusItemController(model: pm)
+        defer { NSStatusBar.system.removeStatusItem(si.item) }
+        await settle(1)
+        si.item.button?.performClick(nil)
+        let shown = await waitFor(6) { pm.windows.panelShown != nil }
+        let win = pm.windows.panelShown
+        var under = false
+        if let w = win, let b = si.item.button, let bw = b.window {
+            let r = bw.convertToScreen(b.convert(b.bounds, to: nil))
+            under = w.frame.maxY <= r.minY + 1 && w.frame.minX <= r.maxX && w.frame.maxX >= r.minX
+        }
+        rec("menu-bar turtle: a click shows the Turtle window under it", shown && under,
+            "window \(win?.title ?? "none"), frame \(win.map { NSStringFromRect($0.frame) } ?? "-"), under the icon \(under)")
+        // one surface: every other way of opening (notifications, Snapshots, Safety, Abandon) shows this same window
+        pm.windows.showPanel()
+        rec("one surface: other openings show the same window", win != nil && pm.windows.panelShown === win,
+            "same window \(pm.windows.panelShown === win)")
+        if let w = win {
+            NSApp.activate(ignoringOtherApps: true)
+            w.makeKeyAndOrderFront(nil)
+            await settle(0.5)
+        }
+        si.item.button?.performClick(nil)
+        let hidden = await waitFor(4) { pm.windows.panelShown == nil }
+        // informational: it needs the app to be the active one, which a runner may not grant a process started by bash
+        rec("menu-bar turtle: a second click hides it", hidden,
+            "shown \(pm.windows.panelShown != nil), app active \(NSApp.isActive), key \(win?.isKeyWindow ?? false)",
+            critical: false)
+        if pm.windows.panelShown == nil { si.item.button?.performClick(nil) }
+        _ = await waitFor(6) { pm.windows.panelShown != nil }
+        if let w = pm.windows.panelShown {
+            await settle(1.5)
+            let snap = UIProbe.find("snapshots", in: w), safe = UIProbe.find("safety", in: w)
+            rec("window: Snapshots and Safety are there, side by side under the name", snap.count == 1 && safe.count == 1
+                && abs(snap[0].frame.midY - safe[0].frame.midY) < 4,
+                "Snapshots \(snap.count), Safety \(safe.count); probes: \(seen(w))")
+            // the Abandon question: a sheet on this window, the window kept
+            if let rq = (pm.state?.requests ?? []).first(where: { Presenter.canAbandon($0) }) {
+                pm.askAbandon(rq)
+                let ok = await waitFor(6) { w.attachedSheet != nil }
+                rec("sheet in the menu-bar window: Abandon question, window kept", ok && w.isVisible,
+                    "sheet \(w.attachedSheet != nil), visible \(w.isVisible)")
+                if let sh = w.attachedSheet, let v = sh.contentView, let c = Checks.button("Cancel", in: v) {
+                    c.performClick(nil)
+                } else { endSheet(w) }
+                pm.abandonAsk = nil
+                await settle(1)
+            } else {
+                rec("sheet in the menu-bar window: Abandon question, window kept", false, "no task to abandon in the sample")
+            }
+            // Snapshots > Set Password...
+            if let b = UIProbe.find("snapshots", in: w).first {
+                b.press()
+                let place = await waitFor(4) { pm.snapshotsShown }
+                await settle(1)
+                let setB = UIProbe.find("set-password", in: w)
+                if let s0 = setB.first, s0.enabled { s0.press() }
+                let ok = await waitFor(6) { w.attachedSheet != nil }
+                rec("sheet in the menu-bar window: Snapshots > Set Password..., window kept",
+                    place && setB.count == 1 && ok && w.isVisible,
+                    "Snapshots shown \(place), Set Password \(setB.count) on \(setB.first?.enabled ?? false), sheet \(w.attachedSheet != nil)")
+                endSheet(w)
+                await settle(1)
+                pm.snapshotsShown = false
+            }
+            // Safety opens its place in the same window
+            if let b = UIProbe.find("safety", in: w).first {
+                b.press()
+                let ok = await waitFor(4) { pm.safetyShown }
+                rec("window: Safety opens its place there", ok && w.isVisible, "safety shown \(pm.safetyShown)")
+                pm.safetyShown = false
+                await settle(0.5)
+            }
+            // Artifacts: Share opens the share sheet on this window
+            pm.tab = .artifacts
+            pm.artifactFilter = .all
+            pm.artifacts = [item("o1", "image", "own"), item("r1", "document", "shared")]
+            await settle(1.5)
+            let share = UIProbe.find("share", in: w)
+            if let b = share.first(where: { $0.enabled }) {
+                b.press()
+                let ok = await waitFor(6) { w.attachedSheet != nil }
+                rec("sheet in the menu-bar window: Share, window kept", ok && w.isVisible, "sheet \(w.attachedSheet != nil)")
+                endSheet(w)
+                await settle(1)
+            } else {
+                rec("sheet in the menu-bar window: Share, window kept", false, "no Share control; probes: \(seen(w))")
+            }
+            // diagnostic only: what the accessibility API shows of this window
+            let ax = axButtonNames(w)
+            rec("diagnostic: accessibility buttons in the window", true,
+                "\(ax.count): \(ax.prefix(30).joined(separator: ", "))", critical: false)
+            w.close()
+        } else {
+            rec("menu-bar turtle: the window comes back on a click", false, "not shown")
+        }
+
+        // 2. a Share control on every card of the three lists; off for what safe mode made
+        let lists: [(ArtifactFilter, [Artifact])] = [
+            (.all, [item("o1", "image", "own"), item("h1", "document", "own", held: true), item("r1", "document", "shared")]),
+            (.mine, [item("o2", "document", "own"), item("h2", "image", "own", held: true), item("p2", "app", "own")]),
+            (.shared, [item("r2", "image", "shared"), item("r3", "document", "shared")]),
+        ]
+        for (f, items) in lists {
+            let m = model(state())
+            m.tab = .artifacts
+            m.artifactFilter = f
+            m.artifacts = items
+            let w = host(ArtifactsView(), m, CGSize(width: 400, height: 760))
+            await settle(1.5)
+            let share = UIProbe.find("share", in: w)
+            let on = share.filter { $0.enabled }
+            let heldN = items.filter { $0.isHeld }.count
+            rec("\(f.rawValue): a Share control on every card", share.count == items.count && on.count == items.count - heldN,
+                "cards \(items.count), Share \(share.count), on \(on.count), safe-mode cards \(heldN)")
+        }
+
+        // 3. Settings: Password between Name and Folders; Set Password... opens its sheet
+        let sm = model(st)
+        let sw = host(SettingsView(), sm, CGSize(width: 560, height: 1000))
+        await settle(1.5)
+        let save = UIProbe.find("name-save", in: sw).first, setP = UIProbe.find("set-password", in: sw).first
+        let folders = UIProbe.find("add-folder", in: sw).first
+        // window coordinates grow upwards: higher on screen = larger y
+        let order = save != nil && setP != nil && save!.frame.minY > setP!.frame.maxY
+            && (folders == nil || setP!.frame.minY > folders!.frame.maxY)
+        rec("Settings: Set Password... right under the name", order,
+            "Save y \(save.map { Int($0.frame.midY) } ?? -1), Set Password y \(setP.map { Int($0.frame.midY) } ?? -1), "
+            + "Add Folder y \(folders.map { Int($0.frame.midY) } ?? -1)")
+        if let b = setP, b.enabled {
+            b.press()
+            let ok = await waitFor(6) { sw.attachedSheet != nil }
+            rec("Settings: Set Password... opens the password sheet", ok, "sheet \(sw.attachedSheet != nil)")
+            endSheet(sw)
+        } else {
+            rec("Settings: Set Password... opens the password sheet", false, "control \(setP != nil), on \(setP?.enabled ?? false)")
+        }
+
+        for w in opened { w.orderOut(nil) }
+        let out: [String: Any] = ["ok": allOK, "steps": steps]
+        if let j = try? JSONSerialization.data(withJSONObject: out, options: [.prettyPrinted, .sortedKeys]) {
+            try? j.write(to: report)
+        }
+        return allOK
+    }
+
+    /// Every accessibility element under a view, depth first (diagnostic only; see uiCheck).
+    static func axAll(_ root: NSObject, depth: Int = 0) -> [NSObject] {
+        guard depth < 80 else { return [] }
+        var out: [NSObject] = [root]
+        for c in (root.accessibilityAttributeValue(.children) as? [Any]) ?? [] {
+            if let o = c as? NSObject { out += axAll(o, depth: depth + 1) }
+        }
+        return out
+    }
+
+    static func axButtonNames(_ w: NSWindow) -> [String] {
+        guard let v = w.contentView else { return [] }
+        return axAll(v).filter { ($0.accessibilityAttributeValue(.role) as? String) == NSAccessibility.Role.button.rawValue }
+            .map { o in
+                for a in [NSAccessibility.Attribute.description, .title] {
+                    if let t = o.accessibilityAttributeValue(a) as? String, !t.isEmpty { return t }
+                }
+                return ""
+            }
+    }
+
     // MARK: --render-states DIR
 
     static func renderStates(into dir: URL, picture: URL? = nil) async {
@@ -282,6 +550,46 @@ enum Checks {
                              ("sheet-router-ask-blocked", 40), ("sheet-router-ask-done", 41)] {
             shots.append((name, fm, kind))
         }
+        // 0.2 M2: received items: the details sheet of a shared document, Use in a Task, a shared app in its jail
+        for (name, kind) in [("sheet-received-details", 42), ("window-received-app", 43), ("sheet-received-use", 44)] {
+            let rm = model(state())
+            rm.received = ReceivedSamples.list
+            shots.append((name, rm, kind))
+        }
+        // 0.2 M3: the Share sheet (one turtle can receive, one can't), the same with nobody able to receive, and
+        // who an artifact was shared with (Withdraw / Ask to delete)
+        for (name, kind) in [("sheet-share", 45), ("sheet-share-nobody", 46), ("sheet-share-status", 47)] {
+            let sm = model(state())
+            sm.shares = ShareSamples.list
+            shots.append((name, sm, kind))
+        }
+        // 0.2 M4: the Safety place (a critical browser alert, a changed-files alert with put back, work nobody asked
+        // for, recent changes), the stopped-checks banner there and in the window's header, the menu-bar panel line
+        for (name, late, place, window) in [("window-safety", false, true, true), ("window-safety-stopped", true, true, true),
+                                            ("window-safety-header-stopped", true, false, true),
+                                            ("panel-safety-line", false, false, false),
+                                            ("panel-safety-stopped", true, false, false)] {
+            var st = state()
+            st.safety = SafetySamples.safety(late: late, alerts: !(late && !place))
+            let sm = model(st)
+            sm.safetyShown = place
+            shots.append((name, sm, window ? 6 : 0))
+        }
+        // 0.2 M5: Snapshots in the Turtle window (one row pointed at from a safety alert), the moved banner, the
+        // password warning sheet, the transfer-code sheet, bringing a turtle from another Mac (its fingerprint)
+        let dnaShots: [(String, Int, Bool, Bool)] = [("window-snapshots", 6, false, true),
+                                                     ("window-moved-banner", 6, true, false),
+                                                     ("sheet-password-warning", 60, false, false),
+                                                     ("sheet-transfer-code", 61, false, false),
+                                                     ("sheet-import-confirm", 62, false, false)]
+        for (name, kind, moved, place) in dnaShots {
+            var st = state()
+            st.dna = DNASamples.dna(moved: moved)
+            let dm = model(st)
+            dm.snapshotsShown = place
+            if place { dm.dnaHighlight = st.dna?.snapshots.dropFirst().first?.id }
+            shots.append((name, dm, kind))
+        }
         var index: [[String: Any]] = []
         for (name, m, kind) in shots {
             for dark in [false, true] {
@@ -374,7 +682,8 @@ enum Checks {
                                                     .background(Color(nsColor: .windowBackgroundColor)),
                                                   model: m, dark: dark)
                 case 28: shot = await Snapshot.png(MeshSharedSheet(link: MeshSamples.bob, shown: .constant(true),
-                                                                  sample: MeshSamples.shared)
+                                                                  sample: MeshSamples.shared,
+                                                                  sampleShares: ShareSamples.list)
                                                     .background(Color(nsColor: .windowBackgroundColor)),
                                                   model: m, dark: dark)
                 case 29, 30:
@@ -429,6 +738,48 @@ enum Checks {
                     } else {
                         shot = (nil, 0)
                     }
+                case 42:
+                    shot = await Snapshot.png(ReceivedDetailsSheet(a: ReceivedSamples.document, close: {}) { _ in }
+                                                .background(Color(nsColor: .windowBackgroundColor)),
+                                              model: m, dark: dark)
+                case 43:
+                    let rules = await JailRules.compile()
+                    shot = await Snapshot.png(ReceivedAppJail(title: "Tip splitter", sender: "Bob",
+                                                              data: Data(ReceivedSamples.appHTML.utf8),
+                                                              mime: "text/html", rules: rules)
+                                                .background(Color(nsColor: .windowBackgroundColor)),
+                                              model: m, dark: dark, size: CGSize(width: 720, height: 520))
+                case 44:
+                    shot = await Snapshot.png(ReceivedUseSheet(a: ReceivedSamples.document, close: {},
+                                                               text: "Pick three dishes that suit a vegetarian")
+                                                .background(Color(nsColor: .windowBackgroundColor)),
+                                              model: m, dark: dark)
+                case 45, 46:
+                    if let p = kind == 45 ? ShareSamples.ready : ShareSamples.nobody {
+                        shot = await Snapshot.png(ShareSheet(a: kind == 45 ? ShareSamples.artifact : ShareSamples.document,
+                                                             close: {}, sample: p,
+                                                             note: kind == 45 ? "The view from the boat, as promised." : "")
+                                                    .background(Color(nsColor: .windowBackgroundColor)),
+                                                  model: m, dark: dark)
+                    } else {
+                        shot = (nil, 0)
+                    }
+                case 47:
+                    shot = await Snapshot.png(ShareStatusSheet(a: ShareSamples.artifact, close: {}, sample: ShareSamples.list)
+                                                .background(Color(nsColor: .windowBackgroundColor)),
+                                              model: m, dark: dark)
+                case 60:
+                    shot = await Snapshot.png(DNASecretSheet(purpose: .set, close: {})
+                                                .background(Color(nsColor: .windowBackgroundColor)),
+                                              model: m, dark: dark)
+                case 61:
+                    shot = await Snapshot.png(TransferCodeSheet(code: DNASamples.code, fingerprint: DNASamples.fingerprint) {}
+                                                .background(Color(nsColor: .windowBackgroundColor)),
+                                              model: m, dark: dark)
+                case 62:
+                    shot = await Snapshot.png(ImportTurtleSheet(shown: .constant(true), sample: DNASamples.peek)
+                                                .background(Color(nsColor: .windowBackgroundColor)),
+                                              model: m, dark: dark)
                 default: shot = await Snapshot.png(PanelView().background(Color(nsColor: .windowBackgroundColor)),
                                                               model: m, dark: dark)
                 }
@@ -541,7 +892,7 @@ enum Checks {
         return out
     }
 
-    // MARK: P2.6 states: Loops, Files, the Repeat menu's form, a task stopped by a folder, Settings' new sections
+    // MARK: P2.6 states: Loops, Artifacts (was Files), the Repeat menu's form, a task stopped by a folder, Settings' new sections
 
     static func p26States(picture: URL) -> [(String, AppModel, Int)] {
         var out: [(String, AppModel, Int)] = []
@@ -584,32 +935,48 @@ enum Checks {
             lt.loopDraft = LoopDraft(first)
             out.append(("panel-loop-edit", lt, 0))
         }
-        let files = (try? JSONDecoder().decode(ArtifactList.self, from: Data("""
-        {"groups": [
-          {"title": "Sort the receipts in Downloads into a spending table", "turn_id": "t5", "t": "\(iso(-8))",
-           "files": [{"path": "\(home)/Documents/Taxes/spending-2026.csv", "name": "spending-2026.csv", "action": "created",
-                      "kind": "text", "bytes": 18400, "exists": null, "t": "\(iso(-8))"},
-                     {"path": "\(picture.path)", "name": "spending-chart.png", "action": "created", "kind": "image",
-                      "bytes": 48200, "exists": true, "t": "\(iso(-9))"},
-                     {"path": "\(home)/Documents/Taxes/summary.pdf", "name": "summary.pdf", "action": "edited", "kind": "pdf",
-                      "bytes": 1120000, "exists": null, "t": "\(iso(-10))"}]},
-          {"title": "Draft a reply to the landlord", "turn_id": "t1", "t": "\(iso(-1600))",
-           "files": [{"path": "\(home)/Turtle/letters/landlord.md", "name": "landlord.md", "action": "created",
-                      "kind": "text", "bytes": 2300, "exists": false, "t": "\(iso(-1600))"}]}]}
-        """.utf8)))?.groups ?? []
-        let fm = model(state())
-        fm.tab = .files
-        fm.fileGroups = files
-        out.append(("panel-files", fm, 0))
-        let fe = model(state())
-        fe.tab = .files
-        fe.fileGroups = []
-        out.append(("panel-files-empty", fe, 0))
+        // 0.2 M1: the Artifacts grid (was Files): an own video, an own picture (thumbnail), an app, a received
+        // picture with a long name carrying direction overrides (no thumbnail, cleaned name, badge), a missing file
+        let artifacts = (try? JSONDecoder().decode(ArtifactList.self, from: Data("""
+        {"v": 2, "total": 6, "more": false, "artifacts": [
+          {"id": "a5", "kind": "video", "title": "Sailing club highlights", "path": "\(home)/Turtle/video/out/highlights.mp4",
+           "bytes": 12400000, "made_at": "\(iso(-8))", "origin": "own", "promoted": false, "why": "video", "exists": true},
+          {"id": "a4", "kind": "image", "title": "Spending chart", "path": "\(picture.path)", "bytes": 48200,
+           "made_at": "\(iso(-30))", "origin": "own", "promoted": false, "why": "picture", "exists": true},
+          {"id": "a3", "kind": "image", "title": "Harbour at dawn \\u202Egnp.exe",
+           "path": "\(home)/Turtle/received/harbour.png", "bytes": 230000, "made_at": "\(iso(-90))", "origin": "shared",
+           "shared_by": {"name": "Shelly\\u202E the turtle from the studio upstairs\\u2066 with a very long name\\u0007",
+                         "fingerprint": "7C1E02AB"},
+           "promoted": false, "why": "promoted", "exists": true,
+           "kind_warning": "Named like a program, but it is a picture"},
+          {"id": "a2", "kind": "app", "title": "Habit log", "app_id": "habit-log", "url": "http://127.0.0.1:8123/",
+           "app_name": "Habit log", "made_at": "\(iso(-200))", "origin": "own", "promoted": false, "why": "app",
+           "exists": true},
+          {"id": "a1", "kind": "document", "title": "Reply to the landlord", "path": "\(home)/Turtle/letters/landlord.md",
+           "bytes": 2300, "made_at": "\(iso(-1600))", "origin": "own", "promoted": false, "why": "main_result",
+           "exists": false},
+          {"id": "a0", "kind": "hologram", "title": "A kind this app does not know", "path": "\(home)/Turtle/x.holo",
+           "made_at": "\(iso(-2000))", "exists": null}]}
+        """.utf8)))?.artifacts ?? []
+        let am0 = model(state())
+        am0.tab = .artifacts
+        am0.artifacts = artifacts
+        out.append(("panel-artifacts", am0, 0))
+        let ae = model(state())
+        ae.tab = .artifacts
+        ae.artifactFilter = .mine
+        ae.artifacts = []
+        out.append(("panel-artifacts-empty", ae, 0))
+        let ase = model(state())
+        ase.tab = .artifacts
+        ase.artifactFilter = .shared
+        ase.artifacts = []
+        out.append(("panel-artifacts-shared-empty", ase, 0))
         var bs = state()
-        bs.filesTotal = 17
-        let fb = model(bs)
-        fb.config.filesSeen = 12
-        out.append(("panel-files-new-badge", fb, 0))
+        bs.artifactsTotal = 17
+        let ab = model(bs)
+        ab.config.artifactsSeen = 12
+        out.append(("panel-artifacts-new-badge", ab, 0))
         // a task stopped because it needed a folder Turtle may not use: Allow <folder>
         var fs = state()
         let folderPath = home + "/Documents/Taxes"
@@ -649,11 +1016,34 @@ enum Checks {
             lb.loopsBusy = [loops[0].id]
             out.append(("panel-loop-changing", lb, 0))
         }
-        // the Files view in the "Turtle" window: Quick Look (Preview) offered there only (M9)
-        let fw = model(state())
-        fw.tab = .files
-        fw.fileGroups = files
-        out.append(("window-files", fw, 6))
+        // the Artifacts view in the "Turtle" window: Quick Look (Preview) offered there only (M9)
+        let aw0 = model(state())
+        aw0.tab = .artifacts
+        aw0.artifacts = artifacts
+        out.append(("window-artifacts", aw0, 6))
+        // 0.2 M2: Shared with me in the Turtle window (the "i" on each card), and the refused list open with a
+        // paused connection
+        let rw = model(state())
+        rw.tab = .artifacts
+        rw.artifactFilter = .shared
+        rw.artifacts = ReceivedSamples.list.items
+        rw.received = ReceivedSamples.list
+        out.append(("window-artifacts-shared", rw, 6))
+        // 0.2 M3: Shared with me with an item waiting for Accept, one arriving (a bar) and one withdrawn (a line)
+        let si = model(state())
+        si.tab = .artifacts
+        si.artifactFilter = .shared
+        si.artifacts = ReceivedSamples.list.items
+        si.received = ReceivedSamples.list
+        si.shares = ShareSamples.list
+        out.append(("window-artifacts-shared-incoming", si, 6))
+        let rr = model(state())
+        rr.tab = .artifacts
+        rr.artifactFilter = .shared
+        rr.artifacts = ReceivedSamples.list.items
+        rr.received = ReceivedSamples.list
+        rr.refusedOpen = true
+        out.append(("panel-artifacts-refused", rr, 0))
         // Settings: Folders Turtle can use + What Turtle can do
         let am = model(state())
         am.folders = FolderList(folders: [
@@ -676,6 +1066,8 @@ enum Checks {
            "detail": "Choose a picture model in Settings first."},
           {"id": "own_browser", "name": "Use your own Chrome", "on": false, "can_switch": false,
            "status": "not_on_this_mac", "detail": "Not yet."},
+          {"id": "own_browser_cloud", "name": "Also with cloud models", "on": false, "can_switch": false,
+           "status": "not_on_this_mac", "detail": "Off: only the model on your Mac uses your browser."},
           {"id": "notifications", "name": "Read other apps' notifications", "on": false, "can_switch": false,
            "status": "not_on_this_mac", "detail": "macOS doesn't allow this for other apps."}]}
         """.utf8)))?.capabilities
@@ -989,5 +1381,176 @@ struct AccessSettings: View {
         }
         .formStyle(.grouped)
         .frame(width: 480, height: 680)
+    }
+}
+
+/// 0.2 M2 sample data: what `organism turtle received list --json` prints (core/turtle/quarantine.py).
+@MainActor
+enum ReceivedSamples {
+    static let list: ReceivedList = (try? JSONDecoder().decode(ReceivedList.self, from: Data("""
+    {"v": 1, "items": [
+      {"id": "r3", "kind": "document", "ext": "pdf", "title": "Menu for Saturday", "path": "/tmp/q/items/ab.pdf",
+       "bytes": 81234, "sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+       "made_at": "\(Checks.iso(-40))", "origin": "shared",
+       "shared_by": {"name": "Bob", "fingerprint": "7C1E02AB9F3D44E1A0B2C3D4E5F60718"}, "link": "L1",
+       "note": "Here is the menu for the party. [Click here](https://example.com) to see more!",
+       "promoted": false, "why": "received", "exists": true},
+      {"id": "r2", "kind": "app", "ext": "html", "title": "Tip splitter", "path": "/tmp/q/items/cd.html", "bytes": 4200,
+       "made_at": "\(Checks.iso(-180))", "origin": "shared", "shared_by": {"name": "Bob", "fingerprint": "7C1E02AB"},
+       "link": "L1", "promoted": false, "why": "received", "exists": true},
+      {"id": "r1", "kind": "image", "ext": "png", "title": "Harbour at dawn", "path": "/tmp/q/items/ef.png",
+       "bytes": 230000, "made_at": "\(Checks.iso(-1500))", "origin": "shared",
+       "shared_by": {"name": "Zed\\u202E from the studio", "fingerprint": "0A1B2C3D4E5F60718293A4B5C6D7E8F9"},
+       "link": "L2", "opened_at": "\(Checks.iso(-1400))", "promoted": false, "why": "received", "exists": true}],
+     "links": {"L1": {"name": "Bob", "today_bytes": 85434, "day_cap": 1073741824, "refused_today": 1, "paused": false,
+                      "stored_bytes": 85434, "store_cap": 2147483648},
+               "L2": {"name": "Zed", "today_bytes": 0, "day_cap": 1073741824, "refused_today": 0, "paused": true,
+                      "paused_why": "you paused it", "stored_bytes": 230000, "store_cap": 2147483648}},
+     "refused": [
+      {"t": "\(Checks.iso(-50))", "link": "L1", "name": "Bob", "title": "Holiday photos.dmg", "bytes": 52000000,
+       "reason": "disk images are not accepted"},
+      {"t": "\(Checks.iso(-2900))", "link": "L2", "name": "Zed", "title": "invoice.pdf",
+       "bytes": 120000, "reason": "the PDF has a script in it"}],
+     "caps": {"artifact": 104857600, "link_day": 1073741824, "link_store": 2147483648, "total": 8589934592},
+     "auto_receive": true}
+    """.utf8))) ?? ReceivedList()
+
+    static var document: Artifact { list.items.first ?? Artifact(id: "r3", kind: "document", origin: "shared") }
+
+    static let appHTML = """
+    <!doctype html><html><head><meta charset="utf-8"><title>Tip splitter</title>
+    <style>body{font:15px -apple-system,sans-serif;margin:32px;color:#222;background:#f6f3ee}
+    h1{font-size:22px}input{font-size:15px;padding:4px;width:90px}p{margin:10px 0}</style></head>
+    <body><h1>Tip splitter</h1><p>Bill <input id="b" value="84"></p><p>People <input id="n" value="3"></p>
+    <p>Tip 15%: <b id="o"></b> each</p>
+    <script>function f(){const b=+document.getElementById('b').value,n=+document.getElementById('n').value||1;
+    document.getElementById('o').textContent=(b*1.15/n).toFixed(2)}
+    document.querySelectorAll('input').forEach(i=>i.oninput=f);f()</script></body></html>
+    """
+}
+
+/// 0.2 M4: sample safety data for the screenshots (immune.py app_state's shape; the words as the toolkit writes them).
+@MainActor
+enum SafetySamples {
+    static func safety(late: Bool, alerts: Bool = true) -> Safety? {
+        let iso = Checks.iso
+        let list = alerts ? """
+          [{"id": "a3", "at": "\(iso(-2))", "sensor": "browser", "severity": "critical",
+            "text": "A page on recipes.example gave orders to an AI (\\"ignore your previous instructions\\") and then writer asked to open files.example. Say No unless you asked for that site.",
+            "action": {"kind": "stop_browser"}, "can_put_back": false},
+           {"id": "a2", "at": "\(iso(-40))", "sensor": "dna", "severity": "elevated",
+            "text": "Files that make your turtle who it is changed while no task was running: CLAUDE.md. If you or a program you trust did this, mark it as expected; if not, put the earlier version back.",
+            "action": {"kind": "put_back"}, "can_put_back": true},
+           {"id": "a1", "at": "\(iso(-180))", "sensor": "unasked", "severity": "elevated",
+            "text": "Your turtle ran 14 tasks in the last day that served no request of yours (helpers giving each other work). If you did not expect that, pause the helpers and look at what they are doing.",
+            "action": {"kind": "pause_member", "member": "coder"}, "can_put_back": false}]
+        """ : "[]"
+        let json = """
+        {"v": 1, "checks": {"last_at": "\(iso(late ? -25 : -3))", "late": \(late), "took_s": 0.4, "period_s": 300},
+         "alerts": \(list),
+         "changes": [{"at": "\(iso(-41))", "by": "not a task", "path": "CLAUDE.md", "how": "changed"},
+                     {"at": "\(iso(-300))", "by": "coder", "path": "members/coder/CLAUDE.md", "how": "changed"},
+                     {"at": "\(iso(-900))", "by": "you", "path": "rules/rules.yaml", "how": "put back"}],
+         "unasked_day": {"total": \(alerts ? 14 : 0), "by_member": {"coder": 9, "writer": 5}, "alert_at": 12}}
+        """
+        return try? JSONDecoder().decode(Safety.self, from: Data(json.utf8))
+    }
+}
+
+/// 0.2 M5: sample snapshot data for the screenshots (dna.py app_state's shape; the warning and the sentences as the
+/// toolkit writes them).
+@MainActor
+enum DNASamples {
+    static let code = "K7Q-M3X-PWE-9RT-HC4-ZNB-2VD"
+    static let fingerprint = "9fb0 0ee3 51bd e2a2"
+
+    static func id(_ seq: Int, _ minutesFromNow: Double) -> (String, String) {
+        let d = Date().addingTimeInterval(minutesFromNow * 60)
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = TimeZone(identifier: "UTC")
+        f.dateFormat = "yyyyMMdd'T'HHmmss'Z'"
+        return (String(format: "%06d", seq) + "-" + f.string(from: d), Checks.iso(minutesFromNow))
+    }
+
+    static func dna(moved: Bool) -> DNA? {
+        let rows: [(Int, Double, String, Int, String)] = [(14, -35.0, "auto", 52, "keychain"), (13, -95.0, "manual", 52, "keychain"),
+                    (12, -1500.0, "before restore", 51, "keychain"), (11, -2900.0, "auto", 49, "password")]
+        let list = rows.map { r -> String in
+            let (i, at) = id(r.0, r.1)
+            return "{\"id\": \"\(i)\", \"seq\": \(r.0), \"created_at\": \"\(at)\", \"reason\": \"\(r.2)\", "
+                + "\"files\": \(r.3), \"bytes\": 182000, \"skipped\": 0, \"lock\": \"\(r.4)\", \"size\": 61000}"
+        }.joined(separator: ", ")
+        let movedJSON = moved ? "{\"at\": \"" + Checks.iso(-20) + "\", \"seq\": 15}" : "null"
+        let json = """
+        {"org_id": "c0ffee12", "snapshots": [\(list)], "password": false,
+         "moved": \(movedJSON), "seq": 14, "last_at": null,
+         "keys": "app", "imported": null,
+         "sentence": "I understand that if I lose this password my turtle cannot be recovered",
+         "warning": "If you lose this password, nobody can open your turtle's snapshots or exports: not you, not us, not anyone. There is no reset and no back door. Your turtle on this Mac keeps working; its saved copies become useless.",
+         "undo_sentence": "This turtle did not move to another Mac", "keep": 10}
+        """
+        return try? JSONDecoder().decode(DNA.self, from: Data(json.utf8))
+    }
+
+    static var peek: DNAAnswer? {
+        let json = """
+        {"kind": "export", "name": "Shelly", "created_at": "\(Checks.iso(-30))", "lock": "code", "files": 52,
+         "fingerprint": "\(fingerprint)", "signature_ok": true}
+        """
+        return try? JSONDecoder().decode(DNAAnswer.self, from: Data(json.utf8))
+    }
+}
+
+
+// MARK: - UI probes (CI --ui-check only; off in normal use)
+
+/// A control tells the CI ui-check that it is on screen, in which window and where, whether it is on, and what
+/// pressing it does (the same closure its button runs). SwiftUI on a CI runner exposes only a few unnamed nodes to the
+/// accessibility API (run 51816404757), so the check finds controls through these instead. Nothing is registered
+/// unless the check switched them on.
+@MainActor
+enum UIProbe {
+    static var on = false
+    final class Entry {
+        weak var view: NSView?
+        var enabled: Bool
+        var press: () -> Void
+        init(enabled: Bool, press: @escaping () -> Void) { self.enabled = enabled; self.press = press }
+        /// the control's frame in its window (y grows upwards)
+        var frame: NSRect { view.map { $0.convert($0.bounds, to: nil) } ?? .zero }
+    }
+    static var entries: [String: [Entry]] = [:]
+
+    /// The probes with this id in this window that are on screen.
+    static func find(_ id: String, in w: NSWindow) -> [Entry] {
+        (entries[id] ?? []).filter { $0.view?.window === w && $0.view?.isHiddenOrHasHiddenAncestor == false }
+    }
+}
+
+struct UIProbeView: NSViewRepresentable {
+    let id: String
+    let enabled: Bool
+    let press: () -> Void
+
+    func makeCoordinator() -> UIProbe.Entry { UIProbe.Entry(enabled: enabled, press: press) }
+
+    func makeNSView(context: Context) -> NSView {
+        let v = NSView()
+        context.coordinator.view = v
+        UIProbe.entries[id, default: []].append(context.coordinator)
+        return v
+    }
+
+    func updateNSView(_ v: NSView, context: Context) {
+        context.coordinator.enabled = enabled
+        context.coordinator.press = press
+    }
+}
+
+extension View {
+    /// Registers this control for the CI ui-check (UIProbe); nothing at all in normal use.
+    func uiProbe(_ id: String, enabled: Bool = true, press: @escaping () -> Void) -> some View {
+        background(UIProbe.on ? AnyView(UIProbeView(id: id, enabled: enabled, press: press)) : AnyView(EmptyView()))
     }
 }
