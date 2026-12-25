@@ -431,7 +431,8 @@ def sandbox_profile(state_dir: Path, org_root: Path, kit: Path, keychain: bool =
     # processes outside it (the app, the loop, turtle-net, the engine, the live tap, the network proxy, the browser
     # broker, another task, which runs in a sandbox of its own) stay refused. Stated limit: the turn's own runner and
     # agent (organism water, run_session.py, OpenCode/Claude) run inside this sandbox too, so a task can stop them; that
-    # only ends its own turn early (its time limit, cost meter, leftover sweep and safe-mode marks run outside).
+    # only ends its own turn early and skips the runner's session-end checks (context guard, plan-gate end check);
+    # its time limit, cost meter, leftover sweep and safe-mode marks run outside.
     # Measured: tests/runtime/test_build_run_021.py (mac-app, fails the job).
     lines.append("(allow signal (target same-sandbox))")
     if not keychain:

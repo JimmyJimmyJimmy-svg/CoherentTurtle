@@ -320,18 +320,18 @@ class Proxy(Base):
 
 class Forwarding(Base):
     def test_block_rules(self):
-        with mock.patch.object(netproxy, "listen_scan", return_value=({8080, 5000, 12345, 22}, False)):
+        with mock.patch.object(netproxy, "_scan", return_value=({8080, 5000, 12345, 22}, set())):
             r = netproxy.block_rules({12345, None})          # lsof only: the common proxy ports are shut too
         want = sorted({53, 5000, 8080, 22} | set(netproxy.PROXY_PORTS))
         self.assertEqual(r, [f'(deny network-outbound (remote ip "localhost:{p}"))' for p in want])
-        with mock.patch.object(netproxy, "listen_scan", return_value=({5000, 12345, 22}, True)):
+        with mock.patch.object(netproxy, "_scan", return_value=({5000, 12345, 22}, {5000, 12345, 22})):
             r = netproxy.block_rules({12345})                # trusted scan (0.2.1): dev ports 8080/8888 left open
         want = sorted(({22, 5000} | set(netproxy.PROXY_PORTS)) - {8080, 8888})
         self.assertEqual(r, [f'(deny network-outbound (remote ip "localhost:{p}"))' for p in want])
-        with mock.patch.object(netproxy, "listen_scan", return_value=({5000, 22}, True)):
+        with mock.patch.object(netproxy, "_scan", return_value=({5000, 22}, {5000, 22})):
             r = netproxy.block_rules({12345})                # Turtle's own listener not seen: scan not trusted
         self.assertIn('(deny network-outbound (remote ip "localhost:8080"))', r)
-        with mock.patch.object(netproxy, "listen_scan", return_value=(None, False)):
+        with mock.patch.object(netproxy, "_scan", return_value=(None, set())):
             r = netproxy.block_rules({8080})
         self.assertNotIn('(deny network-outbound (remote ip "localhost:8080"))', r)
         self.assertIn('(deny network-outbound (remote ip "localhost:1080"))', r)

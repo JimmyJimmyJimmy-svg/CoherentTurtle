@@ -284,6 +284,12 @@ def listeners() -> set[int] | None:
 def listen_scan() -> tuple[set[int] | None, bool]:
     """(ports, whole_machine): whole_machine is True when netstat (macOS) or ss (Linux) was read, which list every
     user's and root's sockets; lsof alone sees only this user's."""
+    ports, sys_ports = _scan()
+    return ports, bool(sys_ports)
+
+
+def _scan() -> tuple[set[int] | None, set[int]]:
+    """(all ports seen, the ports netstat/ss listed: empty when they failed or listed nothing)."""
     import shutil
     import subprocess
 
@@ -294,20 +300,20 @@ def listen_scan() -> tuple[set[int] | None, bool]:
             return None
         return None if need_ok and r.returncode != 0 else r.stdout
     found: set[int] | None = None
-    whole = False
+    whole: set[int] = set()
     ns = shutil.which("netstat") or ("/usr/sbin/netstat" if os.path.exists("/usr/sbin/netstat") else None)
     if sys.platform == "darwin" and ns:
         out = run([ns, "-anv", "-p", "tcp"], True)      # "tcp4  0  0  127.0.0.1.8080  *.*  LISTEN ..."
         if out is not None:
             found = _ports_from(out, r"^tcp\S*\s+\d+\s+\d+\s+\S*?[.:](\d+)\s+\S+\s+LISTEN")
-            whole = bool(found)       # a listing with no listener at all is not believed (format change, failure)
+            whole |= found            # a listing with no listener at all is not believed (format change, failure)
     ss = shutil.which("ss")
     if sys.platform != "darwin" and ss:
         out = run([ss, "-ltnH"], True)                  # "LISTEN 0 128 127.0.0.1:8080 0.0.0.0:*"
         if out is not None:
             got = _ports_from(out, r"^\S+\s+\d+\s+\d+\s+\S*:(\d+)\s")
             found = (found or set()) | got
-            whole = bool(got)
+            whole |= got
     lsof = shutil.which("lsof") or ("/usr/sbin/lsof" if os.path.exists("/usr/sbin/lsof") else None)
     if lsof:
         out = run([lsof, "-nP", "-iTCP", "-sTCP:LISTEN", "-Fn"])
@@ -332,13 +338,14 @@ def block_rules(keep) -> list[str]:
     A local proxy or tunnel of another program can then not carry the task's data out. Ports a task opens itself
     (its own dev server) stay reachable. DNS on this Mac (port 53) and the common proxy ports are always shut, except
     the dev-server ports 8080 and 8888 when the scan is trusted: it read every user's listeners (netstat/ss, exit 0)
-    and saw one of Turtle's own listeners (`keep`; the proxy always listens). 0.2.0 shut 8080/8888 always, so a task's
+    and listed one of Turtle's own listeners (`keep`; the proxy always listens). 0.2.0 shut 8080/8888 always, so a task's
     own server there was unreachable to its own tests (owner 2026-12-25). Stated residual: a proxy another program
     starts on 8080 or 8888 AFTER the task started is not shut."""
     keep = {int(k) for k in keep if k}
-    ports, whole = listen_scan()
+    ports, sys_ports = _scan()
     seen = set(ports) if ports is not None else set()
-    trusted = whole and (not keep or bool(keep & seen))
+    # trusted only when netstat/ss itself listed one of Turtle's own listeners (lsof always sees those: same user)
+    trusted = bool(keep & sys_ports)
     shut = seen | {53} | set(PROXY_PORTS)
     if trusted:
         shut -= set(DEV_PORTS) - seen

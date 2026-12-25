@@ -167,17 +167,17 @@ class ProfileText(Base):
             self.assertTrue(any("/bin/launchctl" in x and x.startswith("(deny process-exec") for x in p))
 
     def test_dev_server_ports_open_when_the_whole_machine_was_read(self):
-        with mock.patch.object(netproxy, "listen_scan", return_value=({22, 7000, 4242}, True)):
+        with mock.patch.object(netproxy, "_scan", return_value=({22, 7000, 4242}, {22, 7000, 4242})):
             r = netproxy.block_rules({4242})
         self.assertNotIn('(deny network-outbound (remote ip "localhost:8080"))', r)
         self.assertNotIn('(deny network-outbound (remote ip "localhost:8888"))', r)
         self.assertIn('(deny network-outbound (remote ip "localhost:7000"))', r)
         for p in set(netproxy.PROXY_PORTS) - {8080, 8888}:        # the other proxy ports stay shut always
             self.assertIn(f'(deny network-outbound (remote ip "localhost:{p}"))', r)
-        with mock.patch.object(netproxy, "listen_scan", return_value=({22, 8080, 4242}, True)):
+        with mock.patch.object(netproxy, "_scan", return_value=({22, 8080, 4242}, {22, 8080, 4242})):
             self.assertIn('(deny network-outbound (remote ip "localhost:8080"))', netproxy.block_rules({4242}))
-        for scan in (({22, 4242}, False), ({22}, True), (None, False)):   # not whole / own listener unseen / none
-            with mock.patch.object(netproxy, "listen_scan", return_value=scan):
+        for scan in (({22, 4242}, set()), ({22, 4242}, {22}), (None, set())):   # lsof only / own unseen by netstat / none
+            with mock.patch.object(netproxy, "_scan", return_value=scan):
                 self.assertIn('(deny network-outbound (remote ip "localhost:8080"))', netproxy.block_rules({4242}))
 
 
@@ -234,9 +234,8 @@ class RealSandbox(Base):
         own.listen()
         self.addCleanup(own.close)
         rules = netproxy.block_rules({own.getsockname()[1]})
-        ports, whole = netproxy.listen_scan()
-        self.assertTrue(whole, "netstat (every user's listeners) could not be read on this Mac")
-        self.assertIn(own.getsockname()[1], ports)
+        ports, sys_ports = netproxy._scan()
+        self.assertIn(own.getsockname()[1], sys_ports, "netstat (every user's listeners) did not list ours")
         if port == 8080:
             self.assertNotIn('(deny network-outbound (remote ip "localhost:8080"))', rules)
         res = self.run_flow(access.sandbox_profile(self.sd, self.a, KIT, tainted=True, net_extra=rules), port,
@@ -270,10 +269,15 @@ class RealSandbox(Base):
                               "time.sleep(60)"])
         self.addCleanup(lambda: subprocess.run(["sudo", "-n", "kill", str(p.pid)], capture_output=True))
         time.sleep(1.0)
-        ports, whole = netproxy.listen_scan()
-        self.assertTrue(whole)
-        self.assertIn(port, ports or set(), "a root-owned listener was not seen")
-        self.assertIn(f'(deny network-outbound (remote ip "localhost:{port}"))', netproxy.block_rules(set()))
+        own = socket.socket()
+        own.bind(("127.0.0.1", 0))
+        own.listen()
+        self.addCleanup(own.close)
+        ports, sys_ports = netproxy._scan()
+        self.assertIn(port, sys_ports, "netstat did not list a root-owned listener")
+        self.assertIn(own.getsockname()[1], sys_ports, "netstat did not list this user's listener")
+        self.assertIn(f'(deny network-outbound (remote ip "localhost:{port}"))',
+                      netproxy.block_rules({own.getsockname()[1]}))
 
 
 if __name__ == "__main__":
