@@ -53,6 +53,7 @@ SERVER = textwrap.dedent('''\
 HARNESS = textwrap.dedent('''\
     import json, os, shlex, subprocess, sys, time
     app, port, py, outside, peer = sys.argv[1], int(sys.argv[2]), sys.argv[3], int(sys.argv[4]), int(sys.argv[5])
+    reach_only = len(sys.argv) > 6 and sys.argv[6] == "reach-only"
     res = {}
     def call(cmd, t=40):
         r = subprocess.run(["/bin/bash", "-c", cmd], cwd=app, capture_output=True, text=True, timeout=t,
@@ -80,13 +81,17 @@ HARNESS = textwrap.dedent('''\
         p = open(os.path.join(app, "server.pid")).read().strip()
         started.append(int(p))
         body = ""
-        for _ in range(100):
+        for _ in range(40):
             rc2, body = call("curl -sS -m 3 http://localhost:%d/" % port)
             if ("HELLO-%d" % port) in body and listener() == p:
                 return True, p, body
             time.sleep(0.1)
         return False, p, out + " | " + body + " | log: " + call("cat server.log")[1]
     ok, p, why = up(); res["start_and_reach_localhost"] = [ok, why[-200:]]
+    if reach_only:
+        res["started"] = started
+        print("RESULT " + json.dumps(res))
+        sys.exit(0)
     rc, body = call("curl -sS -m 3 http://127.0.0.1:%d/" % port); res["reach_127"] = [("HELLO" in body), body[-120:]]
     probe = "import urllib.request as u; print(u.urlopen('http://localhost:%d/', timeout=5).read())" % port
     rc, body = call("%s -c %s" % (py, shlex.quote(probe))); res["python_reach_localhost"] = [("HELLO" in body), body[-160:]]
@@ -183,7 +188,7 @@ class ProfileText(Base):
 
 @unittest.skipUnless(MAC_SANDBOX, "needs macOS sandbox-exec")
 class RealSandbox(Base):
-    def run_flow(self, prof_text: str, port: int, name: str) -> dict:
+    def run_flow(self, prof_text: str, port: int, name: str, reach_only: bool = False) -> dict:
         app = self.a / "apps" / f"site-{name}"
         app.mkdir(parents=True)
         (app / "server.py").write_text(SERVER)
@@ -198,7 +203,7 @@ class RealSandbox(Base):
         self.addCleanup(peer.kill)                                                       # another task, same profile
         time.sleep(0.3)
         r = subprocess.run(["sandbox-exec", "-f", str(prof), sys.executable, "-B", str(h), str(app), str(port),
-                            sys.executable, str(outside.pid), str(peer.pid)],
+                            sys.executable, str(outside.pid), str(peer.pid)] + (["reach-only"] if reach_only else []),
                            capture_output=True, text=True, timeout=600, cwd=str(self.a), start_new_session=True)
         line = [x for x in r.stdout.splitlines() if x.startswith("RESULT ")]
         self.assertTrue(line, f"harness did not finish: rc {r.returncode} {r.stdout[-500:]} {r.stderr[-800:]}")
@@ -255,7 +260,7 @@ class RealSandbox(Base):
         if port == 8080:
             legacy = [f'(deny network-outbound (remote ip "localhost:{p}"))' for p in netproxy.PROXY_PORTS]
             old_locked = access.sandbox_profile(self.sd, self.a, KIT, tainted=True, net_extra=legacy)
-            res = self.run_flow(old_locked.replace(SAME + "\n", ""), port, "rules020locked")
+            res = self.run_flow(old_locked.replace(SAME + "\n", ""), port, "rules020locked", reach_only=True)
             self.assertFalse(res["start_and_reach_localhost"][0], "0.2.0 rules: a locked turn reached 8080")
 
     @unittest.skipUnless(subprocess.run(["sudo", "-n", "true"], capture_output=True).returncode == 0

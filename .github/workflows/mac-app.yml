@@ -36,7 +36,7 @@ concurrency:
 jobs:
   app:
     runs-on: ${{ inputs.runner || 'macos-15' }}
-    timeout-minutes: 60
+    timeout-minutes: 80          # 0.2.1: the green 0.2.0 run took 57 min (51832394370); 0.2.1 adds a build-and-run step
     env:
       BASE_PATH: /usr/bin:/bin:/usr/sbin:/sbin
       FETCH_CACHE: ${{ github.workspace }}/../fetch-cache
