@@ -448,7 +448,8 @@ struct ArtifactCard: View {
         .accessibilityAction { primary() }
     }
 
-    /// Share (visible, never hidden) and More (the right-click menu as a button).
+    /// Share (visible, never hidden) and More (the right-click menu as a button). A click in this row never does the
+    /// card's own click (a greyed-out Share must not open the item instead).
     var actionRow: some View {
         HStack(spacing: 6) {
             shareButton
@@ -460,6 +461,8 @@ struct ArtifactCard: View {
                 .help("More: everything you can do with it (the same as right-click)")
                 .accessibilityLabel("More")
         }
+        .contentShape(Rectangle())
+        .onTapGesture {}
     }
 
     var shareButton: some View {

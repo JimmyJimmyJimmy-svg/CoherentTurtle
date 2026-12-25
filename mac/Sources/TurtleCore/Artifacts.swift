@@ -173,7 +173,7 @@ public enum ArtifactFilter: String, CaseIterable, Identifiable {
 public enum ArtifactAct: Equatable {
     case open, preview, reveal, remove
     case jail, details, save, use, delete
-    /// 0.2 M3: share with a linked turtle (own and received items, the Turtle window only: Share.canShare), and
+    /// 0.2 M3: share with a linked turtle (own and received items: Share.cardShare), and
     /// who it was shared with
     case share, shareStatus
 }

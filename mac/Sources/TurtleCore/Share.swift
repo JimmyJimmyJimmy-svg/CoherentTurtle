@@ -332,10 +332,6 @@ public enum Share {
 
     public static func bytesLeft(_ note: String) -> Int { noteMax - note.utf8.count }
 
-    /// Whether "Share..." is offered for this card: only in the Turtle window (the sheet needs an ordinary window),
-    /// for own items and received ones (reshare) that are still there.
-    public static func canShare(_ a: Artifact, window: Bool) -> Bool { window && a.isThere }
-
     /// 0.2.0-test.9 (owner 2026-12-25: right-click only could not be found): what the VISIBLE Share control on a card
     /// (and in an opened item's details) shows. It is never hidden: on, or off with the reason as its help text.
     /// Nothing is sent from here: the sheet is where the person chooses and presses Send, and it explains how to

@@ -184,16 +184,6 @@ final class ShareTests: XCTestCase {
         XCTAssertNil(Share.realPathNote(bare, cardPath: "/x"))
     }
 
-    func testCanShare() {
-        let own = Artifact(id: "a", kind: "image", path: "/x.png", origin: "own")
-        let got = Artifact(id: "b", kind: "document", path: "/q/b.pdf", origin: "shared")
-        let gone = Artifact(id: "c", path: "/y", exists: false)
-        XCTAssertTrue(Share.canShare(own, window: true))
-        XCTAssertTrue(Share.canShare(got, window: true))                 // reshare
-        XCTAssertFalse(Share.canShare(own, window: false))               // never from the menu-bar panel
-        XCTAssertFalse(Share.canShare(gone, window: true))
-    }
-
     /// 0.2.0-test.9 (owner 2026-12-25): the visible Share control on every card of All, Mine and Shared with me;
     /// never hidden; off with why for what safe mode made and what is gone.
     func testVisibleShareOnEveryCard() {

@@ -102,10 +102,15 @@ final class Windows {
         model.safetyShown = safety
         model.snapshotsShown = snapshots && !safety
         // an ordinary window: Quick Look may take the keyboard here without closing it (review M9)
-        if panel == nil { panel = make("", PanelView().environment(\.inPanelWindow, true)) }
+        if panel == nil {
+            panel = make("", PanelView().environment(\.inPanelWindow, true))
+            // shown on the desktop (Space) where the menu-bar turtle was clicked, also over a full-screen app
+            panel?.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
+        }
         panel?.title = model.turtleName
         model.focusTask = focusTask
-        let under = !panel!.isVisible && placeUnderStatusItem(panel!)
+        let away = panel!.isVisible && !panel!.isOnActiveSpace
+        let under = (!panel!.isVisible || away) && placeUnderStatusItem(panel!)
         show(panel!, place: !under)
     }
 
@@ -138,7 +143,8 @@ final class Windows {
         f.origin.y = r.minY - f.height - 4
         if let vis = (bw.screen ?? NSScreen.main)?.visibleFrame {
             f.origin.x = max(vis.minX + 4, min(f.origin.x, vis.maxX - f.width - 4))
-            f.origin.y = max(vis.minY, min(f.origin.y, vis.maxY - f.height))
+            // the top (title bar, tabs) always on screen; only a window taller than the screen runs off the bottom
+            f.origin.y = min(vis.maxY - f.height, max(vis.minY, f.origin.y))
         }
         w.setFrame(f, display: false)
         return true
@@ -159,6 +165,7 @@ final class StatusItemController: NSObject {
         super.init()
         item.button?.target = self
         item.button?.action = #selector(click)
+        item.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
         item.button?.setAccessibilityLabel(Brand.name)
         model.windows.statusButton = item.button
         refresh()
@@ -174,7 +181,30 @@ final class StatusItemController: NSObject {
         item.button?.toolTip = model.turtleName
     }
 
-    @objc func click() { model.windows.togglePanelFromStatusItem() }
+    /// A click shows or hides the window; a right-click (or Control-click) offers the window and Quit, also before
+    /// setup is done (setup has no Quit of its own until something fails).
+    @objc func click() {
+        let e = NSApp.currentEvent
+        if e?.type == .rightMouseUp || e?.modifierFlags.contains(.control) == true {
+            let menu = NSMenu()
+            let open = NSMenuItem(title: "Open \(model.turtleName)", action: #selector(openWindow), keyEquivalent: "")
+            open.target = self
+            menu.addItem(open)
+            menu.addItem(.separator())
+            let quit = NSMenuItem(title: "Quit \(Brand.name)", action: #selector(quit), keyEquivalent: "q")
+            quit.target = self
+            menu.addItem(quit)
+            item.menu = menu
+            item.button?.performClick(nil)       // shows the menu under the turtle
+            item.menu = nil                       // a left click shows the window again
+            return
+        }
+        model.windows.togglePanelFromStatusItem()
+    }
+
+    @objc func openWindow() { model.windows.showPanel() }
+
+    @objc func quit() { model.quit() }
 }
 
 /// Draws a view into a PNG without the screen (CI screenshots of every window state; no screen-recording grant).

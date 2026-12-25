@@ -424,6 +424,7 @@ struct SafeModeSection: View {
         problem = r.ok ? nil : "That didn't work: \(r.message)"
         await load()
         await m.refreshSafety()
+        if r.ok { await m.loadArtifacts() }     // cards made in safe mode lose the mark (and Share turns on) now
     }
 }
 

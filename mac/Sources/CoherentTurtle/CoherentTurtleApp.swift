@@ -14,6 +14,12 @@ struct CoherentTurtleApp: App {
     /// SwiftUI needs a scene: an empty Settings scene, never shown (no app menu: LSUIElement).
     var body: some Scene {
         Settings { EmptyView() }
+            .commands {
+                // Cmd-, opens the real Settings window (never the empty scene)
+                CommandGroup(replacing: .appSettings) {
+                    Button("Settings...") { model.windows.showSettings() }.keyboardShortcut(",", modifiers: .command)
+                }
+            }
     }
 }
 
@@ -64,7 +70,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// menu-bar turtle, or setup when it is not set up yet.
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         Task { @MainActor in AppModel.shared.windows.showPanel() }      // showPanel shows setup before first run
-        return true
+        return false                                                     // nothing else for macOS to do
     }
 
     /// Quitting with a downloaded update: Sparkle installs it as the app quits, so first stop what runs from inside

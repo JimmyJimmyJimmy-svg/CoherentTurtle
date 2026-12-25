@@ -167,7 +167,6 @@ final class AppModel: ObservableObject {
     @Published var refusedOpen = false {
         didSet { if refusedOpen && !oldValue && !preview { Task { await self.loadReceived() } } }
     }
-    /// a received-item action chosen in the menu-bar window, done by the Turtle window (sheets need it)
     /// what an action on a received item did ("Saved to ~/Desktop/Menu.pdf"), shown under the Artifacts header
     @Published var artifactsFlash: String?
     /// a mesh action chosen in the menu-bar window, done by the Turtle window (sheets need an ordinary window)
@@ -797,16 +796,14 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// A panel was opened (none was showing before): show Now unless a loop form is open, and read the tab shown.
+    /// The window came on screen (none was showing before): read the tab shown. Since 0.2.0-test.9 the window keeps
+    /// the tab it had, like any window (the old menu-bar popover started on Now each time; with one window that
+    /// reset also undid "Shared with me" from a notice and the tab after an opened file covered the window).
     func panelVisibilityChanged() {
         let showing = panelShowing
         defer { panelWasShowing = showing }
         guard showing, !panelWasShowing, !preview else { return }
-        if tab != .now && loopDraft == nil {
-            tab = .now                      // review m10: the task box first; didSet reads the tab
-        } else {
-            Task { await self.tabOpened() }
-        }
+        Task { await self.tabOpened() }
     }
 
     /// Artifacts added since the Artifacts tab was last opened (nil = nothing to say).

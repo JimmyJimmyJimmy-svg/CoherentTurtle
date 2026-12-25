@@ -1288,7 +1288,7 @@ struct SettingsView: View {
                     Button("Save") { Task { await m.setTurtleName(m.nameDraft) } }
                         .disabled(bad || (Presenter.cleanName(typed) ?? Presenter.defaultName) == m.turtleName)
                 }
-                Text(bad ? Presenter.nameRule : m.nameError ?? "Shown in the menu bar panel, notifications and messages. "
+                Text(bad ? Presenter.nameRule : m.nameError ?? "Shown in the Turtle window, notifications and messages. "
                      + "Leave it empty for \(Presenter.defaultName).")
                     .font(.caption).foregroundColor(bad || m.nameError != nil ? .red : .secondary)
                     .fixedSize(horizontal: false, vertical: true)
