@@ -302,15 +302,16 @@ swarm continue. Your answer is run next.
   sites. Codex and Gemini: not yet. While such a task runs, Turtle's own apps cannot read the web either (an app's web
   reads are refused until the task ends) and no new app is served, so a task cannot route the internet through them.
 - **Safe mode** (a helper that read a received item or pages in your browser): besides no internet, it cannot change
-  its instructions, Turtle's settings, git hooks or git settings (`git init` fails; `git add` and `git commit` work),
-  `.envrc` or editor settings; what it made is marked **Made in safe mode** in Artifacts and opens only as a preview
+  its instructions, Turtle's settings, git's own hooks and settings (`git init` fails; `git add` and `git commit`
+  work), the common hook managers' files, `.envrc` or editor settings. Other tools can still run files it wrote (a
+  project's scripts, lint configs), so look at what a safe-mode helper changed before you commit or run it; what it made is marked **Made in safe mode** in Artifacts and opens only as a preview
   (or in the sealed window for a page) and cannot be shared until you clear safe mode. Clear it under Safety (the
   shield) > In safe mode, or `organism turtle clear-taint <helper>`, which lists the files it lets go. Clear it only if
   you trust what the helper read: a file or page can still have steered what it made. In your browser, a site you
   already allowed can still receive data a page talked the helper into putting in the address itself (not in `?...`,
   which waits for your yes), and a link or redirect can reach a site you never allowed before Turtle pauses to ask:
   allow sites in safe mode with that in mind. If a helper is cleared while its task is still running, what that task
-  makes stays marked; clear it again after the task ends.
+  makes stays marked; clear it again after the task ends (`organism turtle clear-taint <helper>` in Terminal).
 - **Programs that start other programs** (on a Mac, every task): a task cannot open apps, files or web pages through
   macOS (`open`, AppleScript, launch jobs), also not from a copy of those programs, so it cannot start something
   outside its sandbox. A task run by Claude Code signed in with your Claude account still reaches the Keychain

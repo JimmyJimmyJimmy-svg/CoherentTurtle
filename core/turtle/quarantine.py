@@ -720,8 +720,8 @@ def _ct_bad(ct: str) -> bool:
 
 def _field_bad(instr: str) -> bool:
     """A Word field is judged by its FIRST word (HYPERLINK "mailto:...import..." and MERGEFIELD Quote are fine)."""
-    w = instr.strip().lstrip("\\").split(None, 1)
-    return bool(w) and w[0].upper().strip('"') in FIELD_BAD_KEYS
+    m = re.match(r'[\s"\\\u00a0]*([A-Za-z]+)', instr)   # the first word, also when a quote follows it at once
+    return bool(m) and m.group(1).upper() in FIELD_BAD_KEYS
 
 
 def _xml_elems(raw: bytes, local: str) -> list[dict]:
