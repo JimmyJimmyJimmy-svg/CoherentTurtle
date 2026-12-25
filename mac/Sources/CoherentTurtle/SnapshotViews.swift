@@ -238,12 +238,13 @@ struct SnapshotsButton: View {
         Button {
             if m.snapshotsShown && !m.safetyShown { m.snapshotsShown = false } else { m.showSnapshots() }
         } label: {
-            Image(systemName: "clock.arrow.circlepath")
-                .font(.system(size: 15))
-                .foregroundColor(.secondary)
+            HStack(spacing: 3) {
+                Image(systemName: "clock.arrow.circlepath").foregroundColor(.secondary)
+                Text(DNAWords.title)
+            }
         }
-        .buttonStyle(.borderless)
-        .help(m.snapshotsShown ? "Back to \(m.turtleName)" : DNAWords.title)
+        .buttonStyle(.bordered)
+        .help(m.snapshotsShown ? "Back to \(m.turtleName)" : "Snapshots and the password")
         .accessibilityLabel(DNAWords.title)
     }
 }
@@ -509,21 +510,8 @@ struct SnapshotsView: View {
     var passwordSection: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text("Password").font(.caption).foregroundColor(.secondary).textCase(.uppercase)
-            if dna?.password == true {
-                Label("Snapshots are protected with your password.", systemImage: "lock.fill").font(.callout)
-                HStack(spacing: 6) {
-                    Button("Change Password...") { sheet = .secret(.change) }
-                    Button("Remove Password...") { sheet = .secret(.remove) }
-                }
-                .controlSize(.small)
-            } else {
-                Text(DNAWords.passwordTitle).font(.callout)
-                Button("Set Password...") { sheet = .secret(.set) }.controlSize(.small)
-            }
-            Text(DNAWords.passwordNote).font(.caption).foregroundColor(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            PasswordControls { sheet = .secret($0) }
         }
-        .disabled(m.dnaBusy != nil || dna?.orgId == nil)
     }
 
     @ViewBuilder var heldSection: some View {
@@ -652,6 +640,56 @@ struct SnapshotRow: View {
                 .fixedSize(horizontal: false, vertical: true)
             if highlighted {
                 Text("The newest snapshot from before the safety alert.").font(.caption).foregroundColor(.accentColor)
+            }
+        }
+    }
+}
+
+/// The password's state and its buttons (Set / Change / Remove), on Snapshots and in Settings right under the
+/// turtle's name (owner 2026-12-25: "Should be right under turtle name"). Both open the same DNASecretSheet: the
+/// same warning, typed sentence and rules; nothing new.
+struct PasswordControls: View {
+    @EnvironmentObject var m: AppModel
+    let open: (DNASecretPurpose) -> Void
+
+    var dna: DNA? { m.state?.dna }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if dna?.password == true {
+                Label("Snapshots are protected with your password.", systemImage: "lock.fill").font(.callout)
+                HStack(spacing: 6) {
+                    Button("Change Password...") { open(.change) }
+                    Button("Remove Password...") { open(.remove) }
+                }
+                .controlSize(.small)
+            } else {
+                Text(DNAWords.passwordTitle).font(.callout)
+                Button("Set Password...") { open(.set) }.controlSize(.small)
+            }
+            Text(DNAWords.passwordNote).font(.caption).foregroundColor(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .disabled(m.dnaBusy != nil || dna?.orgId == nil)
+    }
+}
+
+/// Settings > Password (under Name): PasswordControls with its own sheet host (Settings is an ordinary window), and
+/// a way to Snapshots, where the password is used.
+struct PasswordSettingsSection: View {
+    @EnvironmentObject var m: AppModel
+    @State var sheet: SnapshotSheet?
+
+    var body: some View {
+        Section("Password") {
+            PasswordControls { sheet = .secret($0) }
+            Button("Open Snapshots") { m.windows.showPanel(snapshots: true) }
+                .buttonStyle(.link).font(.caption)
+                .help("The password locks snapshots and copies for another Mac")
+        }
+        .sheet(item: $sheet) { s in
+            if case .secret(let p) = s {
+                DNASecretSheet(purpose: p, close: { sheet = nil }).environmentObject(m)
             }
         }
     }

@@ -336,6 +336,32 @@ public enum Share {
     /// for own items and received ones (reshare) that are still there.
     public static func canShare(_ a: Artifact, window: Bool) -> Bool { window && a.isThere }
 
+    /// 0.2.0-test.9 (owner 2026-12-25: right-click only could not be found): what the VISIBLE Share control on a card
+    /// (and in an opened item's details) shows. It is never hidden: on, or off with the reason as its help text.
+    /// Nothing is sent from here: the sheet is where the person chooses and presses Send, and it explains how to
+    /// link when no turtle can receive (noRecipientHint).
+    public enum CardShare: Equatable {
+        case on
+        case off(String)
+    }
+
+    public static let heldShareWhy = "Made in safe mode: it can't be shared until you clear it in Safety > In safe mode."
+    public static let goneShareWhy = "It is no longer there, so it can't be shared."
+
+    public static func cardShare(_ a: Artifact) -> CardShare {
+        if a.isHeld { return .off(heldShareWhy) }          // never what a safe-mode task made (RC A-B1)
+        if !a.isThere { return .off(goneShareWhy) }
+        return .on
+    }
+
+    /// The visible control's help text.
+    public static func cardShareHelp(_ a: Artifact) -> String {
+        switch cardShare(a) {
+        case .off(let why): return why
+        case .on: return "Share it with a turtle you are linked with"
+        }
+    }
+
     /// The turtle chosen first: the one already chosen while it can still receive, else the first that can.
     public static func defaultRecipient(_ p: SharePrepare, current: String?) -> String? {
         if let c = current, p.recipients.contains(where: { $0.id == c && $0.can }) { return c }

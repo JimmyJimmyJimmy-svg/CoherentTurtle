@@ -184,7 +184,7 @@ struct LoopEditor: View {
 ///
 /// 0.2 M2: received items also get Details, Save a Copy, Use in a Task and Delete; a single-file app opens only in
 /// its jail (ReceivedAppJail.swift). Sheets and the delete question need the ordinary Turtle window: from the
-/// menu-bar window they are handed over (m.receivedAction), as MeshBar does.
+/// menu-bar window they were handed over until 0.2.0-test.9; now the Turtle window is the menu-bar window.
 struct ArtifactsView: View {
     @EnvironmentObject var m: AppModel
     @Environment(\.inPanelWindow) var inPanelWindow
@@ -205,8 +205,6 @@ struct ArtifactsView: View {
             } message: {
                 Text("It is removed from this Mac.")
             }
-            .onAppear { take(m.receivedAction) }
-            .onChangeOf(m.receivedAction) { x in take(x) }
     }
 
     @ViewBuilder var framed: some View {
@@ -297,28 +295,8 @@ struct ArtifactsView: View {
         return byName[name]
     }
 
-    /// In the Turtle window: now. In the menu-bar window: the Turtle window does it.
-    func here(_ kind: String, _ a: Artifact, _ now: () -> Void) {
-        if inPanelWindow {
-            now()
-        } else {
-            m.tab = .artifacts
-            m.receivedAction = ReceivedAction(kind: kind, item: a)
-            m.windows.showPanel()
-        }
-    }
-
-    func take(_ x: ReceivedAction?) {
-        guard inPanelWindow, let x = x else { return }
-        m.receivedAction = nil
-        switch x.kind {
-        case "delete": deleting = x.item
-        case "use": sheet = .use(x.item)
-        case "share": sheet = .share(x.item)
-        case "shared-with": sheet = .shareStatus(x.item)
-        default: sheet = .details(x.item)
-        }
-    }
+    /// One surface since 0.2.0-test.9 (the Turtle window is the menu-bar window): sheets open where they are asked.
+    func here(_ kind: String, _ a: Artifact, _ now: () -> Void) { now() }
 
     var header: some View {
         HStack {
@@ -398,6 +376,9 @@ struct ArtifactsView: View {
 /// One artifact: its picture (own pictures in Turtle's folder) or its kind's symbol, title, one line of facts, who
 /// shared it, and a warning when its name and content disagree. Click: Open (own) or Quick Look / Show in Finder
 /// (received). Right-click: Open, Preview, Show in Finder, Remove from Artifacts.
+/// 0.2.0-test.9 (owner 2026-12-25: Share could not be found): every card also shows a Share button and a "..."
+/// button with the same menu as right-click. Share is never hidden: off with its reason for what safe mode made or
+/// what is gone (Share.cardShare).
 struct ArtifactCard: View {
     @EnvironmentObject var m: AppModel
     @Environment(\.inPanelWindow) var inPanelWindow
@@ -422,11 +403,29 @@ struct ArtifactCard: View {
             : "Open (a shared app runs in its own window, cut off from the internet and your files)"
         case .details?: return "Details"
         case .reveal?: return "Show in Finder"
-        default: return a.isHeld && a.isThere ? "Made in safe mode: open it from the Turtle window" : "No longer there"
+        default: return a.isHeld && a.isThere ? "Made in safe mode: it opens only after you clear safe mode" : "No longer there"
         }
     }
 
     var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            about
+            actionRow
+        }
+        .padding(8)
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+        .background(RoundedRectangle(cornerRadius: 9)
+            .fill(Color.primary.opacity(hover && a.isThere ? 0.09 : 0.045)))
+        .contentShape(Rectangle())
+        .onHover { hover = $0 }
+        .onTapGesture { primary() }        // a click (a double-click does the same; no wait for a second click)
+        .help(hint)
+        .contextMenu { menu }
+    }
+
+    /// The picture and words: one accessibility element (a button doing the click); the action row stays separate so
+    /// VoiceOver reaches Share and More on their own.
+    var about: some View {
         VStack(alignment: .leading, spacing: 4) {
             picture
             Text(Presenter.artifactTitle(a)).font(.callout.weight(.medium)).lineLimit(2)
@@ -442,18 +441,35 @@ struct ArtifactCard: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .padding(8)
         .frame(maxWidth: .infinity, alignment: .topLeading)
-        .background(RoundedRectangle(cornerRadius: 9)
-            .fill(Color.primary.opacity(hover && a.isThere ? 0.09 : 0.045)))
         .opacity(a.isThere ? 1 : 0.6)
-        .contentShape(Rectangle())
-        .onHover { hover = $0 }
-        .onTapGesture { primary() }        // a click (a double-click does the same; no wait for a second click)
-        .help(hint)
-        .contextMenu { menu }
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isButton)
+        .accessibilityAction { primary() }
+    }
+
+    /// Share (visible, never hidden) and More (the right-click menu as a button).
+    var actionRow: some View {
+        HStack(spacing: 6) {
+            shareButton
+            Spacer(minLength: 0)
+            Menu { menu } label: { Image(systemName: "ellipsis.circle") }
+                .menuStyle(.button).buttonStyle(.borderless)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help("More: everything you can do with it (the same as right-click)")
+                .accessibilityLabel("More")
+        }
+    }
+
+    var shareButton: some View {
+        let on = Share.cardShare(a) == .on
+        return Button { run(.share) } label: { Label("Share", systemImage: "square.and.arrow.up") }
+            .controlSize(.small)
+            .disabled(!on)
+            .help(Share.cardShareHelp(a))
+            .accessibilityLabel("Share")
+            .accessibilityHint(Share.cardShareHelp(a))
     }
 
     var picture: some View {
@@ -525,14 +541,20 @@ struct ArtifactCard: View {
         Button("Remove from Artifacts (the file is kept)") { run(.remove) }
     }
 
-    /// 0.2 M3: Share... (the Turtle window only: its sheet needs an ordinary window) and, once shared, Shared With...
+    /// 0.2 M3: Share... and, once shared, Shared With... 0.2.0-test.9: always listed; off (with why) for what a
+    /// safe-mode task made and for what is gone (Share.cardShare).
     @ViewBuilder var shareItems: some View {
-        if Share.canShare(a, window: inPanelWindow) && !a.isHeld {       // never what a safe-mode task made
-            Divider()
+        Divider()
+        switch Share.cardShare(a) {
+        case .on:
             Button("Share...") { run(.share) }
             if !Share.outgoing(m.shares, artifact: a.id).isEmpty {
                 Button("Shared With...") { run(.shareStatus) }
             }
+        case .off(let why):
+            Button("Share... (\(a.isHeld ? "made in safe mode" : "no longer there"))") {}
+                .disabled(true)
+                .help(why)
         }
     }
 }

@@ -194,6 +194,37 @@ final class ShareTests: XCTestCase {
         XCTAssertFalse(Share.canShare(gone, window: true))
     }
 
+    /// 0.2.0-test.9 (owner 2026-12-25): the visible Share control on every card of All, Mine and Shared with me;
+    /// never hidden; off with why for what safe mode made and what is gone.
+    func testVisibleShareOnEveryCard() {
+        let own = Artifact(id: "a", kind: "image", path: "/x.png", origin: "own")
+        let app = Artifact(id: "p", kind: "app", url: "http://127.0.0.1:8123/", origin: "own")
+        let got = Artifact(id: "b", kind: "document", path: "/q/b.pdf", origin: "shared")
+        let held = Artifact(id: "h", kind: "document", path: "/t/h.md", origin: "own", safeMode: true)
+        let gone = Artifact(id: "c", path: "/y", exists: false)
+        let heldGone = Artifact(id: "d", path: "/z", exists: false, safeMode: true)
+        for a in [own, app, got, held, gone, heldGone] {
+            XCTAssertFalse(Share.cardShareHelp(a).isEmpty, "\(a.id): the control always says something")
+        }
+        XCTAssertEqual(Share.cardShare(own), .on)
+        XCTAssertEqual(Share.cardShare(app), .on)                  // the sheet says if this kind can't go
+        XCTAssertEqual(Share.cardShare(got), .on)                  // reshare
+        XCTAssertEqual(Share.cardShare(held), .off(Share.heldShareWhy))
+        XCTAssertEqual(Share.cardShare(gone), .off(Share.goneShareWhy))
+        XCTAssertEqual(Share.cardShare(heldGone), .off(Share.heldShareWhy))   // safe mode is the reason that matters
+        XCTAssertTrue(Share.heldShareWhy.contains("safe mode"))
+        XCTAssertEqual(Share.cardShareHelp(held), Share.heldShareWhy)
+        XCTAssertEqual(Share.cardShareHelp(own), "Share it with a turtle you are linked with")
+    }
+
+    /// With no linked turtle the sheet still opens and explains how to link (the button is not hidden for it).
+    func testNoTurtleLinkedStillExplains() throws {
+        let p = try prepare(#"{"can_send": true, "artifact": {"title": "Plan"}, "recipients": []}"#)
+        XCTAssertEqual(Share.noRecipientHint(p),
+                       "No linked turtle yet. Link with a turtle in Settings > Turtle mesh, then share with it.")
+        XCTAssertEqual(Share.cardShare(Artifact(id: "a", path: "/x")), .on)
+    }
+
     // MARK: out and in
 
     func testOutgoingRows() throws {

@@ -4,10 +4,9 @@ import TurtleCore
 
 // 0.2 M2: items other turtles shared, in the Artifacts tab: the details sheet, Use in a Task, and the refused list.
 // Contract: core/turtle/quarantine.py (`received ... --json`). Plain words only on screen (no internal vocabulary).
-// Sheets open in the ordinary Turtle window: from the menu-bar window the action is handed over (m.receivedAction),
-// as MeshBar does.
+// Sheets open in the Turtle window, which is also what the menu-bar turtle shows (one surface since 0.2.0-test.9).
 
-/// An action on a received item chosen in the menu-bar window, done by the Turtle window.
+/// An action chosen in the details sheet, run once that sheet has gone.
 struct ReceivedAction: Equatable {
     var kind: String          // "details" | "delete"
     var item: Artifact
@@ -140,9 +139,11 @@ struct ReceivedDetailsSheet: View {
                     .help("The copy keeps the downloaded-file mark, so your Mac treats it as from the internet")
             }
             if acts.contains(.use) { Button("Use in a Task...") { done(.use) } }
-            if Share.canShare(a, window: window) {
-                Button("Share...") { done(.share) }
-                    .help("Share it on with a turtle you are linked with")
+            // 0.2.0-test.9: Share from the opened item too; shown off with why rather than hidden
+            if window {
+                Button { done(.share) } label: { Label("Share...", systemImage: "square.and.arrow.up") }
+                    .disabled(Share.cardShare(a) != .on)
+                    .help(Share.cardShareHelp(a))
             }
             Spacer()
             Button("Delete...", role: .destructive) { done(.delete) }

@@ -186,6 +186,18 @@ jobs:
           grep -q '"ok" : true' "$RUNNER_TEMP/checks/received_jail_webrtc.json" || rc=1
           exit $rc
 
+      - name: One surface, visible Share, Settings password - clicked as a person would (0.2.0-test.9; fails the job)
+        # owner 2026-12-25: the window could not be found from the menu bar, Share was right-click only, the password
+        # was not in Settings. Status-item clicks + accessibility presses on the real views (Checks.uiCheck).
+        run: |
+          rc=0
+          "$RUNNER_TEMP/out/Coherent Turtle.app/Contents/MacOS/CoherentTurtle" --ui-check "$RUNNER_TEMP/checks/ui-check.json" &
+          P=$!; for i in $(seq 150); do kill -0 $P 2>/dev/null || break; sleep 1; done
+          if kill -0 $P 2>/dev/null; then kill $P; echo "the ui check did not finish in 150 s"; rc=1; else wait $P || rc=$?; fi
+          cat "$RUNNER_TEMP/checks/ui-check.json" || rc=1
+          grep -q '"ok" : true' "$RUNNER_TEMP/checks/ui-check.json" || rc=1
+          exit $rc
+
       - name: For the website - window states at 2x with a real picture, and the measured sizes
         continue-on-error: true
         run: |

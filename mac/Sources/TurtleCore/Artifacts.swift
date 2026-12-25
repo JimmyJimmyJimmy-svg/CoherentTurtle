@@ -280,7 +280,7 @@ extension Presenter {
     /// The line under a card made in safe mode (RC A-B1): why it is held and how it is let go.
     public static func artifactHeldLine(_ a: Artifact) -> String? {
         guard a.isHeld else { return nil }
-        return "Made in safe mode: opens as a preview only until you clear safe mode"
+        return "Made in safe mode: a preview only, and not shared, until you clear safe mode"
     }
 
     /// The small orange line under a card (the file's name says one kind, its content another), cleaned to show.

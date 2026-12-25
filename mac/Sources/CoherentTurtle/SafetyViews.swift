@@ -138,8 +138,8 @@ struct SafetyShield: View {
         } label: {
             HStack(spacing: 3) {
                 Image(systemName: badge != nil || stopped ? "exclamationmark.shield" : "checkmark.shield")
-                    .font(.system(size: 16))
                     .foregroundColor(tint)
+                Text("Safety")
                 if let b = badge {
                     Text("\(b.count)")
                         .font(.caption2.weight(.bold))
@@ -149,7 +149,7 @@ struct SafetyShield: View {
                 }
             }
         }
-        .buttonStyle(.borderless)
+        .buttonStyle(.bordered)
         .help(m.safetyShown ? "Back to \(m.turtleName)" : "Safety")
         .accessibilityLabel(spoken)
     }
@@ -162,29 +162,6 @@ struct SafetyShield: View {
     var spoken: String {
         guard let b = badge else { return "Safety" }
         return b.count == 1 ? "Safety, 1 alert" : "Safety, \(b.count) alerts"
-    }
-}
-
-/// The menu-bar panel's one line ("2 safety alerts" / "Safety checks stopped"); opens the Turtle window on Safety.
-/// Nothing when there are no alerts and the checks are fine.
-struct SafetyPanelLine: View {
-    @EnvironmentObject var m: AppModel
-
-    var body: some View {
-        if let line = SafetyRules.panelLine(m.state?.safety, health: m.safetyHealth) {
-            let red: Bool = m.state?.safety?.hasCritical == true || m.safetyHealth != .fine
-            Button { m.showSafety() } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: "exclamationmark.shield").foregroundColor(red ? Color.red : Color.orange)
-                    Text(line).font(.callout).foregroundColor(.primary)
-                    Spacer()
-                    Image(systemName: "chevron.right").font(.caption).foregroundColor(.secondary)
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .help("Show in the \(m.turtleName) window")
-        }
     }
 }
 

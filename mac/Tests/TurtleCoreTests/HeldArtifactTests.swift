@@ -27,4 +27,10 @@ final class HeldArtifactTests: XCTestCase {
         XCTAssertEqual(Presenter.artifactActs(a, window: true), [.remove])
         XCTAssertNil(a.appAddress)
     }
+
+    func testHeldLineSaysNotShared() throws {
+        let page = try JSONDecoder().decode(Artifact.self, from: Data(
+            #"{"id":"a_1","kind":"app","path":"/x/org/s.html","origin":"own","exists":true,"safe_mode":true}"#.utf8))
+        XCTAssertTrue(Presenter.artifactHeldLine(page)!.contains("not shared"))
+    }
 }

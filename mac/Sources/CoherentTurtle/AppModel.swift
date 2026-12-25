@@ -168,7 +168,6 @@ final class AppModel: ObservableObject {
         didSet { if refusedOpen && !oldValue && !preview { Task { await self.loadReceived() } } }
     }
     /// a received-item action chosen in the menu-bar window, done by the Turtle window (sheets need it)
-    @Published var receivedAction: ReceivedAction?
     /// what an action on a received item did ("Saved to ~/Desktop/Menu.pdf"), shown under the Artifacts header
     @Published var artifactsFlash: String?
     /// a mesh action chosen in the menu-bar window, done by the Turtle window (sheets need an ordinary window)

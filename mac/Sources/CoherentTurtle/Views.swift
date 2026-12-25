@@ -27,10 +27,11 @@ struct WindowReader: NSViewRepresentable {
     func updateNSView(_ v: Reader, context: Context) { v.onWindow = onWindow }
 }
 
-/// Where the panel is shown: the menu-bar window (closes when another window takes the keyboard) or the "Turtle"
-/// window (an ordinary window). Quick Look is offered only in the ordinary window (review M9).
+/// Where the panel is shown. Since 0.2.0-test.9 there is one surface: the Turtle window, shown by a click on the
+/// menu-bar turtle (StatusItemController), so this is always true. The key stays for views that still ask; a view
+/// rendered for checks is the same window's view.
 private struct InPanelWindowKey: EnvironmentKey {
-    static let defaultValue = false
+    static let defaultValue = true
 }
 
 extension EnvironmentValues {
@@ -138,21 +139,17 @@ struct PanelView: View {
         VStack(alignment: .leading, spacing: 12) {
             header
             if m.config.firstRunDone || m.preview {
+                places
                 meshBar
                 if m.routerWaiting > 0 { RouterWaitingButton() }
                 OwnBrowserBar()
-                // 0.2 M4: safety alerts. The menu-bar panel only shows one line that opens the Turtle window on the
-                // Safety place; the window has the shield in its header and the place itself (SafetyViews.swift)
-                if !inPanelWindow {
-                    SafetyPanelLine()
-                } else if !m.safetyShown {
-                    SafetyStoppedBanner(compact: true)
-                }
-                // 0.2 M5: snapshots (window only, like Safety): moved to another Mac, and the Snapshots place
-                if inPanelWindow { MovedBanner() }
-                if inPanelWindow && m.safetyShown {
+                // 0.2 M4: safety alerts: the Safety button under the header carries the count; the place itself
+                if !m.safetyShown { SafetyStoppedBanner(compact: true) }
+                // 0.2 M5: moved to another Mac, and the Snapshots place
+                MovedBanner()
+                if m.safetyShown {
                     SafetyView()
-                } else if inPanelWindow && m.snapshotsShown {
+                } else if m.snapshotsShown {
                     SnapshotsView()
                 } else {
                     tabSwitch
@@ -219,12 +216,19 @@ struct PanelView: View {
                 if let n = m.state?.name, n != "Turtle", n != m.turtleName { Text(n).font(.caption).foregroundColor(.secondary) }
             }
             Spacer()
-            if inPanelWindow {
-                SnapshotsButton()                     // 0.2 M5: Snapshots
-                SafetyShield()                        // 0.2 M4: the Safety place, with the open alerts' count
-            }
             MoodPill(mood: m.mood, paused: m.state?.paused == true)
         }
+    }
+
+    /// owner 2026-12-25 ("I have no idea how to find any of the UI elements"): right under the header, in words:
+    /// Snapshots (and the password) and Safety (0.2 M4/M5 places), not icons alone.
+    var places: some View {
+        HStack(spacing: 8) {
+            Spacer(minLength: 0)
+            SnapshotsButton()                         // 0.2 M5: Snapshots
+            SafetyShield()                            // 0.2 M4: the Safety place, with the open alerts' count
+        }
+        .controlSize(.small)
     }
 
     /// the turtle's ID and the mesh menu, right under its name (owner 2026-12-17)
@@ -1289,6 +1293,7 @@ struct SettingsView: View {
                     .font(.caption).foregroundColor(bad || m.nameError != nil ? .red : .secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            PasswordSettingsSection()             // owner 2026-12-25: right under the turtle's name
             FoldersSection()
             CapabilitiesSection()
             AppsSection()

@@ -139,6 +139,223 @@ enum Checks {
         return ok
     }
 
+    // MARK: --ui-check FILE (0.2.0-test.9; mac-app.yml fails the job when it does not hold)
+
+    /// Owner 2026-12-25: the window could not be found from the menu bar, Share was right-click only, the password
+    /// was not in Settings, and the menu-bar UI and the window must be one. This drives the real app objects the way
+    /// a person and VoiceOver do (status-item clicks, the accessibility tree of the real SwiftUI views on screen,
+    /// presses): the menu-bar turtle shows THE Turtle window under it (the same window every other opening shows, so
+    /// no control can exist in one and not the other), a second click hides it; Snapshots and Safety are labelled
+    /// buttons in it; sheets opened in the icon-opened window (Abandon, Snapshots > Set Password, Share, Details)
+    /// keep the window; a Share button on every card of All, Mine and Shared with me (off for what safe mode made);
+    /// Settings > Set Password... sits right under the name and opens its sheet. Writes {ok, steps} to `report`.
+    static func uiCheck(report: URL) async -> Bool {
+        var steps: [[String: Any]] = []
+        var allOK = true
+        var opened: [NSWindow] = []
+        func rec(_ name: String, _ ok: Bool, _ detail: String) {
+            steps.append(["step": name, "ok": ok, "detail": detail])
+            if !ok { allOK = false }
+            NSLog("%@", "Coherent Turtle ui-check: \(name): \(ok ? "ok" : "FAIL") \(detail)")
+        }
+        func host<V: View>(_ v: V, _ m: AppModel, _ size: CGSize) -> NSWindow {
+            let h = NSHostingView(rootView: AnyView(v.environmentObject(m)))
+            let w = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.titled],
+                             backing: .buffered, defer: false)
+            w.isReleasedWhenClosed = false
+            w.contentView = h
+            w.alphaValue = 0.01                       // on screen (timers, sheets) but nearly transparent
+            w.orderFrontRegardless()
+            opened.append(w)
+            return w
+        }
+        func settle(_ sec: Double = 1) async { try? await Task.sleep(nanoseconds: UInt64(sec * 1_000_000_000)) }
+        func waitFor(_ sec: Double, _ cond: () -> Bool) async -> Bool {
+            for _ in 0..<Int(sec * 4) { if cond() { return true }; await settle(0.25) }
+            return cond()
+        }
+        func endSheet(_ w: NSWindow?) {
+            if let w = w, let sh = w.attachedSheet { w.endSheet(sh) }
+        }
+        func names(_ w: NSWindow) -> String { axButtonNames(w).prefix(40).joined(separator: ", ") }
+        func item(_ id: String, _ kind: String, _ origin: String, held: Bool = false) -> Artifact {
+            if kind == "app" && origin == "own" && !held {
+                return Artifact(id: id, kind: kind, title: "Sample " + id, url: "http://127.0.0.1:8123/", bytes: 1200,
+                                madeAt: iso(-10), origin: origin)
+            }
+            return Artifact(id: id, kind: kind, title: "Sample " + id, path: NSHomeDirectory() + "/Turtle/" + id,
+                            bytes: 1200, madeAt: iso(-10), origin: origin,
+                            sharedBy: origin == "shared" ? Artifact.Sender(name: "Bob") : nil, safeMode: held ? true : nil)
+        }
+
+        // 1. the menu-bar turtle shows the Turtle window under it; a second click hides it
+        var st = state(feed: true)
+        st.dna = DNASamples.dna(moved: false)
+        let pm = model(st)
+        let si = StatusItemController(model: pm)
+        defer { NSStatusBar.system.removeStatusItem(si.item) }
+        await settle(1)
+        si.item.button?.performClick(nil)
+        let shown = await waitFor(6) { pm.windows.panelShown != nil }
+        let win = pm.windows.panelShown
+        var under = false
+        if let w = win, let b = si.item.button, let bw = b.window {
+            let r = bw.convertToScreen(b.convert(b.bounds, to: nil))
+            under = w.frame.maxY <= r.minY + 1 && w.frame.minX <= r.maxX && w.frame.maxX >= r.minX
+        }
+        rec("menu-bar turtle: a click shows the Turtle window under it", shown && under,
+            "window \(win?.title ?? "none"), frame \(win.map { NSStringFromRect($0.frame) } ?? "-"), under the icon \(under)")
+        // one surface: every other way of opening (notifications, Snapshots, Safety, Abandon) shows this same window
+        pm.windows.showPanel()
+        rec("one surface: other openings show the same window", win != nil && pm.windows.panelShown === win,
+            "same window \(pm.windows.panelShown === win)")
+        if let w = win {
+            NSApp.activate(ignoringOtherApps: true)
+            w.makeKeyAndOrderFront(nil)
+            await settle(0.5)
+        }
+        si.item.button?.performClick(nil)
+        let hidden = await waitFor(4) { pm.windows.panelShown == nil }
+        rec("menu-bar turtle: a second click hides it", hidden,
+            "shown \(pm.windows.panelShown != nil), app active \(NSApp.isActive), key \(win?.isKeyWindow ?? false)")
+        if pm.windows.panelShown == nil { si.item.button?.performClick(nil) }
+        _ = await waitFor(6) { pm.windows.panelShown != nil }
+        if let w = pm.windows.panelShown {
+            await settle(1.5)
+            let snap = axButtons(w, DNAWords.title), safe = axButtons(w, "Safety")
+            rec("window: Snapshots and Safety are labelled buttons", snap.count == 1 && safe.count == 1,
+                "Snapshots \(snap.count), Safety \(safe.count); buttons: \(names(w))")
+            // the Abandon question: a sheet on this window, the window kept
+            if let rq = (pm.state?.requests ?? []).first(where: { Presenter.canAbandon($0) }) {
+                pm.askAbandon(rq)
+                let ok = await waitFor(6) { w.attachedSheet != nil }
+                rec("sheet in the menu-bar window: Abandon question, window kept", ok && w.isVisible,
+                    "sheet \(w.attachedSheet != nil), visible \(w.isVisible)")
+                if let sh = w.attachedSheet, let v = sh.contentView, let c = Checks.button("Cancel", in: v) {
+                    c.performClick(nil)
+                } else { endSheet(w) }
+                pm.abandonAsk = nil
+                await settle(1)
+            } else {
+                rec("sheet in the menu-bar window: Abandon question, window kept", false, "no task to abandon in the sample")
+            }
+            // Snapshots > Set Password...
+            if let b = snap.first {
+                b.accessibilityPerformAction(.press)
+                await settle(1.5)
+                let setB = axButtons(w, "Set Password...")
+                setB.first?.accessibilityPerformAction(.press)
+                let ok = await waitFor(6) { w.attachedSheet != nil }
+                rec("sheet in the menu-bar window: Snapshots > Set Password..., window kept",
+                    setB.count == 1 && ok && w.isVisible, "button \(setB.count), sheet \(w.attachedSheet != nil); buttons: \(names(w))")
+                endSheet(w)
+                await settle(1)
+                pm.snapshotsShown = false
+            }
+            // Artifacts: Share and Details sheets
+            pm.tab = .artifacts
+            pm.artifactFilter = .all
+            pm.artifacts = [item("o1", "image", "own"), item("r1", "document", "shared")]
+            await settle(1.5)
+            if let b = axButtons(w, "Share").first {
+                b.accessibilityPerformAction(.press)
+                let ok = await waitFor(6) { w.attachedSheet != nil }
+                rec("sheet in the menu-bar window: Share, window kept", ok && w.isVisible, "sheet \(w.attachedSheet != nil)")
+                endSheet(w)
+                await settle(1)
+            } else {
+                rec("sheet in the menu-bar window: Share, window kept", false, "no Share button; buttons: \(names(w))")
+            }
+            if let b = axButtons(w, "Details").first {
+                b.accessibilityPerformAction(.press)
+                let ok = await waitFor(6) { w.attachedSheet != nil }
+                rec("sheet in the menu-bar window: received item Details, window kept", ok && w.isVisible,
+                    "sheet \(w.attachedSheet != nil)")
+                endSheet(w)
+            }
+            w.close()
+        } else {
+            rec("menu-bar turtle: the window comes back on a click", false, "not shown")
+        }
+
+        // 2. a Share button on every card of the three lists; off for what safe mode made
+        let lists: [(ArtifactFilter, [Artifact])] = [
+            (.all, [item("o1", "image", "own"), item("h1", "document", "own", held: true), item("r1", "document", "shared")]),
+            (.mine, [item("o2", "document", "own"), item("h2", "image", "own", held: true), item("p2", "app", "own")]),
+            (.shared, [item("r2", "image", "shared"), item("r3", "document", "shared")]),
+        ]
+        for (f, items) in lists {
+            let m = model(state())
+            m.tab = .artifacts
+            m.artifactFilter = f
+            m.artifacts = items
+            let w = host(ArtifactsView(), m, CGSize(width: 400, height: 760))
+            await settle(1.5)
+            let share = axButtons(w, "Share")
+            let on = share.filter { ($0.accessibilityAttributeValue(.enabled) as? Bool) != false }
+            let heldN = items.filter { $0.isHeld }.count
+            rec("\(f.rawValue): a Share button on every card", share.count == items.count && on.count == items.count - heldN,
+                "cards \(items.count), Share buttons \(share.count), on \(on.count), safe-mode cards \(heldN); buttons: \(names(w))")
+        }
+
+        // 3. Settings: Password right under Name; Set Password... opens its sheet
+        let sm = model(st)
+        let sw = host(SettingsView(), sm, CGSize(width: 560, height: 900))
+        await settle(1.5)
+        let all = axButtonNames(sw)
+        let saveAt = all.firstIndex(of: "Save") ?? -1
+        let setAt = all.firstIndex(of: "Set Password...") ?? -1
+        let foldersAt = all.firstIndex(of: "Add Folder...") ?? Int.max
+        rec("Settings: Set Password... right under the name", saveAt >= 0 && setAt > saveAt && setAt < foldersAt,
+            "Save at \(saveAt), Set Password at \(setAt), Add Folder at \(foldersAt); buttons: \(names(sw))")
+        if let b = axButtons(sw, "Set Password...").first {
+            b.accessibilityPerformAction(.press)
+            let ok = await waitFor(6) { sw.attachedSheet != nil }
+            rec("Settings: Set Password... opens the password sheet", ok, "sheet \(sw.attachedSheet != nil)")
+            endSheet(sw)
+        }
+
+        for w in opened { w.orderOut(nil) }
+        let out: [String: Any] = ["ok": allOK, "steps": steps]
+        if let j = try? JSONSerialization.data(withJSONObject: out, options: [.prettyPrinted, .sortedKeys]) {
+            try? j.write(to: report)
+        }
+        return allOK
+    }
+
+    /// Every accessibility element under a view, depth first (the order a person reads them).
+    static func axAll(_ root: NSObject, depth: Int = 0) -> [NSObject] {
+        guard depth < 80 else { return [] }
+        var out: [NSObject] = [root]
+        for c in (root.accessibilityAttributeValue(.children) as? [Any]) ?? [] {
+            if let o = c as? NSObject { out += axAll(o, depth: depth + 1) }
+        }
+        return out
+    }
+
+    static func axName(_ o: NSObject) -> String {
+        for a in [NSAccessibility.Attribute.description, .title] {
+            if let s = o.accessibilityAttributeValue(a) as? String, !s.isEmpty { return s }
+        }
+        return ""
+    }
+
+    static func axIsButton(_ o: NSObject) -> Bool {
+        let r = o.accessibilityAttributeValue(.role) as? String
+        return r == NSAccessibility.Role.button.rawValue || r == NSAccessibility.Role.menuButton.rawValue
+            || r == NSAccessibility.Role.popUpButton.rawValue
+    }
+
+    static func axButtons(_ w: NSWindow, _ name: String) -> [NSObject] {
+        guard let v = w.contentView else { return [] }
+        return axAll(v).filter { axIsButton($0) && axName($0) == name }
+    }
+
+    static func axButtonNames(_ w: NSWindow) -> [String] {
+        guard let v = w.contentView else { return [] }
+        return axAll(v).filter { axIsButton($0) }.map { axName($0) }
+    }
+
     // MARK: --render-states DIR
 
     static func renderStates(into dir: URL, picture: URL? = nil) async {
