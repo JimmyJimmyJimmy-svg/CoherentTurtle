@@ -283,9 +283,14 @@ struct MeshSharedSheet: View {
                         GridRow { Text("Last heard from").foregroundColor(.secondary); Text(w) }
                     }
                     GridRow { Text("Messages").foregroundColor(.secondary)
-                        Text("\(r["messages_sent"].int ?? 0) sent, \(r["messages_received"].int ?? 0) received") }
+                        Text("\(r["value"]["messages_sent"].int ?? r["messages_sent"].int ?? 0) sent, "
+                             + "\(r["value"]["messages_received"].int ?? r["messages_received"].int ?? 0) received") }
                 }
                 .font(.callout)
+                if r["value"]["summary"].str != nil {
+                    Divider()
+                    MeshValueSection(v: r["value"])
+                }
                 Divider()
                 Text("What travels between you").font(.headline)
                 ForEach(r["what_travels"].strings, id: \.self) { s in Label(s, systemImage: "checkmark").font(.callout) }
@@ -320,6 +325,49 @@ struct MeshSharedSheet: View {
             guard sample == nil, !m.preview else { return }
             let (v, e) = await Mesh.call(m.toolkit, MeshContactMenu.args(.showShared, link: link.id), as: JV.self)
             if let v = v { reply = v } else { problem = MeshModel.plain(e) }
+        }
+    }
+}
+
+/// 0.2 M6: what this connection gave you. Counts worked out on this Mac from Turtle's own records (`mesh shared` ->
+/// "value", core/mesh/value.py); nothing about them is sent anywhere.
+struct MeshValueSection: View {
+    let v: JV
+
+    func n(_ k: String) -> Int { v[k].int ?? 0 }
+
+    var itemsLine: String {
+        var extra: [String] = []
+        if n("opened") > 0 { extra.append("\(n("opened")) opened") }
+        if n("saved") > 0 { extra.append("\(n("saved")) saved") }
+        if n("used_in_task") > 0 { extra.append("\(n("used_in_task")) given to a task") }
+        return "\(n("received"))" + (extra.isEmpty ? "" : " (" + extra.joined(separator: ", ") + ")")
+    }
+
+    var daysLine: String {
+        guard n("days") > 0, let f = v["first"].str, let l = v["last"].str else { return "None yet" }
+        return f == l ? "\(n("days")), on \(f)" : "\(n("days")), from \(f) to \(l)"
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("What this connection gave you").font(.headline)
+            Text(v["summary"].str ?? "").font(.callout).fixedSize(horizontal: false, vertical: true)
+            Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 4) {
+                GridRow { Text("Items from them").foregroundColor(.secondary); Text(itemsLine) }
+                if n("parts_accepted") > 0 {
+                    GridRow { Text("Project parts you accepted").foregroundColor(.secondary)
+                        Text("\(n("parts_accepted"))") }
+                }
+                GridRow { Text("Items you shared").foregroundColor(.secondary); Text("\(n("shared_with_them"))") }
+                if n("refused") > 0 {
+                    GridRow { Text("Refused from them").foregroundColor(.secondary); Text("\(n("refused"))") }
+                }
+                GridRow { Text("Days with an exchange").foregroundColor(.secondary); Text(daysLine) }
+            }
+            .font(.callout)
+            Text("Counted on this Mac from your own records. These numbers never leave your Mac.")
+                .font(.caption).foregroundColor(.secondary)
         }
     }
 }
@@ -375,6 +423,10 @@ extension MeshSamples {
     static let shared = ProjectSamples.jv(#"""
     {"id": "l-bob", "name": "Bob", "carrier": "internet", "fingerprint": "7C1E-02AB-93F4-5D10", "their_version": "0.1.7",
      "last_seen": "2026-12-21T15:06:00Z", "messages_sent": 2, "messages_received": 2,
+     "value": {"name": "Bob", "shared_with_them": 1, "received": 3, "opened": 3, "saved": 1, "used_in_task": 0,
+               "refused": 0, "bytes_received": 2400000, "bytes_sent": 900000, "messages_sent": 5,
+               "messages_received": 4, "parts_accepted": 1, "days": 4, "first": "2026-12-18", "last": "2026-12-21",
+               "summary": "Gave you 3 items (3 opened, 1 saved), 1 project part you accepted and 4 messages, on 4 different days. You shared 1 item with them."},
      "projects": [{"id": "p1", "name": "Shop", "their_part": "web", "you_convene": true}],
      "what_travels": ["your turtle's name and Turtle version", "pings and replies",
                       "messages and project invitations you send"],

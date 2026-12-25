@@ -1239,7 +1239,12 @@ def cmd_shared(st: Store, lid: str):
             projects = []
     sent = sum(1 for mm in link.get("messages") or [] if mm["dir"] == "out")
     got = sum(1 for mm in link.get("messages") or [] if mm["dir"] == "in")
-    return {"id": lid, "name": link.get("name"), "carrier": link.get("carrier", "folder"),
+    try:                       # 0.2 M6: what this connection gave you (counts from local records; value.py)
+        import value
+        val = value.tally(st).get(lid)
+    except Exception:      # noqa: BLE001  (a damaged record never hides the rest of the sheet)
+        val = None
+    return {"id": lid, "value": val, "name": link.get("name"), "carrier": link.get("carrier", "folder"),
             "fingerprint": link.get("fingerprint"), "their_version": link.get("version"),
             "since": link.get("created_at"), "last_seen": link.get("last_seen"),
             "messages_sent": sent, "messages_received": got, "projects": projects,
@@ -2159,6 +2164,8 @@ USAGE = """usage: organism mesh <command>   (opt-in turtle-to-turtle pings and p
   messages ID [--peek]                  the messages with one turtle (marks them read unless --peek)
   invite-to ID --project P --part NAME  send a linked turtle a one-time code for a part of your internet project
   shared ID                             what this link carries and which of your projects that turtle is in
+  value [ID]                            what each connection gave you: counts worked out on this Mac from your own
+                                        records (items, opened/saved, messages, accepted parts); nothing is sent
   share list|prepare ART|send ART --to ID [--note T] [--keep-details]|accept|decline OFFER|withdraw OFFER [--delete]
         |ask-first ID on|off            share an artifact with a linked turtle; what others shared (0.2; share.py)
   jimmy show | connect --agree V | disconnect   connect your turtle to Jimmy (its own yes; Jimmy sees your
@@ -2267,6 +2274,9 @@ def main(argv):
                                     arg(args, "--project", ""), arg(args, "--part", ""))
             elif cmd == "shared":
                 out = cmd_shared(st, args[0] if args else "")
+            elif cmd == "value":           # 0.2 M6: what each connection gave you (counts only; nothing sent)
+                import value
+                out = value.main(st, [a for a in args if a != "--json"])
             elif cmd == "share":           # 0.2 M3: share an artifact / what was shared (share.py; the person's only)
                 S = _share()
                 try:

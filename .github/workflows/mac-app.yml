@@ -387,6 +387,19 @@ jobs:
           grep -q " passed$" "$RUNNER_TEMP/checks/test_share_020.log" || { tail -30 "$RUNNER_TEMP/checks/test_share_020.log"; rc=1; }
           exit $rc
 
+      - name: 0.2 M6 what a connection gave you - counts from local records, nothing sent (fails the job)
+        # 0.2-test.8: tests/runtime/test_value_m6_020.py run from inside the built app (two turtles on a folder link)
+        run: |
+          S="$RUNNER_TEMP/m6"; mkdir -p "$S"
+          ditto "$RUNNER_TEMP/out/Coherent Turtle.app" "$S/Coherent Turtle.app"
+          T="$S/Coherent Turtle.app/Contents/Resources/toolkit"
+          cp -R tests "$T/tests"
+          cd "$T"
+          rc=0; env PATH="$T/.tools/bin:$T/bin:$BASE_PATH" PYTHONDONTWRITEBYTECODE=1 python3 -B tests/runtime/test_value_m6_020.py -v \
+            > "$RUNNER_TEMP/checks/test_value_m6_020.log" 2>&1 || rc=$?
+          grep -E " \.\.\. |^Ran |^OK|^FAILED|Error|assert" "$RUNNER_TEMP/checks/test_value_m6_020.log" | tail -30
+          exit $rc
+
       - name: macOS's own check of the app (expected to refuse, not notarized yet)
         continue-on-error: true
         run: spctl -a -vv -t exec "$RUNNER_TEMP/out/Coherent Turtle.app" 2>&1 | tee "$RUNNER_TEMP/checks/app-check.txt" || true

@@ -464,6 +464,43 @@ Settings > Privacy & Security > Files and Folders, then check again. Web search 
 one-at-a-time queue; a loop whose last run is still waiting is skipped; missed runs give one catch-up. Files come from
 each turn's own tool calls (its log) and the organism's change record, inside the allowed folders only.
 
+### Artifacts and what other turtles share (0.2)
+
+The **Artifacts** tab lists the finished things Turtle made, newest first: the result a task names when it finishes,
+an app Turtle built, a picture it made, a video it rendered, and any file you add. Work files (code, notes, drafts,
+test screenshots) stay in Turtle's folder. Each artifact's kind (video, picture, document, table, app, audio) comes
+from what is inside the file, not its name; a name that says otherwise is shown as a warning. `organism turtle
+artifacts` lists them; `promote` / `demote` add or remove one (the file stays).
+
+**Share** (needs the mesh and a live link with a turtle on 0.2): on a card choose Share..., pick a linked turtle, add a
+note if you like. Before it leaves you see the file, its size, and the hidden details Turtle removed (where a photo
+was taken, the camera, the author); **Keep hidden details** sends the original. Only you can start a share: a task
+cannot (refused inside a session, and the mesh folder is out of every task's reach). Limits: 100 MB per item and 1 GB a
+day with each turtle; items to one turtle go one at a time, sealed for that link only. **Shared With...** on the card
+lets you withdraw an item before it arrives or ask their turtle to delete its copy (an honest Turtle does; a copy
+they saved elsewhere stays).
+
+**Received items** wait in a locked place no task can read (`quarantine.noindex` in Turtle's private folder) and show
+under Artifacts > **Shared with me** with the name you gave that turtle. Before one is kept it is checked: pictures,
+video, audio, documents, tables and single-page apps come in; programs, scripts, installers, archives, disk images,
+Office files with macros or outside links, PDFs with scripts, and files that read as two kinds at once are refused,
+with the reason listed. They open only as a preview (Quick Look), never in their usual app; a shared app runs in its
+own window cut off from the internet and your files, or not at all. **Save a Copy...** marks the copy as downloaded
+and makes formulas in CSV tables harmless; **Use in a Task...** gives it to a helper in safe mode (no internet, no
+changes to its own instructions or settings until you clear it). A turtle whose items keep being refused is paused
+until you choose Accept again. `organism turtle received` lists them.
+
+### Your own browser (0.2, off by default)
+
+Settings > What Turtle can do > **Use your own browser** lets tasks use your Google Chrome, signed in as you, through
+the Turtle extension. Turtle works only in tabs it opened (its "Turtle" tab group), asks before it uses a site (once,
+always, never), presses on its own only links and buttons known to be harmless, and waits for your yes on anything
+else (form submits, payment, sign-out, password or code fields). Stop closes its tabs and keeps it out of Chrome
+until you resume. While it is on, those tasks have no other internet (only their model's company through Turtle's
+proxy), and a helper that read pages works in safe mode. It never reads your saved passwords, cookies or history, and
+nothing from your browser is shared with other turtles. **Also with cloud models** (off by default) extends it to
+Claude; see Safety for what that means.
+
 ### Apps Turtle builds, and Open
 
 An app Turtle builds can use Turtle's own text model, picture model and browser with nothing set up by you: Turtle
@@ -534,11 +571,15 @@ same way with Turtle on or off:
   the Turtle loop starts the apps' server (a process a task started would stay inside the task's sandbox and end with
   it); with Turtle off, `app add` starts it.
 
-## Turtle mesh (opt-in pings between turtles)
+## Turtle mesh (opt-in connections between turtles)
 
 Off until you turn it on in Settings > Turtle mesh (or `organism mesh explain`, then `organism mesh on --agree
-<version> --name <name>`; the version is that of the explanation you read). In this version turtles can only ping:
-a hello (name, Turtle version, public key, fingerprint), "are you there" and "yes, I'm here".
+<version> --name <name>`; the version is that of the explanation you read). Linked turtles exchange a hello (name,
+Turtle version, public key, fingerprint) and pings, short messages and project invitations (0.1.7), work on shared
+projects part by part (0.1.5, `docs/mesh/PROTOCOL2.md`), and from 0.2 artifacts the person chooses to share (see
+"Artifacts and what other turtles share" above; `docs/mesh/SHARE.md`). Since 0.1.6 two turtles can also link over the
+internet with a short code (turtle-net, direct or through the Coherent Turtle relay, which sees only sealed bytes;
+`docs/mesh/NET.md`).
 
 - **Carrier**: a folder both people can see (shared iCloud Drive / Dropbox / Syncthing folder, a USB stick, or two
   turtles on one Mac). No listener, no network code, no server. `organism mesh invite --folder DIR` prints a one-use
@@ -560,6 +601,16 @@ a hello (name, Turtle version, public key, fingerprint), "are you there" and "ye
   Keychain items, handed to a command only on stdin.
 - **Your record**: `ledger.jsonl` in the mesh folder, append-only, each row chained to the one before (`organism mesh
   ledger` says whether it is intact). Each turtle records its own side only; there is no score.
+- **What a connection gave you (0.2)**: "You and <name>" (Settings > Turtle mesh, a turtle's menu, Show What We
+  Share; `organism mesh value [ID]`) counts what came from that turtle: items it shared with you and how many you
+  opened, saved or gave to a task, project parts of theirs you accepted, messages both ways, items of yours that
+  reached them, items of theirs that were refused, and on how many different days you exchanged something. The
+  numbers are worked out on your Mac from Turtle's own records (your mesh record and the record of received items)
+  each time you look: nothing new is stored, nothing is sent, and no titles, notes or message text are in them.
+- **Moving to another Mac** (0.2 snapshots): the moved turtle keeps its link codes; the turtles it is linked with are
+  not asked to change them (that needs both turtles online at once and a new kind of note that 0.1.x turtles cannot
+  read; planned after 0.2). The copy left behind is switched off for good; a copy opened on two Macs gives two paused
+  turtles with one identity: turn connections on in only one.
 - **Control**: `block`, `resume`, `remove` (Jimmy too), `pause`/`unpause`, `leave --delete` (deletes keys, links,
   record and your notes in shared folders). The app reads new notes about once a minute while it runs.
 - **Jimmy**, the Originator turtle, is pre-listed as a contact when you turn the mesh on: nothing is sent, no special
