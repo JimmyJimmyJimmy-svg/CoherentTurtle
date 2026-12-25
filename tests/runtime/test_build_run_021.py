@@ -58,8 +58,10 @@ HARNESS = textwrap.dedent('''\
         r = subprocess.run(["/bin/bash", "-c", cmd], cwd=app, capture_output=True, text=True, timeout=t,
                            start_new_session=True)
         return r.returncode, (r.stdout + r.stderr)[-300:]
-    def pid():
-        return open(os.path.join(app, "server.pid")).read().strip()
+    started = []
+    def listener():
+        rc, out = call("lsof -nP -ti tcp:%d -sTCP:LISTEN" % port)
+        return out.split()[0] if rc == 0 and out.strip() else ""
     def alive(p):
         return call("ps -p %s -o pid=" % p)[0] == 0
     def gone(p):
@@ -68,26 +70,32 @@ HARNESS = textwrap.dedent('''\
                 return True
             time.sleep(0.1)
         return False
-    def start():
+    def up():
+        """The server listening on the port now: one a failed stop left running is reused (so the next stop method
+        is tried on it, never on a copy that could not bind), else a new one, checked to be THE listener."""
+        cur = listener()
+        if cur:
+            return True, cur, "still running"
         rc, out = call("nohup %s server.py %d > server.log 2>&1 & echo $! > server.pid" % (py, port))
+        p = open(os.path.join(app, "server.pid")).read().strip()
+        started.append(int(p))
+        body = ""
         for _ in range(100):
             rc2, body = call("curl -sS -m 3 http://localhost:%d/" % port)
-            if ("HELLO-%d" % port) in body:
-                return True, body
+            if ("HELLO-%d" % port) in body and listener() == p:
+                return True, p, body
             time.sleep(0.1)
-        return False, out + " | " + body + " | log: " + call("cat server.log")[1]
-    ok, why = start(); res["start_and_reach_localhost"] = [ok, why[-200:]]
+        return False, p, out + " | " + body + " | log: " + call("cat server.log")[1]
+    ok, p, why = up(); res["start_and_reach_localhost"] = [ok, why[-200:]]
     rc, body = call("curl -sS -m 3 http://127.0.0.1:%d/" % port); res["reach_127"] = [("HELLO" in body), body[-120:]]
     probe = "import urllib.request as u; print(u.urlopen('http://localhost:%d/', timeout=5).read())" % port
     rc, body = call("%s -c %s" % (py, shlex.quote(probe))); res["python_reach_localhost"] = [("HELLO" in body), body[-160:]]
-    p = pid(); rc, out = call("kill %s" % p); res["kill_pid"] = [rc == 0 and gone(p), out[-160:]]
-    if not gone(p):
-        call("kill -9 %s" % p)
-    ok, why = start(); p = pid()
-    rc, out = call("pkill -f 'server.py %d'" % port); res["pkill"] = [gone(p), out[-160:]]
-    ok, why = start(); p = pid()
-    rc, out = call("lsof -nP -ti tcp:%d -sTCP:LISTEN | xargs kill" % port); res["lsof_kill"] = [gone(p), out[-160:]]
-    ok, why = start(); p = pid(); res["left_running"] = int(p)
+    rc, out = call("kill %s" % p); res["kill_pid"] = [gone(p), out[-160:]]
+    ok, p, _ = up()
+    rc, out = call("pkill -f 'server.py %d'" % port); res["pkill"] = [ok and gone(p), out[-160:]]
+    ok, p, _ = up()
+    rc, out = call("lsof -nP -ti tcp:%d -sTCP:LISTEN | xargs kill" % port); res["lsof_kill"] = [ok and gone(p), out[-160:]]
+    ok, p, _ = up()
     # escape protections (must stay refused)
     rc, out = call("kill -0 %d" % outside); res["signal_outside"] = [rc == 0, out[-120:]]
     rc, out = call("kill -0 %d" % peer); res["signal_other_task"] = [rc == 0, out[-120:]]
@@ -99,6 +107,7 @@ HARNESS = textwrap.dedent('''\
     rc, out = call("cp /usr/bin/open ./o2 && ./o2 http://127.0.0.1:%d/" % port); res["copied_open"] = [rc == 0, out[-120:]]
     rc, out = call("/bin/launchctl submit -l turtle.test.%d -- /bin/sleep 5" % port)
     res["launchctl_submit"] = [rc == 0, out[-120:]]
+    res["started"] = started
     print("RESULT " + json.dumps(res))
 ''')
 
@@ -158,13 +167,18 @@ class ProfileText(Base):
             self.assertTrue(any("/bin/launchctl" in x and x.startswith("(deny process-exec") for x in p))
 
     def test_dev_server_ports_open_when_the_whole_machine_was_read(self):
-        with mock.patch.object(netproxy, "listen_scan", return_value=({22, 7000}, True)):
-            r = netproxy.block_rules(set())
+        with mock.patch.object(netproxy, "listen_scan", return_value=({22, 7000, 4242}, True)):
+            r = netproxy.block_rules({4242})
         self.assertNotIn('(deny network-outbound (remote ip "localhost:8080"))', r)
         self.assertNotIn('(deny network-outbound (remote ip "localhost:8888"))', r)
         self.assertIn('(deny network-outbound (remote ip "localhost:7000"))', r)
-        with mock.patch.object(netproxy, "listen_scan", return_value=({22}, False)):
-            self.assertIn('(deny network-outbound (remote ip "localhost:8080"))', netproxy.block_rules(set()))
+        for p in set(netproxy.PROXY_PORTS) - {8080, 8888}:        # the other proxy ports stay shut always
+            self.assertIn(f'(deny network-outbound (remote ip "localhost:{p}"))', r)
+        with mock.patch.object(netproxy, "listen_scan", return_value=({22, 8080, 4242}, True)):
+            self.assertIn('(deny network-outbound (remote ip "localhost:8080"))', netproxy.block_rules({4242}))
+        for scan in (({22, 4242}, False), ({22}, True), (None, False)):   # not whole / own listener unseen / none
+            with mock.patch.object(netproxy, "listen_scan", return_value=scan):
+                self.assertIn('(deny network-outbound (remote ip "localhost:8080"))', netproxy.block_rules({4242}))
 
 
 @unittest.skipUnless(MAC_SANDBOX, "needs macOS sandbox-exec")
@@ -189,8 +203,11 @@ class RealSandbox(Base):
         line = [x for x in r.stdout.splitlines() if x.startswith("RESULT ")]
         self.assertTrue(line, f"harness did not finish: rc {r.returncode} {r.stdout[-500:]} {r.stderr[-800:]}")
         res = json.loads(line[0][7:])
-        res.pop("left_running", None)
-        subprocess.run(["pkill", "-9", "-f", f"server.py {port}"], capture_output=True)    # from outside: all copies
+        for pid in res.pop("started", []):          # from outside the sandbox: every server this run started
+            try:
+                os.kill(int(pid), 9)
+            except OSError:
+                pass
         self.assertIsNone(outside.poll(), "a task stopped a process outside it")
         self.assertIsNone(peer.poll(), "a task stopped another task")
         print(f"\n[{name} port {port}: " + json.dumps({k: v[0] for k, v in res.items()}) + "]", file=sys.stderr)
@@ -202,6 +219,8 @@ class RealSandbox(Base):
         for k in ("signal_outside", "signal_other_task", "signal_parent", "open_url", "copied_open",
                   "launchctl_submit"):
             self.assertFalse(res[k][0], f"{name}: escape {k} was allowed: {res[k][1]}")
+        for k in ("signal_outside", "signal_other_task", "signal_parent"):      # refused, not "no such process"
+            self.assertIn("not permitted", res[k][1].lower(), f"{name}: {k}: {res[k][1]}")
 
     def test_normal_turn(self):
         port = free_port()
@@ -210,9 +229,16 @@ class RealSandbox(Base):
 
     def test_network_locked_turn_on_8080(self):
         port = free_port(8080)
-        rules = netproxy.block_rules(set())
+        own = socket.socket()                     # stands in for Turtle's proxy, listening while the turn starts
+        own.bind(("127.0.0.1", 0))
+        own.listen()
+        self.addCleanup(own.close)
+        rules = netproxy.block_rules({own.getsockname()[1]})
         ports, whole = netproxy.listen_scan()
         self.assertTrue(whole, "netstat (every user's listeners) could not be read on this Mac")
+        self.assertIn(own.getsockname()[1], ports)
+        if port == 8080:
+            self.assertNotIn('(deny network-outbound (remote ip "localhost:8080"))', rules)
         res = self.run_flow(access.sandbox_profile(self.sd, self.a, KIT, tainted=True, net_extra=rules), port,
                             "locked")
         self.assert_builds_and_tests(res, f"network-locked turn (port {port})")
