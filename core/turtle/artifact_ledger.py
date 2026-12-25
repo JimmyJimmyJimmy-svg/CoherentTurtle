@@ -400,7 +400,7 @@ VIDEO_SKIP = tf.BUILD_PARTS - {"logs"}
 
 def from_turn(state_dir: Path, *, main: str | None, main_kind: str | None, items: list[tuple[str, str]],
               before: set[str] | None, apps: list[dict], roots: list[Path], meta: dict,
-              started_at: str | None = None) -> int:
+              started_at: str | None = None, started_epoch: float | None = None) -> int:
     """Add the artifacts a finished turn made: its main result, apps registered during it, the video tool's final render."""
     rows: list[dict] = []
     _cur, _m, demoted = fold3(state_dir)
@@ -440,13 +440,56 @@ def from_turn(state_dir: Path, *, main: str | None, main_kind: str | None, items
             seen.add(p)
     if isinstance(meta.get("safe_mode"), dict):     # a turn in safe mode changed a file already listed: held again
         by_path = {r.get("path"): r for r in _cur.values() if r.get("origin") != "shared" and r.get("path")}
-        for p, _act in items:
-            old = by_path.get(os.path.normpath(p))
+        hit = {os.path.normpath(p) for p, _act in items}
+        # RC recheck N-B1: also what it changed outside its tool log (a shell write): every listed own artifact changed
+        # since the turn started (the exact start when the harness gives it; else the second it started in)
+        t0 = float(started_epoch) if isinstance(started_epoch, (int, float)) else _epoch(started_at)
+        if t0 is not None:
+            hit |= {p for p in by_path if _changed_since(p, t0, slack=0 if started_epoch else 1)}
+        for p in sorted(hit):
+            old = by_path.get(p)
             if old and old["id"] not in {x["id"] for x in rows}:
                 rows.append(_mark({**old, "op": "add"}, meta))
     rows = [r for r in rows if r["id"] not in demoted]
     _append(state_dir, rows)
     return len(rows)
+
+
+def _epoch(v) -> float | None:
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        return float(v)
+    if isinstance(v, str):
+        try:
+            import calendar
+            return float(calendar.timegm(time.strptime(v[:19], "%Y-%m-%dT%H:%M:%S")))
+        except ValueError:
+            return None
+    return None
+
+
+def _changed_since(p: str, t0: float, limit: int = 5000, slack: float = 1) -> bool:
+    """The file (or anything in the folder, up to limit entries; past it: changed, fail closed) has a ctime at or
+    after t0 (one second of slack). Links are not followed."""
+    try:
+        st = os.lstat(p)
+    except OSError:
+        return False
+    if st.st_ctime >= t0 - slack:
+        return True
+    if not os.path.isdir(p) or os.path.islink(p):
+        return False
+    n = 0
+    for dirpath, dirnames, filenames in os.walk(p, followlinks=False):
+        for x in (*dirnames, *filenames):
+            n += 1
+            if n > limit:
+                return True
+            try:
+                if os.lstat(os.path.join(dirpath, x)).st_ctime >= t0 - slack:
+                    return True
+            except OSError:
+                continue
+    return False
 
 
 def add_picture(state_dir: Path, p: str, title: str, meta: dict) -> int:

@@ -217,7 +217,7 @@ class M1Launder(Org):
     def test_safe_mode_profile_denies_autorun_files(self):
         import taint
         lines = taint.profile_rules(self.root)
-        last = lines[-4:]
+        last = lines[-10:]
         self.assertTrue(all(ln.startswith("(deny file-write* (require-all (regex #") and
                             ln.endswith('(require-not (regex #"/node_modules/"))))') for ln in last), last)
         rxs = [re.search(r'\(regex #"([^"]+)"\)', ln).group(1) for ln in last]
@@ -226,7 +226,9 @@ class M1Launder(Org):
             return any(re.search(r, p) for r in rxs) and "/node_modules/" not in p
         for p in ("/a/.git", "/a/.git/config", "/a/.GIT/CONFIG", "/a/.git/hooks/pre-commit", "/a/.git/hooks",
                   "/a/.git/modules/m/config", "/a/.envrc", "/a/.vscode/tasks.json", "/v/lib/sitecustomize.py",
-                  "/v/lib/usercustomize.py"):
+                  "/v/lib/usercustomize.py", "/a/.husky/pre-commit", "/a/.githooks/pre-push",
+                  "/a/.pre-commit-config.yaml", "/a/lefthook.yml", "/a/.lefthook-local.yaml", "/a/mise.toml",
+                  "/a/.mise.local.toml", "/h/.config/mise/config.toml"):
             self.assertTrue(denied(p), p)
         for p in ("/a/.git/index", "/a/.git/objects/ab/cd", "/a/.git/refs/heads/main", "/a/.gitignore",
                   "/a/.github/workflows/x.yml", "/v/lib/python3.12/site-packages/distutils-precedence.pth",

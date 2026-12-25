@@ -56,6 +56,27 @@ def verdict(name: str, data: bytes, declared: str = "document"):
 
 
 # ------------------------------------------------------------------------------------------------------------ M1
+def rtf_fields() -> None:
+    """RC recheck N-M2: RTF field instructions are judged like Word's (LINK, IMPORT, INCLUDE, DATABASE, RD)."""
+    bad = {"LINK": rb'{\rtf1{\field{\*\fldinst LINK Excel.Sheet "C:\\x.xls" "" \a}{\fldrslt x}}}',
+           "IMPORT split": rb'{\rtf1{\field{\*\fldinst{ IMP}{ORT "http://x.example/a.png"}}{\fldrslt x}}}',
+           "include lower": rb'{\rtf1{\field{\*\fldinst include "http://x.example/a.doc"}{\fldrslt x}}}'}
+    for k, v in bad.items():
+        p = mk(W / "rtf" / f"f{len(k)}{k[:3]}.rtf", v)
+        try:
+            Q._check_rtf(p)
+            check(f"N-M2: RTF field {k} refused", False)
+        except Q.Refused:
+            check(f"N-M2: RTF field {k} refused", True)
+    ok = mk(W / "rtf" / "ok.rtf", rb'{\rtf1 See the link and import it.{\field{\*\fldinst PAGE}{\fldrslt 1}}'
+                                  rb'{\field{\*\fldinst HYPERLINK "http://example.com/include"}{\fldrslt x}}}')
+    try:
+        Q._check_rtf(ok)
+        check("N-M2: ordinary words and PAGE/HYPERLINK fields still come in", True)
+    except Q.Refused as e:
+        check("N-M2: ordinary words and PAGE/HYPERLINK fields still come in", False, str(e))
+
+
 def sender_words() -> None:
     print("M1: no sender words in the task or the safe-mode reason")
     sd = W / "org" / "turtle"
@@ -191,6 +212,7 @@ def main() -> int:
         sender_words()
         office_pictures()
         inspector_tricks()
+        rtf_fields()
     finally:
         import shutil
         for p in W.rglob("*"):

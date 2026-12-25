@@ -348,8 +348,12 @@ def profile_rules(org_root: Path) -> list[str]:
     # sitecustomize/usercustomize. Anywhere, any case; a package's own copy under node_modules is exempt. (*.pth is
     # not denied: making a venv writes one; the end-of-turn scan sees it, _first_changed.) So `git init` / `git config`
     # fail in safe mode; `git add/commit` in an existing repo still work.
+    # RC recheck N-M1: hook managers the person's own git runs too (husky, pre-commit, lefthook, a hooks folder set
+    # as core.hooksPath) and mise's task/hook files
     for rx in (r"/\.git(/(.*/)?(hooks(/|$)|config$)|$)", r"/\.envrc$", r"/\.vscode(/|$)",
-               r"/(sitecustomize|usercustomize)\.py$"):
+               r"/(sitecustomize|usercustomize)\.py$", r"/\.husky(/|$)", r"/\.githooks(/|$)",
+               r"/\.pre-commit-config\.ya?ml$", r"/\.?lefthook(-local)?\.ya?ml$", r"/\.?mise(\.local)?\.toml$",
+               r"/\.config/mise(/|$)"):
         lines.append(f'(deny file-write* (require-all (regex #"{_ci(rx)}") (require-not (regex #"/node_modules/"))))')
     return lines
 

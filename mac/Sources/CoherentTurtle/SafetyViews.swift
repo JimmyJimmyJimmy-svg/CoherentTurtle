@@ -353,30 +353,30 @@ struct SafeModeSection: View {
     @State private var ask: String?
     @State private var busy = false
     @State private var problem: String?
+    @State private var unreadable = false
+
+    static let explain: String = "These read something they did not make. Until you clear it they have no internet, "
+        + "cannot change their own instructions or settings, and what they made opens as a preview only."
+    static let unreadableLine: String = "The safe-mode record cannot be read, so every helper works in safe mode."
 
     var heldCount: Int { (m.artifacts ?? []).filter { $0.isHeld }.count }
 
+    func who(_ member: String) -> String {
+        member == "all" ? "Every helper" : SafetyRules.memberWords(member, turtle: m.turtleName)
+    }
+
+    func clearMessage(_ member: String) -> String {
+        let held: String = heldCount > 0 ? " (\(heldCount) in Artifacts are marked Made in safe mode)" : ""
+        let a: String = who(member) + " gets the internet and can change its own settings again, and the files it "
+        let b: String = "made in safe mode open like your own files" + held + ". "
+        let c: String = "Clear it only if you trust what it read. Instructions hidden in a file or page can still have "
+        return a + b + c + "steered what it made."
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            if !rows.isEmpty {
-                Text("In safe mode").font(.caption).foregroundColor(.secondary).textCase(.uppercase)
-                Text("These read something they did not make. Until you clear it they have no internet, cannot change "
-                     + "their own instructions or settings, and what they made opens as a preview only.")
-                    .font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
-                ForEach(rows, id: \.member) { r in
-                    HStack(alignment: .top) {
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(verbatim: SafetyRules.memberWords(r.member, turtle: m.turtleName)).font(.callout)
-                            if !r.reason.isEmpty {
-                                Text(verbatim: r.reason).font(.caption).foregroundColor(.secondary).lineLimit(2)
-                            }
-                        }
-                        Spacer()
-                        Button("Clear Safe Mode...") { ask = r.member }.controlSize(.small).disabled(busy)
-                    }
-                }
-                if let p = problem { Text(verbatim: p).font(.caption).foregroundColor(.red) }
-            }
+            if unreadable { unreadableRow }
+            if !rows.isEmpty { list }
         }
         .task { await load() }
         .alert("Clear safe mode?", isPresented: Binding(get: { ask != nil }, set: { if !$0 { ask = nil } }),
@@ -384,24 +384,60 @@ struct SafeModeSection: View {
             Button("Clear Safe Mode", role: .destructive) { Task { await clear(member) } }
             Button("Cancel", role: .cancel) {}
         } message: { member in
-            Text("\(SafetyRules.memberWords(member, turtle: m.turtleName)) gets the internet and can change its own "
-                 + "settings again, and the files it made in safe mode open like your own files"
-                 + (heldCount > 0 ? " (\(heldCount) in Artifacts are marked Made in safe mode)" : "")
-                 + ". Clear it only if you trust what it read. Instructions hidden in a file or page can still have "
-                 + "steered what it made.")
+            Text(verbatim: clearMessage(member))
+        }
+    }
+
+    var header: some View {
+        Text("In safe mode").font(.caption).foregroundColor(.secondary).textCase(.uppercase)
+    }
+
+    var unreadableRow: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            header
+            HStack(alignment: .top) {
+                Text(verbatim: Self.unreadableLine).font(.callout).fixedSize(horizontal: false, vertical: true)
+                Spacer()
+                Button("Clear for All...") { ask = "all" }.controlSize(.small).disabled(busy)
+            }
+        }
+    }
+
+    var list: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            header
+            Text(verbatim: Self.explain).font(.caption).foregroundColor(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            ForEach(rows, id: \.self) { r in row(r) }
+            if let p = problem { Text(verbatim: p).font(.caption).foregroundColor(.red) }
+        }
+    }
+
+    func row(_ r: Row) -> some View {
+        HStack(alignment: .top) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(verbatim: who(r.member)).font(.callout)
+                if !r.reason.isEmpty {
+                    Text(verbatim: r.reason).font(.caption).foregroundColor(.secondary).lineLimit(2)
+                }
+            }
+            Spacer()
+            Button("Clear Safe Mode...") { ask = r.member }.controlSize(.small).disabled(busy)
         }
     }
 
     func load() async {
         guard !m.preview else { return }
         let r = await m.toolkit.run(["turtle", "taint", "--json"], timeout: 30)
+        unreadable = !r.ok && r.message.contains("cannot be read")
         guard r.ok, let d = r.out.data(using: .utf8),
               let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
               let ms = o["members"] as? [[String: Any]] else { rows = []; return }
-        rows = ms.compactMap { x in
-            guard let id = x["member"] as? String else { return nil }
-            return Row(member: id, reason: (x["reason"] as? String) ?? "")
+        var out: [Row] = []
+        for x in ms {
+            if let id = x["member"] as? String { out.append(Row(member: id, reason: (x["reason"] as? String) ?? "")) }
         }
+        rows = out
     }
 
     func clear(_ member: String) async {

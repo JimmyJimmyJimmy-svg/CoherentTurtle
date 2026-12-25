@@ -2353,7 +2353,7 @@ class Loop:
             env["ORGANISM_OPEN_TAP"] = tap["url"]
         spfx = scope_prefix(root)
         t_start = time.time()
-        cur.update(status="RUNNING", started_at=oc.utc_now(), scope="systemd" if spfx else "unavailable",
+        cur.update(status="RUNNING", started_at=oc.utc_now(), started_epoch=time.time(), scope="systemd" if spfx else "unavailable",
                    sandbox=bool(sbx))
         save_cur(self.root, cur)
         st = self.stats()       # review S13: re-read; ensure_model may have taken minutes since step() read it
@@ -2803,6 +2803,7 @@ class Loop:
             artifact_ledger.from_turn(self.s, main=tf.get("declared_main"), main_kind=tf.get("declared_kind"),
                                       items=tf.get("items") or [], before=tf.get("before"), apps=tf.get("apps") or [],
                                       roots=access.allowed_roots(self.s, root), started_at=cur.get("started_at"),
+                                      started_epoch=cur.get("started_epoch"),
                                       meta={"turn_id": cur["turn_id"], "request": reqs[0] if reqs else None,
                                             "from_task": title, "safe_mode": cur.get("made_safe")})
         except Exception as e:      # noqa: BLE001 -- a record of files must never fail a turn

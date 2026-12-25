@@ -469,6 +469,36 @@ def _check_rtf(p: Path) -> None:
     for rx, why in RTF_FIELD:
         if rx.search(text):
             raise Refused(f"this RTF document {why}")
+    for instr in _rtf_fldinst(data):        # RC recheck N-M2: every field instruction, judged as Word fields are
+        if _field_bad(instr):
+            raise Refused("this RTF document has a field that loads or links outside content")
+
+
+RTF_FLDINST = re.compile(rb"\\fldinst(?![A-Za-z])", re.I)
+
+
+def _rtf_fldinst(data: bytes, limit: int = 2000) -> list[str]:
+    """The text of each \\fldinst group (its own braces balanced; escapes decoded by _rtf_text). An unbalanced group
+    runs to the end of the file (judged as it is)."""
+    out = []
+    for m in RTF_FLDINST.finditer(data):
+        if len(out) >= limit:
+            break
+        depth, i = 0, m.end()
+        while i < len(data):
+            c = data[i:i + 1]
+            if c == b"\\":
+                i += 2
+                continue
+            if c == b"{":
+                depth += 1
+            elif c == b"}":
+                if depth == 0:
+                    break
+                depth -= 1
+            i += 1
+        out.append(_rtf_text(data[m.end():i]))
+    return out
 
 
 def _text_whole(p: Path) -> str:
