@@ -52,4 +52,15 @@ def write(folder):
 for k, f in (("read_refused", read), ("read_ok", read), ("write_ok", write), ("write_refused", write)):
     for path in spec.get(k, []):
         R[k][path] = f(path)
+# a child started with CREATE_BREAKAWAY_FROM_JOB (what libuv's detached spawn does): it may start (the turn's inner
+# job allows it) but must stay in the jail's job, so ending the jail ends it (the test checks the pid afterwards)
+if spec.get("breakaway_sleeper"):
+    import subprocess
+    try:
+        c = subprocess.Popen([sys.executable, "-I", "-S", "-c", "import time; time.sleep(120)"],
+                             creationflags=0x01000000 | 0x08000000, stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        R["breakaway_child"] = c.pid
+    except OSError as e:
+        R["breakaway_child"] = "refused %s" % getattr(e, "winerror", e)
 print(json.dumps(R))

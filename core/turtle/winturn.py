@@ -129,7 +129,7 @@ def start(root: Path, state_dir: Path, kit: Path, org_id: str, cmd: list[str], e
     caps = grants(wj, org_id, root, kit, folders)
     if internet:
         caps.append(wj.CAP_INTERNET_CLIENT)
-    jail = wj.Jail(f"turn.{org_id}", caps, records=records)
+    jail = wj.Jail(f"turn.{org_id}", caps, records=records, inner_breakaway=True)
     try:
         want = {int(p): 0 for p in ports if p}
         mapping = jail.bridge(str(kit / ".tools" / "python" / "python.exe"), forwards=want) if want else {}

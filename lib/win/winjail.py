@@ -553,11 +553,14 @@ class Jail:
     """
 
     def __init__(self, tag: str, caps: list[str], procs: int = 0, mem_mb: int = 0, job_mem_mb: int = 0,
-                 lpac: bool = False, desktop: bool = True, records: str | os.PathLike | None = None):
+                 lpac: bool = False, desktop: bool = True, records: str | os.PathLike | None = None,
+                 inner_breakaway: bool = False):
         self.name = f"CoherentTurtle.{_short(tag)}.{secrets.token_hex(6)}"
         self.closed = False
         self._psid, self._capsids, self.job, self._desk = None, [], None, None
         self._servers, self._listeners, self._relay, self._record = [], [], None, None
+        self._inner = None
+        self.inner_breakaway = inner_breakaway
         self._idle = queue.Queue()
         try:
             self._make(caps, procs, mem_mb, job_mem_mb, lpac, desktop, records)
@@ -583,6 +586,19 @@ class Jail:
             self._capsids.append(p)
         self.lpac = lpac
         self.job = _Job(procs, mem_mb, job_mem_mb)
+        if self.inner_breakaway:
+            # Programs that start their children with CREATE_BREAKAWAY_FROM_JOB (libuv's detached spawn: OpenCode,
+            # run 52009688507 'EPERM uv_spawn cmd.exe') fail in a job that refuses breakaway. A job nested inside the
+            # jail's job that allows it lets such a start succeed while the child stays in the jail's job: Windows
+            # climbs the chain to the first job that refuses (measured W1, run 51929604444). The jail's own job still
+            # refuses breakaway (asserted in _Job), so nothing leaves the jail.
+            self._inner = winjobs.CreateJobObjectW(None, None)
+            if not self._inner:
+                raise _err("create inner job")
+            eli = winjobs._ELI()
+            eli.Basic.LimitFlags = LIMIT_BREAKAWAY_OK | LIMIT_KILL_ON_JOB_CLOSE
+            if not winjobs.SetInformationJobObject(self._inner, 9, ctypes.byref(eli), ctypes.sizeof(eli)):
+                raise _err("inner job limits")
         self._desk = None
         self.desktop = None
         if desktop:
@@ -645,7 +661,7 @@ class Jail:
             for i, c in enumerate(self._capsids):
                 arr[i].Sid, arr[i].Attributes = c.value, 0x4                   # SE_GROUP_ENABLED
             sc = SECURITY_CAPABILITIES(self._psid.value, arr if self._capsids else None, len(self._capsids), 0)
-            jobs = (H * 1)(self.job.h)
+            jobs = (H * 2)(self.job.h, self._inner) if self._inner else (H * 1)(self.job.h)
             hl = (H * max(1, len(inherit)))(*inherit)
             opt_out = wintypes.DWORD(ALL_APP_PACKAGES_OPT_OUT)
             for attr, val, n in ((ATTR_SECURITY_CAPABILITIES, ctypes.byref(sc), ctypes.sizeof(sc)),
@@ -841,6 +857,9 @@ class Jail:
                 self._relay.close()
             if self.job:
                 self.job.close()
+            if self._inner:
+                winjobs.CloseHandle(self._inner)
+                self._inner = None
             if self._desk:
                 CloseDesktop(self._desk)
                 self._desk = None

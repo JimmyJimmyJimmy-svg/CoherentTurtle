@@ -90,7 +90,7 @@ class KeysOutOfReach(unittest.TestCase):
         import winturn
         spec = {"cred_targets": [self.target], "read_refused": [str(self.second), str(self.docs / "private-notes.txt")],
                 "read_ok": [str(KIT / "bin" / "organism.py")], "write_ok": [str(self.root)],
-                "write_refused": [str(self.state)]}
+                "write_refused": [str(self.state)], "breakaway_sleeper": True}
         sp = self.root / "probe-spec.json"
         sp.write_text(json.dumps(spec))
         py = str(KIT / ".tools" / "python" / "python.exe")
@@ -111,6 +111,15 @@ class KeysOutOfReach(unittest.TestCase):
             self.assertEqual(v, "READ", (p, v))
         for p, v in res["write_ok"].items():
             self.assertEqual(v, "WROTE", (p, v))
+        # a breakaway start succeeds (OpenCode needs it) and its process still ends with the jail
+        kid = res.get("breakaway_child")
+        self.assertIsInstance(kid, int, res)
+        sys.path.insert(0, str(KIT / "lib"))
+        import organism_proc as proc
+        deadline = time.time() + 15
+        while proc.alive(kid) and time.time() < deadline:
+            time.sleep(0.5)
+        self.assertFalse(proc.alive(kid), f"a child started with breakaway outlived the turn's jail (pid {kid})")
 
 
 @unittest.skipUnless(WIN, "Windows only")
