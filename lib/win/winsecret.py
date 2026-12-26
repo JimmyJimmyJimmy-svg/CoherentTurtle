@@ -4,9 +4,8 @@ items and hands keys on stdin, as the Mac app does).
 
   Credential Manager  generic credentials of the signed-in user, this PC only (CRED_PERSIST_LOCAL_MACHINE: never
                       roamed to other PCs), read without any prompt. Target names start with "Coherent Turtle".
-  DPAPI               CryptProtectData for the user, UI forbidden (never a prompt); optional entropy: a second secret
-                      the caller keeps elsewhere (a private file), so the blob alone opens for nobody, even a program
-                      running as the same user (W5 measures what a jailed task can do with a blob alone).
+  DPAPI               CryptProtectData for the user, UI forbidden (never a prompt), always with a second secret (entropy)
+                      the caller keeps in a private file: measured, a jailed task opens a blob sealed without one.
 
 Stdlib + ctypes. Imported on Windows only.
 """
@@ -111,8 +110,13 @@ def _blob(b: bytes):
     return DATA_BLOB(len(b), buf), buf
 
 
-def protect(data: bytes, entropy: bytes | None = None, description: str = "Coherent Turtle") -> bytes:
-    """Seal data for the signed-in user (DPAPI). entropy: a second secret needed to open it."""
+def protect(data: bytes, entropy: bytes | None, description: str = "Coherent Turtle",
+            unsafe_no_second_secret: bool = False) -> bytes:
+    """Seal data for the signed-in user (DPAPI). entropy: a second secret needed to open it, kept where a task cannot
+    read it (a private file). REQUIRED: measured (run 51944759296, tests/windows/test_win_secrets.py), a task in a jail
+    opens a blob sealed without one, since DPAPI works for every process of the user, sandboxed or not."""
+    if not entropy and not unsafe_no_second_secret:
+        raise ValueError("DPAPI without a second secret does not keep a blob from Turtle's own tasks")
     din, keep = _blob(data)
     ent, keep2 = _blob(entropy) if entropy else (None, None)
     out = DATA_BLOB()

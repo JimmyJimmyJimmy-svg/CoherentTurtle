@@ -96,7 +96,9 @@ class SecretsTest(unittest.TestCase):
         for wrong in (None, b"other"):
             with self.assertRaises(OSError):
                 winsecret.unprotect(blob, entropy=wrong)
-        self.assertEqual(winsecret.unprotect(winsecret.protect(b"plain")), b"plain")
+        with self.assertRaises(ValueError):
+            winsecret.protect(b"plain", None)                 # never without a second secret (measured below)
+        self.assertEqual(winsecret.unprotect(winsecret.protect(b"plain", None, unsafe_no_second_secret=True)), b"plain")
 
     def test_router_keeps_key_in_credential_manager(self):
         home = Path(tempfile.mkdtemp(prefix="w5router-"))
@@ -130,7 +132,7 @@ class SecretsTest(unittest.TestCase):
         files, kit = winjail.files_sid(org), winjail.kit_sid()
         winjail.ensure_grant(KIT, kit, "RX")
         winjail.grant(work, files, "M")
-        (work / "plain.bin").write_bytes(winsecret.protect(b"dpapi-plain-W5"))
+        (work / "plain.bin").write_bytes(winsecret.protect(b"dpapi-plain-W5", None, unsafe_no_second_secret=True))
         (work / "ent.bin").write_bytes(winsecret.protect(b"dpapi-ent-W5", entropy=os.urandom(16)))
         (work / "child.py").write_text(CHILD)
         res = work / "res.json"
@@ -150,7 +152,9 @@ class SecretsTest(unittest.TestCase):
         en = r.get("enumerate")
         self.assertTrue(isinstance(en, str) or not en.get("turtle_visible"), r)
         self.assertTrue(str(r.get("dpapi_blob_needing_second_secret", "")).startswith("refused"), r)
-        self.assertIn("dpapi_blob_without_second_secret", r)    # measured, recorded (see module doc)
+        # measured (run 51944759296): a jailed task OPENS a blob sealed without a second secret; protect() therefore
+        # refuses to seal without one. If Windows ever refuses it, this records it (the rule stays)
+        self.assertIn("dpapi_blob_without_second_secret", r)
 
 
 if __name__ == "__main__":
