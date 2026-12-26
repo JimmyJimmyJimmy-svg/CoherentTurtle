@@ -223,7 +223,19 @@ def revoke(path: str | os.PathLike, sid: str) -> None:
                    creationflags=CREATE_NO_WINDOW)
 
 
+# Windows builds an AppContainer process's environment from these (run 51939782368: without LOCALAPPDATA etc.
+# CreateProcess fails with ERROR_ENVVAR_NOT_FOUND); they name folders, never secrets, so they are always passed
+PROFILE_ENV = ("SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "HOMEDRIVE", "HOMEPATH",
+               "USERNAME", "USERDOMAIN", "COMPUTERNAME", "PROGRAMDATA", "PUBLIC", "ALLUSERSPROFILE", "PROGRAMFILES",
+               "COMMONPROGRAMFILES", "PROCESSOR_ARCHITECTURE", "NUMBER_OF_PROCESSORS", "OS", "COMSPEC", "PATHEXT")
+
+
 def _env_block(env: dict) -> ctypes.Array:
+    env = dict(env)
+    upper = {k.upper() for k in env}
+    for k in PROFILE_ENV:
+        if k not in upper and k in os.environ:
+            env[k] = os.environ[k]
     items = sorted(env.items(), key=lambda kv: kv[0].upper())
     text = "".join(f"{k}={v}\0" for k, v in items if "=" not in k[1:] and "\0" not in k + str(v)) + "\0"
     return ctypes.create_unicode_buffer(text, len(text))
