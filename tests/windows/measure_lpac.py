@@ -133,3 +133,20 @@ for q in (pyroot, pyroot / "python.exe", cdir, cdir / "cmd.exe", KIT / ".tools")
     print("ICACLS", r.stdout.strip())
     r = _sp.run(["powershell", "-NoProfile", "-Command", f"(Get-Acl -LiteralPath '{q}').Sddl"], capture_output=True, text=True)
     print("SDDL", q, r.stdout.strip())
+
+
+out5 = {}
+for lp in (True, False):
+    with winjail.Jail("m5", [kit], lpac=lp, desktop=True) as j:
+        for label, line in (("own AC folder", f'dir "{j.folder}" /b'),
+                            ("system drivers\\etc", r'dir C:\Windows\System32\drivers\etc /b'),
+                            ("cmdcopy (ARAP)", f'dir "{cdir}" /b'),
+                            ("python dir", f'dir "{pyroot}" /b'),
+                            ("whoami groups", "whoami /groups /fo csv"),
+                            ("cd", "cd")):
+            log = open(os.path.join(d, "l5.txt"), "w")
+            p = j.spawn([cmd, "/d", "/s", "/c", line], cwd=j.folder, env={}, stdout=log, stderr=log)
+            log.close()
+            c = p.wait(30)
+            out5[f"lpac={lp} {label}"] = f"0x{c:08X} " + open(os.path.join(d, "l5.txt"), errors="replace").read().strip()[-500:]
+print(json.dumps(out5, indent=1))
