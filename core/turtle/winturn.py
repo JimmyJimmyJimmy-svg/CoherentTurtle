@@ -75,9 +75,9 @@ def grants(wj, org_id: str, root: Path, kit: Path, folders: list[str]) -> list[s
 class Turn:
     """A jailed turn, used where turtle.py used the turn's Popen: pid, stdout (bytes), poll(), wait(), kill()."""
 
-    def __init__(self, jail, proc, rfd: int, ports: dict):
+    def __init__(self, jail, proc, rfd: int | None, ports: dict):
         self.jail, self._p, self.pid, self.ports = jail, proc, proc.pid, ports
-        self.stdout = os.fdopen(rfd, "rb")
+        self.stdout = os.fdopen(rfd, "rb") if rfd is not None else None
         self.returncode = None
 
     def poll(self):
@@ -90,7 +90,13 @@ class Turn:
 
     def kill(self) -> None:
         """Stop the whole turn at once (every process in its job, its own servers too)."""
-        self.jail.terminate(1)
+        if not self.jail.closed:
+            self.jail.terminate(1)
+
+    def send_signal(self, _sig) -> None:      # what run_session forwards: Windows has no catchable signal here
+        self.kill()
+
+    terminate = kill
 
     def pids(self) -> list[int]:
         return self.jail.pids()
@@ -101,14 +107,17 @@ class Turn:
         finally:
             self._p.close()
             try:
-                self.stdout.close()
+                if self.stdout:
+                    self.stdout.close()
             except OSError:
                 pass
 
 
 def start(root: Path, state_dir: Path, kit: Path, org_id: str, cmd: list[str], env: dict, folders: list[str],
-          ports: list[int], internet: bool) -> Turn:
-    """Start the turn's command in a new jail. ports: loopback ports outside the turn must reach (forwarded)."""
+          ports: list[int], internet: bool, prepare=None, out_fd: int | None = None) -> Turn:
+    """Start a command in a new jail made for this organism's turns. ports: loopback ports outside the jail must
+    reach (forwarded). prepare(env, mapping): last changes to the environment once the inside ports are known.
+    out_fd: where its output goes (default: a pipe, read through Turn.stdout)."""
     import winjail as wj
     records = state_dir / "jails"
     try:
@@ -128,6 +137,10 @@ def start(root: Path, state_dir: Path, kit: Path, org_id: str, cmd: list[str], e
                 e[k] = os.environ[k]
         e.update(TEMP=jail.temp, TMP=jail.temp, TMPDIR=jail.temp, ORGANISM_JAILED="1",
                  ORGANISM_JAIL_PORTS=json.dumps({str(o): i for o, i in mapping.items()}))
+        if prepare:
+            prepare(e, mapping)
+        if out_fd is not None:
+            return Turn(jail, jail.spawn(cmd, cwd=str(root), env=e, stdout=out_fd, stderr=out_fd), None, mapping)
         rfd, wfd = os.pipe()
         try:
             p = jail.spawn(cmd, cwd=str(root), env=e, stdout=wfd, stderr=wfd)
@@ -156,3 +169,71 @@ def probe_in_turn_jail(root: Path, state_dir: Path, kit: Path, org_id: str, argv
         t.close()
     th.join(5)
     return rc, b"".join(out).decode("utf-8", "replace")
+
+
+SPEC_ENV = "ORGANISM_WIN_JAIL"     # set by the turtle for a turn's runner: where the agent's jail comes from
+
+
+def spec_for(root: Path, state_dir: Path, org_id: str, folders: list[str], ports: list[int], internet: bool) -> str:
+    return json.dumps({"root": str(root), "state_dir": str(state_dir), "org_id": org_id, "folders": folders,
+                       "ports": ports, "internet": internet})
+
+
+def _split_env(cmd: list[str]) -> tuple[dict, list[str]]:
+    """`env A=1 B=2 prog args` (how the pipes build the agent's command) -> ({A: 1, B: 2}, [prog, args])."""
+    if cmd and os.path.basename(cmd[0]).lower() in ("env", "env.exe"):
+        extra, i = {}, 1
+        while i < len(cmd) and "=" in cmd[i] and not cmd[i].startswith("-"):
+            k, v = cmd[i].split("=", 1)
+            extra[k] = v
+            i += 1
+        return extra, cmd[i:]
+    return {}, list(cmd)
+
+
+def _rewrite_config(e: dict, mapping: dict) -> None:
+    """OpenCode's provider address (built outside the jail) -> the forwarded port inside (model_probe.inside)."""
+    raw = e.get("OPENCODE_CONFIG_CONTENT")
+    if not raw or not mapping:
+        return
+    sys.path.insert(0, str(KIT / "lib"))
+    import model_probe
+    try:
+        cfg = json.loads(raw)
+    except ValueError:
+        return
+    old = os.environ.get("ORGANISM_JAIL_PORTS")
+    os.environ["ORGANISM_JAIL_PORTS"] = json.dumps(mapping)      # model_probe.inside reads the map from here
+    try:
+        for prov in (cfg.get("provider") or {}).values():
+            opts = prov.get("options") or {}
+            if isinstance(opts.get("baseURL"), str):
+                opts["baseURL"] = model_probe.inside(opts["baseURL"])
+    finally:
+        if old is None:
+            os.environ.pop("ORGANISM_JAIL_PORTS", None)
+        else:
+            os.environ["ORGANISM_JAIL_PORTS"] = old
+    e["OPENCODE_CONFIG_CONTENT"] = json.dumps(cfg)
+
+
+def agent(cmd: list[str], spec_json: str, out_fd: int) -> Turn:
+    """The agent of a turn (OpenCode and every program it runs) in the turn's jail, started by the runner
+    (core/water/run_session.py), which stays outside: the toolkit's bash scripts need Git for Windows' bash, which
+    cannot run in a jail (measured), while the agent's own shell is busybox-w32, which can."""
+    sp = json.loads(spec_json)
+    extra, argv = _split_env(cmd)
+    bb = KIT / ".tools" / "busybox"
+    env = dict(os.environ)
+    env.update(extra)
+    sysroot = os.environ.get("SYSTEMROOT", r"C:\Windows")
+    env["PATH"] = os.pathsep.join([str(bb), str(KIT / ".tools" / "python"), str(Path(sysroot) / "System32"), sysroot])
+    env["OPENCODE_GIT_BASH_PATH"] = str(bb / "bash.exe")
+    env.pop(SPEC_ENV, None)
+
+    def prepare(e: dict, mapping: dict) -> None:
+        e["ORGANISM_JAIL_PORTS"] = json.dumps({str(o): i for o, i in mapping.items()})
+        _rewrite_config(e, {str(o): i for o, i in mapping.items()})
+
+    return start(Path(sp["root"]), Path(sp["state_dir"]), KIT, sp["org_id"], argv, env, list(sp.get("folders") or []),
+                 [int(x) for x in sp.get("ports") or []], bool(sp.get("internet")), prepare=prepare, out_fd=out_fd)

@@ -86,6 +86,8 @@ def _session_procs(child) -> list[int]:
     """The agent and every process below this runner (the runner is a subreaper on Linux, so tools the agent started
     in their own session, and their orphans, are still below it), plus anything left in the runner's process group."""
     import organism_proc as proc
+    if hasattr(child, "jail"):           # Windows: the agent's jail lists its own processes (core/turtle/winturn.py)
+        return child.pids()
     me = os.getpid()
     try:
         ps = proc.procs(all_users=False)
@@ -123,6 +125,9 @@ def _reap(pids, child) -> None:
 def _end_group(child, grace: float = 20.0) -> None:
     """End the session between two steps: TERM to the agent and every process it started (below this runner, or in
     its process group), KILL what is left after the grace period. The runner itself stays to write the exit record."""
+    if hasattr(child, "jail"):           # Windows: the jail's job ends every process of the agent at once
+        child.kill()
+        return
     pids = _session_procs(child)
     for p in pids:
         try:
@@ -371,7 +376,15 @@ def main(argv: list[str]) -> int:
     import organism_proc as _proc
     _proc.set_subreaper()            # Linux: tools started in their own session stay below this runner (review N1)
     os.environ["ORGANISM_RUNNER_PID"] = str(os.getpid())    # the PATH shims let exactly this runner's child through
-    child = subprocess.Popen(cmd)
+    spec = os.environ.pop("ORGANISM_WIN_JAIL", None)
+    if spec and os.name == "nt":
+        # Windows: the agent runs in the turn's jail; this runner stays outside (core/turtle/winturn.py agent())
+        sys.path.insert(0, str(KIT / "core" / "turtle"))
+        import winturn
+        sys.stdout.flush()
+        child = winturn.agent(cmd, spec, out_fd=sys.stdout.fileno())
+    else:
+        child = subprocess.Popen(cmd)
 
     def fwd(sig, _frame):
         try:
@@ -419,6 +432,8 @@ def main(argv: list[str]) -> int:
             break
         except InterruptedError:
             continue
+    if hasattr(child, "jail"):
+        child.close()                    # what the agent left running ends with its jail (the leftover sweep)
     stop.set()
     th.join(timeout=2)
     if wt is not None:

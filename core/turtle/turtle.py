@@ -2395,19 +2395,20 @@ class Loop:
             cur["served_owner"] = True
         immune.turn_started(root, tid, mid)
         if jailed:
+            # Windows: the turn's runner (organism water, run_session.py) stays outside, as trusted toolkit code; the
+            # agent and every program it runs are started by run_session.py inside a jail made from this spec
+            # (core/turtle/winturn.py agent(); Git for Windows' bash, which the runner needs, cannot run in a jail)
             import winturn
             fwd = {_own_engine_port(root), self.proxy.port if self.proxy else None}
             for u in ((tap or {}).get("url"), _turn_endpoint_url(root, c["pipe"])):
                 if u and model_probe.is_local(u):
                     fwd.add(urllib.parse.urlsplit(u).port)
-            p = winturn.start(root, self.s, KIT, slotmod.org_id(root), spfx + cmd, env,
-                              [f["path"] for f in access.folders(self.s)], sorted(x for x in fwd if x),
-                              internet=not net_locked)
-            cur["jail_ports"] = p.ports
-        else:
-            p = subprocess.Popen(spfx + cmd, env=env, pass_fds=s.inherit, stdout=subprocess.PIPE,
-                                 stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True,
-                                 cwd=str(root))
+            env[winturn.SPEC_ENV] = winturn.spec_for(root, self.s, slotmod.org_id(root),
+                                                     [f["path"] for f in access.folders(self.s)],
+                                                     sorted(x for x in fwd if x), internet=not net_locked)
+        p = subprocess.Popen(spfx + cmd, env=env, pass_fds=s.inherit, stdout=subprocess.PIPE,
+                             stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True,
+                             cwd=str(root))
         if self.lineage:
             self.lineage.add_group(p.pid)       # macOS: also what the session starts and leaves at once (D8)
         cur["water_pid"] = p.pid
@@ -2421,8 +2422,6 @@ class Loop:
             rc = self.watch(p, cur, cfg, limits, meter, t_start)
         finally:
             stop_tap(tap)
-            if jailed:             # the turn's job ends with it (its own servers too, like the leftover sweep)
-                p.close()
         th.join(timeout=5)
         cur["water_out"] = out_buf[-6:]
         try:      # review S6: the slot stays held until the turn's leftovers are swept and its scope is stopped
@@ -2563,11 +2562,8 @@ class Loop:
                 cur["stop_capped"] = True
                 kill_after = min(kill_after, time.time() - stopping + 90)
             if stopping and time.time() - stopping > kill_after:
-                try:
-                    if hasattr(p, "jail"):      # Windows: the turn's whole job (winturn.Turn)
-                        p.kill()
-                    else:
-                        os.killpg(p.pid, signal.SIGKILL)
+                try:      # (Windows: the agent's jail is kill-on-close, so it ends with its runner)
+                    os.killpg(p.pid, signal.SIGKILL)
                 except OSError:
                     pass
                 stop_scope(root)

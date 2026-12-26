@@ -5,10 +5,17 @@
 # git-bash windows-x64: Git for Windows' PortableGit (bash and the usual POSIX tools agents and the toolkit's scripts
 # expect; GPL-2.0 and others, run as separate programs; owner decision D6 2026-12-26). The sha256 is the one Git for
 # Windows publishes in its release notes and as the asset digest (both checked when pinned).
+# busybox windows-x64: busybox-w32 (GPL-2.0, Ron Yorston) as built and shipped in w64devkit (Unlicense, Christopher
+# Wellons; busybox-w32 FRP-6354-g5f09fb446 inside): the shell and POSIX tools an agent uses INSIDE a task's jail on Windows. Measured 2026-12-26 (runs
+# 51994719956..52001826020): Git for Windows' bash (MSYS2 runtime) cannot run in an AppContainer or under a restricted
+# token (it must create named pipes and object directories there); busybox-w32 is native Win32 and runs. Only
+# bin/sh.exe and bin/busybox.exe are taken from the archive. sha256 = GitHub's asset digest (frippery.org, the
+# upstream site, refuses GitHub's runners).
 # Columns: tool  platform  sha256  url
 version python 3.12.16+20261124
 version jq 1.8.2
 version git-bash 2.56.1.2
+version busybox w64devkit-2.12.1
 python darwin-arm64 431b99a9c2cdd37ad9b06e425be0e520d2dbce0552abe454257abef592fe3634 https://github.com/astral-sh/python-build-standalone/releases/download/20261124/cpython-3.12.16%2B20261124-aarch64-apple-darwin-install_only.tar.gz
 python darwin-x64 ccce24cfd3f56f62561d2c9480fcc567ca3a9bac68450cd73e11aeb631befa1f https://github.com/astral-sh/python-build-standalone/releases/download/20261124/cpython-3.12.16%2B20261124-x86_64-apple-darwin-install_only.tar.gz
 python linux-x64 6774c7f49ee21c1723f7ac91961a5bf9f3ee3ae6e4d82ff58bd358958b546461 https://github.com/astral-sh/python-build-standalone/releases/download/20261124/cpython-3.12.16%2B20261124-x86_64-unknown-linux-gnu-install_only.tar.gz
@@ -17,3 +24,4 @@ jq darwin-arm64 2d75340ba57a4b4b4c8708a21c2dc8e958a48aaa8bba13b27f77f6e4c0eca07e
 jq darwin-x64 e94b266e3c26690550006abe63152b782280f4e14374accdf04cbde844f00bc0 https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-macos-amd64
 jq linux-x64 b1c22172dd303f3be49e935aa56aa48a8b7a46e0bc838b4997d3bb451495870f https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-linux-amd64
 git-bash windows-x64 61c3b2828a05e801c8b0f70abfd6df3d8af8c25dfd117d96aadb28f6f326f391 https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.2/PortableGit-2.56.1.2-64-bit.7z.exe
+busybox windows-x64 4b83a2d99084cd47a63d7845cfcf6cb21423a2b941ef59f7b17d152d82e3333a https://github.com/skeeto/w64devkit/releases/download/v2.12.1/w64devkit-x64-2.12.1.7z.exe

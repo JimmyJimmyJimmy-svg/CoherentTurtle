@@ -5,7 +5,9 @@ library, so any Python can run it once to bootstrap; everything after runs on th
 
   python tests/windows/fetch_tools.py <kit-dir>          -> prints the path of the pinned python.exe
   python tests/windows/fetch_tools.py <kit-dir> --bash   -> also Git for Windows' PortableGit into <kit>/.tools/git
-                                                            (bin/organism.py runs bash scripts with its bash.exe)
+                                                            (bin/organism.py runs bash scripts with its bash.exe),
+                                                            and busybox-w32 into <kit>/.tools/busybox (the shell an
+                                                            agent uses inside a task's jail)
   <pinned python> tests/windows/fetch_tools.py <kit-dir> --opencode
                                                          -> OpenCode (lib/install/opencode.lock windows-x64, sha512 =
                                                             npm integrity) into <kit>/.tools/opencode/opencode.exe, the
@@ -105,6 +107,51 @@ def fetch_bash(kit: Path) -> Path:
     return bash
 
 
+def fetch_busybox(kit: Path) -> Path:
+    """busybox-w32 (the shell and tools an agent uses inside a task's jail): w64devkit's self-extracting archive,
+    refused unless its sha256 matches tools.lock, unpacked without prompts; only bin/sh.exe and bin/busybox.exe are
+    kept, in <kit>/.tools/busybox/, with bash.exe = sh.exe (OpenCode's OPENCODE_GIT_BASH_PATH) and one hard link of
+    busybox.exe per tool it has (cat.exe, ls.exe, ...: busybox picks the tool by its file name). Returns bash.exe."""
+    sha, url = lock_line(kit, "busybox", "windows-x64")
+    dest = kit / ".tools" / "busybox"
+    bash = dest / "bash.exe"
+    stamp = dest / ".sha256"
+    if bash.exists() and stamp.exists() and stamp.read_text().strip() == sha:
+        return bash
+    with tempfile.TemporaryDirectory() as td:
+        sfx = Path(td) / "w64devkit.7z.exe"
+        with urllib.request.urlopen(url, timeout=300) as r, open(sfx, "wb") as out:
+            shutil.copyfileobj(r, out)
+        h = hashlib.sha256()
+        with open(sfx, "rb") as f:
+            for chunk in iter(lambda: f.read(1 << 20), b""):
+                h.update(chunk)
+        if h.hexdigest() != sha:
+            raise SystemExit(f"refused: sha256 {h.hexdigest()} != {sha} for {url}")
+        x = Path(td) / "x"
+        subprocess.run([str(sfx), "-y", f"-o{x}"], check=True, timeout=900, stdin=subprocess.DEVNULL,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
+        b = x / "w64devkit" / "bin"
+        if not (b / "busybox.exe").is_file() or not (b / "sh.exe").is_file():
+            raise SystemExit("w64devkit unpacked without bin/busybox.exe and bin/sh.exe")
+        tmp = Path(td) / "busybox"
+        tmp.mkdir()
+        shutil.copyfile(b / "busybox.exe", tmp / "busybox.exe")
+        shutil.copyfile(b / "sh.exe", tmp / "sh.exe")
+        os.link(tmp / "sh.exe", tmp / "bash.exe")
+        names = subprocess.run([str(tmp / "busybox.exe"), "--list"], capture_output=True, text=True, timeout=60,
+                               stdin=subprocess.DEVNULL).stdout.split()
+        for n in names:
+            if n and n.replace("_", "").replace("-", "").isalnum() and not (tmp / f"{n}.exe").exists():
+                os.link(tmp / "busybox.exe", tmp / f"{n}.exe")
+        if dest.exists():
+            shutil.rmtree(dest)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(tmp), str(dest))
+    stamp.write_text(sha + "\n")
+    return bash
+
+
 def fetch_opencode(kit: Path, plat: str = "windows-x64") -> Path:
     """OpenCode's npm package for Windows, refused unless its sha512 matches opencode.lock; only bin/opencode.exe is
     taken from it. Then its plugin packages (each sha512-checked) so a first session downloads nothing."""
@@ -158,3 +205,4 @@ if __name__ == "__main__":
     print(fetch(kit))
     if "--bash" in sys.argv[2:]:
         print(fetch_bash(kit), file=sys.stderr)
+        print(fetch_busybox(kit), file=sys.stderr)
