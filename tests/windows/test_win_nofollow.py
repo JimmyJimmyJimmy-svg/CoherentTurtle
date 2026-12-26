@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import errno
 import os
+import stat
 import subprocess
 import sys
 import tempfile
@@ -72,8 +73,11 @@ class WinNoFollow(unittest.TestCase):
         self.assertEqual(cm.exception.errno, errno.ELOOP)
 
     def test_folder_is_not_a_file(self):
-        with self.assertRaises(PermissionError):
-            os.open(self.tdir, os.O_RDONLY | os.O_NOFOLLOW)
+        fd = os.open(self.tdir, os.O_RDONLY | os.O_NOFOLLOW)     # POSIX: a folder descriptor (item 9)
+        try:
+            self.assertTrue(stat.S_ISDIR(os.fstat(fd).st_mode))
+        finally:
+            os.close(fd)
         with self.assertRaises(IsADirectoryError):
             os.open(self.tdir, os.O_WRONLY | os.O_NOFOLLOW)
 
@@ -117,7 +121,7 @@ class WinNoFollow(unittest.TestCase):
 
     def test_unknown_flag_refused_not_dropped(self):
         with self.assertRaises(OSError) as cm:
-            os.open(self.d / "x.txt", os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | 0x20000000, 0o600)
+            os.open(self.d / "x.txt", os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | 0x40000000, 0o600)
         self.assertEqual(cm.exception.errno, errno.EINVAL)
 
     def test_tempfiles_still_deleted_on_close(self):

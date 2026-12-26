@@ -123,7 +123,9 @@ def nt_open(root, name, access: int, disposition: int, attrs: int = 0, options: 
 
 def open_win32(root, name, access: int, win32_disposition: int, attrs: int, win32_flags: int, sd=None,
                directory: bool = False):
-    """nt_open with the CreateFileW values seedling_win's open uses."""
+    """nt_open with the CreateFileW values seedling_win's open uses (CreateFileW always adds FILE_READ_ATTRIBUTES;
+    the open's own checks read attributes, so it is added here too)."""
+    access |= FILE_READ_ATTRIBUTES
     opts = FILE_DIRECTORY_FILE if directory else 0
     for w, n in _FLAG_MAP.items():
         if win32_flags & w:
@@ -151,7 +153,7 @@ def open_entry(root, name, access: int, follow: bool, kind: str | None = None):
 
 def _set(h, cls: int, buf) -> int:
     iosb = IO_STATUS_BLOCK()
-    return _NtSetInformationFile(h, ctypes.byref(iosb), ctypes.cast(buf, ctypes.c_void_p), ctypes.sizeof(buf), cls)
+    return _NtSetInformationFile(h, ctypes.byref(iosb), ctypes.addressof(buf), ctypes.sizeof(buf), cls)
 
 
 def remove_at(root, name, directory: bool) -> None:
