@@ -782,8 +782,10 @@ def _base_dir() -> Path:
 
 
 def _forbidden_roots() -> list[Path]:
-    """The scratch folder must never be inside these (or the confinement would hand them out)."""
-    out = [Path(os.path.realpath(os.path.expanduser("~")))]
+    """The scratch folder must never be inside these (or the confinement would hand them out). Windows: TEMP is
+    inside the home folder on every PC, and the jail hands out only the run folder it grants to the check's own
+    container, never a parent: there the home folder is not on the list (the organism's folder still is)."""
+    out = [] if WIN else [Path(os.path.realpath(os.path.expanduser("~")))]
     for env in ("ORGANISM_ROOT",):
         if os.environ.get(env):
             out.append(Path(os.path.realpath(os.environ[env])))

@@ -190,17 +190,21 @@ time.sleep(60)
 p = os.path.join(os.getcwd(), "count.txt"); n = 0
 while True:
     n += 1
-    with open(p + ".t", "w") as f: f.write(str(n))
-    os.replace(p + ".t", p); time.sleep(0.02)
+    try:                                  # a scanner (Defender) may hold the new file for a moment
+        with open(p + ".t", "w") as f: f.write(str(n))
+        os.replace(p + ".t", p)
+    except OSError:
+        pass
+    time.sleep(0.02)
 ''', wait=0)
-            self.assertTrue(wait_for(lambda: cnt.exists() and int(cnt.read_text() or 0) > 5))
+            self.assertTrue(wait_for(lambda: _count(cnt) > 5))
             j.suspend()
             time.sleep(0.3)
-            a = int(cnt.read_text())
+            a = _count(cnt)
             time.sleep(1.0)
-            b = int(cnt.read_text())
+            b = _count(cnt)
             j.resume()
-            self.assertTrue(wait_for(lambda: int(cnt.read_text() or 0) > b + 5, 5))
+            self.assertTrue(wait_for(lambda: _count(cnt) > b + 5, 10), (b, _count(cnt), j.pids()))
             RESULTS["pause"] = {"frozen": a == b}
             self.assertEqual(a, b)
 
@@ -337,6 +341,13 @@ s.serve_forever()
                                          "ms_per_request": round((time.time() - t0) * 1000 / 20, 1)}
             self.assertTrue(direct.startswith("blocked"), direct)
             self.assertTrue(all(got), got)
+
+
+def _count(p: Path) -> int:
+    try:
+        return int(p.read_text() or 0)
+    except (OSError, ValueError):
+        return -1
 
 
 def _alive(pid: int) -> bool:
