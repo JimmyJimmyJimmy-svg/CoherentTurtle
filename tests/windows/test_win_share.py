@@ -95,6 +95,10 @@ class WinShare(unittest.TestCase):
         os.rename(self.d / "lnk", self.d / "lnk2")
         self.assertTrue(os.path.islink(self.d / "lnk2"))
         self.assertEqual(t.read_text(), "t")
+        self.assertEqual(os.readlink(self.d / "lnk2"), str(t))            # item 12: as written, no \\?\ prefix
+        self.assertEqual(os.readlink(os.fsencode(self.d / "lnk2")), os.fsencode(t))
+        os.symlink("rel.txt", self.d / "rel")
+        self.assertEqual(os.readlink(self.d / "rel"), "rel.txt")
 
     def test_open_still_behaves(self):
         with self.assertRaises(IsADirectoryError):

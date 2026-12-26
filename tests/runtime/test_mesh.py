@@ -313,7 +313,8 @@ class Flow(Pair):
         after = {p: p.stat().st_mtime_ns for p in before}
         self.assertEqual(before, after)
         refused = [r for r in self.ledger("a")[0] if r["result"] == "refused"]
-        self.assertEqual(len(refused), 5)       # notes.txt is not a note: ignored, not counted
+        # notes.txt is not a note: ignored, not counted; the FIFO case exists only where FIFOs do (not Windows)
+        self.assertEqual(len(refused), 5 if hasattr(os, "mkfifo") else 4)
         src = (KIT / "core/mesh/mesh.py").read_text()
         names = {n.names[0].name for n in ast.walk(ast.parse(src)) if isinstance(n, ast.Import)}
         names |= {n.module for n in ast.walk(ast.parse(src)) if isinstance(n, ast.ImportFrom)}

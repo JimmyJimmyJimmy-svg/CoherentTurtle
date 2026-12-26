@@ -73,6 +73,8 @@
    WNOHANG ((0, 0) while it runs), answers only for children of this process (ECHILD otherwise: a reused pid
    belongs to someone else) and returns (pid, exit code << 8) as Python's Windows waitpid does.
 
+12. os.readlink returns an absolute target as written (D:\\x), not as Windows stores it (\\\\?\\D:\\x).
+
 Flags this module does not know are refused (EINVAL) rather than dropped. Every os.open goes through CreateFileW
 here (item 10). Limits: O_TRUNC is a separate step after the checks
 (not atomic with the open). os.chmod with dir_fd and os.rename with only one of src_dir_fd / dst_dir_fd raise
@@ -424,6 +426,24 @@ if not hasattr(os, "O_NOFOLLOW"):
         finally:
             _CloseHandle(h)
 
+    _orig_readlink = os.readlink
+
+    def _readlink(path, *, dir_fd=None):
+        """Item 12: the target as the link's maker wrote it. Windows stores an absolute target as an NT path and
+        Python returns it as \\\\?\\D:\\... (run 51935011246: immune's link records differed); a drive or UNC path
+        behind that prefix is returned plainly, as Python's own realpath does."""
+        if dir_fd is not None:
+            raise NotImplementedError("readlink with dir_fd is not available here")
+        r = _orig_readlink(path)
+        b = isinstance(r, bytes)
+        t = os.fsdecode(r) if b else r
+        if t.startswith("\\\\?\\UNC\\"):
+            t = "\\\\" + t[8:]
+        elif t.startswith("\\\\?\\") and len(t) >= 7 and t[5] == ":" and t[6] == "\\":
+            t = t[4:]
+        return os.fsencode(t) if b else t
+
+    os.readlink = _readlink
     os.WNOHANG = 1
     os.waitpid = _waitpid
     os.O_NOFOLLOW = _NOFOLLOW
