@@ -119,13 +119,13 @@ def _wide(s: str):
 
 
 def true_name(h) -> str | None:
-    """The opened entry's path on its volume with its real case and long names (8.3 short names expanded)."""
+    """The opened entry's path on its volume with its real case and long names (8.3 short names expanded), or None
+    where the file system cannot say (FileNameInformation would echo the name as opened, 8.3 included: not used)."""
     buf = ctypes.create_string_buffer(64 * 1024)
-    for cls in (_FileNormalizedNameInformation, _FileNameInformation):
-        iosb = IO_STATUS_BLOCK()
-        if _NtQueryInformationFile(h, ctypes.byref(iosb), buf, len(buf), cls) >= 0:
-            n = ctypes.c_ulong.from_buffer(buf, 0).value
-            return buf.raw[4:4 + n].decode("utf-16-le", "surrogatepass")
+    iosb = IO_STATUS_BLOCK()
+    if _NtQueryInformationFile(h, ctypes.byref(iosb), buf, len(buf), _FileNormalizedNameInformation) >= 0:
+        n = ctypes.c_ulong.from_buffer(buf, 0).value
+        return buf.raw[4:4 + n].decode("utf-16-le", "surrogatepass")
     return None
 
 
@@ -157,7 +157,13 @@ def nt_open(root, name, access: int, disposition: int, attrs: int = 0, options: 
                        share, disposition, options | FILE_SYNCHRONOUS_IO_NONALERT, None, 0)
     if st < 0:
         raise _error(st, os.fsdecode(os.fspath(name)))
-    if not _same_names(h.value, rel):
+    same = _same_names(h.value, rel)
+    if same is None:
+        # no normalized names on this volume (some network/FAT volumes): generated 8.3 aliases always hold '~', so a
+        # name without one cannot be an alias of a differently named entry; a name with one is refused (fails closed;
+        # a folder query on the held handle would fix its search pattern for later listings)
+        same = "~" not in rel
+    if not same:
         ok = False
         if not options & FILE_OPEN_REPARSE_POINT:
             # followed: a link as the last part legitimately ends at a differently named target; the entry itself
@@ -184,7 +190,9 @@ def _same_names(h, rel: str) -> bool:
     GIT~1 for .git), which would slip past callers' name filters."""
     want = rel.split("\\")
     real = true_name(h)
-    return real is not None and [c.casefold() for c in real.split("\\")[-len(want):]] == [c.casefold() for c in want]
+    if real is not None:
+        return [c.casefold() for c in real.split("\\")[-len(want):]] == [c.casefold() for c in want]
+    return None                                          # the caller decides from the folder listing
 
 
 _GetLongPathNameW = _k32.GetLongPathNameW
@@ -284,9 +292,15 @@ def _rename_handle(h, root, target: str, name_for_errors) -> None:
 def rename_at(src_root, src, dst_root, dst) -> None:
     """os.rename / os.replace with both dir fds: replaces an existing dst (POSIX rename); the entry moved is the one
     opened (a link is moved, never followed)."""
+    target = check_name(dst)
+    try:                                                 # an existing target must carry that very name: renaming
+        CloseHandle(open_entry(dst_root, dst, FILE_READ_ATTRIBUTES, follow=False))   # onto an 8.3 alias would
+    except OSError as e:                                                               # replace the long-named entry
+        if isinstance(e, FileNotFoundError) and "8.3" in str(e):
+            raise
     h = open_entry(src_root, src, DELETE | FILE_READ_ATTRIBUTES, follow=False)
     try:
-        _rename_handle(h, dst_root, check_name(dst), os.fsdecode(os.fspath(src)))
+        _rename_handle(h, dst_root, target, os.fsdecode(os.fspath(src)))
     finally:
         CloseHandle(h)
 

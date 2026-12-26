@@ -51,6 +51,11 @@ class WinaclParse(unittest.TestCase):
         self.assertTrue(winacl.private_sddl("O:SY" + winacl.PRIVATE_FILE, ME))
         self.assertTrue(winacl.private_sddl(f"O:{ME}D:(A;;FA;;;{ME})", ME))
 
+    def test_builtin_administrator_alias(self):
+        adm = "S-1-5-21-11-22-33-500"
+        self.assertTrue(winacl.private_sddl("O:LAD:AI(A;ID;FA;;;SY)(A;ID;FA;;;LA)", adm))   # review r2 m6
+        self.assertFalse(winacl.private_sddl("O:LAD:AI(A;ID;FA;;;SY)(A;ID;FA;;;LA)", ME))
+
     def test_empty_list_is_private(self):
         self.assertTrue(winacl.private_sddl(f"O:{ME}D:P", ME))
 
@@ -178,6 +183,29 @@ class WinPrivate(unittest.TestCase):
         back = os.path.join(self.pub, "back")
         os.rename(os.path.join(d, "in"), back)                               # leaving keeps it private (POSIX too)
         self.assertEqual(self.mode(back), 0o600)
+
+    def test_moving_a_link_in_never_touches_its_target(self):
+        d = os.path.join(self.pub, "priv")
+        os.mkdir(d, 0o700)
+        t = os.path.join(self.pub, "target.txt")
+        Path(t).write_text("t")
+        before = self.sddl(t)
+        try:
+            os.symlink(t, os.path.join(self.pub, "lnk"))
+        except OSError:
+            self.skipTest("symlinks need developer mode or admin")
+        os.replace(os.path.join(self.pub, "lnk"), os.path.join(d, "lnk"))       # review r2 M1
+        self.assertEqual(self.sddl(t), before)
+        self.assertEqual(self.mode(t), 0o666)
+
+    def test_chmod_private_twice_keeps_it(self):
+        d = os.path.join(self.pub, "twice")
+        os.mkdir(d)
+        os.chmod(d, 0o700)
+        s1 = self.sddl(d)
+        os.chmod(d, 0o700)                                                       # review r2 M2: no rewrite
+        self.assertEqual(self.sddl(d), s1)
+        self.assertEqual(self.mode(d), 0o700)
 
     def test_pathlib_and_tempfile(self):
         p = Path(self.pub, "t")

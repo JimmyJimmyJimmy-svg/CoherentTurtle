@@ -99,6 +99,11 @@ class WinShare(unittest.TestCase):
         self.assertEqual(os.readlink(os.fsencode(self.d / "lnk2")), os.fsencode(t))
         os.symlink("rel.txt", self.d / "rel")
         self.assertEqual(os.readlink(self.d / "rel"), "rel.txt")
+        import seedling_win                                                # review r2 m7: plain only when it
+        for odd in ("D:\\x\\a.", "D:\\x\\b ", "D:\\con", "D:\\x\\nul.txt", "D:\\COM1", "D:\\" + "x" * 300):
+            self.assertFalse(seedling_win._plain_ok(odd), odd)               # names the same thing
+        for fine in ("D:\\x\\a.txt", "\\\\server\\share\\f", "C:\\Users\\conrad", "D:\\x\\.git"):
+            self.assertTrue(seedling_win._plain_ok(fine), fine)
 
     def test_open_still_behaves(self):
         with self.assertRaises(IsADirectoryError):

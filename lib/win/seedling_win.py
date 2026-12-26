@@ -364,7 +364,8 @@ if not hasattr(os, "O_NOFOLLOW"):
         if not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)):
             return                                       # a link itself (follow_symlinks=False): no list of its own
         if winacl.is_private_mode(mode):
-            winacl.make_private(path, stat.S_ISDIR(st.st_mode))
+            if not winacl.is_private_path(path):        # already private: no rewrite (review r2 M2: chmod on every
+                winacl.make_private(path, stat.S_ISDIR(st.st_mode))   # open of a store would walk the whole tree)
         elif winacl.is_private_path(path):
             winacl.make_inherited(path)
 
@@ -439,10 +440,25 @@ if not hasattr(os, "O_NOFOLLOW"):
         b = isinstance(r, bytes)
         t = os.fsdecode(r) if b else r
         if t.startswith("\\\\?\\UNC\\"):
-            t = "\\\\" + t[8:]
+            plain = "\\\\" + t[8:]
         elif t.startswith("\\\\?\\") and len(t) >= 7 and t[5] == ":" and t[6] == "\\":
-            t = t[4:]
+            plain = t[4:]
+        else:
+            plain = None
+        if plain is not None and _plain_ok(plain):     # only where the plain form names the same thing (review r2 m7)
+            t = plain
         return os.fsencode(t) if b else t
+
+    _RESERVED = {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"} | {f"{d}{i}" for d in ("COM", "LPT")
+                                                                        for i in "123456789\u00b9\u00b2\u00b3"}
+
+    def _plain_ok(p: str) -> bool:
+        if len(p) >= 260:
+            return False
+        for c in p.split("\\")[1:]:
+            if c and (c[-1] in ". " or c.split(".")[0].rstrip(" ").upper() in _RESERVED):
+                return False
+        return True
 
     os.readlink = _readlink
     os.WNOHANG = 1

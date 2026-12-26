@@ -78,6 +78,8 @@ def private_sddl(sddl: str, me: str | None = None) -> bool:
     selves = set(_ROOT)
     if me:
         selves.add(me)
+        if me.startswith("S-1-5-21-") and me.endswith("-500"):
+            selves.add("LA")                     # SDDL writes the built-in Administrator account as LA
     if owner in selves:
         # the owner (and OWNER RIGHTS, which names it) is "self" only when it is this account or root: an object
         # another account owns and can use is not private to us, whatever its list says (review r1 M3)
@@ -266,7 +268,8 @@ if os.name == "nt":
         """Protected owner-only list. On a folder it also reaches what is already inside (entries those inherit are
         recomputed, review r1 M2): Windows lets anyone open a file by its full path past folders they cannot list
         ("bypass traverse checking"), so unlike POSIX a private folder does not by itself hide its contents. Entries
-        inside with their own protected list keep it."""
+        inside with their own protected list, or with explicit entries of their own (icacls, some archive tools),
+        keep those: a known limit (review r2 m3); the toolkit's own files are made with no explicit entries."""
         p = os.fsdecode(os.fspath(path))
         if not is_dir:
             if not _SetFileSecurityW(p, _DACL | _PROTECTED, _SD_FILE):
@@ -277,16 +280,41 @@ if os.name == "nt":
         if e:
             raise OSError(None, ctypes.FormatError(e).strip(), p, e)
 
+    _SetSecurityInfo = _adv.SetSecurityInfo
+    _SetSecurityInfo.argtypes = [wintypes.HANDLE, ctypes.c_int, wintypes.DWORD, ctypes.c_void_p, ctypes.c_void_p,
+                                 ctypes.c_void_p, ctypes.c_void_p]
+    _SetSecurityInfo.restype = wintypes.DWORD
+    _GetInfoEx = _k32.GetFileInformationByHandleEx
+    _GetInfoEx.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+    _GetInfoEx.restype = wintypes.BOOL
+
     def after_move(dst) -> None:
-        """A file or folder moved into a private folder takes that folder's list (a move keeps the old list on
-        Windows; on POSIX the private folder alone protects it). Only when the new folder is private and the moved
-        object is not; errors are left to the caller's next privacy check."""
+        """A file or folder moved into a private folder is made private (a move keeps the old list on Windows; on
+        POSIX the private folder alone protects it). Only when the new folder is private and the moved object is not.
+        Everything is done through one handle of the moved entry itself (review r2 M1: a link is never followed, so
+        a planted link cannot get its target's list changed); a link is left as it is. Errors are left to the
+        caller's next privacy check."""
+        p = os.path.abspath(os.fsdecode(os.fspath(dst)))
         try:
-            parent = os.path.dirname(os.path.abspath(os.fsdecode(os.fspath(dst))))
-            if is_private_path(parent) and not is_private_path(dst, follow=False):
-                make_inherited(dst)
+            if not is_private_path(os.path.dirname(p)):
+                return
         except OSError:
-            pass
+            return
+        h = _CreateFileW(p, 0x20000 | 0x40000 | 0x80, 0x7, None, 3, 0x02000000 | 0x00200000, None)  # READ_CONTROL|WRITE_DAC
+        if h == _INVALID or h is None:
+            return
+        try:
+            class _T(ctypes.Structure):
+                _fields_ = [("a", wintypes.DWORD), ("tag", wintypes.DWORD)]
+            t = _T()
+            if not _GetInfoEx(h, 9, ctypes.byref(t), ctypes.sizeof(t)) or t.a & 0x400:   # reparse point: a link
+                return
+            if is_private_handle(h):
+                return
+            _SetSecurityInfo(h, _SE_FILE_OBJECT, _DACL | _PROTECTED, None, None,
+                             _dacl_of(_SD_DIR if t.a & 0x10 else _SD_FILE), None)
+        finally:
+            _CloseHandle(h)
 
     _EMPTY = _sd("D:")
 
