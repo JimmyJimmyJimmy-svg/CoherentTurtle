@@ -17,6 +17,7 @@ Hermetic: temp organism, HOME and state; no loop, no AI session, no network.  py
 """
 from __future__ import annotations
 
+import organism_cmd  # noqa: E402 - starts bin/organism on this OS (Windows: bin/organism.py)
 import json
 import os
 import shutil
@@ -47,7 +48,7 @@ def main() -> int:
     env.update({"HOME": str(home), "SEEDLING_DATA_HOME": str(W / "data"), "XDG_STATE_HOME": str(W / "state"),
                 "ORGANISM_MACHINE_DIR": str(W / "state" / "m"), "PYTHONDONTWRITEBYTECODE": "1"})
     root = W / "org"
-    r = subprocess.run([str(KIT / "bin" / "organism"), "init", str(root), "--no-git"], env=env, capture_output=True,
+    r = subprocess.run([*organism_cmd.organism(KIT), "init", str(root), "--no-git"], env=env, capture_output=True,
                        text=True)
     assert r.returncode == 0, r.stderr
     env["ORGANISM_ROOT"] = str(root)
@@ -59,7 +60,7 @@ def main() -> int:
     LIM = {"minutes": 10, "steps": 40}
 
     def org(*args, extra=None):
-        return subprocess.run([str(KIT / "bin" / "organism"), *args], env={**env, **(extra or {})}, cwd=str(root),
+        return subprocess.run([*organism_cmd.organism(KIT), *args], env={**env, **(extra or {})}, cwd=str(root),
                               capture_output=True, text=True, timeout=120)
 
     sys.path[:0] = [str(KIT / "core" / "turtle"), str(KIT / "lib")]
@@ -405,10 +406,10 @@ def main() -> int:
 
     # ------------------------------------------------ a reset into the same folder takes the new organism's id
     r2 = W / "org-reset"
-    subprocess.run([str(KIT / "bin" / "organism"), "init", str(r2), "--no-git"], env=env, capture_output=True)
+    subprocess.run([*organism_cmd.organism(KIT), "init", str(r2), "--no-git"], env=env, capture_output=True)
     first = SL.org_id(r2)
     _sh.rmtree(r2)
-    subprocess.run([str(KIT / "bin" / "organism"), "init", str(r2), "--no-git"], env=env, capture_output=True)
+    subprocess.run([*organism_cmd.organism(KIT), "init", str(r2), "--no-git"], env=env, capture_output=True)
     fid = json.loads((r2 / ".organism" / "organism.json").read_text())["id"]
     check("reset: `organism init` in the same folder pins the new organism's id", SL.org_id(r2) == fid != first,
           f"{first} {fid} {SL.org_id(r2)}")

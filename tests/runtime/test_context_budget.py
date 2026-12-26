@@ -14,6 +14,7 @@ Hermetic: a fake engine and a fake agent; no AI session.  python3 tests/runtime/
 """
 from __future__ import annotations
 
+import organism_cmd  # noqa: E402 - starts bin/organism on this OS (Windows: bin/organism.py)
 import http.server
 import json
 import os
@@ -69,7 +70,7 @@ def main() -> int:
                 "ORGANISM_MACHINE_DIR": str(W / "state" / "m")})
     (W / "home").mkdir()
     root = W / "org"
-    assert subprocess.run([str(KIT / "bin" / "organism"), "init", str(root)], env=env,
+    assert subprocess.run([*organism_cmd.organism(KIT), "init", str(root)], env=env,
                           capture_output=True).returncode == 0
     os.environ.clear()
     os.environ.update(env)
@@ -109,7 +110,7 @@ def main() -> int:
     check("step_context: Claude assistant usage", cb.step_context({"type": "assistant", "message": {"id": "a", "usage": {
         "input_tokens": 5, "cache_read_input_tokens": 1000, "cache_creation_input_tokens": 100,
         "output_tokens": 50}}}) == 1155)
-    r = subprocess.run([str(KIT / "bin" / "organism"), "context", "--pipe", "open", "--json"], capture_output=True,
+    r = subprocess.run([*organism_cmd.organism(KIT), "context", "--pipe", "open", "--json"], capture_output=True,
                        text=True, env={**env, "ORGANISM_ROOT": str(root)}, cwd=root)
     check("organism context --json", r.returncode == 0 and json.loads(r.stdout)["window"] == 16384, r.stdout + r.stderr)
 
@@ -349,7 +350,7 @@ def main() -> int:
     check("N4: buffer 1 = 1%", cb.buffer(root, {"ORGANISM_CONTEXT_BUFFER": "1"}) == 0.01)
 
     # the split instruction's speciate line: several globs in one --owns are several globs
-    r = subprocess.run([str(KIT / "bin" / "organism"), "speciate", "subroot", "part-a", "--parent", "root", "--binder",
+    r = subprocess.run([*organism_cmd.organism(KIT), "speciate", "subroot", "part-a", "--parent", "root", "--binder",
                         "Builds part A.", "--owns", "games/a/**,outputs/a-qa/**"], capture_output=True, text=True,
                        env={**env, "ORGANISM_ROOT": str(root)}, cwd=root)
     reg = json.loads((root / ".organism" / "registry.json").read_text())

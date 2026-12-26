@@ -10,6 +10,7 @@ launchctl; no network, no model, no AI session.
 """
 from __future__ import annotations
 
+import organism_cmd  # noqa: E402 - starts bin/organism on this OS (Windows: bin/organism.py)
 import hashlib
 import json
 import time
@@ -45,7 +46,7 @@ def env(**kw) -> dict:
 
 def org(*a, kit: Path = KIT, root: Path | None = None, **kw) -> subprocess.CompletedProcess:
     r = root or W / "org"
-    return subprocess.run([str(kit / "bin" / "organism"), *a], cwd=str(r), env=env(ORGANISM_ROOT=str(r), **kw),
+    return subprocess.run([*organism_cmd.organism(kit), *a], cwd=str(r), env=env(ORGANISM_ROOT=str(r), **kw),
                           capture_output=True, text=True, timeout=120)
 
 
@@ -56,7 +57,7 @@ def line(p: Path, o: dict) -> None:
 
 def main() -> int:
     (W / "home").mkdir()
-    r = subprocess.run([str(KIT / "bin" / "organism"), "init", str(W / "org"), "--no-git"], cwd=str(W), env=env(),
+    r = subprocess.run([*organism_cmd.organism(KIT), "init", str(W / "org"), "--no-git"], cwd=str(W), env=env(),
                        capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
     root = W / "org"

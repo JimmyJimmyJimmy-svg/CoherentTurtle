@@ -33,6 +33,7 @@ HERE = Path(__file__).resolve().parent
 KIT = HERE.parents[1]
 sys.path[:0] = [str(KIT / "lib"), str(KIT / "core" / "registry")]
 import organism_common as oc  # noqa: E402
+import launch  # noqa: E402 - how to start the organism command on this OS (lib/launch.py)
 import organism_events as events  # noqa: E402
 import session_outcome  # noqa: E402
 import context_budget  # noqa: E402
@@ -241,7 +242,7 @@ def _budget_watch(root: Path, member: str, pipe: str, log_p: Path, child, stop: 
                 ctx["warned"] = True
                 events.emit(root, "context_budget_wrap", member=member, used=n, budget=b["budget"], by=member,
                             via="water")
-                subprocess.run([str(KIT / "bin" / "organism"), "urgent", "send", member, "--from", "root",
+                subprocess.run([*launch.organism(KIT), "urgent", "send", member, "--from", "root",
                                 "--message", _wrap_message(b, n, mk["end_at"], swarms_dir(root, member))], capture_output=True,
                                env={**os.environ, "ORGANISM_ROOT": str(root)})
                 ctx["wrap_signal"] = (_urgent_mine(root, member) or {}).get("_hmac")

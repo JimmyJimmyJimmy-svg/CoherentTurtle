@@ -15,6 +15,7 @@ Hermetic: stand-in servers on 127.0.0.1, a temp organism; no AI session, no real
 """
 from __future__ import annotations
 
+import organism_cmd  # noqa: E402 - starts bin/organism on this OS (Windows: bin/organism.py)
 import sparse_files  # noqa: E402 - NTFS needs sparse marking for model-size stand-ins (Windows)
 import http.client
 import http.server
@@ -348,7 +349,7 @@ def live_part(env: dict) -> None:
           lv.get("running") is True and lv.get("preparing") is True and lv.get("request") == "make me a landing page"
           and (lv.get("model") or {}).get("phase") == "loading" and (lv.get("model") or {}).get("name") == "Qwen3.5 4B"
           and isinstance((lv.get("model") or {}).get("pct"), int), lv)
-    r = subprocess.run([str(KIT / "bin" / "organism"), "turtle", "loading", "--json"], cwd=str(root), env=env,
+    r = subprocess.run([*organism_cmd.organism(KIT), "turtle", "loading", "--json"], cwd=str(root), env=env,
                        capture_output=True, text=True)
     j = json.loads(r.stdout or "{}") if r.returncode == 0 else {}
     check("cli: organism turtle loading prints the load status as JSON", r.returncode == 0 and "load" in j,
@@ -360,7 +361,7 @@ def main() -> int:
     env.update({"HOME": str(W / "home"), "SEEDLING_DATA_HOME": str(W / "data"), "XDG_STATE_HOME": str(W / "state"),
                 "ORGANISM_MACHINE_DIR": str(W / "state" / "m")})
     (W / "home").mkdir()
-    r = subprocess.run([str(KIT / "bin" / "organism"), "init", str(W / "org")], env=env, capture_output=True, text=True)
+    r = subprocess.run([*organism_cmd.organism(KIT), "init", str(W / "org")], env=env, capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
     os.environ.update({k: env[k] for k in ("HOME", "SEEDLING_DATA_HOME", "XDG_STATE_HOME", "ORGANISM_MACHINE_DIR")})
     for k in ("ORGANISM_ROOT", "WATERING_DOMAIN", "ORGANISM_MEMBER"):

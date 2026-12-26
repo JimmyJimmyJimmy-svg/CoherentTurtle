@@ -27,6 +27,7 @@ Hermetic: temp HOME (state, data, machine dir all under it), local ports only, n
 """
 from __future__ import annotations
 
+import organism_cmd  # noqa: E402 - starts bin/organism on this OS (Windows: bin/organism.py)
 import sparse_files  # noqa: E402 - NTFS needs sparse marking for model-size stand-ins (Windows)
 import json
 import os
@@ -203,7 +204,7 @@ def agent_env(kit: Path, root: Path) -> dict:
 
 
 def org(kit: Path, *a, env=None, cwd=None, timeout=300) -> subprocess.CompletedProcess:
-    return subprocess.run([str(kit / "bin" / "organism"), *a], env=env, cwd=str(cwd or H), capture_output=True,
+    return subprocess.run([*organism_cmd.organism(kit), *a], env=env, cwd=str(cwd or H), capture_output=True,
                           text=True, timeout=timeout)
 
 
@@ -276,7 +277,7 @@ def why(kit: Path, env: dict, root: Path) -> dict:
 def serve_bg(kit: Path, env: dict, root: Path) -> subprocess.Popen:
     """An engine started the way the turtle starts one (organism model serve, its own session), without waiting."""
     (root / "logs").mkdir(exist_ok=True)
-    p = subprocess.Popen([str(kit / "bin" / "organism"), "model", "serve", "--org", str(root)], env=env, cwd=str(root),
+    p = subprocess.Popen([*organism_cmd.organism(kit), "model", "serve", "--org", str(root)], env=env, cwd=str(root),
                          stdout=open(root / "logs" / "model-engine.log", "a"), stderr=subprocess.STDOUT,
                          stdin=subprocess.DEVNULL, start_new_session=True)
     STARTED.append(p)
@@ -284,7 +285,7 @@ def serve_bg(kit: Path, env: dict, root: Path) -> subprocess.Popen:
 
 
 def start_loop(kit: Path, root: Path) -> subprocess.Popen:
-    p = subprocess.Popen([str(kit / "bin" / "organism"), "turtle", "run"], env=agent_env(kit, root), cwd=str(root),
+    p = subprocess.Popen([*organism_cmd.organism(kit), "turtle", "run"], env=agent_env(kit, root), cwd=str(root),
                          stdout=open(root / "logs" / "turtle.log", "a"), stderr=subprocess.STDOUT,
                          stdin=subprocess.DEVNULL, start_new_session=True)
     STARTED.append(p)

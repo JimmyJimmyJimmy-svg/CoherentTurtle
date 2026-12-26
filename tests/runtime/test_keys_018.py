@@ -10,6 +10,7 @@
   - with the app (TURTLE_KEYS=app) the router never runs /usr/bin/security: keys come on stdin; the older items are
     handed over only outside tasks.
 """
+import organism_cmd  # noqa: E402 - starts bin/organism on this OS (Windows: bin/organism.py)
 import contextlib
 import json
 import os
@@ -31,7 +32,7 @@ import router  # noqa: E402
 import slot  # noqa: E402
 
 V = mesh.EXPLAIN_VERSION
-ORG = KIT / "bin" / "organism"
+ORG = organism_cmd.organism(KIT)
 import organism_common as _oc  # noqa: E402
 MARKERS = tuple(getattr(_oc, "SESSION_MARKERS", ()))
 MAC_SANDBOX = sys.platform == "darwin" and shutil.which("sandbox-exec")
@@ -80,7 +81,7 @@ class Base(unittest.TestCase):
         env = self.env(root, **extra)
         if old:
             env["MESH_HOME"] = str(root / ".organism" / "mesh")
-        r = subprocess.run([str(ORG), "mesh", *a, "--json"], capture_output=True, text=True, timeout=60, env=env,
+        r = subprocess.run([*ORG, "mesh", *a, "--json"], capture_output=True, text=True, timeout=60, env=env,
                            cwd=str(root))
         self.assertEqual(r.returncode, 0, r.stderr)
         return json.loads(r.stdout)
@@ -172,7 +173,7 @@ class MeshHome(Base):
         a = self.org("a")
         self.run_mesh(a, "on", "--agree", V, "--name", "Alice", old=True)
         ident = (a / ".organism/mesh/identity.json").read_bytes()
-        ps = [subprocess.Popen([str(ORG), "mesh", "status", "--json"], env=self.env(a), cwd=str(a),
+        ps = [subprocess.Popen([*ORG, "mesh", "status", "--json"], env=self.env(a), cwd=str(a),
                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) for _ in range(4)]
         outs = [p.communicate(timeout=60) for p in ps]
         self.assertTrue(all(p.returncode == 0 for p in ps), outs)

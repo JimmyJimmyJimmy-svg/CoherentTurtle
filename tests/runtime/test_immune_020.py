@@ -11,6 +11,7 @@
         writes; requests and walls a tainted turn wrote taint the turn that serves them; only the person clears it.
 On a Mac (sandbox-exec present) the attacks run for real; elsewhere the profile is checked as text.
 """
+import organism_cmd  # noqa: E402 - starts bin/organism on this OS (Windows: bin/organism.py)
 import json
 import os
 import shutil
@@ -33,7 +34,7 @@ import organism_common as _oc  # noqa: E402
 
 MARKERS = tuple(getattr(_oc, "SESSION_MARKERS", ()))
 MAC_SANDBOX = sys.platform == "darwin" and shutil.which("sandbox-exec")
-ORG = KIT / "bin" / "organism"
+ORG = organism_cmd.organism(KIT)
 
 
 class Base(unittest.TestCase):
@@ -104,11 +105,11 @@ class Grants(Base):
         self.assertTrue((self.base / owner_seal.GRANTS).is_file())
         self.assertEqual(oct((self.base / owner_seal.GRANTS).stat().st_mode & 0o777), "0o600")
         env = {k: v for k, v in os.environ.items()}
-        r = subprocess.run([str(ORG), "turtle", "grant", "share", json.dumps(self.S), "--json"], capture_output=True,
+        r = subprocess.run([*ORG, "turtle", "grant", "share", json.dumps(self.S), "--json"], capture_output=True,
                            text=True, env={**env, "ORGANISM_ROOT": str(self.a)}, cwd=str(self.a), timeout=60)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("grant", json.loads(r.stdout))
-        r = subprocess.run([str(ORG), "turtle", "grant", "share", json.dumps(self.S)], capture_output=True, text=True,
+        r = subprocess.run([*ORG, "turtle", "grant", "share", json.dumps(self.S)], capture_output=True, text=True,
                            env={**env, "ORGANISM_ROOT": str(self.a), "ORGANISM_TURN": "id-a/t9"}, cwd=str(self.a),
                            timeout=60)
         self.assertNotEqual(r.returncode, 0)
@@ -236,7 +237,7 @@ class Taint(Base):
             with self.assertRaises(PermissionError):
                 taint.clear(self.a, "all")
         self.assertTrue(taint.tainted(self.a, "root"))
-        r = subprocess.run([str(ORG), "turtle", "clear-taint", "all"], capture_output=True, text=True, timeout=60,
+        r = subprocess.run([*ORG, "turtle", "clear-taint", "all"], capture_output=True, text=True, timeout=60,
                            env={**os.environ, "ORGANISM_ROOT": str(self.a), "ORGANISM_TURN": "id-a/t3"},
                            cwd=str(self.a))
         self.assertNotEqual(r.returncode, 0)

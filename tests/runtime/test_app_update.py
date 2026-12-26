@@ -19,6 +19,7 @@ Hermetic: temp HOME, local ports, no network, no model.
 """
 from __future__ import annotations
 
+import organism_cmd  # noqa: E402 - starts bin/organism on this OS (Windows: bin/organism.py)
 import hashlib
 import json
 import os
@@ -141,7 +142,7 @@ def main() -> int:
     other = tel.make_kit(W / "elsewhere" / "toolkit")
     hf = H / ".local" / "state" / "organism" / "app-update-hold.json"
     t0 = time.time()
-    r = subprocess.run([str(kit / "bin" / "organism"), "turtle", "run"], env=tel.agent_env(kit, root), cwd=str(root),
+    r = subprocess.run([*organism_cmd.organism(kit), "turtle", "run"], env=tel.agent_env(kit, root), cwd=str(root),
                        capture_output=True, text=True, timeout=60)
     took = time.time() - t0
     check("hold: launchd's restart of the loop waits a little and exits 0, starting nothing",
@@ -155,7 +156,7 @@ def main() -> int:
     r = org(kit, "model", "start", "--timeout", "30", env=env, cwd=root, timeout=60)
     check("hold: no engine can be started from the app meanwhile (no orphan engine of the old copy)",
           r.returncode == 4 and "being updated" in r.stderr and not tel.stand_in_engines(), (r.returncode, r.stderr))
-    waiter = subprocess.Popen([str(kit / "bin" / "organism"), "turtle", "run"], env=tel.agent_env(kit, root),
+    waiter = subprocess.Popen([*organism_cmd.organism(kit), "turtle", "run"], env=tel.agent_env(kit, root),
                               cwd=str(root), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     time.sleep(1.5)
     rc, out = upd(kit, env, root, "hold")

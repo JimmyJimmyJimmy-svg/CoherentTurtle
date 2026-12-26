@@ -23,6 +23,7 @@ HERE = Path(__file__).resolve().parent
 KIT = HERE.parents[1]
 sys.path[:0] = [str(KIT / "lib"), str(KIT / "core" / "registry"), str(KIT / "core" / "pillars")]
 import organism_common as oc  # noqa: E402
+import launch  # noqa: E402 - how to start the organism command on this OS (lib/launch.py)
 import reg  # noqa: E402
 import sessions  # noqa: E402
 import pil  # noqa: E402
@@ -78,7 +79,7 @@ def main(argv: list[str]) -> int:
         if apply:
             task = ("You were woken because these walls addressed to you are still PENDING. Process them (oldest "
                     "first), mark each with `organism wall ack`, then close:\n" + "\n".join(f"- {w}" for w in t["walls"]))
-            rc = subprocess.run([str(KIT / "bin" / "organism"), "water", t["member"], "--task", task],
+            rc = subprocess.run([*launch.organism(KIT), "water", t["member"], "--task", task],
                                 capture_output=True, text=True)
             ev["rc"] = rc.returncode
             ev["out"] = (rc.stdout + rc.stderr).strip()[-300:]

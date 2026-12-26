@@ -15,6 +15,7 @@ Hermetic (synthetic catalog numbers, temp organism; no download, no engine).  py
 """
 from __future__ import annotations
 
+import organism_cmd  # noqa: E402 - starts bin/organism on this OS (Windows: bin/organism.py)
 import json
 import os
 import subprocess
@@ -103,8 +104,8 @@ def main() -> int:
     env = {k: v for k, v in os.environ.items() if not k.startswith(("ORGANISM_", "TURTLE_"))}
     env.update(HOME=str(W / "h"), SEEDLING_DATA_HOME=str(W / "d"), XDG_STATE_HOME=str(W / "s"),
                ORGANISM_MACHINE_DIR=str(W / "m"))
-    subprocess.run([str(KIT / "bin" / "organism"), "init", str(W / "o")], env=env, capture_output=True)
-    cp = subprocess.run([str(KIT / "bin" / "organism"), "model", "advise", "--job-tokens", "50000", "--json"],
+    subprocess.run([*organism_cmd.organism(KIT), "init", str(W / "o")], env=env, capture_output=True)
+    cp = subprocess.run([*organism_cmd.organism(KIT), "model", "advise", "--job-tokens", "50000", "--json"],
                         env=dict(env, ORGANISM_ROOT=str(W / "o")), capture_output=True, text=True)
     try:
         j = json.loads(cp.stdout)

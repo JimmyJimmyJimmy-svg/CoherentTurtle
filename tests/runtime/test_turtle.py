@@ -8,6 +8,7 @@ spending headroom, wind-down latch; failure breaker; stuck walls; talking in cir
 Hermetic: stub agent CLIs, temp organisms, temp XDG state, no network. KEEP_TMP=1 keeps the temp dir."""
 from __future__ import annotations
 
+import organism_cmd  # noqa: E402 - starts bin/organism on this OS (Windows: bin/organism.py)
 import json
 import os
 import shutil
@@ -22,7 +23,7 @@ from pathlib import Path
 KIT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(KIT / "core" / "turtle"), str(KIT / "lib"), str(KIT / "core" / "registry"),
                 str(KIT / "core" / "pillars")]
-ORG = KIT / "bin" / "organism"
+ORG = organism_cmd.organism(KIT)
 STUBS = KIT / "tests" / "runtime" / "stub_bin"
 TMP = Path(tempfile.mkdtemp(prefix="seedling-turtle-test."))
 os.environ["XDG_STATE_HOME"] = str(TMP / "state")
@@ -69,7 +70,7 @@ class Org:
         ORGS.append(self)
 
     def run(self, *a, env=None, cwd=None, check=True):
-        r = subprocess.run([str(ORG), *a], capture_output=True, text=True, env=env or self.env,
+        r = subprocess.run([*ORG, *a], capture_output=True, text=True, env=env or self.env,
                            cwd=str(cwd or self.root), timeout=180)
         if check and r.returncode != 0:
             raise RuntimeError(f"organism {' '.join(a)} -> {r.returncode}: {r.stdout}{r.stderr}")
@@ -87,7 +88,7 @@ class Org:
                  "--anti-binder", "a", "--why-rejected", "b", "--resurrection", "c")
 
     def start_loop(self):
-        self.loop = subprocess.Popen([str(ORG), "turtle", "run"], env=self.env, cwd=str(self.root),
+        self.loop = subprocess.Popen([*ORG, "turtle", "run"], env=self.env, cwd=str(self.root),
                                      stdout=open(TMP / f"{self.root.name}-loop.log", "a"), stderr=subprocess.STDOUT,
                                      start_new_session=True)
 
@@ -212,7 +213,7 @@ def main():
     mon.start()
     o.start_loop()
     time.sleep(1)
-    r2 = subprocess.run([str(ORG), "turtle", "run"], env=o.env, cwd=str(o.root), capture_output=True, text=True,
+    r2 = subprocess.run([*ORG, "turtle", "run"], env=o.env, cwd=str(o.root), capture_output=True, text=True,
                         timeout=30)
     ok("a second loop is refused", r2.returncode == 3 and "already running" in r2.stderr, r2.stderr)
     settled = o.wait(lambda: len(o.turns()) >= 5 and o.resting(), 150)

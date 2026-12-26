@@ -9,6 +9,7 @@ per part, the per-part list of what leaves the Mac, edits, confirm makes a valid
 parts given to linked turtles, nothing made when a chosen turtle cannot take it), and the outcome record (C1).
   python3 tests/runtime/test_project_draft.py
 """
+import organism_cmd  # noqa: E402 - starts bin/organism on this OS (Windows: bin/organism.py)
 import json
 import os
 import shutil
@@ -482,19 +483,19 @@ class WithLinkedTurtle(Base):
 
 class Cli(Base):
     def test_cli_round_trip(self):
-        org = str(KIT / "bin" / "organism")
+        org = organism_cmd.organism(KIT)
         env = dict(os.environ)
-        r = subprocess.run([org, "mesh", "plan", "new", "--describe", "A small notes app with search",
+        r = subprocess.run([*org, "mesh", "plan", "new", "--describe", "A small notes app with search",
                             "--folder", str(self.w / "share"), "--json"], capture_output=True, text=True, env=env,
                            timeout=60)
         self.assertEqual(r.returncode, 0, r.stderr)
         did = json.loads(r.stdout)["id"]
-        r = subprocess.run([org, "mesh", "plan", "show", "nope", "--json"], capture_output=True, text=True, env=env,
+        r = subprocess.run([*org, "mesh", "plan", "show", "nope", "--json"], capture_output=True, text=True, env=env,
                            timeout=60)
         self.assertEqual((r.returncode, r.stderr.strip()), (2, "plan: no such draft"))
-        r = subprocess.run([org, "mesh", "plan", "list", "--json"], capture_output=True, text=True, env=env, timeout=60)
+        r = subprocess.run([*org, "mesh", "plan", "list", "--json"], capture_output=True, text=True, env=env, timeout=60)
         self.assertEqual([d["id"] for d in json.loads(r.stdout)["drafts"]], [did])
-        r = subprocess.run([org, "mesh", "ability", "show", "--json"], capture_output=True, text=True, env=env,
+        r = subprocess.run([*org, "mesh", "ability", "show", "--json"], capture_output=True, text=True, env=env,
                            timeout=60)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(json.loads(r.stdout)["version"], mesh.ABILITY_VERSION)

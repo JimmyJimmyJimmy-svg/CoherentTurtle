@@ -13,6 +13,7 @@ launchctl; no AI session, no model, no network.
 """
 from __future__ import annotations
 
+import organism_cmd  # noqa: E402 - starts bin/organism on this OS (Windows: bin/organism.py)
 import json
 import os
 import shutil
@@ -46,7 +47,7 @@ def org_env() -> dict:
 
 
 def run(*a, env=None, cwd=None):
-    return subprocess.run([str(KIT / "bin" / "organism"), *a], env=env or org_env(), capture_output=True, text=True,
+    return subprocess.run([*organism_cmd.organism(KIT), *a], env=env or org_env(), capture_output=True, text=True,
                           cwd=str(cwd or W), timeout=300)
 
 

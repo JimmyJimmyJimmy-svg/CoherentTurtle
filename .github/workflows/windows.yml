@@ -23,6 +23,8 @@ jobs:
       run:
         shell: pwsh
     steps:
+      # files exactly as in the repository (LF), as the release export ships them; Git for Windows defaults to CRLF
+      - run: git config --global core.autocrlf false
       - uses: actions/checkout@v4
 
       - name: Machine

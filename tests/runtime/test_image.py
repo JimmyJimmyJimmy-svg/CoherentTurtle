@@ -11,6 +11,7 @@ network, no model.
 """
 from __future__ import annotations
 
+import organism_cmd  # noqa: E402 - starts bin/organism on this OS (Windows: bin/organism.py)
 import sparse_files  # noqa: E402 - NTFS needs sparse marking for model-size stand-ins (Windows)
 import hashlib
 import json
@@ -22,7 +23,7 @@ import zipfile
 from pathlib import Path
 
 KIT = Path(__file__).resolve().parents[2]
-ORG = KIT / "bin" / "organism"
+ORG = organism_cmd.organism(KIT)
 W = Path(tempfile.mkdtemp(prefix="test-image-"))
 FAILS: list[str] = []
 N = 0
@@ -72,7 +73,7 @@ def env(**kw) -> dict:
 
 
 def run(*a, cwd=None, **kw) -> subprocess.CompletedProcess:
-    return subprocess.run([str(ORG), *a], cwd=str(cwd or W / "org"), env=env(**kw), capture_output=True,
+    return subprocess.run([*ORG, *a], cwd=str(cwd or W / "org"), env=env(**kw), capture_output=True,
                           text=True, timeout=120)
 
 
@@ -127,7 +128,7 @@ def setup() -> dict:
                           "url": f"file://{vsrc}", "match": r"tiny_vae\.safetensors$"}
     (W / "models.json").write_text(json.dumps({"models": real["models"][:1],
                                                "image_models": real["image_models"] + [e2]}))
-    r = subprocess.run([str(ORG), "init", str(W / "org")], cwd=str(W), env=env(), capture_output=True, text=True)
+    r = subprocess.run([*ORG, "init", str(W / "org")], cwd=str(W), env=env(), capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
     return parts
 

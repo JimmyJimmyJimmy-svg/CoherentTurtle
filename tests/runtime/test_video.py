@@ -6,6 +6,7 @@ Browser tests need the browser module (organism browser setup, or BROWSER_PLAYWR
 Chromium; without them they are skipped (BROWSER_TESTS_REQUIRED=1 makes that a failure). Run from outside the kit:
   python3 -B <kit>/tests/runtime/test_video.py
 """
+import organism_cmd  # noqa: E402 - starts bin/organism on this OS (Windows: bin/organism.py)
 import sys
 sys.dont_write_bytecode = True               # never leave __pycache__ in the kit
 import json  # noqa: E402
@@ -17,7 +18,7 @@ import unittest
 from pathlib import Path
 
 KIT = Path(__file__).resolve().parents[2]
-ORG = str(KIT / "bin" / "organism")
+ORG = organism_cmd.organism(KIT)
 sys.path[:0] = [str(KIT / "core" / "video"), str(KIT / "lib")]
 import video as V  # noqa: E402
 import organism_common as oc  # noqa: E402
@@ -32,7 +33,7 @@ for k in ("ORGANISM_TURN", "ORGANISM_ROOT", *oc.SESSION_MARKERS):   # tests run 
 
 def run(args, cwd, who="builder", timeout=900, **extra):
     env = {**ENV, "ASSESS_SESSION_FOR_TESTS": who, **extra}
-    return subprocess.run([ORG, "video", *args], cwd=cwd, env=env, capture_output=True, text=True, timeout=timeout)
+    return subprocess.run([*ORG, "video", *args], cwd=cwd, env=env, capture_output=True, text=True, timeout=timeout)
 
 
 def browser_ok() -> bool:

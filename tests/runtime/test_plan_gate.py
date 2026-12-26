@@ -21,6 +21,7 @@ python3 tests/runtime/test_plan_gate.py
 """
 from __future__ import annotations
 
+import organism_cmd  # noqa: E402 - starts bin/organism on this OS (Windows: bin/organism.py)
 import http.server
 import json
 import os
@@ -61,7 +62,7 @@ nothing yet
 
 def org(env: dict, name: str, ctx: int) -> Path:
     root = W / name
-    assert subprocess.run([str(KIT / "bin" / "organism"), "init", str(root)], env=env, capture_output=True).returncode == 0
+    assert subprocess.run([*organism_cmd.organism(KIT), "init", str(root)], env=env, capture_output=True).returncode == 0
     (root / ".organism" / "open_endpoints.json").write_text(json.dumps({"default": "engine", "endpoints": {
         "engine": {"base_url": "http://127.0.0.1:9/v1", "model": "m", "context": ctx}}}))
     rp = root / ".organism" / "registry.json"
@@ -357,7 +358,7 @@ Shared core: snake/logic.js
     rb = org(env, "ob", 8192)
     os.environ["ORGANISM_ROOT"] = str(rb)
     for i in range(4):
-        subprocess.run([str(KIT / "bin" / "organism"), "speciate", "subroot", f"old{i}", "--parent", "root", "--binder",
+        subprocess.run([*organism_cmd.organism(KIT), "speciate", "subroot", f"old{i}", "--parent", "root", "--binder",
                         "x", "--owns", f"old{i}/**"], env=dict(env, ORGANISM_ROOT=str(rb)), capture_output=True)
     e = pg.validate(rb, "root", pg.parse(SNAKE8), rm8)
     check("the children bound is checked before any member is made (4 + 4 > 5; review A2 #5)",
@@ -510,7 +511,7 @@ Shared core: snake/logic.js
         (ctl / k).write_text(f"STUB_WRITES={W / (k + '.tsv')}\n")
     e2 = dict(env, ORGANISM_ROOT=str(re_), PATH=f"{STUBS}:{KIT / 'bin'}:{env.get('PATH', '')}", STUB_CTL_DIR=str(ctl),
               ORGANISM_PULSE_SEC="1")
-    cp = subprocess.run([str(KIT / "bin" / "organism"), "water", "root", "--task", "Build the Snake game in snake/."],
+    cp = subprocess.run([*organism_cmd.organism(KIT), "water", "root", "--task", "Build the Snake game in snake/."],
                         env=e2, capture_output=True, text=True, cwd=str(re_), timeout=60)
     t_end = time.time() + 90
     while time.time() < t_end and (pg.load(re_, "root") or {}).get("status") != "joined":

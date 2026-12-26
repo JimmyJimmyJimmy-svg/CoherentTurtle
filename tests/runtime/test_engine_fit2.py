@@ -20,6 +20,7 @@ temp HOME / data / state; no network, no model.
 """
 from __future__ import annotations
 
+import organism_cmd  # noqa: E402 - starts bin/organism on this OS (Windows: bin/organism.py)
 import sparse_files  # noqa: E402 - NTFS needs sparse marking for model-size stand-ins (Windows)
 import hashlib
 import json
@@ -34,7 +35,7 @@ import time
 from pathlib import Path
 
 KIT = Path(__file__).resolve().parents[2]
-ORG = KIT / "bin" / "organism"
+ORG = organism_cmd.organism(KIT)
 W = Path(tempfile.mkdtemp(prefix="test-engine-fit2-")).resolve()
 GB = 1 << 30
 MB = 1 << 20
@@ -169,7 +170,7 @@ def env(**kw) -> dict:
 
 
 def run(*a, **kw) -> subprocess.CompletedProcess:
-    return subprocess.run([str(ORG), "model", *a], cwd=str(W / "org"), env=env(**kw), capture_output=True,
+    return subprocess.run([*ORG, "model", *a], cwd=str(W / "org"), env=env(**kw), capture_output=True,
                           text=True, timeout=180)
 
 
@@ -188,7 +189,7 @@ def setup() -> None:
     (W / "models.json").write_text(json.dumps({"models": [
         {"id": "tiny", "name": "Tiny", "format": "gguf", "licence": "x", "file": "Tiny.gguf", "size": 1,
          "sha256": "0" * 64, "url": "file:///nope", "min_total_mb": 0, "context": 4096, "for": "tests"}]}))
-    r = subprocess.run([str(ORG), "init", str(W / "org")], cwd=str(W), env=env(), capture_output=True, text=True)
+    r = subprocess.run([*ORG, "init", str(W / "org")], cwd=str(W), env=env(), capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
 
 

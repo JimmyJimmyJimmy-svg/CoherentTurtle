@@ -16,6 +16,7 @@
   liveness    the checks leave a heartbeat; late = the app says they stopped
 On a Mac (sandbox-exec present) the sandbox parts run for real; elsewhere the profile is checked as text.
 """
+import organism_cmd  # noqa: E402 - starts bin/organism on this OS (Windows: bin/organism.py)
 import json
 import os
 import shutil
@@ -39,7 +40,7 @@ import organism_common as _oc  # noqa: E402
 
 MARKERS = tuple(getattr(_oc, "SESSION_MARKERS", ()))
 MAC_SANDBOX = sys.platform == "darwin" and shutil.which("sandbox-exec")
-ORG = KIT / "bin" / "organism"
+ORG = organism_cmd.organism(KIT)
 
 
 class Base(unittest.TestCase):
@@ -108,15 +109,15 @@ class Alerts(Base):
 
     def test_cli_owner_only_and_app_state(self):
         env = {**os.environ, "ORGANISM_ROOT": str(self.a)}
-        r = subprocess.run([str(ORG), "turtle", "immune", "app-state"], capture_output=True, text=True, env=env,
+        r = subprocess.run([*ORG, "turtle", "immune", "app-state"], capture_output=True, text=True, env=env,
                            cwd=str(self.a), timeout=60)
         self.assertEqual(r.returncode, 0, r.stderr)
         d = json.loads(r.stdout)
         self.assertEqual(set(d), {"v", "checks", "open_total", "alerts", "changes", "unasked_day"})
-        r = subprocess.run([str(ORG), "turtle", "immune", "alerts"], capture_output=True, text=True,
+        r = subprocess.run([*ORG, "turtle", "immune", "alerts"], capture_output=True, text=True,
                            env={**env, "ORGANISM_TURN": "t9"}, cwd=str(self.a), timeout=60)
         self.assertNotEqual(r.returncode, 0, "a task read the alerts")
-        r = subprocess.run([str(ORG), "turtle", "immune", "check", "--json"], capture_output=True, text=True,
+        r = subprocess.run([*ORG, "turtle", "immune", "check", "--json"], capture_output=True, text=True,
                            env=env, cwd=str(self.a), timeout=60)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertTrue(json.loads(r.stdout)["ok"])
@@ -757,7 +758,7 @@ class Fixes(Base):
         (self.a / "CLAUDE.md").write_text("changed\n")
         immune.tick(self.a)
         aid = self.open_alerts("dna")[0]["id"]
-        r = subprocess.run([str(ORG), "turtle", "immune", "put-back", aid, "--json"], capture_output=True, text=True,
+        r = subprocess.run([*ORG, "turtle", "immune", "put-back", aid, "--json"], capture_output=True, text=True,
                            env={**os.environ, "ORGANISM_ROOT": str(self.a)}, cwd=str(self.a), timeout=60)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(json.loads(r.stdout), {"put_back": ["CLAUDE.md"], "changed_again": [], "not_kept": []})

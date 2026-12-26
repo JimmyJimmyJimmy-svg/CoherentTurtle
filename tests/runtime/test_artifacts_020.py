@@ -14,6 +14,7 @@ Hermetic: temp organism, HOME and state; no loop, no AI session, no network.
 """
 from __future__ import annotations
 
+import organism_cmd  # noqa: E402 - starts bin/organism on this OS (Windows: bin/organism.py)
 import json
 import os
 import subprocess
@@ -305,12 +306,12 @@ def cli() -> None:
     env.update({"HOME": str(home), "SEEDLING_DATA_HOME": str(W / "data"), "XDG_STATE_HOME": str(W / "xstate"),
                 "ORGANISM_MACHINE_DIR": str(W / "xstate" / "m"), "PYTHONDONTWRITEBYTECODE": "1"})
     root = W / "org"
-    r = subprocess.run([str(KIT / "bin" / "organism"), "init", str(root)], env=env, capture_output=True, text=True)
+    r = subprocess.run([*organism_cmd.organism(KIT), "init", str(root)], env=env, capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
     env["ORGANISM_ROOT"] = str(root)
 
     def org(*args, extra=None):
-        return subprocess.run([str(KIT / "bin" / "organism"), *args], env={**env, **(extra or {})}, cwd=str(root),
+        return subprocess.run([*organism_cmd.organism(KIT), *args], env={**env, **(extra or {})}, cwd=str(root),
                               capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
 
     r = org("turtle", "artifacts", "--json")
@@ -353,7 +354,7 @@ def e2e_turn_end() -> int:
                 "ORGANISM_MACHINE_DIR": str(W / "state" / "m")})
     (W / "home").mkdir()
     root = W / "org"
-    assert subprocess.run([str(KIT / "bin" / "organism"), "init", str(root)], env=env,
+    assert subprocess.run([*organism_cmd.organism(KIT), "init", str(root)], env=env,
                           capture_output=True).returncode == 0
     os.environ.update({k: env[k] for k in ("HOME", "SEEDLING_DATA_HOME", "XDG_STATE_HOME", "ORGANISM_MACHINE_DIR")})
     for k in [k for k in os.environ if k.startswith(("ORGANISM_", "WATERING_", "TURTLE_"))]:

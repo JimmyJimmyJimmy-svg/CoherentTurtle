@@ -15,6 +15,7 @@ Hermetic: temp organism + private state dir, no session, no network.  python3 te
 """
 from __future__ import annotations
 
+import organism_cmd  # noqa: E402 - starts bin/organism on this OS (Windows: bin/organism.py)
 import json
 import os
 import re
@@ -53,7 +54,7 @@ def plain(name: str, a: dict, want: str) -> None:
 
 def organism(*args, root=None) -> subprocess.CompletedProcess:
     env = dict(os.environ, ORGANISM_ROOT=str(root)) if root else dict(os.environ)
-    return subprocess.run([str(KIT / "bin" / "organism"), *args], env=env, capture_output=True, text=True,
+    return subprocess.run([*organism_cmd.organism(KIT), *args], env=env, capture_output=True, text=True,
                           cwd=str(root or W), timeout=120)
 
 

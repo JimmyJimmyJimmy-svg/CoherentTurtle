@@ -60,6 +60,7 @@ HERE = Path(__file__).resolve().parent
 KIT = HERE.parent
 sys.path[:0] = [str(HERE), str(KIT / "core" / "registry")]
 import organism_common as oc  # noqa: E402
+import launch  # noqa: E402 - how to start the organism command on this OS (lib/launch.py)
 
 MAX_PARTS = 5            # seeding bounds: at most 5 children per member
 PART_SHARE = 0.60        # one session's working room = the room up to its wrap mark (context_budget.session_marks)
@@ -392,7 +393,7 @@ def _organism(root: Path, *args: str, timeout: float = 60) -> subprocess.Complet
     env["ORGANISM_ROOT"] = str(root)
     if os.environ.get("ORGANISM_TURN"):     # not a session of its own, but what it queues belongs to that turn's task
         env["ORGANISM_FROM_TURN"] = os.environ["ORGANISM_TURN"]      # (Abandon Task: core/turtle/abandon.py)
-    return subprocess.run([str(KIT / "bin" / "organism"), *args], env=env, capture_output=True, text=True,
+    return subprocess.run([*launch.organism(KIT), *args], env=env, capture_output=True, text=True,
                           timeout=timeout, stdin=subprocess.DEVNULL)
 
 

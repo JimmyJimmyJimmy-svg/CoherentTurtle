@@ -19,6 +19,7 @@ Hermetic: temp organism, HOME and state; no loop, no AI session, no network.
 """
 from __future__ import annotations
 
+import organism_cmd  # noqa: E402 - starts bin/organism on this OS (Windows: bin/organism.py)
 import io
 import json
 import os
@@ -464,14 +465,14 @@ def cli() -> None:
     env.update({"HOME": str(home), "SEEDLING_DATA_HOME": str(W / "data"), "XDG_STATE_HOME": str(W / "xstate"),
                 "ORGANISM_MACHINE_DIR": str(W / "xstate" / "m"), "PYTHONDONTWRITEBYTECODE": "1"})
     root = W / "org"
-    r = subprocess.run([str(KIT / "bin" / "organism"), "init", str(root)], env=env, capture_output=True, text=True,
+    r = subprocess.run([*organism_cmd.organism(KIT), "init", str(root)], env=env, capture_output=True, text=True,
                        stdin=subprocess.DEVNULL)
     assert r.returncode == 0, r.stderr
     env["ORGANISM_ROOT"] = str(root)
     task = {"ORGANISM_MEMBER": "root", "ORGANISM_TURN": "t-x"}
 
     def org(*args, extra=None):
-        return subprocess.run([str(KIT / "bin" / "organism"), *args], env={**env, **(extra or {})}, cwd=str(root),
+        return subprocess.run([*organism_cmd.organism(KIT), *args], env={**env, **(extra or {})}, cwd=str(root),
                               capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
 
     def js(r):

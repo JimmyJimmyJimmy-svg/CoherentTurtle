@@ -7,6 +7,7 @@ foreign notes, symlinks, identity change lowers standing only), block/remove/lea
 separate processes end to end through `organism mesh`.
   python3 tests/runtime/test_mesh.py
 """
+import organism_cmd  # noqa: E402 - starts bin/organism on this OS (Windows: bin/organism.py)
 import ast
 import json
 import os
@@ -402,10 +403,10 @@ class Flow(Pair):
             self.assertRaises(mesh.Refused, mesh.cmd_invite, s, str(self.w / "b"), "")
 
     def test_two_processes_end_to_end(self):
-        org = KIT / "bin" / "organism"
+        org = organism_cmd.organism(KIT)
 
         def run(who, *a):
-            r = subprocess.run([str(org), "mesh", *a, "--json"], capture_output=True, text=True, timeout=60,
+            r = subprocess.run([*org, "mesh", *a, "--json"], capture_output=True, text=True, timeout=60,
                                env={**os.environ, "MESH_HOME": str(self.w / who), "TURTLE_APP_VERSION": "0.1.4"})
             return json.loads(r.stdout)
         run("a", "on", "--agree", V, "--name", "Alice")

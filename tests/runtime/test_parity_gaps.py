@@ -13,6 +13,7 @@ Hermetic: the stand-in sd-cli and fake Hugging Face cache of test_image.py (smal
 # test-timeout: 240
 from __future__ import annotations
 
+import organism_cmd  # noqa: E402 - starts bin/organism on this OS (Windows: bin/organism.py)
 import fcntl
 import json
 import os
@@ -48,7 +49,7 @@ def setup() -> None:
     TI.hf("Qwen/Qwen-Image-2.1-Turbo", "vae/diffusion_pytorch_model.safetensors", 60 * MB, b"\x08")
     (W / "models.json").write_text(json.dumps({"models": real["models"][:1], "image_models": real["image_models"]}))
     for o in ("org", "torg"):
-        r = subprocess.run([str(KIT / "bin" / "organism"), "init", str(W / o)], cwd=str(W), env=TI.env(),
+        r = subprocess.run([*organism_cmd.organism(KIT), "init", str(W / o)], cwd=str(W), env=TI.env(),
                            capture_output=True, text=True)
         assert r.returncode == 0, r.stderr
 

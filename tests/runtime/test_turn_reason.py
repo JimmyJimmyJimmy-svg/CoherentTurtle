@@ -8,6 +8,7 @@ Hermetic: a temp organism, hand-written turn records and logs; no AI session, no
 """
 from __future__ import annotations
 
+import organism_cmd  # noqa: E402 - starts bin/organism on this OS (Windows: bin/organism.py)
 import json
 import os
 import subprocess
@@ -35,7 +36,7 @@ def main() -> int:
     env.update({"HOME": str(W / "home"), "SEEDLING_DATA_HOME": str(W / "data"), "XDG_STATE_HOME": str(W / "state"),
                 "ORGANISM_MACHINE_DIR": str(W / "state" / "m")})
     (W / "home").mkdir()
-    r = subprocess.run([str(KIT / "bin" / "organism"), "init", str(W / "org")], env=env, capture_output=True, text=True)
+    r = subprocess.run([*organism_cmd.organism(KIT), "init", str(W / "org")], env=env, capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
     os.environ.update({k: env[k] for k in ("HOME", "SEEDLING_DATA_HOME", "XDG_STATE_HOME", "ORGANISM_MACHINE_DIR")})
     for k in ("ORGANISM_ROOT", "WATERING_DOMAIN", "ORGANISM_MEMBER"):

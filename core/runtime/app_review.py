@@ -44,9 +44,10 @@ sys.path.insert(0, str(KIT / "lib"))
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(KIT / "core" / "model"))
 import organism_common as oc  # noqa: E402
+import launch  # noqa: E402 - how to start the organism command on this OS (lib/launch.py)
 import runtime as rt  # noqa: E402
 
-ORGANISM = str(KIT / "bin" / "organism")
+ORGANISM = launch.organism(KIT)
 DEFAULT_MAX = 4
 DEFAULT_PAGES = ["/", "/?state=full", "/?state=empty", "/?state=loading", "/?state=error"]
 WIDTHS = "1440,390"
@@ -167,7 +168,7 @@ def queue_session(root: Path, mid: str, task_file: Path) -> str:
     the turtle runs next; otherwise it starts the session, after the member's current session has ended)."""
     env = {**os.environ, "ORGANISM_ROOT": str(root)}
     if rt.turtle_mode_active(root):
-        r = subprocess.run([ORGANISM, "water", mid, "--task-file", str(task_file)], env=env,
+        r = subprocess.run([*ORGANISM, "water", mid, "--task-file", str(task_file)], env=env,
                            capture_output=True, text=True, timeout=120)
         if r.returncode != 0:
             raise SystemExit(f"could not queue the next session: {(r.stderr or r.stdout).strip()[-300:]}")
@@ -188,7 +189,7 @@ def after(root: Path, mid: str, task_file: str) -> int:
         alive = subprocess.run([sys.executable, str(sess), "alive", mid], capture_output=True, text=True,
                                env={**os.environ, "ORGANISM_ROOT": str(root)}).stdout.strip()
         if not alive:
-            r = subprocess.run([ORGANISM, "water", mid, "--task-file", task_file],
+            r = subprocess.run([*ORGANISM, "water", mid, "--task-file", task_file],
                                env={**os.environ, "ORGANISM_ROOT": str(root)}, capture_output=True, text=True)
             if r.returncode == 0:
                 print(f"{oc.utc_now()} started the next session of {mid}")
@@ -215,7 +216,7 @@ def find_app(root: Path, ref: str) -> dict:
 
 
 def run_browser(args: list[str], timeout: int = 1800) -> tuple[int, str]:
-    r = subprocess.run([ORGANISM, "browser", *args], capture_output=True, text=True, timeout=timeout)
+    r = subprocess.run([*ORGANISM, "browser", *args], capture_output=True, text=True, timeout=timeout)
     return r.returncode, (r.stdout + r.stderr).strip()
 
 

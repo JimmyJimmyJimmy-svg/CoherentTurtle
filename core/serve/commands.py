@@ -32,6 +32,7 @@ KIT = HERE.parents[1]
 sys.path[:0] = [str(KIT / "lib"), str(KIT / "core" / "registry"), str(KIT / "core" / "pillars"), str(HERE),
                 str(KIT / "core" / "turtle")]
 import organism_common as oc  # noqa: E402
+import launch  # noqa: E402 - how to start the organism command on this OS (lib/launch.py)
 import organism_events as events  # noqa: E402
 import organism_secrets as secrets_  # noqa: E402
 
@@ -238,7 +239,7 @@ def _list_actions(root, a, ctx):
 
 
 def _doctor(root, a, ctx):
-    r = subprocess.run([str(KIT / "bin" / "organism"), "doctor"], capture_output=True, text=True, timeout=120,
+    r = subprocess.run([*launch.organism(KIT), "doctor"], capture_output=True, text=True, timeout=120,
                        env=_child_env(root, ctx), cwd=str(root))
     return {"rc": r.returncode, "output": (r.stdout + r.stderr)[-20000:]}
 
@@ -609,7 +610,7 @@ TURTLE_ACTIONS = ("pause", "resume", "stop_turn", "pin", "hold", "release", "ret
 def _turtle_control(root, a, ctx):
     """The owner's turtle controls, run as the same CLI command (one code path; the CLI refuses member sessions)."""
     act = a["action"]
-    argv = [str(KIT / "bin" / "organism"), "turtle", act.replace("_", "-")]
+    argv = [*launch.organism(KIT), "turtle", act.replace("_", "-")]
     if act in ("pin", "hold", "release"):
         if not a.get("member"):
             raise CommandError(f"{act} needs a member", 400)
@@ -636,7 +637,7 @@ def _turtle_settings(root, a, ctx):
         raise CommandError("unknown setting; keys: " + ", ".join(sorted(T.SETTABLE)), 400)
     env = {k: v for k, v in os.environ.items() if k not in ("ORGANISM_MEMBER", "ORGANISM_TURN")}
     env["ORGANISM_ROOT"] = str(root)
-    r = subprocess.run([str(KIT / "bin" / "organism"), "turtle", "set", a["key"], str(a["value"])],
+    r = subprocess.run([*launch.organism(KIT), "turtle", "set", a["key"], str(a["value"])],
                        capture_output=True, text=True, timeout=60, env=env, cwd=str(root))
     if r.returncode != 0:
         raise CommandError((r.stderr or r.stdout).strip()[-300:] or f"exit {r.returncode}", 400)
@@ -1022,7 +1023,7 @@ def _child_env(root: Path, ctx: dict) -> dict:
 def _execute(root: Path, v: dict, args: dict, ctx: dict) -> dict:
     argv = v["argv"](args)
     try:
-        r = subprocess.run([str(KIT / "bin" / "organism"), *argv], capture_output=True, text=True,
+        r = subprocess.run([*launch.organism(KIT), *argv], capture_output=True, text=True,
                            timeout=v["timeout"], env=_child_env(root, ctx), cwd=str(root), stdin=subprocess.DEVNULL)
     except subprocess.TimeoutExpired:
         return {"ok": False, "rc": None, "output": f"timed out after {v['timeout']} s"}

@@ -68,6 +68,7 @@ HERE = Path(__file__).resolve().parent
 KIT = HERE.parents[1]
 sys.path[:0] = [str(HERE), str(KIT / "lib"), str(KIT / "core" / "registry"), str(KIT / "core" / "pillars")]
 import organism_common as oc  # noqa: E402
+import launch  # noqa: E402 - how to start the organism command on this OS (lib/launch.py)
 import organism_events as events  # noqa: E402
 import organism_proc as proc  # noqa: E402
 import reg  # noqa: E402
@@ -1468,7 +1469,8 @@ def idle_until_turtle(root: Path) -> int:
         if why is None:
             print(f"turtle: {oc.utc_now()} turtle mode is on: starting the loop", flush=True)
             os.environ["ORGANISM_ROOT"] = str(root)
-            os.execv(str(KIT / "bin" / "organism"), [str(KIT / "bin" / "organism"), "turtle", "run"])
+            _argv = [*launch.organism(KIT), "turtle", "run"]
+            os.execv(_argv[0], _argv)
         stop.wait(float(os.environ.get("ORGANISM_TURTLE_IDLE_SEC", "20")))
     return 0
 
@@ -2275,7 +2277,7 @@ class Loop:
         env.update({"ORGANISM_ROOT": str(root), "TURTLE_TICKET": ticket, "ORGANISM_VIA": "turtle",
                     "ORGANISM_ACTOR": "turtle", "ORGANISM_TURTLE_LIMITS": f"{limits['minutes']:.0f}m/{limits['steps']}",
                     "PATH": f"{KIT / 'core' / 'turtle' / 'shims'}:{env.get('PATH', '')}"})
-        cmd = [str(KIT / "bin" / "organism"), "water", mid, "--task-file", str(tf), "--wait"]
+        cmd = [*launch.organism(KIT), "water", mid, "--task-file", str(tf), "--wait"]
         move_mesh_home(root)       # 0.1.8-test.6: the mesh keys leave the turtle folder before any task runs there
         # Claude Code signed in with an account keeps that sign-in in the Keychain: only those sessions may reach it
         # (every other turn, a Claude API-key one too: no Keychain at all, so no program a task runs can read a saved
@@ -2516,7 +2518,7 @@ class Loop:
                               else 10 if why == "abandoned by you"
                               else float(cfg["stop_grace_sec"]) + 330)    # the model is gone: no slow wind-down
                 threading.Thread(target=lambda: subprocess.run(
-                    [str(KIT / "bin" / "organism"), "stop", mid, "--grace", str(grace), "--from", "root", "--message",
+                    [*launch.organism(KIT), "stop", mid, "--grace", str(grace), "--from", "root", "--message",
                      ("The owner abandoned this task: end the session now. Do not continue it and do not write a "
                       "handoff or next steps for it." if why == "abandoned by you" else
                       f"Turn ending ({why}): finish the current step, write {where_lines(root, mid)[0]}/HANDOFF.md, "
@@ -2532,7 +2534,7 @@ class Loop:
                        f"This turn is close to its limit: wrap up, write {where_lines(root, mid)[0]}/HANDOFF.md and "
                        "your report wall, then end (organism turtle again --why ... for more). "
                        + where_lines(root, mid)[1]).strip()
-                subprocess.run([str(KIT / "bin" / "organism"), "urgent", "send", mid, "--message", msg],
+                subprocess.run([*launch.organism(KIT), "urgent", "send", mid, "--message", msg],
                                capture_output=True, env={**os.environ, "ORGANISM_ROOT": str(root)})
             if stopping and self.stop_ev.is_set() and not cur.get("stop_capped"):
                 # review S3: a stop signal while the turn is already ending (owner stop, limit, urgent input) still
@@ -4497,8 +4499,8 @@ def adopt(root: Path, if_moved: bool = False) -> int:
         oc.atomic_write(root / ".organism" / "organism.json", json.dumps(meta, indent=2) + "\n")
         steps.append(f"toolkit {old or '(none recorded)'} -> {KIT}")
     env = {**os.environ, "ORGANISM_ROOT": str(root)}
-    for what, argv in (("hooks", [str(KIT / "bin" / "organism"), "hooks", "install"]),
-                       ("rule copies", [str(KIT / "bin" / "organism"), "rules", "render"])):
+    for what, argv in (("hooks", [*launch.organism(KIT), "hooks", "install"]),
+                       ("rule copies", [*launch.organism(KIT), "rules", "render"])):
         r = subprocess.run(argv, cwd=str(root), env=env, capture_output=True, text=True)
         if r.returncode != 0:
             print(f"turtle adopt: {what} could not be updated: {(r.stderr or r.stdout).strip()[-300:]}", file=sys.stderr)
@@ -4772,9 +4774,9 @@ def _loop_lock_held(root: Path) -> bool:
 # organism's cheap scheduled jobs instead, on the cron schedule's spacing (core/cron/cron.sh). (file it marks, seconds
 # between runs, command). None of them starts an AI session.
 MAC_JOBS = (("logs/host_watchdog.jsonl", 540, ["bash", str(KIT / "core" / "sensors" / "host_watchdog.sh")]),
-            ("logs/.mac_refresh", 840, [str(KIT / "bin" / "organism"), "refresh"]),
-            ("logs/.mac_archive", 3540, [str(KIT / "bin" / "organism"), "archive"]),
-            ("logs/.mac_prune", 86000, [str(KIT / "bin" / "organism"), "prune"]))
+            ("logs/.mac_refresh", 840, [*launch.organism(KIT), "refresh"]),
+            ("logs/.mac_archive", 3540, [*launch.organism(KIT), "archive"]),
+            ("logs/.mac_prune", 86000, [*launch.organism(KIT), "prune"]))
 
 
 def mac_jobs(root: Path) -> list[str]:
@@ -4857,7 +4859,7 @@ def _ensure_loop(root: Path) -> int:
     if service.managed_start(root):       # the launchd agent / systemd unit owns the loop: no second copy
         print("turtle ensure: the service runs the loop")
         return 0
-    subprocess.Popen([str(KIT / "bin" / "organism"), "turtle", "run"], cwd=str(root),
+    subprocess.Popen([*launch.organism(KIT), "turtle", "run"], cwd=str(root),
                      stdout=events.open_append(root / "logs" / "turtle.log"), stderr=subprocess.STDOUT,
                      stdin=subprocess.DEVNULL, start_new_session=True, env={**os.environ, "ORGANISM_ROOT": str(root)})
     print("turtle ensure: loop started")

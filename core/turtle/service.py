@@ -26,6 +26,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 KIT = HERE.parents[1]
 import slot as slotmod  # noqa: E402
+import launch  # noqa: E402 - how to start the organism command on this OS (lib/launch.py)
 
 
 def unit_name(root: Path) -> str:
@@ -134,7 +135,7 @@ def plist_data(root: Path, lbl: str, args: list[str], keep_alive: bool) -> dict:
     tools = KIT / ".tools" / "bin"
     path = ":".join([str(tools), str(KIT / "bin"), str(Path.home() / ".local" / "bin"), "/usr/bin", "/bin", "/usr/sbin",
                      "/sbin", "/usr/local/bin", "/opt/homebrew/bin"])
-    d = {"Label": lbl, "ProgramArguments": [str(KIT / "bin" / "organism")] + args,
+    d = {"Label": lbl, "ProgramArguments": launch.organism(KIT) + args,
          "EnvironmentVariables": {"ORGANISM_ROOT": str(root), "PATH": path, "ORGANISM_TURTLE_SERVICE": "1",
                                   "PYTHONDONTWRITEBYTECODE": "1"},     # 0.2 M4: no caches in the app's files
          "WorkingDirectory": str(root),
@@ -257,7 +258,7 @@ def _launchd(root: Path, cmd: str) -> int:
         return 1
     # the ensure agent first runs 5 minutes from now and runs the host watchdog and the dashboard refresh then (no
     # cron on a Mac); run them once here so a doctor right after installing does not report them as never run
-    for cmd in (["bash", str(KIT / "core" / "sensors" / "host_watchdog.sh")], [str(KIT / "bin" / "organism"), "refresh"]):
+    for cmd in (["bash", str(KIT / "core" / "sensors" / "host_watchdog.sh")], [*launch.organism(KIT), "refresh"]):
         try:
             subprocess.run(cmd, cwd=str(root), env={**os.environ, "ORGANISM_ROOT": str(root)}, stdout=subprocess.DEVNULL,
                            stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, timeout=120)

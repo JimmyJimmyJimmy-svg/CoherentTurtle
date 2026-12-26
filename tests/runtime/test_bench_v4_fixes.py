@@ -14,6 +14,7 @@ organisms' turns).  python3 tests/runtime/test_bench_v4_fixes.py
 """
 from __future__ import annotations
 
+import organism_cmd  # noqa: E402 - starts bin/organism on this OS (Windows: bin/organism.py)
 import json
 import os
 import subprocess
@@ -42,7 +43,7 @@ def main() -> int:
                 "ORGANISM_MACHINE_DIR": str(W / "state" / "m")})
     (W / "home").mkdir()
     root = W / "org"
-    assert subprocess.run([str(KIT / "bin" / "organism"), "init", str(root)], env=env,
+    assert subprocess.run([*organism_cmd.organism(KIT), "init", str(root)], env=env,
                           capture_output=True).returncode == 0
     os.environ.update({k: env[k] for k in ("HOME", "SEEDLING_DATA_HOME", "XDG_STATE_HOME", "ORGANISM_MACHINE_DIR")})
     for k in [k for k in os.environ if k.startswith(("ORGANISM_", "WATERING_", "TURTLE_"))]:

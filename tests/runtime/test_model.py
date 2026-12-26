@@ -9,6 +9,7 @@ a test model catalog of small local files; temp data, state and organism; no net
 """
 from __future__ import annotations
 
+import organism_cmd  # noqa: E402 - starts bin/organism on this OS (Windows: bin/organism.py)
 import hashlib
 import io
 import json
@@ -23,7 +24,7 @@ import time
 from pathlib import Path
 
 KIT = Path(__file__).resolve().parents[2]
-ORG = KIT / "bin" / "organism"
+ORG = organism_cmd.organism(KIT)
 W = Path(tempfile.mkdtemp(prefix="test-model-"))
 FAILS: list[str] = []
 N = 0
@@ -98,7 +99,7 @@ def env(**kw) -> dict:
 
 
 def run(*a, cwd=None, **kw) -> subprocess.CompletedProcess:
-    return subprocess.run([str(ORG), "model", *a], cwd=str(cwd or W / "org"), env=env(**kw), capture_output=True,
+    return subprocess.run([*ORG, "model", *a], cwd=str(cwd or W / "org"), env=env(**kw), capture_output=True,
                           text=True, timeout=120)
 
 
@@ -134,7 +135,7 @@ def setup() -> None:
          "for": "tests"},
         {"id": "bad", "name": "Bad", "format": "gguf", "licence": "x", "file": "Bad.gguf", "size": 1004,
          "sha256": "0" * 64, "url": f"file://{bad}", "min_total_mb": 999_999_999, "context": 4096, "for": "tests"}]}))
-    r = subprocess.run([str(ORG), "init", str(W / "org")], cwd=str(W), env=env(), capture_output=True, text=True)
+    r = subprocess.run([*ORG, "init", str(W / "org")], cwd=str(W), env=env(), capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
 
 
@@ -227,12 +228,12 @@ def main() -> int:
     # ---- engine tamper: a wrong pin is refused
     (W / "engines.lock2").write_text("version llama.cpp b12815\n"
                                      f"llama.cpp linux-x64 {'f' * 64} file://{W / 'engine.tgz'}\n")
-    r = subprocess.run([str(ORG), "model", "engines", "install", "llama.cpp"], cwd=str(org),
+    r = subprocess.run([*ORG, "model", "engines", "install", "llama.cpp"], cwd=str(org),
                        env=env(SEEDLING_ENGINES_LOCK=str(W / "engines.lock2"), SEEDLING_DATA_HOME=str(W / "data2")),
                        capture_output=True, text=True)
     check("engine: tarball not matching its pin refused", r.returncode != 0 and "REFUSED" in r.stderr + r.stdout and
           not (W / "data2" / "engines" / "llama.cpp" / "b12815").exists(), r.stderr + r.stdout)
-    r = subprocess.run([str(ORG), "model", "engines", "install", "mlx-lm"], cwd=str(org), env=env(),
+    r = subprocess.run([*ORG, "model", "engines", "install", "mlx-lm"], cwd=str(org), env=env(),
                        capture_output=True, text=True)
     check("engine: mlx-lm refused off Apple silicon with advice", r.returncode != 0 and "GGUF" in r.stderr, r.stderr)
 

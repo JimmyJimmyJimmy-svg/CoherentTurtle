@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """organism model found: models other apps keep on this machine are listed, read-only, and import uses them in place
 (sparse files stand in for multi-GB models)."""
+import organism_cmd  # noqa: E402 - starts bin/organism on this OS (Windows: bin/organism.py)
 import sparse_files  # noqa: E402 - NTFS needs sparse marking for model-size stand-ins (Windows)
 import hashlib
 import json
@@ -46,7 +47,7 @@ def tree() -> dict:
 
 
 def run(*a):
-    return subprocess.run([str(KIT / "bin" / "organism"), "model", *a], env=env, capture_output=True, text=True,
+    return subprocess.run([*organism_cmd.organism(KIT), "model", *a], env=env, capture_output=True, text=True,
                           cwd=str(W))
 
 

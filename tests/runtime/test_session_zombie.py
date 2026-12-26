@@ -11,6 +11,7 @@ Hermetic: plain processes, a temp organism; no AI session.  python3 tests/runtim
 """
 from __future__ import annotations
 
+import organism_cmd  # noqa: E402 - starts bin/organism on this OS (Windows: bin/organism.py)
 import json
 import os
 import shutil
@@ -49,11 +50,11 @@ def main() -> int:
                 "ORGANISM_MACHINE_DIR": str(W / "state" / "m")})
     (W / "home").mkdir()
     root = W / "org"
-    assert subprocess.run([str(KIT / "bin" / "organism"), "init", str(root)], env=env,
+    assert subprocess.run([*organism_cmd.organism(KIT), "init", str(root)], env=env,
                           capture_output=True).returncode == 0
     # organism scope: in box scope busy_reason() also sees other organisms' turns on this machine (a benchmark, the
     # owner's own Turtle), which is right for the loop but not what this test is about (review 2026-12-21)
-    assert subprocess.run([str(KIT / "bin" / "organism"), "turtle", "set", "slot_scope", "organism"], env=env,
+    assert subprocess.run([*organism_cmd.organism(KIT), "turtle", "set", "slot_scope", "organism"], env=env,
                           cwd=root, capture_output=True).returncode == 0
     os.environ.clear()
     os.environ.update(env)

@@ -6,6 +6,7 @@ Hermetic: a temp organism, a stub model server on loopback, no AI session, no ne
 """
 from __future__ import annotations
 
+import organism_cmd  # noqa: E402 - starts bin/organism on this OS (Windows: bin/organism.py)
 import http.client
 import http.server
 import json
@@ -83,7 +84,7 @@ def main() -> int:
                 "ORGANISM_MACHINE_DIR": str(W / "state" / "m")})
     (W / "home").mkdir()
     root = W / "org"
-    r = subprocess.run([str(KIT / "bin" / "organism"), "init", str(root)], env=env, capture_output=True, text=True)
+    r = subprocess.run([*organism_cmd.organism(KIT), "init", str(root)], env=env, capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
     env["ORGANISM_ROOT"] = str(root)
 
@@ -96,7 +97,7 @@ def main() -> int:
         f.write("STUB_KEY=sk-stub-secret-value-1234\n")
 
     def org(*a, extra=None):
-        return subprocess.run([str(KIT / "bin" / "organism"), *a], env={**env, **(extra or {})}, capture_output=True,
+        return subprocess.run([*organism_cmd.organism(KIT), *a], env={**env, **(extra or {})}, capture_output=True,
                               text=True, cwd=str(root), timeout=120)
 
     sys.path[:0] = [str(KIT / "core" / "runtime"), str(KIT / "core" / "turtle"), str(KIT / "lib")]

@@ -13,6 +13,7 @@ Hermetic: temp organism, loopback only, no network. python3 -B tests/runtime/tes
 """
 from __future__ import annotations
 
+import organism_cmd  # noqa: E402 - starts bin/organism on this OS (Windows: bin/organism.py)
 import http.client
 import json
 import os
@@ -33,7 +34,7 @@ import organism_common as _oc  # noqa: E402
 
 MARKERS = tuple(getattr(_oc, "SESSION_MARKERS", ()))
 MAC_SANDBOX = sys.platform == "darwin" and shutil.which("sandbox-exec")
-ORG = KIT / "bin" / "organism"
+ORG = organism_cmd.organism(KIT)
 ENV_KEYS = ("HOME", "SEEDLING_DATA_HOME", "XDG_STATE_HOME", "ORGANISM_MACHINE_DIR", "ORGANISM_ROOT", "ORGANISM_TURN",
             "MESH_HOME", *MARKERS)
 
@@ -53,7 +54,7 @@ class Org(unittest.TestCase):
                          "ORGANISM_MACHINE_DIR": str(self.w / "home" / ".local" / "state" / "organism"),
                          "PYTHONDONTWRITEBYTECODE": "1"})
         self.root = self.w / "org"
-        r = subprocess.run([str(ORG), "init", str(self.root), "--no-git"], env=self.env, capture_output=True, text=True)
+        r = subprocess.run([*ORG, "init", str(self.root), "--no-git"], env=self.env, capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.env["ORGANISM_ROOT"] = str(self.root)
         os.environ.update({k: v for k, v in self.env.items() if k in ENV_KEYS})
@@ -114,7 +115,7 @@ class B1Runtime(Org):
     def test_end_to_end_task_app_and_web_read(self):
         """The review's repro (r1): a locked task asks the runtime for a new app with web, then calls web/read."""
         def org(*a, extra=None):
-            return subprocess.run([str(ORG), *a], env={**self.env, **(extra or {})}, capture_output=True, text=True,
+            return subprocess.run([*ORG, *a], env={**self.env, **(extra or {})}, capture_output=True, text=True,
                                   cwd=str(self.root), timeout=120)
         import runtime as rt
         app = self.root / "apps" / "x1"

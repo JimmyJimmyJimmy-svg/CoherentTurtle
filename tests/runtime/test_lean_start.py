@@ -25,6 +25,7 @@ Hermetic apart from the optional real-OpenCode part (a stand-in model server on 
 """
 from __future__ import annotations
 
+import organism_cmd  # noqa: E402 - starts bin/organism on this OS (Windows: bin/organism.py)
 import http.server
 import json
 import os
@@ -195,7 +196,7 @@ def main() -> int:
                 "ORGANISM_MACHINE_DIR": str(W / "state" / "m")})
     (W / "home").mkdir()
     root = W / "org"
-    assert subprocess.run([str(KIT / "bin" / "organism"), "init", str(root)], env=env,
+    assert subprocess.run([*organism_cmd.organism(KIT), "init", str(root)], env=env,
                           capture_output=True).returncode == 0
     # the engine endpoint is down (port 1): the window is the one set by hand, as on a Mac before the engine starts
     (root / ".organism" / "open_endpoints.json").write_text(json.dumps({"default": "engine", "endpoints": {
@@ -227,14 +228,14 @@ def main() -> int:
 
     print("same config in both run modes (keyed on the window)")
     a = config(root, env, 8192)
-    subprocess.run([str(KIT / "bin" / "organism"), "turtle", "on", "--local"], env=env, cwd=root, capture_output=True)
+    subprocess.run([*organism_cmd.organism(KIT), "turtle", "on", "--local"], env=env, cwd=root, capture_output=True)
     b = config(root, env, 8192)
     check("turtle mode and organism mode: identical OpenCode config at 8K", a == b,
           json.dumps(a)[:300] + " vs " + json.dumps(b)[:300])
 
     print("prompt")
     pt = prompt(root, env, 8192, task)
-    subprocess.run([str(KIT / "bin" / "organism"), "turtle", "off"], env=env, cwd=root, capture_output=True)
+    subprocess.run([*organism_cmd.organism(KIT), "turtle", "off"], env=env, cwd=root, capture_output=True)
     po = prompt(root, env, 8192, task)
     for name, p in (("turtle", pt), ("organism", po)):
         check(f"8K tiny prompt ({name} mode): task, folder, handoff, URGENT, budget, plan and main-result lines",

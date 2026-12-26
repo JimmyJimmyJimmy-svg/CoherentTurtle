@@ -36,6 +36,7 @@ sys.path[:0] = [str(HERE), str(KIT / "lib")]
 import project as P  # noqa: E402
 import mesh as M  # noqa: E402
 import ability as A  # noqa: E402
+import launch  # noqa: E402 - how to start the organism command on this OS (lib/launch.py)
 import plan_gate as PG  # noqa: E402
 
 DESCRIBE_MAX = 2000
@@ -156,7 +157,7 @@ def enqueue(root: Path, text: str) -> None:
         Path(os.environ["DRAFT_ENQUEUE_TO"]).write_text(text)
         return
     if PG.turtle_mode(root):
-        r = subprocess.run([str(KIT / "bin" / "organism"), "turtle", "urgent", text], capture_output=True, text=True,
+        r = subprocess.run([*launch.organism(KIT), "turtle", "urgent", text], capture_output=True, text=True,
                            timeout=60, stdin=subprocess.DEVNULL, env=dict(os.environ, ORGANISM_ROOT=str(root)))
         if r.returncode != 0:
             raise Refused("Turtle could not take the request: " + (r.stderr.strip().splitlines() or ["no answer"])[-1])
@@ -487,7 +488,7 @@ def cmd_drop(h, did: str) -> dict:
 
 
 def _organism(*args: str, timeout: float = 120) -> dict:
-    r = subprocess.run([str(KIT / "bin" / "organism"), *args], capture_output=True, text=True, timeout=timeout,
+    r = subprocess.run([*launch.organism(KIT), *args], capture_output=True, text=True, timeout=timeout,
                        stdin=subprocess.DEVNULL)
     if r.returncode != 0:
         msg = (r.stderr.strip().splitlines() or ["no answer"])[-1]

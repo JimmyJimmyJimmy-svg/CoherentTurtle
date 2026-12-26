@@ -11,6 +11,7 @@ Hermetic: real GGUF v3 / safetensors headers written into sparse files (no disk 
 """
 from __future__ import annotations
 
+import organism_cmd  # noqa: E402 - starts bin/organism on this OS (Windows: bin/organism.py)
 import sparse_files  # noqa: E402 - NTFS needs sparse marking for model-size stand-ins (Windows)
 import json
 import os
@@ -22,7 +23,7 @@ import tempfile
 from pathlib import Path
 
 KIT = Path(__file__).resolve().parents[2]
-ORG = KIT / "bin" / "organism"
+ORG = organism_cmd.organism(KIT)
 W = Path(tempfile.mkdtemp(prefix="test-model-kinds-")).resolve()
 H = W / "home"
 HUB = H / ".cache" / "huggingface" / "hub"
@@ -117,7 +118,7 @@ def env(**kw) -> dict:
 
 
 def run(*a, cwd=None) -> subprocess.CompletedProcess:
-    return subprocess.run([str(ORG), *a], cwd=str(cwd or W), env=env(), capture_output=True, text=True, timeout=120)
+    return subprocess.run([*ORG, *a], cwd=str(cwd or W), env=env(), capture_output=True, text=True, timeout=120)
 
 
 def main() -> int:
@@ -231,7 +232,7 @@ def main() -> int:
     dup.unlink()
 
     # turning one on and running with it uses the owner's file
-    rr = subprocess.run([str(ORG), "init", str(W / "org")], cwd=str(W), env=env(), capture_output=True, text=True)
+    rr = subprocess.run([*ORG, "init", str(W / "org")], cwd=str(W), env=env(), capture_output=True, text=True)
     check("org: created", rr.returncode == 0, rr.stderr[-300:])
     r = run("model", "roster", "add", b.get("id", "?"), "image", cwd=W / "org")
     check("roster: the owner's own variant can be turned on by its id", r.returncode == 0, r.stdout + r.stderr)

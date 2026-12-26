@@ -10,6 +10,7 @@ brings it back. Also: a task abandoned while it runs stops and leaves nothing be
 a recovery turn; "stop working on X" in plain words finds X. Hermetic: temp organism + state; KEEP_TMP=1 keeps it."""
 from __future__ import annotations
 
+import organism_cmd  # noqa: E402 - starts bin/organism on this OS (Windows: bin/organism.py)
 import json
 import os
 import shutil
@@ -23,7 +24,7 @@ from pathlib import Path
 KIT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(KIT / "core" / "turtle"), str(KIT / "lib"), str(KIT / "core" / "registry"),
                 str(KIT / "core" / "pillars"), str(KIT / "core" / "model")]
-ORG = KIT / "bin" / "organism"
+ORG = organism_cmd.organism(KIT)
 STUBS = KIT / "tests" / "runtime" / "stub_bin"
 TMP = Path(tempfile.mkdtemp(prefix="seedling-abandon-test."))
 os.environ["XDG_STATE_HOME"] = str(TMP / "state")
@@ -76,7 +77,7 @@ class Org:
         self.loop = None
 
     def run(self, *a, env=None, cwd=None, check=True):
-        r = subprocess.run([str(ORG), *a], capture_output=True, text=True, env=env or self.env,
+        r = subprocess.run([*ORG, *a], capture_output=True, text=True, env=env or self.env,
                            cwd=str(cwd or self.root), timeout=180, stdin=subprocess.DEVNULL)
         if check and r.returncode != 0:
             raise RuntimeError(f"organism {' '.join(a)} -> {r.returncode}: {r.stdout}{r.stderr}")
@@ -87,7 +88,7 @@ class Org:
         (self.ctl / member).write_text("".join(f"{k}={json.dumps(str(v))}\n" for k, v in kv.items()))
 
     def start_loop(self):
-        self.loop = subprocess.Popen([str(ORG), "turtle", "run"], env=self.env, cwd=str(self.root),
+        self.loop = subprocess.Popen([*ORG, "turtle", "run"], env=self.env, cwd=str(self.root),
                                      stdout=open(TMP / f"{self.root.name}-loop.log", "a"), stderr=subprocess.STDOUT,
                                      start_new_session=True)
 
@@ -223,7 +224,7 @@ def main() -> int:
     ok("the feed shows it abandoned, with the reason", o.row(rid).get("state") == "abandoned"
        and "not needed" in (o.row(rid).get("reason") or ""), o.row(rid))
     r2 = o.run("turtle", "urgent", "x", env=dict(o.env, ORGANISM_TURN="x/t"), check=False)
-    r3 = subprocess.run([str(ORG), "turtle", "resume-task", rid], capture_output=True, text=True, timeout=60,
+    r3 = subprocess.run([*ORG, "turtle", "resume-task", rid], capture_output=True, text=True, timeout=60,
                         env=dict(o.env, ORGANISM_TURN="x/t", ORGANISM_MEMBER="root"), cwd=str(o.root))
     ok("only the owner can resume it (refused inside a task)", r3.returncode != 0 and r2.returncode != 0, r3.stdout + r3.stderr)
 

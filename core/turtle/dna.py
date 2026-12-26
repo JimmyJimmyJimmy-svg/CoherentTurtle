@@ -65,6 +65,7 @@ HERE = Path(__file__).resolve().parent
 KIT = HERE.parents[1]
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(KIT / "lib"))
+import launch  # noqa: E402 - how to start the organism command on this OS (lib/launch.py)
 sys.path.insert(0, str(KIT / "core" / "mesh"))
 
 DIR = "dna.noindex"
@@ -1461,7 +1462,7 @@ def _mesh_off(root: Path) -> None:
     env = {k: v for k, v in os.environ.items() if k not in ("ORGANISM_TURN",)}
     env["ORGANISM_ROOT"] = str(root)
     with contextlib.suppress(Exception):
-        subprocess.run([str(KIT / "bin" / "organism"), "mesh", "off"], env=env, capture_output=True, timeout=60,
+        subprocess.run([*launch.organism(KIT), "mesh", "off"], env=env, capture_output=True, timeout=60,
                        stdin=subprocess.DEVNULL)
 
 
@@ -1869,7 +1870,7 @@ def import_bundle(path: Path, into: Path, sec: dict) -> dict:
     try:
         # a complete turtle first (the folders, URGENT key, member state `organism init` makes), then its DNA over it
         env = {k: v for k, v in os.environ.items() if k != "ORGANISM_ROOT"}
-        r = subprocess.run([str(KIT / "bin" / "organism"), "init", str(into), "--name", h["name"]],
+        r = subprocess.run([*launch.organism(KIT), "init", str(into), "--name", h["name"]],
                            env=env, capture_output=True, text=True, timeout=300, stdin=subprocess.DEVNULL)
         if r.returncode or not (into / ".organism" / "organism.json").is_file():
             raise Refused("could not make the turtle folder: " + (r.stderr or r.stdout).strip()[-300:])

@@ -15,6 +15,7 @@ Hermetic: real GGUF v3 headers in sparse files, temp HOME and data; no network.
 """
 from __future__ import annotations
 
+import organism_cmd  # noqa: E402 - starts bin/organism on this OS (Windows: bin/organism.py)
 import sparse_files  # noqa: E402 - NTFS needs sparse marking for model-size stand-ins (Windows)
 import json
 import os
@@ -27,7 +28,7 @@ import tempfile
 from pathlib import Path
 
 KIT = Path(__file__).resolve().parents[2]
-ORG = KIT / "bin" / "organism"
+ORG = organism_cmd.organism(KIT)
 W = Path(tempfile.mkdtemp(prefix="test-engine-fit-")).resolve()
 H = W / "home"
 HUB = H / ".cache" / "huggingface" / "hub"
@@ -94,7 +95,7 @@ def env(**kw) -> dict:
 
 
 def run(*a, cwd=None) -> subprocess.CompletedProcess:
-    return subprocess.run([str(ORG), *a], cwd=str(cwd or W), env=env(), capture_output=True, text=True, timeout=120)
+    return subprocess.run([*ORG, *a], cwd=str(cwd or W), env=env(), capture_output=True, text=True, timeout=120)
 
 
 def found_json() -> list[dict]:
@@ -281,7 +282,7 @@ def main() -> int:
     lf = M.load_failure(lg) or ""
     check("load failure: an unknown tokenizer is named, with what to do", "'qwen9zz' tokenizer" in lf
           and "newer engine" in lf and "Turtle's model engine" in lf, lf)
-    rr = subprocess.run([str(ORG), "init", str(W / "org")], cwd=str(W), env=env(), capture_output=True, text=True)
+    rr = subprocess.run([*ORG, "init", str(W / "org")], cwd=str(W), env=env(), capture_output=True, text=True)
     org = W / "org"
     cp = M.choice_path(org)
     cp.parent.mkdir(parents=True, exist_ok=True)

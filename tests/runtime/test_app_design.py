@@ -8,6 +8,7 @@ is replaced by a fake report; the review gate itself (integrations/browser/lib/r
 """
 from __future__ import annotations
 
+import organism_cmd  # noqa: E402 - starts bin/organism on this OS (Windows: bin/organism.py)
 import http.client
 import json
 import os
@@ -63,7 +64,7 @@ def main() -> int:
                 "ORGANISM_MACHINE_DIR": str(W / "state" / "m"), "BROWSER_REVIEW_LEDGER": str(W / "ledger")})
     (W / "home").mkdir()
     root = W / "org"
-    r = subprocess.run([str(KIT / "bin" / "organism"), "init", str(root)], env=env, capture_output=True, text=True)
+    r = subprocess.run([*organism_cmd.organism(KIT), "init", str(root)], env=env, capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
     env["ORGANISM_ROOT"] = str(root)
     os.environ.update({k: v for k, v in env.items() if k in ("HOME", "SEEDLING_DATA_HOME", "XDG_STATE_HOME",
@@ -73,7 +74,7 @@ def main() -> int:
         del os.environ[k]
 
     def org(*a, extra=None):
-        return subprocess.run([str(KIT / "bin" / "organism"), *a], env={**env, **(extra or {})}, capture_output=True,
+        return subprocess.run([*organism_cmd.organism(KIT), *a], env={**env, **(extra or {})}, capture_output=True,
                               text=True, cwd=str(root), timeout=120)
 
     sys.path[:0] = [str(KIT / "core" / "runtime"), str(KIT / "core" / "turtle"), str(KIT / "lib"),
@@ -385,7 +386,7 @@ def main() -> int:
     except Exception:      # noqa: BLE001
         pass
     try:
-        subprocess.run([str(KIT / "bin" / "organism"), "app", "status"], env=env, capture_output=True, timeout=20)
+        subprocess.run([*organism_cmd.organism(KIT), "app", "status"], env=env, capture_output=True, timeout=20)
         pid = rt.server_pid(root)
         if pid and pid > 0:
             os.kill(pid, 15)

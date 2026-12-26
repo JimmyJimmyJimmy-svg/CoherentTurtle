@@ -34,6 +34,7 @@ HERE = Path(__file__).resolve().parent
 KIT = HERE.parents[1]
 sys.path[:0] = [str(HERE), str(KIT / "lib")]
 import mesh as M  # noqa: E402
+import launch  # noqa: E402 - how to start the organism command on this OS (lib/launch.py)
 
 START = 2700                  # a session's own start when nothing was measured (plan_gate.room's default)
 PART_SHARE = 0.60             # one session's working room up to its wrap mark (plan_gate.PART_SHARE)
@@ -70,7 +71,7 @@ def ctx_bucket(n) -> int:
 
 def _organism(*args: str, timeout: float = 30) -> dict | None:
     try:
-        r = subprocess.run([str(KIT / "bin" / "organism"), *args], capture_output=True, text=True, timeout=timeout,
+        r = subprocess.run([*launch.organism(KIT), *args], capture_output=True, text=True, timeout=timeout,
                            stdin=subprocess.DEVNULL)
         return json.loads(r.stdout) if r.returncode == 0 else None
     except (OSError, subprocess.SubprocessError, ValueError):

@@ -8,6 +8,7 @@ Hermetic: a temp organism; no AI session.  python3 tests/runtime/test_turtle_par
 """
 from __future__ import annotations
 
+import organism_cmd  # noqa: E402 - starts bin/organism on this OS (Windows: bin/organism.py)
 import json
 import os
 import subprocess
@@ -35,7 +36,7 @@ def main() -> int:
                 "ORGANISM_MACHINE_DIR": str(W / "state" / "m")})
     (W / "home").mkdir()
     root = W / "org"
-    assert subprocess.run([str(KIT / "bin" / "organism"), "init", str(root)], env=env, capture_output=True).returncode == 0
+    assert subprocess.run([*organism_cmd.organism(KIT), "init", str(root)], env=env, capture_output=True).returncode == 0
     (root / ".organism" / "open_endpoints.json").write_text(json.dumps({"default": "engine", "endpoints": {
         "engine": {"base_url": "http://127.0.0.1:8481/v1", "model": "m", "context": 32768},
         "big": {"base_url": "http://127.0.0.1:8482/v1", "model": "m", "context": 131072}}}))

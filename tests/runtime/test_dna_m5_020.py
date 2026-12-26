@@ -14,6 +14,7 @@
   tasks      every command is refused inside a task; the snapshot folder is sealed in the turn sandbox
 On a Mac (sandbox-exec present) the sandbox part runs for real; elsewhere the profile is checked as text.
 """
+import organism_cmd  # noqa: E402 - starts bin/organism on this OS (Windows: bin/organism.py)
 import gzip
 import hashlib
 import io
@@ -39,7 +40,7 @@ import organism_common as _oc  # noqa: E402
 
 MARKERS = tuple(getattr(_oc, "SESSION_MARKERS", ()))
 MAC_SANDBOX = sys.platform == "darwin" and shutil.which("sandbox-exec")
-ORG = KIT / "bin" / "organism"
+ORG = organism_cmd.organism(KIT)
 PW = "correct horse battery staple"
 
 
@@ -451,21 +452,21 @@ class Tasks(Base):
     def test_cli_refused_inside_a_task_and_app_keys(self):
         env = {k: v for k, v in os.environ.items()}
         env.update(ORGANISM_ROOT=str(self.a), ORGANISM_TURN="t1")
-        r = subprocess.run([str(ORG), "turtle", "dna", "snapshot"], env=env, capture_output=True, text=True,
+        r = subprocess.run([*ORG, "turtle", "dna", "snapshot"], env=env, capture_output=True, text=True,
                            timeout=120, stdin=subprocess.DEVNULL)
         self.assertNotEqual(r.returncode, 0)
         env.pop("ORGANISM_TURN")
         env["TURTLE_KEYS"] = "app"
-        r = subprocess.run([str(ORG), "turtle", "dna", "snapshot"], env=env, capture_output=True, text=True,
+        r = subprocess.run([*ORG, "turtle", "dna", "snapshot"], env=env, capture_output=True, text=True,
                            timeout=120, stdin=subprocess.DEVNULL)
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("app holds", r.stdout)
         line = json.dumps({"dna": {"box": os.urandom(32).hex(), "sign": os.urandom(32).hex(), "seq": 7}})
-        r = subprocess.run([str(ORG), "turtle", "dna", "snapshot", "--keys-stdin"], env=env, capture_output=True,
+        r = subprocess.run([*ORG, "turtle", "dna", "snapshot", "--keys-stdin"], env=env, capture_output=True,
                            text=True, timeout=120, input=line + "\n")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(json.loads(r.stdout)["seq"], 8)
-        st = subprocess.run([str(ORG), "turtle", "dna", "app-state"], env=env, capture_output=True, text=True,
+        st = subprocess.run([*ORG, "turtle", "dna", "app-state"], env=env, capture_output=True, text=True,
                             timeout=120, stdin=subprocess.DEVNULL)
         self.assertEqual(json.loads(st.stdout)["snapshots"][0]["seq"], 8, st.stderr[-500:])
         # the app's one read (organism turtle app-state) carries the same block under "dna"

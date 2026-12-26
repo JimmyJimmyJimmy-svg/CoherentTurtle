@@ -17,6 +17,7 @@ Hermetic: temp organism, HOME and state; no loop process, no AI session, no netw
 """
 from __future__ import annotations
 
+import organism_cmd  # noqa: E402 - starts bin/organism on this OS (Windows: bin/organism.py)
 import contextlib
 import io
 import json
@@ -156,7 +157,7 @@ def e2e() -> int:
                 "ORGANISM_MACHINE_DIR": str(W / "state" / "m"), "PYTHONDONTWRITEBYTECODE": "1"})
     (W / "home").mkdir()
     root = W / "org"
-    assert subprocess.run([str(KIT / "bin" / "organism"), "init", str(root)], env=env,
+    assert subprocess.run([*organism_cmd.organism(KIT), "init", str(root)], env=env,
                           capture_output=True).returncode == 0
     os.environ.update({k: env[k] for k in ("HOME", "SEEDLING_DATA_HOME", "XDG_STATE_HOME", "ORGANISM_MACHINE_DIR")})
     for k in [k for k in os.environ if k.startswith(("ORGANISM_", "WATERING_", "TURTLE_"))]:
@@ -221,10 +222,10 @@ def e2e() -> int:
     check("turn record carries the mark", isinstance(rec.get("safe_mode"), dict)
           and rec["safe_mode"].get("member") == "root", rec.get("safe_mode"))
     # 3. clearing safe mode names the file and lets it go
-    r = subprocess.run([str(KIT / "bin" / "organism"), "turtle", "taint"], env={**env, "ORGANISM_ROOT": str(root)},
+    r = subprocess.run([*organism_cmd.organism(KIT), "turtle", "taint"], env={**env, "ORGANISM_ROOT": str(root)},
                        cwd=str(root), capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
     check("turtle taint names the held file", r.returncode == 0 and page in r.stdout, r.stdout[-500:] + r.stderr[-300:])
-    r = subprocess.run([str(KIT / "bin" / "organism"), "turtle", "clear-taint", "root"],
+    r = subprocess.run([*organism_cmd.organism(KIT), "turtle", "clear-taint", "root"],
                        env={**env, "ORGANISM_ROOT": str(root)}, cwd=str(root), capture_output=True, text=True,
                        timeout=120, stdin=subprocess.DEVNULL)
     check("clear-taint names the file it lets go", r.returncode == 0 and page in r.stdout and "now opens" in r.stdout,
