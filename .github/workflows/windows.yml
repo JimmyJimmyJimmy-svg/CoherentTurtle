@@ -173,3 +173,18 @@ jobs:
           name: windows-w6-ui-check
           path: ${{ runner.temp }}/ui
           if-no-files-found: warn
+
+  # The shared decisions file (tests/parity/presenter.json) run by the Mac's own tests with Apple's Foundation (the box
+  # runs them only with the Linux toolchain). macOS runners are scarce: this runs only when the head commit message
+  # says "[mac-parity]" (every commit changing the Presenter, the parity file or its Swift test carries it).
+  mac-parity:
+    if: contains(github.event.head_commit.message, '[mac-parity]')
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Presenter parity with Apple Foundation (TurtleCore only)
+        run: |
+          sw_vers; swift --version
+          swift test --package-path mac --filter PresenterParityTests 2>&1 | tail -40
+          exit ${PIPESTATUS[0]}

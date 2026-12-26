@@ -199,38 +199,39 @@ def params(pid: int, env: bool = True) -> dict | None:
         if st < 0 or not pbi.PebBaseAddress:
             _note("pbi", st & 0xFFFFFFFF)
             return None
-        pp = _ptr(hp, pbi.PebBaseAddress + 0x20)                  # PEB.ProcessParameters
-        if not pp:
-            _note("params-ptr", ctypes.get_last_error())
-            return None
-        cwd = _ustr(hp, pp + 0x38)                                 # CurrentDirectory.DosPath
-        cmd = _ustr(hp, pp + 0x70)                                 # CommandLine
-        out = {"cmdline": cmd, "cwd": cwd.rstrip("\\") if cwd and len(cwd) > 3 else cwd, "env": None}
-        if not env:
-            return out
-        # the block can move while the process changes its environment (a starting Python does; measured: run
-        # 51929604444 read it, then failed the next read): re-read the pointer, accept a partial copy that already
-        # holds the terminating double NUL
-        # (run 51934725327: a starting Python with the toolkit's layer changes its environment for longer; 4 quick
-        # tries all missed once) up to 12 tries, the later ones spaced by a few milliseconds (~0.1 s at most)
-        raw, why = None, []
+        # The whole parameter block can be replaced while the process starts (W1-env, run 51966880540: reads at the
+        # first block's address gave ERROR_PARTIAL_COPY, then zeros, for 12 tries, while a fresh read from the PEB
+        # was fine); the environment inside it moves too (runs 51929604444, 51934725327). So every try starts again
+        # from PEB.ProcessParameters, and cwd, command line and environment are taken from the same try. A partial
+        # copy that already holds the terminating double NUL is accepted. Up to 12 tries, the later ones spaced by a
+        # few milliseconds (~0.1 s at most).
+        out, why = None, []
         for i in range(12):
             if i >= 3:
                 time.sleep(0.002 * (i - 2))
+            pp = _ptr(hp, pbi.PebBaseAddress + 0x20)              # PEB.ProcessParameters
+            if not pp:
+                why.append(("params-ptr", pp, None, ctypes.get_last_error()))
+                continue
+            cwd = _ustr(hp, pp + 0x38)                             # CurrentDirectory.DosPath
+            cmd = _ustr(hp, pp + 0x70)                             # CommandLine
+            if cmd is None:
+                why.append(("cmdline", pp, None, ctypes.get_last_error()))
+                continue
+            out = {"cmdline": cmd, "cwd": cwd.rstrip("\\") if cwd and len(cwd) > 3 else cwd, "env": None}
+            if not env:
+                return out
             envp, envn = _ptr(hp, pp + 0x80), _ptr(hp, pp + 0x3F0)     # Environment, EnvironmentSize
             if not (envp and envn):
                 why.append(("env-ptr" if not envp else "env-size-0", envp, envn, ctypes.get_last_error()))
                 continue
             raw = _read(hp, envp, min(envn, 1 << 22), partial=True)
             if raw is not None and "\0\0" in raw[: len(raw) - len(raw) % 2].decode("utf-16-le", "replace"):
-                break
+                txt = raw.decode("utf-16-le", "replace").split("\0\0", 1)[0]
+                out["env"] = b"\0".join(v.encode("utf-8", "replace") for v in txt.split("\0") if v) + b"\0"
+                return out
             why.append(("read-none" if raw is None else f"no-end:{len(raw)}", envp, envn, ctypes.get_last_error()))
-            raw = None
-        if raw is None:
-            _note("env", why)
-        if raw is not None:
-            txt = raw.decode("utf-16-le", "replace").split("\0\0", 1)[0]
-            out["env"] = b"\0".join(v.encode("utf-8", "replace") for v in txt.split("\0") if v) + b"\0"
+        _note("params" if out is None else "env", why)
         return out
     finally:
         CloseHandle(hp)
