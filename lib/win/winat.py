@@ -229,9 +229,11 @@ def _rename_handle(h, root, target: str, name_for_errors) -> None:
 
     class _RENAME(ctypes.Structure):
         _fields_ = [("Flags", wintypes.ULONG), ("RootDirectory", wintypes.HANDLE),
-                    ("FileNameLength", wintypes.ULONG), ("FileName", ctypes.c_char * (len(b) + 2))]
+                    ("FileNameLength", wintypes.ULONG), ("FileName", ctypes.c_ubyte * (len(b) + 2))]
 
-    info = _RENAME(_RENAME_REPLACE | _RENAME_POSIX | _RENAME_IGNORE_RO, root, len(b), b)
+    # raw bytes (a c_char field would stop at the first NUL, and UTF-16 of ASCII is half NULs: run 51936081600)
+    info = _RENAME(_RENAME_REPLACE | _RENAME_POSIX | _RENAME_IGNORE_RO, root, len(b),
+                   (ctypes.c_ubyte * (len(b) + 2)).from_buffer_copy(b + b"\0\0"))
     st = _set(h, _FileRenameInformationEx, info)
     if st in (STATUS_INVALID_INFO_CLASS, STATUS_INVALID_PARAMETER, STATUS_NOT_SUPPORTED):
         info.Flags = 1                                     # ReplaceIfExists (BOOLEAN in the first byte)
