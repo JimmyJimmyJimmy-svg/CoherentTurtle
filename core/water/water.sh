@@ -222,12 +222,20 @@ export PATH="$KIT/bin:$PATH"
 cd "$MDIR"
 # run_session.py keeps the heartbeat, the usage ledger and the exit record (it passes signals to the agent)
 SETSID=(setsid); command -v setsid >/dev/null 2>&1 && [[ -z "${ORGANISM_FORCE_PORTABLE:-}" ]] || SETSID=($PY "$KIT/lib/portable.py" setsid)
-ORGANISM_SESSION_TASK="$(head -c 600 "$TMPD/task")" "${SETSID[@]}" nohup $PY "$HERE/run_session.py" "$MEMBER" "$PIPE" "${MODEL:--}" "$LOG" -- "${DISPATCH_CMD[@]}" >"$LOG" 2>&1 </dev/null 9>&- &
+NOHUP=(nohup)
+if [[ "${OSTYPE:-}" == msys* || "${OSTYPE:-}" == cygwin* ]]; then
+  # Windows (Git for Windows' bash): no setsid or nohup in front (Windows has no exec: the wrapper would end at once and
+  # --wait with it); the turtle's job group already holds the runner, and Windows has no hang-up signal
+  SETSID=(); NOHUP=()
+fi
+ORGANISM_SESSION_TASK="$(head -c 600 "$TMPD/task")" ${SETSID[@]+"${SETSID[@]}"} ${NOHUP[@]+"${NOHUP[@]}"} $PY "$HERE/run_session.py" "$MEMBER" "$PIPE" "${MODEL:--}" "$LOG" -- "${DISPATCH_CMD[@]}" >"$LOG" 2>&1 </dev/null 9>&- &
 PID=$!
-$PY "$SESS" register "$MEMBER" "$PID" "$PIPE" "$LOG"
-audit launched "$PID"
+RPID="$PID"      # Git for Windows' bash numbers its own processes: the session is registered by its Windows pid
+[[ -r "/proc/$PID/winpid" ]] && RPID="$(cat "/proc/$PID/winpid")"
+$PY "$SESS" register "$MEMBER" "$RPID" "$PIPE" "$LOG"
+audit launched "$RPID"
 command -v flock >/dev/null 2>&1 && flock -u 9; exec 9>&-
-echo "WATERING $MEMBER pipe=$PIPE pid=$PID"
+echo "WATERING $MEMBER pipe=$PIPE pid=$RPID"
 echo "  log: $LOG"
 if [[ "$WAIT" -eq 1 ]]; then
   rc=0; wait "$PID" || rc=$?
