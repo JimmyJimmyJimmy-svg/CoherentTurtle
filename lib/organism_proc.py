@@ -33,7 +33,7 @@ import threading
 import time
 from pathlib import Path
 
-ME = os.getuid()
+ME = os.getuid() if hasattr(os, "getuid") else None   # Windows: no uids (processes are filtered by owner SID there)
 
 
 def _pick() -> str:

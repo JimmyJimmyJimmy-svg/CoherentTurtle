@@ -1,8 +1,9 @@
 # windows: the Windows 11 port of Coherent Turtle (plan: WINDOWS_PORT_PLAN.md, stages W0-W10). Runs on pushes of the
 # Windows work branch only, never on tags (nothing here publishes). GitHub's windows-latest is Windows Server 2025 in a
 # VM without a GPU: it proves the software and gives CPU numbers, never a GPU verdict.
-# W0 (this stage): the baseline. It records what of the toolkit runs on Windows as it is; it is a measurement, so the
-# test step does not fail on test failures. Later stages turn each suite into a gate as it is made to pass.
+# Gates: every tests/windows/test_*.py must pass (from W1). The baseline step (from W0) records what of the toolkit
+# runs on Windows as it is; it is a measurement, so it does not fail on test failures. Later stages turn each suite
+# into a gate as it is made to pass.
 name: windows
 permissions:
   contents: read
@@ -36,6 +37,16 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit 1 }
           & $py -V
           "PINNED_PY=$py" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Windows gates (tests/windows/test_*.py must pass)
+        run: |
+          $fail = 0
+          foreach ($t in Get-ChildItem tests/windows -Filter 'test_*.py') {
+            Write-Host "== $($t.Name)"
+            & $env:PINNED_PY -B $t.FullName -v
+            if ($LASTEXITCODE -ne 0) { $fail = 1 }
+          }
+          exit $fail
 
       - name: W0 baseline (measurement; records failures, does not gate on them)
         run: |

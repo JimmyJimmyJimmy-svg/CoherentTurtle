@@ -30,6 +30,7 @@ def fetch(kit: Path) -> Path:
     exe = dest / "python.exe"
     stamp = dest / ".sha256"
     if exe.exists() and stamp.exists() and stamp.read_text().strip() == sha:
+        write_pth(dest)
         return exe
     with tempfile.TemporaryDirectory() as td:
         arc = Path(td) / "python.tar.gz"
@@ -46,7 +47,20 @@ def fetch(kit: Path) -> Path:
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.move(str(ex / "python"), str(dest))
     stamp.write_text(sha + "\n")
+    write_pth(dest)
     return exe
+
+
+PTH = ("import os, sys; p = os.path.join(os.path.dirname(os.path.dirname(sys.prefix)), 'lib', 'win'); "
+       "os.path.isdir(p) and p not in sys.path and sys.path.append(p)\n")
+
+
+def write_pth(dest: Path) -> None:
+    """lib/win (Windows stand-ins such as fcntl) on the pinned Python's path only, found relative to <kit>/.tools/python;
+    appended, so nothing Python ships is ever shadowed."""
+    sp = dest / "Lib" / "site-packages"
+    sp.mkdir(parents=True, exist_ok=True)
+    (sp / "seedling-win.pth").write_text(PTH, encoding="utf-8")
 
 
 if __name__ == "__main__":

@@ -32,7 +32,7 @@ NODE_HINTS = ("@anthropic-ai/claude-code", "@google/gemini-cli", "@openai/codex"
               "antigravity")
 RUNTIMES = {"node", "bun", "deno", "nodejs"}
 SHELLS = {"bash", "sh", "dash", "zsh", "fish", "ksh", "tcsh", "csh"}
-ME = os.getuid()
+ME = os.getuid() if hasattr(os, "getuid") else None   # Windows: no uids
 
 
 def _names() -> set[str]:
