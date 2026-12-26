@@ -33,8 +33,7 @@ class MetalGuard(unittest.TestCase):
     def gguf(self, name, size):
         p = self.d / name
         with open(p, "wb") as f:
-            sparse_files.sparse(f)
-            f.truncate(size)          # sparse: no disk used
+            sparse_files.truncate(f, size)          # sparse: no disk used
         return p
 
     def ch(self, p, ctx):

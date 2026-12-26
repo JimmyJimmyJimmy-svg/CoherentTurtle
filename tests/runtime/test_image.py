@@ -85,8 +85,7 @@ def sparse(p: Path, size: int, head: bytes = b"GGUF") -> Path:
     p.parent.mkdir(parents=True, exist_ok=True)
     with open(p, "wb") as f:
         f.write(head)
-        sparse_files.sparse(f)
-        f.truncate(size)
+        sparse_files.truncate(f, size)
     return p
 
 

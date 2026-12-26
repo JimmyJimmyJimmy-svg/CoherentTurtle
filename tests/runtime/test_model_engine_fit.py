@@ -67,8 +67,7 @@ def gguf(p: Path, size: int, kv: dict, n_tensors: int = 1) -> Path:
         head += _s(f"blk.{i}.w") + struct.pack("<I", 2) + struct.pack("<QQ", 64, 64) + struct.pack("<IQ", 12, 0)
     with open(p, "wb") as f:
         f.write(head)
-        sparse_files.sparse(f)
-        f.truncate(size)
+        sparse_files.truncate(f, size)
     return p
 
 

@@ -482,8 +482,7 @@ class Folder(Base):
         big = self.files / "big.png"
         with open(big, "wb") as f:
             f.write(png_with_text())
-            sparse_files.sparse(f)
-            f.truncate(S.ARTIFACT_MAX + 1)
+            sparse_files.truncate(f, S.ARTIFACT_MAX + 1)
         sd = self.w / "a" / "turtle"
         sd.mkdir(parents=True, exist_ok=True)
         row = al.file_row(str(big), "promoted", promoted=True)

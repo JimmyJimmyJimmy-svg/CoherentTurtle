@@ -64,8 +64,7 @@ def gguf(p: Path, size: int, kv: dict, tensors: list[tuple[str, tuple, int]]) ->
             + struct.pack("<IQ", t, 0)
     with open(p, "wb") as f:
         f.write(head)
-        sparse_files.sparse(f)
-        f.truncate(size)
+        sparse_files.truncate(f, size)
     return p
 
 
@@ -74,8 +73,7 @@ def safetensors(p: Path, size: int, shapes: dict) -> Path:
     h = json.dumps({k: {"dtype": "BF16", "shape": v, "data_offsets": [0, 0]} for k, v in shapes.items()}).encode()
     with open(p, "wb") as f:
         f.write(struct.pack("<Q", len(h)) + h)
-        sparse_files.sparse(f)
-        f.truncate(size)
+        sparse_files.truncate(f, size)
     return p
 
 

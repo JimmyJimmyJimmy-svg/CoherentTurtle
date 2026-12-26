@@ -59,8 +59,7 @@ def gguf(p: Path, size: int, kv: dict) -> Path:
     p.parent.mkdir(parents=True, exist_ok=True)
     with open(p, "wb") as f:
         f.write(head)
-        sparse_files.sparse(f)
-        f.truncate(size)
+        sparse_files.truncate(f, size)
     return p
 
 
@@ -184,8 +183,7 @@ q.mkdir(parents=True)
                                              "runtime_min_version": "0.6.2"}))
 (q / "config.json").write_text(json.dumps({"architectures": ["Qwen4ForCausalLM"], "model_type": "qwen4_moe"}))
 with open(q / "layer_00_packed.safetensors", "wb") as f:
-    sparse_files.sparse(f)
-    f.truncate(200 << 20)
+    sparse_files.truncate(f, 200 << 20)
 ink = W / "ink"
 ink.mkdir()
 (ink / "split.json").write_text(json.dumps({"format": "inkling2-split-v2", "ram_budget_bytes": 3880000000}))

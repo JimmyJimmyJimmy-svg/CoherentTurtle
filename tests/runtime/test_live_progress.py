@@ -281,8 +281,7 @@ def live_part(env: dict) -> None:
     big = W / "Qwen3.5-4B-Q4_K_M.gguf"
     with open(big, "wb") as f:              # a model 4x this test process's memory: loading shows a percentage
         import organism_proc
-        sparse_files.sparse(f)
-        f.truncate(max(64 << 20, 4 * (organism_proc.rss_kb(os.getpid()) or 0) * 1024))
+        sparse_files.truncate(f, max(64 << 20, 4 * (organism_proc.rss_kb(os.getpid()) or 0) * 1024))
     ch = {"model": "qwen3.5-4b", "name": "Qwen3.5 4B", "engine": "llama.cpp", "path": str(big), "format": "gguf",
           "port": 1}
     MM.choice = lambda r: ch                               # the engine choice and its process (this test process)

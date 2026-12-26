@@ -172,8 +172,7 @@ def gguf(p: Path) -> Path:
     p.parent.mkdir(parents=True, exist_ok=True)
     with open(p, "wb") as f:
         f.write(head)
-        sparse_files.sparse(f)
-        f.truncate(4 << 20)
+        sparse_files.truncate(f, 4 << 20)
     return p
 
 
