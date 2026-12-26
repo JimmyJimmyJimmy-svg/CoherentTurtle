@@ -146,14 +146,15 @@ def sid(pid: int | None = None) -> str | None:
 ME = sid()
 
 
-def _read(hp, addr: int, n: int) -> bytes | None:
+def _read(hp, addr: int, n: int, partial: bool = False) -> bytes | None:
     if not addr or n <= 0:
         return None
     buf = ctypes.create_string_buffer(n)
     got = ctypes.c_size_t()
-    if not ReadProcessMemory(hp, ctypes.c_void_p(addr), buf, n, ctypes.byref(got)) or got.value != n:
-        return None
-    return buf.raw
+    ok = ReadProcessMemory(hp, ctypes.c_void_p(addr), buf, n, ctypes.byref(got))
+    if ok and got.value == n:
+        return buf.raw
+    return buf.raw[: got.value] if partial and got.value else None
 
 
 def _ptr(hp, addr: int) -> int | None:
@@ -194,8 +195,18 @@ def params(pid: int, env: bool = True) -> dict | None:
         out = {"cmdline": cmd, "cwd": cwd.rstrip("\\") if cwd and len(cwd) > 3 else cwd, "env": None}
         if not env:
             return out
-        envp, envn = _ptr(hp, pp + 0x80), _ptr(hp, pp + 0x3F0)     # Environment, EnvironmentSize
-        raw = _read(hp, envp, min(envn or 0, 1 << 22)) if envp and envn else None
+        # the block can move while the process changes its environment (a starting Python does; measured: run
+        # 51929604444 read it, then failed the next read): re-read the pointer, accept a partial copy that already
+        # holds the terminating double NUL
+        raw = None
+        for _ in range(4):
+            envp, envn = _ptr(hp, pp + 0x80), _ptr(hp, pp + 0x3F0)     # Environment, EnvironmentSize
+            if not (envp and envn):
+                break
+            raw = _read(hp, envp, min(envn, 1 << 22), partial=True)
+            if raw is not None and b"\0\0\0\0" in raw[: len(raw) - len(raw) % 2]:
+                break
+            raw = None
         if raw is not None:
             txt = raw.decode("utf-16-le", "replace").split("\0\0", 1)[0]
             out["env"] = b"\0".join(v.encode("utf-8", "replace") for v in txt.split("\0") if v) + b"\0"

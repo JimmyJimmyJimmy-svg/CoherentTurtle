@@ -40,7 +40,7 @@
    Python's own send_signal raises ValueError for them.
 
 7. os.O_NONBLOCK = 0. The toolkit adds it when opening files a task or peer could have replaced with a FIFO, so the
-   read never blocks. A FIFO cannot exist in a Windows folder (named pipes live only under \\.\pipe\), so the flag
+   read never blocks. A FIFO cannot exist in a Windows folder (named pipes live only in Windows' pipe namespace), so the flag
    has nothing to do there; without the name, router.py fails at import-free call time (AttributeError).
 
 Flags this module does not know are refused (EINVAL) on its own paths rather than dropped. Opens with none of
