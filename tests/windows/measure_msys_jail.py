@@ -161,10 +161,11 @@ def make_all(target: str, sddl: str):
     hs, notes = [], []
     for p in both(target):
         h = make_dir(p, sddl)
-        (notes if isinstance(h, str) else hs).append(h if isinstance(h, str) else None)
         if isinstance(h, str):
-            notes[-1] = f"{p}: {h}"
-    return hs, [n for n in notes if n]
+            notes.append(f"{p}: {h}")
+        else:
+            hs.append(h)          # kept open: the directory exists only while a handle to it is open
+    return hs, notes
 
 
 def path_from_error(text: str) -> str | None:
