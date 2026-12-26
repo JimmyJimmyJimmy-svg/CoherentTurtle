@@ -80,7 +80,7 @@ internal sealed class TurtleWindow : Window
         root.Children.Add(scroll);
         Content = root;
         m.Changed += () => DispatcherQueue.TryEnqueue(Render);
-        m.NotYet += s => DispatcherQueue.TryEnqueue(() => { notYet.Message = s; notYet.IsOpen = true; FitSize(); });
+        m.NotYet += s => DispatcherQueue.TryEnqueue(() => { notYet.Message = s; notYet.IsOpen = true; notYet.Visibility = Visibility.Visible; FitSize(); });
         Render();
     }
 
@@ -262,7 +262,8 @@ internal sealed class TurtleWindow : Window
         body.Children.Add(placesRow);
         body.Children.Add(dynamicTop);
         AutomationProperties.SetAutomationId(notYet, "not-yet");
-        notYet.Closed += (_, _) => FitSize();
+        notYet.Visibility = Visibility.Collapsed;          // takes no room until it has something to say
+        notYet.Closed += (_, _) => { notYet.Visibility = Visibility.Collapsed; FitSize(); };
         body.Children.Add(notYet);
 
         // Now · Loops · Artifacts

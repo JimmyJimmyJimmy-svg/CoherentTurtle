@@ -88,6 +88,7 @@ public partial class App : Application
         tray = new TrayIcon(Path.Combine(assets, "MenuBar"), trayClass);
         window.TrayRect = tray.Rect;
         tray.Clicked += () => window.ToggleFromTray();
+        if (model.Preview) tray.Message += code => _ = model.Toolkit.Run(new[] { "(tray)", $"0x{code:X4}" });
         tray.OpenRequested += () => window.ShowPanel();
         tray.QuitRequested += Quit;
         tray.OpenTitle = () => $"Open {model.TurtleName}";

@@ -29,6 +29,8 @@ internal sealed class TrayIcon : IDisposable
     bool added;
 
     public event Action? Clicked;
+    /// Every tray callback as it arrives (event code), for the UI check's record in sample mode.
+    public event Action<int>? Message;
     public event Action? OpenRequested;
     public event Action? QuitRequested;
     public Func<string> OpenTitle { get; set; } = () => "Open Turtle";
@@ -143,6 +145,7 @@ internal sealed class TrayIcon : IDisposable
         switch ((int)msg)
         {
             case WM_TRAY:
+                Message?.Invoke(Native.LowWord(l));
                 switch (Native.LowWord(l))
                 {
                     case Native.NIN_SELECT:
