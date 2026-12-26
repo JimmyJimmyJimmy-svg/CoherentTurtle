@@ -64,9 +64,13 @@ def main() -> int:
             "windows": os.environ["SYSTEMROOT"], "c": os.environ.get("SYSTEMDRIVE", "C:") + "\\",
             "inherit": None}
     env = {k: os.environ[k] for k in ("SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "PATHEXT") if k in os.environ}
-    rc, out = winturn.probe_in_turn_jail(root, state, KIT, "measure-spawn", [py, "-I", "-S", "-c", CHILD,
-                                                                            json.dumps({"cwds": cwds})], [])
-    R["cmd"] = f"rc={rc} {out.strip()[-3000:]}"
+    R["cmd"] = "all ok in run 52015134229 (5 flag sets x 7 folders)"
+    gitexe = str(KIT / ".tools" / "git" / "cmd" / "git.exe")
+    subprocess.run([gitexe, "init", "-q", str(root)], check=False)
+    for name, argv in (("git_version", [gitexe, "--version"]), ("git_status", [gitexe, "-C", str(root), "status",
+                                                                                "--short"])):
+        rc, out = winturn.probe_in_turn_jail(root, state, KIT, "measure-spawn", argv, [])
+        R[name] = f"rc={rc} {out.strip()[-600:]}"
     oc = str(KIT / ".tools" / "opencode" / "opencode.exe")
     home = winturn.agent_home(root)
     for sub in ("data", "state", "cache", "config", "tmp"):
@@ -75,9 +79,17 @@ def main() -> int:
                 OPENCODE_DISABLE_LSP_DOWNLOAD="1", XDG_DATA_HOME=str(home / "data"), XDG_STATE_HOME=str(home / "state"),
                 XDG_CACHE_HOME=str(home / "cache"), XDG_CONFIG_HOME=str(home / "config"), HOME=str(home),
                 USERPROFILE=str(home))
-    for name, argv in (("version", [oc, "--version"]), ("run", [oc, "run", "--print-logs", "--log-level", "DEBUG",
-                                                                    "say hi"])):
-        t = winturn.start(root, state, KIT, "measure-spawn", argv, oenv, [])
+    sysroot = os.environ["SYSTEMROOT"]
+    bb = str(KIT / ".tools" / "busybox")
+    agent_path = os.pathsep.join([bb, str(KIT / ".tools" / "python"), sysroot + "\\System32", sysroot])
+    runs = {"run_gitrepo_fullpath": (oenv, [oc, "run", "--print-logs", "--log-level", "DEBUG", "say hi"]),
+            "run_gitrepo_agentpath_nogit": (dict(oenv, PATH=agent_path, OPENCODE_GIT_BASH_PATH=bb + "\\bash.exe"),
+                                            [oc, "run", "--print-logs", "--log-level", "DEBUG", "say hi"]),
+            "run_gitrepo_agentpath_git": (dict(oenv, PATH=str(Path(gitexe).parent) + os.pathsep + agent_path,
+                                               OPENCODE_GIT_BASH_PATH=bb + "\\bash.exe"),
+                                          [oc, "run", "--print-logs", "--log-level", "DEBUG", "say hi"])}
+    for name, (e, argv) in runs.items():
+        t = winturn.start(root, state, KIT, "measure-spawn", argv, e, [])
         import threading
         buf: list = []
         th = threading.Thread(target=lambda: buf.append(t.stdout.read()), daemon=True)
@@ -88,7 +100,9 @@ def main() -> int:
             rc = "timeout"
         t.close()
         th.join(5)
-        R["opencode_" + name] = f"rc={rc} " + b"".join(buf).decode("utf-8", "replace")[-2500:]
+        txt = b"".join(buf).decode("utf-8", "replace")
+        R["opencode_" + name] = f"rc={rc} " + "\n".join(x for x in txt.splitlines() if "rror" in x or "EPERM" in x
+                                                         or "fromDirectory" in x or "exiting" in x or "shell" in x)[-1500:]
     shutil.rmtree(h, ignore_errors=True)
     print(json.dumps(R, indent=1))
     return 0

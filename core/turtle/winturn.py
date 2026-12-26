@@ -196,7 +196,10 @@ def agent(cmd: list[str], spec_json: str, out_fd: int) -> Turn:
                HOME=str(home), USERPROFILE=str(home), APPDATA=str(home / "AppData" / "Roaming"),
                LOCALAPPDATA=str(home / "AppData" / "Local"))
     sysroot = os.environ.get("SYSTEMROOT", r"C:\Windows")
-    env["PATH"] = os.pathsep.join([str(bb), str(KIT / ".tools" / "python"), str(Path(sysroot) / "System32"), sysroot])
+    # git: Git for Windows' own git.exe (native, runs confined; only its bash cannot) -- an organism is a git
+    # repository and OpenCode reads it at start
+    env["PATH"] = os.pathsep.join([str(bb), str(KIT / ".tools" / "git" / "cmd"), str(KIT / ".tools" / "python"),
+                                   str(Path(sysroot) / "System32"), sysroot])
     env["OPENCODE_GIT_BASH_PATH"] = str(bb / "bash.exe")
     for k in (SPEC_ENV, "PWD", "OLDPWD", "SHELL"):     # bash's own (MSYS forms like /c/Users/...): never the agent's
         env.pop(k, None)
