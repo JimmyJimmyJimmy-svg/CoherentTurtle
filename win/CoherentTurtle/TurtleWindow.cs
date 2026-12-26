@@ -88,8 +88,18 @@ internal sealed class TurtleWindow : Window
         root.Children.Add(bottom);
         Content = root;
         m.Changed += () => DispatcherQueue.TryEnqueue(Render);
-        m.NotYet += s => DispatcherQueue.TryEnqueue(() => { notYet.Message = s; notYet.IsOpen = true; notYet.Visibility = Visibility.Visible; FitSize(); });
+        m.NotYet += s => DispatcherQueue.TryEnqueue(() => { Announce(s, false); notYet.Message = s; notYet.IsOpen = true; notYet.Visibility = Visibility.Visible; FitSize(); });
         Render();
+    }
+
+    /// Says a short result to a screen reader (UI Automation notification): "Sent.", an error, a not-yet note.
+    void Announce(string text, bool important)
+    {
+        if (Content is not UIElement root) return;
+        var peer = FrameworkElementAutomationPeer.FromElement(root) ?? FrameworkElementAutomationPeer.CreatePeerForElement(root);
+        peer?.RaiseNotificationEvent(AutomationNotificationKind.ActionCompleted,
+            important ? AutomationNotificationProcessing.ImportantMostRecent : AutomationNotificationProcessing.MostRecent,
+            text, "turtle-" + (important ? "error" : "notice"));
     }
 
     // ---------- showing, hiding, placing
@@ -341,6 +351,8 @@ internal sealed class TurtleWindow : Window
         flash.Foreground = Res("TextFillColorSecondaryBrush");
         error.Foreground = Res("SystemFillColorCriticalBrush");
         AutomationProperties.SetAutomationId(flash, "flash");
+        AutomationProperties.SetLiveSetting(flash, AutomationLiveSetting.Polite);
+        AutomationProperties.SetLiveSetting(error, AutomationLiveSetting.Assertive);
         AutomationProperties.SetAutomationId(error, "error");
         var taskPart = Stack(6, boxRow, flash, error);
         AutomationProperties.SetAutomationId(taskPart, "task-part");
@@ -367,6 +379,8 @@ internal sealed class TurtleWindow : Window
         AutomationProperties.SetName(taskBox, Presenter.TaskPrompt(name));
         if (taskBox.Text != m.TaskText) taskBox.Text = m.TaskText;
         UpdateTaskButtons();
+        if ((m.Flash ?? "") != flash.Text && m.Flash != null) Announce(m.Flash, false);
+        if ((m.Error ?? "") != error.Text && m.Error != null) Announce(m.Error, true);
         flash.Text = m.Flash ?? "";
         flash.Visibility = m.Flash != null ? Visibility.Visible : Visibility.Collapsed;
         error.Text = m.Error ?? "";
@@ -378,6 +392,7 @@ internal sealed class TurtleWindow : Window
             s = m.State == null ? "" : System.Text.Json.JsonSerializer.Serialize(m.State),
             m.Error, m.Busy, m.SendFailed, m.PendingTask, tab = m.Tab.ToString(), m.SafetyShown, m.SnapshotsShown,
             open = string.Join(",", openDetails), seen = m.Config.ArtifactsSeen,
+            minute = DateTime.UtcNow.ToString("yyyyMMddHHmm"),       // "12 min ago" moves on (review m14)
         });
         if (key != lastKey)
         {
@@ -597,7 +612,7 @@ internal sealed class TurtleWindow : Window
         var mid = Stack(2, Text(r.Asked ?? "", 13, maxLines: 2), Text(Presenter.RequestMeta(r, m.State?.WaitingOnInfo, DateTimeOffset.UtcNow, name), 12, secondary: true));
         if (!string.IsNullOrEmpty(r.LoopName)) mid.Children.Add(Text("Loop: " + r.LoopName, 12, secondary: true));
         if (r.State == "failed")
-            mid.Children.Add(Failure("req-" + r.Id, r.Reason ?? res?.Reason, res?.Details, res?.Log, r.Asked));
+            mid.Children.Add(Failure("req-" + r.Id, r.Reason ?? res?.Reason, res?.Details, res?.Log, r.Asked, Presenter.OneLine(r.Asked ?? "", 60)));
         else if (r.State == "waiting" && r.WaitingOn == "model")
         {
             var line = Presenter.EngineLine(r.Reason) ?? Presenter.EngineIssueOf(m.State)?.Line;
@@ -614,7 +629,8 @@ internal sealed class TurtleWindow : Window
             right.Children.Add(Btn("Resume", "resume-" + r.Id, async () => await m.ResumeTask(r), help: $"Bring this task back: {name} picks it up again"));
         if (res?.Open is string o)
             right.Children.Add(IconBtn("", Presenter.OpenLabel(res), "open-" + res.TurnId, () => OpenPath(o)));
-        return RowLayout(StateIcon(glyph, brush), mid, right, "request-" + r.Id);
+        return RowLayout(StateIcon(glyph, brush), mid, right, "request-" + r.Id,
+            Presenter.OneLine(r.Asked ?? "", 80) + ". " + Presenter.RequestMeta(r, m.State?.WaitingOnInfo, DateTimeOffset.UtcNow, name));
     }
 
     UIElement ResultRow(AppState.TurnResult r, string name)
@@ -628,17 +644,18 @@ internal sealed class TurtleWindow : Window
         var ago = Presenter.Ago(r.EndedAt, DateTimeOffset.UtcNow);
         if (ago.Length > 0) parts.Add(ago);
         var mid = Stack(2, Text(r.Title ?? r.Asked ?? "", 13, maxLines: 2), Text(string.Join(" · ", parts), 12, secondary: true));
-        if (r.Failed) mid.Children.Add(Failure("res-" + r.TurnId, r.Reason, r.Details, r.Log, r.Kind == "image" ? r.Asked : r.Again));
+        if (r.Failed) mid.Children.Add(Failure("res-" + r.TurnId, r.Reason, r.Details, r.Log, r.Kind == "image" ? r.Asked : r.Again, Presenter.OneLine(r.Title ?? r.Asked ?? "", 60)));
         var right = Row(2);
         if (r.Open is string o)
         {
             right.Children.Add(IconBtn("", Presenter.OpenLabel(r), "open-" + r.TurnId, () => OpenPath(o)));
             right.Children.Add(IconBtn("", "Show in File Explorer", "reveal-" + r.TurnId, () => Reveal(o)));
         }
-        return RowLayout(icon, mid, right, "result-" + r.TurnId);
+        return RowLayout(icon, mid, right, "result-" + r.TurnId,
+            Presenter.OneLine(r.Title ?? r.Asked ?? "", 80) + ". " + (parts.Count > 0 ? string.Join(" · ", parts) : "Done"));
     }
 
-    static UIElement RowLayout(UIElement icon, UIElement mid, UIElement right, string id)
+    static UIElement RowLayout(UIElement icon, UIElement mid, UIElement right, string id, string spoken)
     {
         var g = new GroupGrid { ColumnSpacing = 8, Padding = new Thickness(6, 4, 6, 4) };
         g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -651,11 +668,12 @@ internal sealed class TurtleWindow : Window
         ((FrameworkElement)right).VerticalAlignment = VerticalAlignment.Top;
         g.Children.Add(right);
         AutomationProperties.SetAutomationId(g, id);
+        AutomationProperties.SetName(g, spoken);
         return g;
     }
 
     /// Why a task did not finish, then Show Details (the last log lines), Try Again and the log file.
-    UIElement Failure(string key, string? reason, List<string>? details, string? log, string? again)
+    UIElement Failure(string key, string? reason, List<string>? details, string? log, string? again, string? label = null)
     {
         var s = Stack(4, Text(reason ?? "It ended without saying why.", 12));
         var links = Row(10);
@@ -664,6 +682,7 @@ internal sealed class TurtleWindow : Window
             bool open = openDetails.Contains(key);
             var b = new HyperlinkButton { Content = open ? "Hide Details" : "Show Details", FontSize = 12, Padding = new Thickness(0) };
             AutomationProperties.SetAutomationId(b, "details-" + key);
+            AutomationProperties.SetName(b, (open ? "Hide Details" : "Show Details") + (label != null ? ": " + label : ""));
             b.Click += (_, _) => { if (!openDetails.Remove(key)) openDetails.Add(key); Render(); };
             links.Children.Add(b);
         }
@@ -671,13 +690,15 @@ internal sealed class TurtleWindow : Window
         {
             var b = new HyperlinkButton { Content = "Try Again", FontSize = 12, Padding = new Thickness(0) };
             AutomationProperties.SetAutomationId(b, "again-" + key);
-            b.Click += async (_, _) => await m.Submit(again);
+            AutomationProperties.SetName(b, "Try Again: " + Presenter.OneLine(again, 80));
+            b.Click += async (_, _) => await m.TryAgain(again);
             links.Children.Add(b);
         }
         if (log != null)
         {
             var b = new HyperlinkButton { Content = "Open Log", FontSize = 12, Padding = new Thickness(0) };
             AutomationProperties.SetAutomationId(b, "log-" + key);
+            AutomationProperties.SetName(b, "Open Log" + (label != null ? ": " + label : ""));
             b.Click += (_, _) => OpenPath(log);
             links.Children.Add(b);
         }
@@ -775,7 +796,11 @@ internal sealed class TurtleWindow : Window
         AutomationProperties.SetName(folder, "Folder");
         AutomationProperties.SetAutomationId(folder, "folder");
         ToolTipService.SetToolTip(folder, $"Open {name}'s folder");
-        folder.Click += (_, _) => { if (m.Config.OrganismPath is string p) Reveal(p, folderItself: true); };
+        folder.Click += (_, _) =>
+        {
+            if (m.Config.OrganismPath is string p) Reveal(p, folderItself: true);
+            else m.Say($"{name} has no folder yet: it is not set up on this PC.");
+        };
         Grid.SetColumn(folder, 1);
         footer.Children.Add(folder);
 
@@ -842,18 +867,28 @@ internal sealed class TurtleWindow : Window
 
     // ---------- files
 
-    /// Open a result: an app's address in the browser; a file with the program Windows uses for it; a file that would
-    /// run something (a program, a script, a shortcut) is shown in File Explorer instead, never run.
-    void OpenPath(string path)
+    /// Open a result (TurtleCore Opening): an app's address is started, then shown in the browser; a document or picture
+    /// opens with the program Windows uses for it; anything that could run something is shown selected in File
+    /// Explorer, never run; another computer's path is refused (it would send the Windows login there). In sample mode
+    /// the decision is made the same way and recorded instead of carried out.
+    async void OpenPath(string path)
     {
-        if (m.Preview) { _ = m.Toolkit.Run(new[] { "(app)", "open", path }); return; }
+        var d = m.Preview ? Opening.ByName(path) : Opening.Decide(path);
+        if (m.Preview) { _ = m.Toolkit.Run(new[] { "(app)", d.Action.ToString().ToLowerInvariant(), path }); return; }
         try
         {
-            if (Presenter.IsAppUrl(path)) { Process.Start(new ProcessStartInfo(path) { UseShellExecute = true }); return; }
-            if (Directory.Exists(path)) { Reveal(path, folderItself: true); return; }
-            if (!File.Exists(path)) { m.Say("That file is no longer there."); return; }
-            if (Presenter.IsLauncher(path)) { Reveal(path); return; }
-            Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
+            switch (d.Action)
+            {
+                case OpenAction.App:
+                    if (await m.AppAddress(d.Path) is string url) Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+                    break;
+                case OpenAction.Open:
+                    Process.Start(new ProcessStartInfo(d.Path) { UseShellExecute = true });
+                    break;
+                case OpenAction.Folder: ShowInExplorer(d.Path, select: false); break;
+                case OpenAction.Reveal: ShowInExplorer(d.Path, select: true); break;
+                default: m.Say(d.Why ?? "Turtle does not open that."); break;
+            }
         }
         catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException)
         {
@@ -861,12 +896,37 @@ internal sealed class TurtleWindow : Window
         }
     }
 
+    /// Show in File Explorer: never for another computer's path or an app's address.
     void Reveal(string path, bool folderItself = false)
     {
-        if (m.Preview) { _ = m.Toolkit.Run(new[] { "(app)", folderItself ? "folder" : "reveal", path }); return; }
-        var explorer = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe");
-        var psi = new ProcessStartInfo(explorer) { UseShellExecute = false };
-        if (folderItself) psi.ArgumentList.Add(path); else psi.ArgumentList.Add("/select," + path);
-        try { Process.Start(psi); } catch (System.ComponentModel.Win32Exception e) { m.Say("File Explorer could not open: " + e.Message); }
+        var d = Opening.ByName(path);
+        if (m.Preview) { _ = m.Toolkit.Run(new[] { "(app)", d.Action == OpenAction.Refuse || d.Action == OpenAction.App ? "refuse" : folderItself ? "folder" : "reveal", path }); return; }
+        if (d.Action is OpenAction.Refuse or OpenAction.App) { m.Say(d.Why ?? "There is no file to show."); return; }
+        ShowInExplorer(d.Path, select: !folderItself);
+    }
+
+    /// File Explorer at the folder, or at its parent with the item selected (the shell's own call: no command line,
+    /// so commas and quotes in a name cannot be misread, review m15).
+    void ShowInExplorer(string path, bool select)
+    {
+        if (!select)
+        {
+            var explorer = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe");
+            var psi = new ProcessStartInfo(explorer) { UseShellExecute = false };
+            psi.ArgumentList.Add(path);
+            try { Process.Start(psi); } catch (System.ComponentModel.Win32Exception e) { m.Say("File Explorer could not open: " + e.Message); }
+            return;
+        }
+        if (Native.SHParseDisplayName(path, IntPtr.Zero, out var pidl, 0, out _) != 0 || pidl == IntPtr.Zero)
+        {
+            m.Say("That file is no longer there.");
+            return;
+        }
+        try
+        {
+            int hr = Native.SHOpenFolderAndSelectItems(pidl, 0, null, 0);
+            if (hr != 0) m.Say($"File Explorer could not show it (error 0x{hr:X8}).");
+        }
+        finally { Native.CoTaskMemFree(pidl); }
     }
 }

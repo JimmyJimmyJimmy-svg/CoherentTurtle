@@ -16,6 +16,8 @@ public sealed class AppModel
     readonly string? configPath;
     public AppState? State { get; private set; }
     public string? Error { get; private set; }
+    /// The last status read failed (the turtle shows Problem until a read works again, as on the Mac).
+    public string? StateError { get; private set; }
     public string? Flash { get; private set; }
     public string? Busy { get; private set; }
     public bool SendFailed { get; private set; }
@@ -84,7 +86,7 @@ public sealed class AppModel
     }
 
     public string TurtleName => Presenter.TurtleName(State);
-    public Mood Mood => Presenter.MoodOf(State, Error);
+    public Mood Mood => Presenter.MoodOf(StateError == null ? State : null, StateError);
     public int? ArtifactsNew => Presenter.ArtifactsNew(State?.ArtifactsTotal, Config.ArtifactsSeen);
 
     /// What you asked, newest first (at most 5), with the task just sent until the toolkit lists it.
@@ -136,6 +138,7 @@ public sealed class AppModel
                 State = s;
                 if (PendingTask is string t && (s.Now != null || (s.Requests ?? new()).Any(r => r.Asked == t))) PendingTask = null;
             }
+            StateError = err;
             Error = err;
             Fire();
         }
@@ -183,8 +186,16 @@ public sealed class AppModel
         await Submit(t);
     }
 
+    /// The most characters a task may have on Windows (the command line's limit, with room for the rest).
+    public const int TaskMax = 30_000;
+
+    public static string? TooLong(string t) => t.Length <= TaskMax ? null
+        : $"This task is too long to send on Windows: {t.Length:N0} characters, at most {TaskMax:N0}. Put the details in a "
+          + "file in Turtle's folder and ask Turtle to read it.";
+
     public async Task Submit(string t)
     {
+        if (TooLong(t) is string tl) { Error = tl; Fire(); return; }
         Busy = "Sending...";
         SendFailed = false;
         Fire();
@@ -261,6 +272,26 @@ public sealed class AppModel
         var r = await Toolkit.Decide(path, inputType, optionId);
         if (r.Ok) FlashFor("Answer sent."); else { Error = r.Message; Fire(); }
         await Refresh();
+    }
+
+    /// Try Again: the task's own words asked again; the task box is left as it is (AppModel.swift tryAgain).
+    public async Task TryAgain(string text)
+    {
+        var t = text.Trim();
+        if (t.Length == 0) return;
+        if (TooLong(t) is string tl) { Error = tl; Fire(); return; }
+        var r = await Toolkit.Ask(t);
+        if (r.Ok) { Error = null; FlashFor("Asked again."); await Refresh(); }
+        else { Error = "That didn't work: " + r.Message; Fire(); }
+    }
+
+    /// Opening an app's address: Turtle starts the app first, then the address it answers (AppModel.swift
+    /// openAppAddress). Returns the address to open, or null when the app could not be started (said as the error).
+    public async Task<string?> AppAddress(string url)
+    {
+        var (reply, err) = await Toolkit.OpenApp(url);
+        if (err != null) { Error = "The app couldn't be started: " + err; Fire(); return null; }
+        return reply?.Url is string u && Presenter.IsAppUrl(u) ? u : url;
     }
 
     public void AskAbandon(AppState.Request r)

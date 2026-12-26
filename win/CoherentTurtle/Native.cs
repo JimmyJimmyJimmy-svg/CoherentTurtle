@@ -121,5 +121,13 @@ internal static class Native
     [DllImport("shell32.dll", CharSet = CharSet.Unicode)] public static extern bool Shell_NotifyIcon(int msg, ref NOTIFYICONDATA data);
     [DllImport("shell32.dll")] public static extern int Shell_NotifyIconGetRect(ref NOTIFYICONIDENTIFIER id, out RECT r);
 
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    public static extern int SHParseDisplayName(string name, IntPtr bindCtx, out IntPtr pidl, uint sfgaoIn, out uint sfgaoOut);
+    [DllImport("shell32.dll")] public static extern int SHOpenFolderAndSelectItems(IntPtr pidlFolder, uint cidl, IntPtr[]? apidl, uint flags);
+    [DllImport("ole32.dll")] public static extern void CoTaskMemFree(IntPtr pv);
+    public const int WM_NULL = 0x0000;
+
     public static int LowWord(IntPtr v) => (int)((long)v & 0xFFFF);
+    public static int SignedLow(IntPtr v) => (short)((long)v & 0xFFFF);
+    public static int SignedHigh(IntPtr v) => (short)(((long)v >> 16) & 0xFFFF);
 }

@@ -1668,6 +1668,20 @@
    },
    "expect": null,
    "note": "a tab is a control character: refused"
+  },
+  {
+   "fn": "outcomeText",
+   "in": {
+    "outcome": "out-of-memory"
+   },
+   "expect": "Out-Of-Memory"
+  },
+  {
+   "fn": "outcomeText",
+   "in": {
+    "outcome": "e2e_fail"
+   },
+   "expect": "E2E Fail"
   }
  ]
 }

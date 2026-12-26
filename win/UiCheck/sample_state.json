@@ -63,6 +63,24 @@
    ],
    "again": "tidy the downloads folder",
    "ended_at": "2026-12-26T08:00:00Z"
+  },
+  {
+   "turn_id": "t5",
+   "outcome": "ok",
+   "asked": "make an installer",
+   "title": "Installer",
+   "open": "C:\\Users\\sample\\Turtle\\site\\setup.exe",
+   "open_kind": "file",
+   "ended_at": "2026-12-26T07:00:00Z"
+  },
+  {
+   "turn_id": "t6",
+   "outcome": "ok",
+   "asked": "find the report",
+   "title": "Report on a share",
+   "open": "\\\\fileserver\\share\\report.pdf",
+   "open_kind": "file",
+   "ended_at": "2026-12-26T06:00:00Z"
   }
  ],
  "decisions": [

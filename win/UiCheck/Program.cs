@@ -258,7 +258,7 @@ var expect = new (string id, string? name)[]
     ("headline", "Step 2 of 3: write the scoring"), ("watch", "Watch"), ("stop-task", "Stop Task"),
     ("abandon-running", "Abandon"), ("decision-card", null), ("choice-green", "Green"), ("choice-blue", "Blue"),
     ("you-asked", null), ("request-r1", null), ("request-r2", null), ("abandon-r2", "Abandon task: write a haiku about tea"),
-    ("open-t3", "Open summary.md"), ("results", null), ("result-t4", null), ("again-res-t4", "Try Again"),
+    ("open-t3", "Open summary.md"), ("results", null), ("result-t4", null), ("again-res-t4", "Try Again: tidy the downloads folder"), ("open-t5", "Open setup.exe"), ("open-t6", "Open report.pdf"),
     ("pause", "Pause"), ("folder", "Folder"), ("more", "More"),
 };
 foreach (var (id, name) in expect)
@@ -335,12 +335,26 @@ if (ab != null)
     var again = Wait(Question, 6);
     var go = again != null ? Wait(() => DlgButton("Abandon Task"), 3) : null;
     Thread.Sleep(600);                                  // the question fades in; a click during that is lost
+    var goRect = go?.BoundingRectangle ?? Rectangle.Empty;
+    bool onScreen = go != null && !go.IsOffscreen && goRect.Width > 0 && goRect.Height > 0 && tw.BoundingRectangle.Contains(goRect);
     go?.Click(true);
+    bool closedAfter = WaitTrue(() => Question() == null, 4);
     bool done = WaitRan(5, "turtle", "abandon", "r2", "--reason=you abandoned it");
     bool resumeShown = Wait(() => ById(tw, "resume-r2"), 4) != null;
-    Rec("Abandon Task runs `turtle abandon r2 --reason=...`; the row offers Resume", done && resumeShown,
-        $"question again {again != null}, Abandon Task {(go == null ? "missing" : go.BoundingRectangle.ToString())}, recorded {done}, Resume {resumeShown}, question still open {Question() != null}");
+    Rec("Abandon Task (a click on the visible button) runs `turtle abandon r2 --reason=...`, closes the question; the row offers Resume",
+        onScreen && done && closedAfter && resumeShown,
+        $"question again {again != null}, Abandon Task at {goRect} inside the window {onScreen}, recorded {done}, closed {closedAfter}, Resume {resumeShown}");
 }
+
+// Open never runs a program a task made, and never touches another computer's path (review W6a r1 B1/M2)
+ById(tw, "open-t5")?.Click(true);
+Rec("Open on a program file shows it in File Explorer instead (never runs it)",
+    WaitRan(5, "(app)", "reveal", @"C:\Users\sample\Turtle\site\setup.exe") && !Ran("(app)", "open", @"C:\Users\sample\Turtle\site\setup.exe"), "recorded reveal");
+ById(tw, "open-t6")?.Click(true);
+Rec("Open on another computer's path is refused (no network access, no login sent)",
+    WaitRan(5, "(app)", "refuse", @"\\fileserver\share\report.pdf"), "recorded refuse");
+var said = Wait(() => Find(tw, "not-yet") is { IsOffscreen: false } nb ? nb : null, 3);
+Rec("the refusal is said in the window", said != null, "notice shown");
 
 var green = ById(tw, "choice-green");
 if (green != null)

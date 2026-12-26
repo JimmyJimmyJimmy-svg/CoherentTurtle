@@ -156,7 +156,8 @@ internal sealed class TrayIcon : IDisposable
                         Clicked?.Invoke();
                         return IntPtr.Zero;
                     case Native.WM_CONTEXTMENU:
-                        Menu();
+                        // version 4: wParam holds where the menu goes (the icon, also when opened from the keyboard)
+                        Menu(Native.SignedLow(w), Native.SignedHigh(w));
                         return IntPtr.Zero;
                 }
                 break;
@@ -173,15 +174,16 @@ internal sealed class TrayIcon : IDisposable
         return Native.DefWindowProc(h, msg, w, l);
     }
 
-    void Menu()
+    void Menu(int x, int y)
     {
         var m = Native.CreatePopupMenu();
         Native.AppendMenu(m, Native.MF_STRING, CMD_OPEN, OpenTitle());
         Native.AppendMenu(m, Native.MF_SEPARATOR, IntPtr.Zero, null);
         Native.AppendMenu(m, Native.MF_STRING, CMD_QUIT, QuitTitle);
-        Native.GetCursorPos(out var p);
+        if (x == 0 && y == 0) { Native.GetCursorPos(out var p); x = p.X; y = p.Y; }
         Native.SetForegroundWindow(hwnd);       // else the menu does not close when the person clicks elsewhere
-        int cmd = Native.TrackPopupMenuEx(m, Native.TPM_RIGHTBUTTON | Native.TPM_RETURNCMD | Native.TPM_BOTTOMALIGN, p.X, p.Y, hwnd, IntPtr.Zero);
+        int cmd = Native.TrackPopupMenuEx(m, Native.TPM_RIGHTBUTTON | Native.TPM_RETURNCMD | Native.TPM_BOTTOMALIGN, x, y, hwnd, IntPtr.Zero);
+        Native.PostMessage(hwnd, Native.WM_NULL, IntPtr.Zero, IntPtr.Zero);   // the documented follow-up to TrackPopupMenu
         Native.DestroyMenu(m);
         if (cmd == CMD_OPEN) OpenRequested?.Invoke();
         else if (cmd == CMD_QUIT) QuitRequested?.Invoke();

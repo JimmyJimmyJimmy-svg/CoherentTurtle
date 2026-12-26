@@ -378,12 +378,26 @@ public static class Presenter
             case "crash": case "unknown": return "Did not finish";
             default:
                 if (outcome == null) return "Finished";
-                var words = outcome.Replace("_", " ").Split(' ');
-                return string.Join(" ", words.Select(w => w.Length == 0 ? w : UpperFirst(w.ToLowerInvariant())));
+                return Capitalized(outcome.Replace("_", " "));
         }
     }
 
     public static bool IsGood(string? outcome) => outcome == "ok";
+
+    /// Foundation's `capitalized`: a letter after anything that is not a letter (start, space, '-', a digit) is
+    /// upper case, every other letter lower case ("out-of-memory" -> "Out-Of-Memory", "e2e" -> "E2E").
+    public static string Capitalized(string s)
+    {
+        var sb = new StringBuilder(s.Length);
+        bool prevLetter = false;
+        foreach (var r in s.EnumerateRunes())
+        {
+            bool letter = Rune.IsLetter(r);
+            sb.Append((letter ? (prevLetter ? Rune.ToLowerInvariant(r) : Rune.ToUpperInvariant(r)) : r).ToString());
+            prevLetter = letter;
+        }
+        return sb.ToString();
+    }
 
     public static string TimeLeft(double seconds)
     {

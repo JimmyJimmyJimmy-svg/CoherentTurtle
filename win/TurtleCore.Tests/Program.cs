@@ -40,6 +40,58 @@ foreach (var ext in new[] { "x.exe", "x.BAT", "x.cmd", "x.ps1", "x.lnk", "x.vbs"
 foreach (var ext in new[] { "x.txt", "x.html", "x.png", "x.md", "noext" })
     Check(!Presenter.IsLauncher(@"C:\t\" + ext), "not IsLauncher " + ext);
 
+// 2b. what Open does with a task's result (allowlist; review W6a r1 B1/M2)
+foreach (var (p, want) in new (string, OpenAction)[]
+{
+    (@"C:\t\notes.md", OpenAction.Open), (@"C:\t\photo.PNG", OpenAction.Open), (@"C:\t\site\index.html", OpenAction.Open),
+    (@"C:\t\setup.exe", OpenAction.Reveal), (@"C:\t\evil.exe.", OpenAction.Reveal), (@"C:\t\evil.txt ", OpenAction.Open),
+    (@"C:\t\.exe", OpenAction.Reveal), (@"C:\t\help.chm", OpenAction.Reveal), (@"C:\t\a.rdp", OpenAction.Reveal),
+    (@"C:\t\a.scf", OpenAction.Reveal), (@"C:\t\a.docm", OpenAction.Reveal), (@"C:\t\a.docx", OpenAction.Reveal),
+    (@"C:\t\a.pyz", OpenAction.Reveal), (@"C:\t\a.js", OpenAction.Reveal), (@"C:\t\a.lnk", OpenAction.Reveal),
+    (@"C:\t\a.url", OpenAction.Reveal), (@"C:\t\Makefile", OpenAction.Reveal), (@"C:\t\a.", OpenAction.Reveal),
+    (@"C:\t\site\", OpenAction.Folder), (@"\\host\share\x.pdf", OpenAction.Refuse), (@"//host/share/x.pdf", OpenAction.Refuse),
+    (@"\\?\C:\t\x.pdf", OpenAction.Refuse), (@"\\.\pipe\x", OpenAction.Refuse), (@"C:\t\a.txt:evil.exe", OpenAction.Refuse),
+    (@"C:\t\x.exe:s.txt", OpenAction.Refuse), (@"t\x.pdf", OpenAction.Refuse), (@"C:x.pdf", OpenAction.Refuse),
+    ("file:///C:/t/x.pdf", OpenAction.Refuse), ("http://127.0.0.1:8123/", OpenAction.App), ("http://example.com/", OpenAction.Refuse),
+    ("", OpenAction.Refuse),
+})
+{
+    // (surrounding spaces are trimmed first: "evil.txt " is evil.txt, which Windows would open too)
+    var got = Opening.ByName(p).Action;
+    Check(got == want, $"Opening.ByName({p}) = {got}, want {want}");
+}
+if (OperatingSystem.IsWindows())
+{
+    var dir = Directory.CreateTempSubdirectory("turtle-open-");
+    File.WriteAllText(Path.Combine(dir.FullName, "a.md"), "x");
+    File.WriteAllText(Path.Combine(dir.FullName, "b.exe"), "x");
+    Check(Opening.Decide(Path.Combine(dir.FullName, "a.md")).Action == OpenAction.Open, "Decide: a real document opens");
+    Check(Opening.Decide(Path.Combine(dir.FullName, "b.exe")).Action == OpenAction.Reveal, "Decide: a real program is only shown");
+    Check(Opening.Decide(Path.Combine(dir.FullName, "gone.md")).Action == OpenAction.Refuse, "Decide: a missing file is said");
+    Check(Opening.Decide(dir.FullName).Action == OpenAction.Folder, "Decide: a folder is shown");
+    try
+    {
+        File.CreateSymbolicLink(Path.Combine(dir.FullName, "c.md"), Path.Combine(dir.FullName, "b.exe"));
+        Check(Opening.Decide(Path.Combine(dir.FullName, "c.md")).Action == OpenAction.Reveal, "Decide: a .md link to a program is only shown");
+    }
+    catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Console.WriteLine("note: symbolic links not allowed here: " + e.Message); }
+    dir.Delete(true);
+}
+
+// 2c. long tasks and stdin that is never read
+Check(AppModel.TooLong(new string('x', AppModel.TaskMax)) == null && AppModel.TooLong(new string('x', AppModel.TaskMax + 1))!.Contains("too long to send"),
+      "a task over 30,000 characters is refused in plain words");
+if (OperatingSystem.IsWindows())
+{
+    var cmd = Path.Combine(System.Environment.GetEnvironmentVariable("SystemRoot") ?? @"C:\Windows", "System32", "cmd.exe");
+    var longArg = Toolkit.Exec(cmd, new[] { "/c", "echo", new string('x', 40_000) }, new Toolkit("k").Environment(), Path.GetTempPath(), TimeSpan.FromSeconds(10));
+    Check(longArg.Code == 2 && longArg.Err.Contains("too long"), $"Windows: a command line over the limit is refused plainly ({longArg.Code} {longArg.Err.Trim()})");
+    var t1 = DateTime.UtcNow;
+    var noRead = Toolkit.Exec(cmd, new[] { "/c", "ping", "-n", "20", "127.0.0.1" }, new Toolkit("k").Environment(), Path.GetTempPath(),
+        TimeSpan.FromSeconds(3), input: new byte[Toolkit.InputMax]);
+    Check(noRead.TimedOut && (DateTime.UtcNow - t1).TotalSeconds < 12, $"Windows: stdin never read cannot block past the time limit ({(DateTime.UtcNow - t1).TotalSeconds:F1} s)");
+}
+
 // 3. app-state decoding: unknown fields ignored, lossy safety, a wrong type fails loudly (the app says so)
 var st = AppState.Decode("""{"v":1,"turtle_name":"Shelly","new_field":{"x":1},"safety":{"alerts":[{"id":"a","severity":7},{"text":"no id"}],"checks":{"late":"yes"}}}""");
 Check(st.TurtleName == "Shelly" && st.SafetyInfo!.Alerts.Count == 1 && st.SafetyInfo.Alerts[0].Severity == null && st.SafetyInfo.Late == null,
@@ -125,6 +177,11 @@ int before = m.Toolkit.Ran.Count;
 m.RepeatTask(RepeatChoice.Daily).Wait();
 Check(m.Toolkit.Ran.Count == before && m.Tab == PanelTab.Loops && said != null && m.TaskText == "water the plants",
       "Repeat at a time of day: no command, the Loops tab, said plainly, the task kept");
+m.TaskText = "half-typed words";
+m.TryAgain("tidy the downloads folder").Wait();
+Check(Last() == "turtle urgent tidy the downloads folder" && m.TaskText == "half-typed words" && m.Flash == "Asked again.",
+      "Try Again asks again and leaves the task box as it is");
+m.TaskText = "";
 m.Decide("walls/root-to-owner/colour.json", "single-select", "green").Wait();
 Check(Last() == "decide walls/root-to-owner/colour.json --option green", "a decision button runs `decide <path> --option <id>`");
 m.SetTab(PanelTab.Artifacts);
@@ -132,6 +189,11 @@ Check(m.ArtifactsNew == null && m.Config.ArtifactsSeen == 3, "opening Artifacts 
 var lines = File.ReadAllLines(rec);
 Check(lines.Length == m.Toolkit.Ran.Count && lines[0].Contains("\"turtle\",\"pause\""), $"the record file holds every command ({lines.Length})");
 File.Delete(rec);
+
+// 6b. a failed status read shows Problem (as on the Mac), and says why
+var dead = new AppModel(new Toolkit(Path.Combine(Path.GetTempPath(), "no-kit"), Path.GetTempPath()), new AppConfig { FirstRunDone = true });
+dead.Poll().Wait();
+Check(dead.Mood == Mood.Problem && dead.StateError != null, $"failed read -> Problem ({dead.Mood}, {dead.StateError})");
 
 // 7. app.json: same keys as the Mac app's, unknown keys kept, written whole
 var cfgPath = Path.Combine(Path.GetTempPath(), $"turtle-cfg-{Guid.NewGuid():N}", "app.json");

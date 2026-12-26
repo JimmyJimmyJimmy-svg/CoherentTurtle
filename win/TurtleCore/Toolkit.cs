@@ -127,6 +127,10 @@ public sealed class Toolkit
                                      CancellationToken cancel = default, Action<string>? onLine = null)
     {
         if (input != null && input.Length > InputMax) return new CommandResult(2, "", "the input is too long", false);
+        // Windows takes at most 32,767 characters on a command line; past that Process.Start fails with a message
+        // that would say the program "could not start" (review W6a r1 M7): said plainly instead
+        if (OperatingSystem.IsWindows() && CommandLineLength(program, args) > CommandLineMax)
+            return new CommandResult(2, "", "the text is too long for a Windows command line", false);
         var psi = new ProcessStartInfo(program)
         {
             UseShellExecute = false,
@@ -169,12 +173,18 @@ public sealed class Toolkit
             };
             p.BeginOutputReadLine();
             p.BeginErrorReadLine();
-            try
+            // stdin is written beside the wait, never before it: a command that does not read it cannot block the app
+            // past its time limit (review M6; the pipe's buffer may be smaller than InputMax)
+            var stdin = p.StandardInput;
+            var writer = Task.Run(() =>
             {
-                if (input != null) p.StandardInput.BaseStream.Write(input, 0, input.Length);
-                p.StandardInput.Close();
-            }
-            catch (IOException) { /* the command ended before reading: its exit code says why */ }
+                try
+                {
+                    if (input != null) stdin.BaseStream.Write(input, 0, input.Length);
+                    stdin.Close();
+                }
+                catch (Exception e) when (e is IOException or ObjectDisposedException or InvalidOperationException) { }
+            });
             var deadline = DateTime.UtcNow + timeout;
             bool timedOut = false;
             while (!p.WaitForExit(100))
@@ -182,11 +192,14 @@ public sealed class Toolkit
                 if (cancel.IsCancellationRequested || DateTime.UtcNow > deadline)
                 {
                     timedOut = !cancel.IsCancellationRequested;
-                    try { p.Kill(entireProcessTree: true); } catch (Exception) { /* already gone */ }
+                    // only the command, as the Mac app's terminate(): what it started on purpose (a resumed loop)
+                    // keeps running (review m12)
+                    try { p.Kill(entireProcessTree: false); } catch (Exception) { /* already gone */ }
                     p.WaitForExit(5000);
                     break;
                 }
             }
+            writer.Wait(2000);
             outDone.Wait(2000);
             errDone.Wait(2000);
             int code = p.HasExited ? p.ExitCode : -1;
@@ -197,6 +210,12 @@ public sealed class Toolkit
             return new CommandResult(code, o, er, timedOut);
         }
     }
+
+    public const int CommandLineMax = 32_000;
+
+    /// The length of the command line Windows builds from these arguments (quoting as .NET does, upper bound).
+    public static int CommandLineLength(string program, IReadOnlyList<string> args) =>
+        program.Length + 3 + args.Sum(a => a.Length * 2 + 3);
 
     /// Where the answer may be in stdout, most likely first (Toolkit.swift jsonCandidates).
     public static List<string> JsonCandidates(string output)
@@ -253,6 +272,15 @@ public sealed class Toolkit
 
     /// The task box: owner input to the organism's root, run next.
     public Task<CommandResult> Ask(string text) => Run(new[] { "turtle", "urgent", text }, TimeSpan.FromSeconds(30));
+    public sealed class AppOpenReply
+    {
+        [System.Text.Json.Serialization.JsonPropertyName("url")] public string? Url { get; set; }
+        [System.Text.Json.Serialization.JsonPropertyName("running")] public bool? Running { get; set; }
+    }
+    /// Starts the app Turtle runs at this address (or answers where it runs now): `app open <url> --json`.
+    public async Task<(AppOpenReply? Reply, string? Error)> OpenApp(string idOrUrl) =>
+        DecodeReply<AppOpenReply>(await Run(new[] { "app", "open", idOrUrl, "--json" }, TimeSpan.FromSeconds(60)));
+
     public Task<CommandResult> Pause() => Run(new[] { "turtle", "pause" }, TimeSpan.FromSeconds(30));
     public Task<CommandResult> Resume() => Run(new[] { "turtle", "resume" }, TimeSpan.FromSeconds(30));
     public Task<CommandResult> StopTurn() => Run(new[] { "turtle", "stop-turn" }, TimeSpan.FromSeconds(30));
