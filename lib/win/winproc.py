@@ -204,7 +204,7 @@ def params(pid: int, env: bool = True) -> dict | None:
             if not (envp and envn):
                 break
             raw = _read(hp, envp, min(envn, 1 << 22), partial=True)
-            if raw is not None and b"\0\0\0\0" in raw[: len(raw) - len(raw) % 2]:
+            if raw is not None and "\0\0" in raw[: len(raw) - len(raw) % 2].decode("utf-16-le", "replace"):
                 break
             raw = None
         if raw is not None:

@@ -2,7 +2,7 @@
  "_about": "Tier table for the machine check (hwcheck.py). Rows are matched in order. 'measured' stays null until a real machine of that class has run the Turtle test tasks (organism model bench + oss-release/bench); a null row is reported as 'not yet tested', never as supported. Each measurement records the machine it came from.",
  "drivers": {
   "nvidia_cuda_min": "551.61",
-  "nvidia_cuda_min_source": "NVIDIA CUDA 12.4 release notes, minimum Windows driver for CUDA 12.4 GA (the pinned llama.cpp CUDA build is 12.4); to be confirmed on the first real NVIDIA machine"
+  "nvidia_cuda_min_source": "NVIDIA CUDA 12.4 release notes: minimum Windows driver for the CUDA 12.4 toolkit (the pinned llama.cpp CUDA build). CUDA minor-version compatibility may let 528.33+ run it; untested, so Turtle asks for 551.61+ and says so"
  },
  "fit": {
   "gpu_min_vram_mb": 7500,
@@ -32,7 +32,16 @@
    "id": "gpu-24plus",
    "label": "a graphics card with 24 GB or more",
    "match": {
-    "vram_min_mb": 18000
+    "vram_min_mb": 23000
+   },
+   "measured": null
+  },
+  {
+   "id": "gpu-20",
+   "label": "a 20 GB graphics card (e.g. RX 7900 XT, RTX 4000 Ada)",
+   "match": {
+    "vram_min_mb": 18000,
+    "vram_max_mb": 22999
    },
    "measured": null
   },

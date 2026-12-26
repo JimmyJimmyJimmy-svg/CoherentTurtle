@@ -151,6 +151,13 @@ class WinJobs(unittest.TestCase):
         ctypes.windll.kernel32.IsProcessInJob(ctypes.c_void_p(-1), None, ctypes.byref(b))
         print(f"\n[measured] test process in a job: {bool(b.value)}; breakaway allowed: {self.J.breakaway_ok()}")
 
+    def test_members_cannot_be_hidden_by_name(self):
+        # review r2 M2: a task naming its process like a keeper must still count as a member of its group
+        code = "import time; time.sleep(60)  # -I -S -B jobkeep.py"
+        p = subprocess.Popen([PY, "-c", code, " -I -S -B ", "jobkeep.py"], start_new_session=True)
+        self.procs.append(p)
+        self.assertEqual(self.J.members(p.pid), [p.pid])
+
     def test_new_session_leaves_callers_group(self):
         inner = os.path.join(self.d, "inner")
         extra = ("import winjobs\n"

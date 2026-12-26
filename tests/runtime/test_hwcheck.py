@@ -54,6 +54,8 @@ class Parse(unittest.TestCase):
     def test_nvidia_driver_number(self):
         self.assertEqual(H.nvidia_driver("32.0.15.6094"), "560.94")
         self.assertEqual(H.nvidia_driver("31.0.15.3623"), "536.23")
+        self.assertEqual(H.nvidia_driver("31.0.15.5161"), "551.61")
+        self.assertEqual(H.nvidia_driver("32.0.16.12"), "600.12")          # Windows drops leading zeros
         self.assertIsNone(H.nvidia_driver(None))
         self.assertIsNone(H.nvidia_driver("garbage"))
 
@@ -99,10 +101,41 @@ class Verdicts(unittest.TestCase):
         self.assertEqual(v["verdict"], "poor")
         self.assertIn("4 GB", v["say"])
 
-    def test_no_avx2_cpu_only_is_poor(self):
-        v = self.v([BASIC], avx2=False)
-        self.assertEqual(v["verdict"], "poor")
-        self.assertIn("AVX2", v["say"])
+    def test_no_avx2_is_a_warning_not_a_verdict(self):
+        v = self.v([BASIC], avx2=False)                  # unmeasured: no "poor" verdict, a stated warning
+        self.assertEqual(v["verdict"], "not_yet_tested")
+        self.assertIn("lacks AVX2", v["say"])
+
+    def test_20gb_card_label(self):
+        v = self.v([rec("AMD Radeon RX 7900 XT", "1002", mem=20 * GB)])
+        self.assertEqual(v["class"], "gpu-20")
+        self.assertEqual(self.v([rec("NVIDIA GeForce RTX 4090", "10DE", mem=24 * GB)])["class"], "gpu-24plus")
+
+    def test_apu_is_not_a_graphics_card(self):
+        apu = rec("AMD Radeon(TM) 780M", "1002", mem=16 * GB)
+        self.assertTrue(H.parse_display_keys([apu])[0]["integrated"])
+        self.assertEqual(self.v([apu])["engine"], "cpu")
+        laptop = self.v([rec("AMD Radeon(TM) Graphics", "1002", mem=8 * GB),
+                         rec("NVIDIA GeForce RTX 4050 Laptop GPU", "10DE", mem=6 * GB)])
+        self.assertEqual((laptop["engine"], laptop["class"]), ("cuda", "nvidia-small"))
+        self.assertFalse(H.parse_display_keys([rec("AMD Radeon RX 7600", "1002", mem=8 * GB)])[0]["integrated"])
+
+    def test_missing_vendor_driver_fix_first(self):
+        miss = H.parse_pci_display([{"id": "VEN_10DE&DEV_2803&SUBSYS_00000000", "DeviceDesc": "@oem.inf;NVIDIA GeForce RTX 4060 Ti",
+                                     "Service": "BasicDisplay", "Driver": "{x}\\0001"},
+                                    {"id": "VEN_10DE&DEV_2804", "DeviceDesc": "ok", "Service": "nvlddmkm",
+                                     "Driver": "{x}\\0002"}])
+        self.assertEqual([m["name"] for m in miss], ["NVIDIA GeForce RTX 4060 Ti"])
+        p = machine([BASIC])
+        p["gpus"] += miss
+        v = H.verdict(p)
+        self.assertEqual(v["verdict"], "fix_first")
+        self.assertIn("no NVIDIA driver is installed", v["say"])
+
+    def test_unreadable_nvidia_version_is_said(self):
+        v = self.v([rec("NVIDIA GeForce RTX 4060 Ti", "10DE", mem=16 * GB, ver="weird")])
+        self.assertEqual(v["verdict"], "not_yet_tested")
+        self.assertIn("could not be read", v["say"])
 
     def test_arm(self):
         self.assertEqual(self.v([BASIC], arch="ARM64")["class"], "win-arm64")

@@ -120,7 +120,7 @@ def members(pgid: int) -> list[int]:
         ps = job_pids(h)
     finally:
         CloseHandle(h)
-    return [p for p in ps if not _is_plumbing(p)]
+    return [p for p in ps if not _is_plumbing(p, ps)]
 
 
 def exists(pgid: int) -> bool:
@@ -131,16 +131,22 @@ def exists(pgid: int) -> bool:
     return bool(h)
 
 
-def _is_plumbing(pid: int) -> bool:
-    """Keepers (only inside a group where breakaway was refused) and the console host Windows starts for console
-    programs (conhost.exe joins the job; measured run 51928835099): bookkeeping, not work."""
+def _is_plumbing(pid: int, group: list[int] | None = None) -> bool:
+    """Keepers (only inside a group where breakaway was refused) and the console host Windows starts for a console
+    program (conhost.exe joins the job; measured run 51928835099): bookkeeping, not work. Strict, so a task cannot hide
+    a process from group_members by naming it (review r2 M2): a keeper is exactly this kit's Python running
+    [-I -S -B <kit>/lib/win/jobkeep.py <pid>]; conhost counts only when its parent is another member of the group."""
     import winproc
-    exe = (winproc.exe(pid) or "").lower()
-    sysroot = os.environ.get("SystemRoot", r"C:\Windows").lower()
-    if exe == os.path.join(sysroot, "system32", "conhost.exe"):
-        return True
-    cl = winproc.cmdline(pid) or ""
-    return "jobkeep.py" in cl and " -I -S -B " in cl
+    exe = os.path.normcase(winproc.exe(pid) or "")
+    sysroot = os.environ.get("SystemRoot", r"C:\Windows")
+    if exe == os.path.normcase(os.path.join(sysroot, "System32", "conhost.exe")):
+        snap = winproc.snapshot()
+        return group is not None and (snap.get(pid) or (None,))[0] in set(group) - {pid}
+    if exe != os.path.normcase(os.path.realpath(sys.executable)):
+        return False
+    av = winproc.split_cmdline(winproc.cmdline(pid)) or []
+    return (len(av) == 6 and av[1:4] == ["-I", "-S", "-B"] and av[5].isdigit()
+            and os.path.normcase(av[4]) == os.path.normcase(str(Path(__file__).with_name("jobkeep.py"))))
 
 
 def in_job(hproc, job) -> bool:

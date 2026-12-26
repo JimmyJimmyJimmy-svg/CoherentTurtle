@@ -31,7 +31,8 @@
    is allowed, winjobs.breakaway_ok) and gets no share of the caller's console (CREATE_NO_WINDOW: output still goes to
    any redirected handle; with none, it is not shown). process_group=N joins group N. os.killpg ends a group
    (TerminateJobObject; there is no catchable SIGTERM on Windows), os.getpgid gives the innermost group (-1 for a process in
-   none; killpg refuses -1 and any pid that leads no group), os.setsid makes the calling process lead a new group, os.getpgrp = os.getpgid(0).
+   none; killpg refuses -1 and any pid that leads no group; unlike POSIX, getpgid of a leader that has exited while
+   its group still runs answers its own pid, so "leads a group -> killpg" still ends the rest of the group), os.setsid makes the calling process lead a new group, os.getpgrp = os.getpgid(0).
 
 6. Signal names. Windows' signal module has no SIGKILL or SIGHUP; the toolkit names both (21 + 1 sites). SIGKILL is 9
    (os.kill / os.killpg end the process or group, exit code 9); SIGHUP is SIGBREAK (Ctrl-Break and closing the
@@ -269,7 +270,11 @@ if not hasattr(os, "O_NOFOLLOW"):
         a[_I_FLAGS] = ((a[_I_FLAGS] or 0) | winjobs.CREATE_SUSPENDED | winjobs.CREATE_NEW_PROCESS_GROUP
                        | winjobs.CREATE_NO_WINDOW | winjobs.detach_flags())
         try:
-            _orig_exec(self, *a)
+            try:
+                _orig_exec(self, *a)
+            except OSError:
+                winjobs._breakaway = None      # e.g. now inside a job that refuses breakaway: measure again next time
+                raise
             try:
                 if join:
                     if not winjobs.AssignProcessToJobObject(join, int(self._handle)):

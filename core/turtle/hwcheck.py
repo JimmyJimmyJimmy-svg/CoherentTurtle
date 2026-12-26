@@ -8,7 +8,8 @@ model download (Windows plan W2; owner 2026-12-26: "upfront and honest when resu
   engine(p)        -> the llama.cpp build for it: cuda (NVIDIA, driver new enough), vulkan (AMD / Intel / NVIDIA
                       without a new enough driver is NOT silently moved: it is told to update), cpu (no usable GPU)
   verdict(p)       -> one of works_well / works_slowly / poor / not_yet_tested / fix_first, with the reason in plain
-                      words. Only two things are decided without a measurement, because they are facts, not guesses:
+                      words (a missing AVX2 is a warning added to it, not a verdict: unmeasured). Only two things are
+                      decided without a measurement, because they are facts, not guesses:
                       the smallest usable model does not fit in memory (poor), a driver is missing or too old
                       (fix_first: what to install). Everything else comes from hw_tiers.json, whose rows hold
                       measurements from real machines; a class with no measurement says "not yet tested", never
@@ -68,20 +69,90 @@ def parse_display_keys(keys: list[dict]) -> list[dict]:
                  or any(w in low for w in ("basic display", "basic render", "hyper-v")))
         if basic and ven == "other":
             ven = "microsoft" if ("hyper-v" in low or "microsoft" in low) else ven
+        # AMD processors with built-in graphics (APUs) report a BIOS-set share of system memory as "dedicated", often
+        # 2-16 GB (review r2 M10): recognised by name, never counted as a graphics card
+        apu = ven == "amd" and " rx " not in f" {low} " and (re.search(r"radeon\(tm\) graphics|radeon graphics|"
+                                                                    r"\b[789]\d0m\b|8060s|8050s|vega \d+ graphics", low)
+                                                          is not None)
         out.append({"vendor": ven, "name": desc or dev, "vram_mb": mem_mb,
                     "driver_version": str(k.get("DriverVersion") or "") or None,
                     "driver_date": str(k.get("DriverDate") or "") or None,
-                    "integrated": (ven == "intel" and (mem_mb or 0) < 2048) or (ven == "amd" and (mem_mb or 0) < 1024),
+                    "integrated": apu or (ven == "intel" and (mem_mb or 0) < 2048 and "arc" not in low)
+                                  or (ven == "amd" and (mem_mb or 0) < 1024),
                     "compute": not basic})
     return out
+
+
+def parse_pci_display(devs: list[dict]) -> list[dict]:
+    """Display devices on the PCI bus with no vendor driver bound (Windows then shows them through "Microsoft Basic
+    Display Adapter", whose records carry no vendor). devs: {"id": "VEN_10DE&DEV_2803...", "DeviceDesc", "Service",
+    "Driver"} per Enum\\PCI device instance whose ClassGUID is the display class. Pure: tests feed records."""
+    out = []
+    for d in devs:
+        m = re.search(r"VEN_([0-9A-Fa-f]{4})", str(d.get("id") or ""))
+        ven = VENDORS.get(m.group(1).upper(), "other") if m else "other"
+        if ven not in ("nvidia", "amd", "intel"):
+            continue
+        svc = str(d.get("Service") or "").lower()
+        if not d.get("Driver") or svc in ("", "basicdisplay"):
+            name = str(d.get("DeviceDesc") or "").split(";")[-1].strip() or f"a {ven.upper()} graphics device"
+            out.append({"vendor": ven, "name": name, "vram_mb": None, "driver_version": None, "driver_date": None,
+                        "integrated": False, "compute": False, "driver_missing": True})
+    return out
+
+
+def _windows_pci_display() -> list[dict]:
+    import winreg
+    devs = []
+    try:
+        root = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Enum\PCI")
+    except OSError:
+        return []
+    with root:
+        i = 0
+        while True:
+            try:
+                dev = winreg.EnumKey(root, i)
+            except OSError:
+                break
+            i += 1
+            if not re.match(r"VEN_(10DE|1002|8086)&", dev, re.I):
+                continue
+            try:
+                with winreg.OpenKey(root, dev) as dk:
+                    j = 0
+                    while True:
+                        try:
+                            inst = winreg.EnumKey(dk, j)
+                        except OSError:
+                            break
+                        j += 1
+                        vals = {"id": dev}
+                        try:
+                            with winreg.OpenKey(dk, inst) as ik:
+                                for n in ("ClassGUID", "DeviceDesc", "Service", "Driver"):
+                                    try:
+                                        vals[n] = winreg.QueryValueEx(ik, n)[0]
+                                    except OSError:
+                                        pass
+                        except OSError:
+                            continue
+                        if str(vals.get("ClassGUID", "")).lower() == DISPLAY_CLASS[-38:].lower():
+                            devs.append(vals)
+            except OSError:
+                continue
+    return parse_pci_display(devs)
 
 
 def nvidia_driver(version: str | None) -> str | None:
     """Windows reports NVIDIA drivers as 32.0.15.6094; the NVIDIA number is the last 5 digits: 560.94."""
     if not version:
         return None
-    digits = "".join(version.split(".")[-2:])
-    return f"{digits[-5:-2]}.{digits[-2:]}" if len(digits) >= 5 and digits.isdigit() else None
+    parts = version.split(".")
+    if len(parts) < 2 or not (parts[-2].isdigit() and parts[-1].isdigit()):
+        return None
+    digits = parts[-2][-1] + parts[-1].zfill(4)        # the last part drops leading zeros (32.0.16.12 -> 600.12)
+    return f"{digits[:3]}.{digits[3:]}"
 
 
 def _windows_gpus() -> list[dict]:
@@ -118,9 +189,11 @@ def _windows_gpus() -> list[dict]:
                 continue
             keys.append(vals)
     gs = parse_display_keys(keys)
+    bound = {g["name"].lower() for g in gs}
+    gs += [g for g in _windows_pci_display() if g["name"].lower() not in bound]
     for g in machine.gpus():                      # nvidia-smi (ships with the driver): free memory, exact name
         for x in gs:
-            if x["vendor"] == "nvidia" and g["name"].lower() in x["name"].lower() + " " + g["name"].lower():
+            if x["vendor"] == "nvidia" and g["name"].strip().lower() == x["name"].strip().lower():
                 x["vram_free_mb"] = g.get("vram_free_mb")
     return gs
 
@@ -189,6 +262,13 @@ def best_gpu(p: dict) -> dict | None:
 def engine(p: dict, t: dict | None = None) -> dict:
     """{build, gpu, problem}: problem set when the right build cannot run yet (driver)."""
     t = t or tiers()
+    miss = [x for x in p.get("gpus") or [] if x.get("driver_missing") and not x.get("integrated")]
+    if miss:
+        x = max(miss, key=lambda y: {"nvidia": 2, "amd": 1}.get(y["vendor"], 0))
+        site = {"nvidia": "nvidia.com/drivers", "amd": "amd.com/support", "intel": "intel.com/support"}[x["vendor"]]
+        return {"build": "cuda" if x["vendor"] == "nvidia" else "vulkan", "gpu": x,
+                "problem": f"Windows found {x['name']} but no {x['vendor'].upper()} driver is installed for it: "
+                           f"install the current driver from {site}"}
     g = best_gpu(p)
     if p.get("os", {}).get("system") == "darwin":
         return {"build": "metal", "gpu": g, "problem": None}
@@ -196,8 +276,13 @@ def engine(p: dict, t: dict | None = None) -> dict:
         need = t["drivers"]["nvidia_cuda_min"]
         have = nvidia_driver(g.get("driver_version")) if p["os"]["system"] == "windows" else None
         if have is not None and _ver(have) < _ver(need):
-            return {"build": "cuda", "gpu": g, "problem": f"the NVIDIA driver is {have}; the CUDA engine needs {need} or "
-                                                         "newer: install the current driver from nvidia.com/drivers"}
+            return {"build": "cuda", "gpu": g, "problem": f"the NVIDIA driver is {have}, older than {need}, the oldest "
+                                                         "Turtle's CUDA engine is built for and tested with: install "
+                                                         "the current driver from nvidia.com/drivers"}
+        if have is None and p["os"]["system"] == "windows":
+            return {"build": "cuda", "gpu": g, "problem": None,
+                    "note": f"the NVIDIA driver version could not be read ({g.get('driver_version')!r}); if Turtle's "
+                            f"engine fails to start, install the current driver from nvidia.com/drivers"}
         return {"build": "cuda", "gpu": g, "problem": None}
     if g and g["vendor"] in ("amd", "intel"):
         if p["os"].get("vulkan_loader") is False:
@@ -251,17 +336,19 @@ def verdict(p: dict, t: dict | None = None) -> dict:
                 "say": (f"this computer has {round(ram / 1024)} GB of memory and no graphics card Turtle can use; the "
                         f"smallest model Turtle runs needs about {SMALLEST['ram_mb'] // 1024 + 1} GB free. It would "
                         "not give good results.")}
+    warn = ""
     if p.get("cpu", {}).get("avx2") is False and e["build"] == "cpu":
-        return {**out, "verdict": "poor",
-                "say": "this processor lacks AVX2 and there is no graphics card Turtle can use: models would run "
-                       "many times slower than on a current computer. It would not give good results."}
+        warn = (" This processor lacks AVX2, which the processor-only engine relies on for speed; how much slower it "
+                "is has not been measured, so expect it to be slow.")
+    if e.get("note"):
+        warn += " Note: " + e["note"] + "."
     m = (row or {}).get("measured")
     if not m:
         return {**out, "verdict": "not_yet_tested",
-                "say": (f"Turtle has not yet been measured on {out['class_label']}. It should run with the "
+                "say": (f"Turtle has not yet been measured on {out['class_label']}. Turtle would use the "
                         f"{e['build'].upper() if e['build'] != 'cpu' else 'processor-only'} engine; how fast and how "
-                        "well is not known yet, so Turtle does not promise it.")}
-    return {**out, "verdict": m["verdict"], "say": m["say"], "measured_on": m["machine"], "speed": m.get("speed"),
+                        "well it works there is not known yet, so Turtle does not promise it." + warn)}
+    return {**out, "verdict": m["verdict"], "say": m["say"] + warn, "measured_on": m["machine"], "speed": m.get("speed"),
             "success": m.get("success")}
 
 

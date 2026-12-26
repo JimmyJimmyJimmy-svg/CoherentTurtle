@@ -761,7 +761,8 @@ class _Windows:
         if h is None:
             return []
         self.J.CloseHandle(h)
-        return [p for p in self.J.members(pgid_) if self.W.state(p) == "R"]
+        inner = self.J.table([pgid_])          # POSIX: a nested group's processes belong to that group only
+        return [p for p, g in inner.items() if g == pgid_ and self.W.state(p) == "R"]
 
     def environ(self, pid):
         pr = self.W.params(pid)

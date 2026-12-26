@@ -1325,7 +1325,10 @@ def ensure_model(root: Path, pipe: str, env: dict, cfg: dict, tick=None) -> str 
             old = [p for p in modelmod.stale_engine(root, ch) if p > 1]
             for pid in old:
                 try:
-                    os.killpg(os.getpgid(pid), signal.SIGTERM)
+                    if os.getpgid(pid) == pid:        # leads its group (engines start in a new session)
+                        os.killpg(pid, signal.SIGTERM)
+                    else:                              # never the group it happens to sit in (it may be ours)
+                        os.kill(pid, signal.SIGTERM)
                 except OSError:
                     pass
             for _ in range(20 if old else 0):
