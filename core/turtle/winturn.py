@@ -1,16 +1,17 @@
 """winturn.py — a task turn on Windows runs confined (lib/win/winjail.py TokenJail), the counterpart of the macOS turn
-sandbox (core/turtle/access.sandbox_profile). Plan: oss-release WINDOWS_PORT_PLAN.md section 10, W4c-2.
+sandbox (core/turtle/access.sandbox_profile). Plan: oss-release WINDOWS_PORT_PLAN.md section 10, W4c-3.
 
-How (measured on GitHub's Windows runners, runs 51994719956..52011859440): the agent (OpenCode and every program it
-runs) gets a RESTRICTED TOKEN, not an AppContainer (OpenCode cannot start children in an AppContainer: NUL is closed
-there). Every access check then passes for the person AND for the turn's restricting SIDs, which are Everyone, Users,
-Authenticated Users, RESTRICTED and two SIDs only Turtle's access lists name:
-  turn_sid(org)   modify: the organism's folder and the folders the person added (access.folders)
-  turn_kit_sid()  read + run: the toolkit (its Python, OpenCode, busybox-w32)
-plus "read attributes" (no listing, no contents) on the folders above them, for realpath. Closed to a turn: the
-person's other files (their profile is theirs only), Turtle's private files (W1q owner-only lists), Credential Manager
-(W5), Turtle's state, other processes of the person (their access lists name no restricting SID). The agent's shell is
-busybox-w32 (Git for Windows' bash cannot run confined; it stays for the toolkit's own scripts, run outside).
+Same rule as the Mac: everything is allowed except writing outside the turn's folders and reading the person's
+private places and Turtle's keys. How (measured on GitHub's Windows runners, runs 52007730959..52021057946):
+  writes   the turn's integrity is Low; it writes only where Turtle put a low label: the organism's folder and the
+           folders the person added (grants(); the agent's home, data and TEMP live inside the organism)
+  reads    the turn's token is restricted to the person's groups + Administrators + the turn SID + TURNS_SID; every
+           private list of Turtle's and the PRIVATE folders below deny TURNS_SID (a folder the person added inside one
+           gets an explicit allow, which comes first). Credential Manager refuses the turn (no user SID in its token).
+  other    the person's processes (medium) cannot be opened; own window station and desktop; a job that ends with the
+           runner (kill on close), no breakaway out of it.
+The agent's shell is busybox-w32 (Git for Windows' bash cannot run confined; it stays for the toolkit's own scripts,
+which run outside); Git for Windows' native git.exe is on its PATH.
 
 NOT isolated: the network (that needs admin). So a turn that must be network-locked (safe mode after reading received
 items, the person's own browser) is REFUSED on Windows with a plain sentence (owner, 2026-12-26: accepted for the
@@ -39,24 +40,49 @@ NET_LOCKED_REFUSAL = ("Not started: this task must run offline (safe mode or you
                       "cannot turn a task's internet off yet. Clear safe mode in Safety, or run it on a Mac.")
 
 
-def _ensure(wj, path: Path, sid: str, rights: str) -> None:
-    key = (os.path.normcase(str(path)), sid)
+# The Windows form of access.PRIVATE (the person's places a turn never reads unless granted): known folders, tool
+# secrets and histories in the profile, and the app data folders (Library/Application Support, browsers, mail, ...)
+PRIVATE = ["Desktop", "Documents", "Downloads", "Music", "Pictures", "Videos", "Favorites", "Contacts", "Links",
+           "Saved Games", "Searches", "OneDrive", ".ssh", ".gnupg", ".aws", ".config", ".docker", ".kube", ".azure",
+           ".netrc", ".git-credentials", ".npmrc", ".pypirc", ".bash_history", ".python_history", ".psql_history",
+           ".mysql_history", "AppData/Roaming", "AppData/Local/Google", "AppData/Local/Microsoft/Edge",
+           "AppData/Local/BraveSoftware", "AppData/Local/Mozilla", "AppData/Local/Microsoft/Credentials",
+           "AppData/Local/Microsoft/Vault", "AppData/Local/Microsoft/Outlook", "AppData/Local/Packages"]
+PRIVATE_GLOBS = ["OneDrive - *"]
+
+
+def private_dirs(home: Path) -> list[Path]:
+    out = [home / p for p in PRIVATE] + [x for g in PRIVATE_GLOBS for x in home.glob(g)]
+    return [p for p in out if os.path.lexists(p) and not os.path.islink(p)]
+
+
+def _ensure(key: tuple, fn) -> None:
     if key in _GRANTED:
         return
-    wj.add_ace(path, sid, rights)
-    wj.grant_path_attributes(path, sid)
+    fn()
     _GRANTED.add(key)
 
 
-def grants(wj, org_id: str, root: Path, kit: Path, folders: list[str]) -> tuple[str, str]:
-    """Grant what a turn of this organism may use (once per folder); returns (turn SID, kit SID)."""
-    ts, ks = wj.turn_sid(org_id), wj.turn_kit_sid()
-    _ensure(wj, kit, ks, wj.READ_RUN)
-    _ensure(wj, root, ts, wj.MODIFY)
-    for f in folders:
-        if os.path.isdir(f):
-            _ensure(wj, Path(f), ts, wj.MODIFY)
-    return ts, ks
+def grants(wj, org_id: str, root: Path, kit: Path, folders: list[str], home: Path | None = None) -> tuple[str, str]:
+    """Open what a turn of this organism may write and close the person's PRIVATE folders (once per folder; a folder
+    already done costs one read of its list). Returns (turn SID, TURNS_SID)."""
+    ts, all_turns = wj.turn_sid(org_id), wj.turns_sid()
+    home = Path(home or os.environ.get("USERPROFILE") or Path.home())
+    for d in [root, *[Path(f) for f in folders if os.path.isdir(f)]]:
+        def open_it(d=d):
+            wj.add_ace(d, ts, wj.MODIFY)            # explicit: comes before a deny inherited from a PRIVATE folder
+            wj.set_low_label(d)
+        _ensure((os.path.normcase(str(d)), ts), open_it)
+    for d in private_dirs(home):
+        def close_it(d=d):
+            try:
+                wj.add_ace(d, all_turns, "FA", inherit=os.path.isdir(d), deny=True)
+            except OSError as e:
+                # Windows writes the folder's own list first, then walks what is inside; an item it cannot change
+                # (in use, a list of its own) keeps its old list. Said, not fatal: Turtle's keys have their own deny
+                print(f"winturn: closing {d} to tasks was not complete: {e}", file=sys.stderr, flush=True)
+        _ensure((os.path.normcase(str(d)), all_turns), close_it)
+    return ts, all_turns
 
 
 class Turn:
@@ -106,12 +132,12 @@ def agent_home(root: Path) -> Path:
 
 
 def start(root: Path, state_dir: Path, kit: Path, org_id: str, cmd: list[str], env: dict, folders: list[str],
-          internet: bool = True, out_fd: int | None = None, cwd: str | None = None) -> Turn:
+          internet: bool = True, out_fd: int | None = None, cwd: str | None = None, home: Path | None = None) -> Turn:
     """Start a command confined as this organism's turns are. env: exactly what it gets (plus the folder variables
     Windows needs). out_fd: where its output goes (default: a pipe, read through Turn.stdout). internet is not
     enforced here (a token cannot close the network): agent() refuses a turn that needs it closed."""
     import winjail as wj
-    ts, ks = grants(wj, org_id, root, kit, folders)
+    ts, ks = grants(wj, org_id, root, kit, folders, home)
     tmp = agent_home(root) / "tmp"
     jail = wj.TokenJail(f"turn.{org_id}", ts, [ks], str(tmp))
     try:
@@ -135,10 +161,10 @@ def start(root: Path, state_dir: Path, kit: Path, org_id: str, cmd: list[str], e
 
 
 def probe_in_turn_jail(root: Path, state_dir: Path, kit: Path, org_id: str, argv: list[str], folders: list[str],
-                       timeout: float = 120) -> tuple[int, str]:
+                       timeout: float = 120, home: Path | None = None) -> tuple[int, str]:
     """Run argv confined exactly as start() confines a turn: the W4 gate's way to prove what a task can and cannot
     read without depending on a model's choices."""
-    t = start(root, state_dir, kit, org_id, argv, dict(os.environ, PYTHONDONTWRITEBYTECODE="1"), folders)
+    t = start(root, state_dir, kit, org_id, argv, dict(os.environ, PYTHONDONTWRITEBYTECODE="1"), folders, home=home)
     out: list[bytes] = []
     th = threading.Thread(target=lambda: out.append(t.stdout.read()), daemon=True)
     th.start()
@@ -201,6 +227,9 @@ def agent(cmd: list[str], spec_json: str, out_fd: int) -> Turn:
     env["PATH"] = os.pathsep.join([str(bb), str(KIT / ".tools" / "git" / "cmd"), str(KIT / ".tools" / "python"),
                                    str(Path(sysroot) / "System32"), sysroot])
     env["OPENCODE_GIT_BASH_PATH"] = str(bb / "bash.exe")
+    # the organism is a git repository the person owns; a Low turn is still that person, but on an elevated account
+    # Windows makes Administrators its owner and git would call it dubious (run 52015946031)
+    env.update(GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="safe.directory", GIT_CONFIG_VALUE_0=root.as_posix())
     for k in (SPEC_ENV, "PWD", "OLDPWD", "SHELL"):     # bash's own (MSYS forms like /c/Users/...): never the agent's
         env.pop(k, None)
     return start(root, Path(sp["state_dir"]), KIT, sp["org_id"], argv, env, list(sp.get("folders") or []),

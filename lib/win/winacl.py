@@ -38,8 +38,18 @@ _OWNER_RIGHTS = {"OW", "S-1-3-4"}
 _ALLOW = {"A", "OA"}
 _OTHER_ALLOW = {"XA", "ZA"}                       # conditional / callback allow: cannot be judged here -> someone else
 
-PRIVATE_FILE = "D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;OW)"
-PRIVATE_DIR = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;OW)"
+def _resource_sid(name: str) -> str:
+    """A SID of the resource-manager authority (S-1-9), the same on every PC for the same name; it names no account."""
+    import hashlib
+    d = hashlib.sha256(name.encode("utf-8")).digest()
+    return "S-1-9-" + "-".join(str(int.from_bytes(d[i:i + 4], "little")) for i in range(0, 16, 4))
+
+
+# Every task turn carries this SID (lib/win/winjail.py TokenJail). A turn's token passes where Administrators pass
+# (named pipes need it), and private lists name Administrators, so each private list starts by DENYING this SID.
+TURNS_SID = _resource_sid("CoherentTurtle.turns")
+PRIVATE_FILE = f"D:P(D;;FA;;;{TURNS_SID})(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;OW)"
+PRIVATE_DIR = f"D:P(D;OICI;FA;;;{TURNS_SID})(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;OW)"
 
 
 def is_private_mode(mode: int) -> bool:

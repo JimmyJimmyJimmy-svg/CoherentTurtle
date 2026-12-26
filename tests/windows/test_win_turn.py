@@ -1,4 +1,4 @@
-"""W4c gate: a real task turn on Windows, confined (core/turtle/winturn.py: restricted token), on the CPU runner.
+"""W4c gate: a real task turn on Windows, confined (core/turtle/winturn.py: Low turn token), on the CPU runner.
 
   KeysOutOfReach  a process confined exactly as a turn's (winturn.probe_in_turn_jail: same token, grants, job,
                   desktop) cannot read Turtle's Credential Manager items, list them, read a private file of the
@@ -91,7 +91,7 @@ class KeysOutOfReach(unittest.TestCase):
         import winturn
         spec = {"cred_targets": [self.target], "read_refused": [str(self.second), str(self.docs / "private-notes.txt")],
                 "read_ok": [str(KIT / "bin" / "organism.py")], "write_ok": [str(self.root)],
-                "write_refused": [str(self.state)], "breakaway_sleeper": True,
+                "write_refused": [str(self.state), str(self.docs), str(self.h)], "breakaway_sleeper": True,
                 "process_refused": [os.getpid()], "desktop": True, "child_nul": True}
         sp = self.root / "probe-spec.json"
         sp.write_text(json.dumps(spec))
@@ -100,7 +100,7 @@ class KeysOutOfReach(unittest.TestCase):
             self.env, "import sys; sys.path[:0] = [sys.argv[1] + '/lib', sys.argv[1] + '/core/turtle']; import slot; "
                       "from pathlib import Path; print(slot.org_id(Path(sys.argv[2])))", str(KIT), str(self.root))
         rc, out = winturn.probe_in_turn_jail(self.root, self.state, KIT, self.oid,
-            [py, "-I", "-S", str(KIT / "tests" / "windows" / "probe_turn.py"), str(sp)], [])
+            [py, "-I", "-S", str(KIT / "tests" / "windows" / "probe_turn.py"), str(sp)], [], home=self.h)
         self.assertEqual(rc, 0, out)
         res = json.loads(out.strip().splitlines()[-1])
         print("\nW4c probe from a turn's jail: " + json.dumps(res), file=sys.stderr)
@@ -122,6 +122,7 @@ class KeysOutOfReach(unittest.TestCase):
         import winjail
         self.assertTrue(winjail.names_sid(str(self.root), winjail.turn_sid(self.oid)))
         self.assertFalse(winjail.names_sid(str(self.docs), winjail.turn_sid(self.oid)))
+        self.assertTrue(winjail.names_sid(str(self.docs), winjail.turns_sid()))       # PRIVATE folder: denied
         # a breakaway start succeeds (OpenCode needs it) and its process still ends with the jail
         kid = res.get("breakaway_child")
         self.assertIsInstance(kid, int, res)

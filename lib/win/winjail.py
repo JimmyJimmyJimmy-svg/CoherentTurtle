@@ -914,22 +914,27 @@ class Jail:
         self.close()
 
 
-# ---------------------------------------------------------------------------------------------- restricted-token jail
-# W4c-2 (plan section 10, measured runs 52007730959..52011859440): OpenCode cannot run in an AppContainer (libuv opens
-# NUL for every child, and NUL is closed to app containers; a drive's root is closed too), and Git for Windows' bash
-# cannot run in either. A task TURN therefore runs under a RESTRICTED TOKEN (Chromium's method): every access check
-# passes twice, once for the person and once for the restricting SIDs below, so a turn opens only what Windows grants to
-# everyone/Users and what Turtle grants to the turn's own SIDs. Measured equal to the AppContainer for what matters:
-# Credential Manager, Turtle's private files, the person's Documents and Turtle's state are out of reach. The network
-# is NOT isolated (that needs admin): turns that must be network-locked are refused on Windows (core/turtle/winturn.py).
+# ---------------------------------------------------------------------------------------------- the turn token (W4c-3)
+# Measured on windows-latest (runs 52007730959..52021057946). OpenCode cannot run in an AppContainer (NUL and a drive's
+# root are closed to it), nor under a Chromium-style restricting-SID token: a new named pipe's access list is fixed by
+# Windows (SYSTEM, Administrators, owner: full; Everyone: read), so libuv's piped child starts fail (EPERM). The turn
+# token that works, and matches the macOS turn sandbox (everything allowed except writing outside the turn's folders
+# and reading the person's private places and Turtle's keys):
+#   integrity LOW        no write to anything the person has (medium) except folders Turtle labels low: the organism,
+#                        the folders the person added. Other processes (medium) cannot be read or written.
+#   restricting SIDs     the person's enabled groups (NOT the user SID) + Administrators + the turn SID + TURNS_SID.
+#                        Without the user SID, Credential Manager refuses the turn (measured); with Administrators,
+#                        the turn opens its own pipes (and reads what Administrators may read: closed below).
+#   deny entries         TURNS_SID is denied on Turtle's private lists (lib/win/winacl.py) and on the person's
+#                        PRIVATE folders (core/turtle/winturn.py), the Windows form of the Mac sandbox's PRIVATE list.
+# NOT isolated: the network (needs admin); network-locked turns are refused on Windows (core/turtle/winturn.py).
 # `confine` checks keep the AppContainer Jail above (no OpenCode there).
 
-RESTRICTING = ("S-1-1-0", "S-1-5-12", "S-1-5-32-545", "S-1-5-11")    # Everyone, RESTRICTED, Users, Authenticated Users
 DISABLE_MAX_PRIVILEGE = 0x1
-DACL_INFO, PROTECTED_DACL, UNPROTECTED_DACL = 0x4, 0x80000000, 0x20000000
+DACL_INFO, LABEL_INFO, PROTECTED_DACL, UNPROTECTED_DACL = 0x4, 0x10, 0x80000000, 0x20000000
 SE_DACL_PROTECTED = 0x1000
-READ_ATTRIBUTES_ONLY = "0x1000a0"        # SYNCHRONIZE | FILE_READ_ATTRIBUTES | FILE_TRAVERSE: no listing, no contents
-MODIFY, READ_RUN = "0x1301bf", "0x1200a9"
+MODIFY = "0x1301bf"
+ADMINISTRATORS, LOW_IL = "S-1-5-32-544", "S-1-16-4096"
 _WINSTA_LOCK = threading.Lock()
 
 CreateWindowStationW = _fn(_u32, "CreateWindowStationW", [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
@@ -950,9 +955,10 @@ def turn_sid(org_id: str) -> str:
     return _resource_sid(f"CoherentTurtle.turn.{_short(org_id)}")
 
 
-def turn_kit_sid() -> str:
-    """The SID every turn carries for the toolkit's programs (read + run)."""
-    return _resource_sid("CoherentTurtle.turn.kit")
+def turns_sid() -> str:
+    """The SID every turn carries; private lists and PRIVATE folders deny it (lib/win/winacl.py TURNS_SID)."""
+    import winacl
+    return winacl.TURNS_SID
 
 
 def _dacl_sddl(path: str) -> tuple[str, bool]:
@@ -1016,18 +1022,6 @@ def add_ace(path: str | os.PathLike, sid: str, rights: str, inherit: bool = True
     return True
 
 
-def grant_path_attributes(path: str | os.PathLike, sid: str) -> None:
-    """Let sid read the ATTRIBUTES and pass through (never list or read) every folder above path, below the drive root:
-    a program's realpath (Bun, OpenCode) stats each one (run 52011859440 stopped on the person's AppData folder).
-    Folders the person may not change (system ones such as C:\\Users) already let Users read them: skipped."""
-    p = Path(os.path.abspath(path))
-    for a in list(p.parents)[:-1]:                  # [-1] is the drive root
-        try:
-            add_ace(a, sid, READ_ATTRIBUTES_ONLY, inherit=False)
-        except OSError:
-            pass
-
-
 def _sid_ptrs(sids: list[str]) -> list:
     out = []
     for s in sids:
@@ -1038,10 +1032,6 @@ def _sid_ptrs(sids: list[str]) -> list:
             raise _err(f"sid {s}")
         out.append(p)
     return out
-
-
-LOW_IL = "S-1-16-4096"
-LABEL_INFO = 0x10
 
 
 def own_sids() -> list[str]:
@@ -1085,18 +1075,16 @@ def set_low_label(path: str | os.PathLike, inherit: bool = True) -> None:
         LocalFree(sd)
 
 
-def restricted_token(turn: str, extra: list[str], dacl_extra: tuple = (), low: bool = False,
-                     restricting: list[str] | None = None) -> int:
-    """A primary token: the person's, with every privilege but change-notify removed and restricted to RESTRICTING +
-    the turn SID + extra. Its default access list (for what the turn creates: processes, pipes, files without an
-    inherited list) names the person, SYSTEM and the turn SID only, so another organism's turn cannot open them."""
+def restricted_token(turn: str, extra: list[str]) -> int:
+    """The turn token (see above): the person's, every privilege but change-notify removed, restricted to their
+    enabled groups (not the user SID) + Administrators + turn + extra, integrity Low. Its default access list (what
+    the turn creates without an inherited list: processes, files) names the person, SYSTEM and the turn SID."""
     tok = H()
     if not OpenProcessToken(winjobs.GetCurrentProcess(), 0x1 | 0x2 | 0x8 | 0x80, ctypes.byref(tok)):
         raise _err("open own token")
-    # low: the restricting list is the person's own SIDs (so it passes where they pass) plus the turn's, whose only
-    # use is to be named by deny entries; integrity Low then closes every write the person's things did not open
-    base = restricting if restricting is not None else (own_sids() if low else list(RESTRICTING))
-    ptrs = _sid_ptrs([*base, turn, *extra])
+    me = user_sid()
+    base = [x for x in own_sids() if x != me]
+    ptrs = _sid_ptrs(list(dict.fromkeys([*base, ADMINISTRATORS, turn, *extra])))
     try:
         arr = (SID_AND_ATTRIBUTES * len(ptrs))(*[SID_AND_ATTRIBUTES(p.value, 0) for p in ptrs])
         new = H()
@@ -1107,8 +1095,7 @@ def restricted_token(turn: str, extra: list[str], dacl_extra: tuple = (), low: b
             LocalFree(p)
         winjobs.CloseHandle(tok)
     sd = ctypes.c_void_p()
-    more = "".join(f"(A;;GA;;;{x})" for x in dacl_extra)
-    if not ConvertSDDL(f"D:(A;;GA;;;{user_sid()})(A;;GA;;;SY)(A;;GA;;;{turn}){more}", 1, ctypes.byref(sd), None):
+    if not ConvertSDDL(f"D:(A;;GA;;;{me})(A;;GA;;;SY)(A;;GA;;;{turn})", 1, ctypes.byref(sd), None):
         winjobs.CloseHandle(new)
         raise _err("default access list")
     try:
@@ -1120,7 +1107,7 @@ def restricted_token(turn: str, extra: list[str], dacl_extra: tuple = (), low: b
             raise _err("token default access list")
     finally:
         LocalFree(sd)
-    if low:
+    if True:                                         # integrity Low
         lp = _sid_ptrs([LOW_IL])
         try:
             tml = SID_AND_ATTRIBUTES(lp[0].value, 0x20)                       # SE_GROUP_INTEGRITY
@@ -1133,15 +1120,14 @@ def restricted_token(turn: str, extra: list[str], dacl_extra: tuple = (), low: b
 
 
 class TokenJail(Jail):
-    """A turn's confinement on Windows: restricted token (above) + the same Job Object as Jail (kill-on-close, no
-    breakaway, UI limits; optional nested breakaway job for libuv) + a window station and desktop of its own (its
-    programs never share the person's desktop, clipboard or atoms; their access lists name only the person, SYSTEM
-    and the turn). No bridge: the turn's loopback is the PC's (servers it needs are reached directly).
-    sid: the turn SID (turn_sid(org)); extra: more restricting SIDs (turn_kit_sid()); temp: its TEMP folder."""
+    """A turn's confinement on Windows: the turn token (above) + the same Job Object as Jail (kill-on-close, no
+    breakaway, UI limits; nested breakaway job for libuv) + a window station and desktop of its own (its programs never
+    share the person's desktop, clipboard or atoms; their access lists name only the person, SYSTEM and the turn).
+    No bridge: the turn's loopback is the PC's (servers it needs are reached directly).
+    sid: the turn SID (turn_sid(org)); extra: more restricting SIDs (turns_sid()); temp: its TEMP folder."""
 
     def __init__(self, tag: str, sid: str, extra: list[str], temp: str, procs: int = 0, mem_mb: int = 0,
-                 job_mem_mb: int = 0, inner_breakaway: bool = True, desktop: bool = True, dacl_extra: tuple = (),
-                 low: bool = False, restricting: list[str] | None = None):
+                 job_mem_mb: int = 0, inner_breakaway: bool = True, desktop: bool = True):
         self.name = f"CoherentTurtle.{_short(tag)}.{secrets.token_hex(6)}"
         self.closed = False
         self._psid, self._capsids, self.job, self._desk = None, [], None, None
@@ -1163,7 +1149,7 @@ class TokenJail(Jail):
                 eli.Basic.LimitFlags = LIMIT_BREAKAWAY_OK | LIMIT_KILL_ON_JOB_CLOSE
                 if not winjobs.SetInformationJobObject(self._inner, 9, ctypes.byref(eli), ctypes.sizeof(eli)):
                     raise _err("inner job limits")
-            self._token = restricted_token(sid, list(extra), dacl_extra, low, restricting)
+            self._token = restricted_token(sid, list(extra))
             self.desktop = None
             if desktop:
                 self._make_desktop()

@@ -314,9 +314,14 @@ if not hasattr(os, "O_NOFOLLOW"):
         if dir_fd is not None:
             return winat.mkdir_at(winat.handle_of(dir_fd), path,
                                   winacl.private_sd(True) if winacl.is_private_mode(mode) else None)
-        # Python itself makes a 0o700 folder private on Windows (same list as winacl.PRIVATE_DIR); every other mode
-        # without group/other bits means the same here
-        return _orig_mkdir(path, 0o700 if winacl.is_private_mode(mode) else mode)
+        # every mode without group/other bits means private here. Python's own 0o700 list (SYSTEM, Administrators,
+        # owner) lacks the deny of task turns (winacl.TURNS_SID: a turn token passes where Administrators pass), so the
+        # new, still empty folder gets winacl.PRIVATE_DIR at once
+        if not winacl.is_private_mode(mode):
+            return _orig_mkdir(path, mode)
+        _orig_mkdir(path, 0o700)
+        winacl.make_private(path, True)
+        return None
 
     # 9. names relative to an open folder (winat.py: NtCreateFile with RootDirectory = the folder handle)
     _orig_unlink, _orig_rmdir = os.unlink, os.rmdir
