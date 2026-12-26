@@ -206,13 +206,27 @@ def kit_sid() -> str:
     return capability_sid("CoherentTurtle.kit")
 
 
-def grant(path: str | os.PathLike, sid: str, rights: str = "M") -> None:
+def granted(path: str | os.PathLike, sid: str) -> bool:
+    """True if the folder's own list names sid (icacls prints capability and container SIDs as SIDs)."""
+    r = subprocess.run(["icacls", str(path)], capture_output=True, text=True, creationflags=CREATE_NO_WINDOW)
+    return r.returncode == 0 and f"{sid}:" in r.stdout
+
+
+def ensure_grant(path: str | os.PathLike, sid: str, rights: str = "RX") -> None:
+    """grant() unless the folder already names sid (one cheap read instead of a walk on every run)."""
+    if not granted(path, sid):
+        grant(path, sid, rights)
+
+
+def grant(path: str | os.PathLike, sid: str, rights: str = "M", recursive: bool = False) -> None:
     """Add an inheritable allow entry for `sid` on a folder (or a file). Windows carries it to what is already inside
     (except private items: their protected lists take no inherited entries, which is the point). rights: "M" modify,
     "RX" read and run. Idempotent; costs a walk of the folder, so callers do it once per folder, not per task."""
     p = str(path)
     spec = f"*{sid}:(OI)(CI){rights}" if os.path.isdir(p) else f"*{sid}:{rights}"
-    r = subprocess.run(["icacls", p, "/grant", spec, "/Q", "/C"], capture_output=True, text=True,
+    # recursive: also on items whose own lists are protected (a check's private scratch copies), via /T
+    r = subprocess.run(["icacls", p, "/grant", spec, "/Q", "/C"] + (["/T"] if recursive else []),
+                       capture_output=True, text=True,
                        creationflags=CREATE_NO_WINDOW)
     if r.returncode != 0:
         raise OSError(f"grant {rights} on {p}: {(r.stdout + r.stderr).strip()[-300:]}")

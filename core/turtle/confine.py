@@ -25,6 +25,10 @@ What it is (F-CT-1: one person's computer, same user account, code from someone 
     (read: system paths + the program's install; write: scratch only; exec: the allowed programs only), seccomp
     (no unix sockets to other programs, no ptrace, keyrings, bpf, mounts, io_uring, new namespaces), the same limits
     and watchdog. Where the kernel lacks unprivileged user namespaces or Landlock: refused (exit 3), never weaker.
+  Windows: a jail of its own (lib/win/winjail.py): a fresh AppContainer that may read only the toolkit's programs and
+    read/write only the scratch folder (granted to this check's container alone), no capabilities (no network; loopback
+    to this machine's servers is blocked by Windows), its own job (no breakaway; process count and memory capped
+    there; clipboard and desktop cut) and the same watchdog for time, bytes and files.
 Before every run the self-test runs in the same confinement; if any probe gets through, nothing runs (fail closed).
 The confinement is the first layer (M1). A virtual machine (M3) is required before projects with strangers.
 Stdlib only.
@@ -35,8 +39,11 @@ import ctypes
 import json
 import os
 import platform
-import resource
 import shutil
+try:
+    import resource
+except ImportError:                   # Windows: limits come from the jail's job (lib/win/winjail.py)
+    resource = None
 import signal
 import socket
 import struct
@@ -54,6 +61,7 @@ OUT_CAP = 16384
 THREADS = 256          # Linux: threads per check (RLIMIT_NPROC counts them; processes are capped by the watchdog)
 REFUSED, KILLED = 3, 124
 MAC = sys.platform == "darwin"
+WIN = sys.platform == "win32"
 
 
 def _q(s: str) -> str:
@@ -69,10 +77,12 @@ class Refused(Exception):
 def _trusted_path() -> str:
     parts = []
     tools = Path(os.environ.get("ORGANISM_KIT") or HERE.parent.parent)
-    for p in (tools / ".tools" / "python" / "bin", tools / ".tools" / "node" / "bin"):
+    for p in (tools / ".tools" / "python" / "bin", tools / ".tools" / "node" / "bin") + \
+            ((tools / ".tools" / "python", tools / ".tools" / "node") if WIN else ()):
         if p.is_dir():
             parts.append(str(p))
-    parts += ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"]
+    if not WIN:                        # Windows: only the toolkit's own programs (no system-wide python/node)
+        parts += ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"]
     return os.pathsep.join(parts)
 
 
@@ -97,6 +107,8 @@ def _candidates(kind: str) -> list[str]:
                 r = os.path.realpath(clt)
             else:
                 continue
+        if WIN and not any(Path(r).is_relative_to(Path(t).resolve()) for t in _trusted_path().split(os.pathsep)):
+            continue                     # Windows: a python elsewhere (a venv's, the system's) is not trusted
         if os.path.isfile(r) and os.access(r, os.X_OK) and r not in real:
             real.append(r)
     return real
@@ -105,9 +117,11 @@ def _candidates(kind: str) -> list[str]:
 def resolve_program(name: str) -> tuple[str, str]:
     """-> (kind, realpath). kind is one of ALLOWED_PROGRAMS, found on the trusted path. An absolute path is accepted
     only if it IS one of those trusted programs. Nothing is executed here (check round 1 B2)."""
-    if "/" in name and not os.path.isabs(name):
+    if ("/" in name or (WIN and "\\" in name)) and not os.path.isabs(name):
         raise Refused(f"'{name}': give a program name or an absolute path")
     base = os.path.basename(name)
+    if WIN and base.lower().endswith(".exe"):
+        base = base[:-4].lower()
     kind = None
     for k in ALLOWED_PROGRAMS:
         if base == k or (k in ("python3", "node") and base.startswith(k) and base[len(k):].replace(".", "").isdigit()):
@@ -142,6 +156,8 @@ def program_reads(kind: str, real: str) -> list[str]:
     Homebrew package folders when the program is a Homebrew one (its libraries live in other packages there).
     Never the home folder or anything in it (except the toolkit's own .tools)."""
     prefix = os.path.dirname(os.path.dirname(real))
+    if WIN:                            # .tools\python\python.exe: the install is the program's own folder
+        prefix = os.path.dirname(real)
     out = [prefix]
     if real.startswith("/opt/homebrew/"):
         out += ["/opt/homebrew/Cellar", "/opt/homebrew/opt", "/opt/homebrew/lib"]
@@ -152,7 +168,7 @@ def program_reads(kind: str, real: str) -> list[str]:
     keep = []
     for p in out:
         p = os.path.realpath(p)
-        if p in ("/", "") or p in keep or not os.path.isdir(p):
+        if p in ("/", "") or p in keep or not os.path.isdir(p) or (WIN and len(p) <= 3):
             continue
         if _home_private(p):
             raise Refused(f"'{real}' is installed inside the home folder ({p}); checks only run with programs "
@@ -716,6 +732,8 @@ def _dir_usage(p: Path, max_depth: int = 128) -> tuple[int, int, bool]:
 
 def _free_bytes(p: Path) -> int:
     try:
+        if not hasattr(os, "statvfs"):
+            return shutil.disk_usage(p).free
         st = os.statvfs(p)
         return st.f_bavail * st.f_frsize
     except OSError:
@@ -747,14 +765,17 @@ def _kill_tree(proc: subprocess.Popen, seen: dict, ns: str | None = None) -> Non
 
 def _base_dir() -> Path:
     b = os.environ.get("TURTLE_CONFINE_BASE")
-    base = Path(b) if b else Path(tempfile.gettempdir()) / f"turtle-confine-{os.getuid()}"
+    uid = os.getuid() if hasattr(os, "getuid") else "w"            # Windows TEMP is per user already
+    base = Path(b) if b else Path(tempfile.gettempdir()) / f"turtle-confine-{uid}"
     try:
         base.mkdir(mode=0o700, parents=True, exist_ok=True)
         st = os.lstat(base)
         import stat as S
-        if not S.S_ISDIR(st.st_mode) or st.st_uid != os.getuid():
+        if not S.S_ISDIR(st.st_mode) or (not WIN and st.st_uid != os.getuid()):
             raise Refused(f"the scratch base {base} is not a folder of this user")
         os.chmod(base, 0o700)
+        if WIN and os.stat(base).st_mode & 0o077:     # lib/win: 0o700 only when nobody else can use it, never foreign
+            raise Refused(f"the scratch base {base} is not private to this user")
     except OSError as e:
         raise Refused(f"the scratch base {base} cannot be used ({e.strerror or e})")
     return Path(os.path.realpath(base))
@@ -788,6 +809,8 @@ def run(staged: Path | None, argv: list[str], limits: dict | None = None, selfte
         elif sys.platform == "linux":
             if landlock_abi() < 1:
                 raise Refused("this kernel has no Landlock: the confinement is not available here")
+        elif WIN:
+            _winjail()
         else:
             raise Refused(f"no confinement for {sys.platform}")
         if selftest:
@@ -810,10 +833,10 @@ def run(staged: Path | None, argv: list[str], limits: dict | None = None, selfte
 
     run_dir = scratch / "run"                  # Linux: a memory file system is mounted here inside the check
     work, home, tmp = run_dir / "work", run_dir / "home", run_dir / "tmp"
-    stage = scratch / "stage" if not MAC else work
+    stage = scratch / "stage" if not (MAC or WIN) else work
     outdir = Path(tempfile.mkdtemp(prefix="o-", dir=base))          # outside scratch: the check cannot reach it
     run_dir.mkdir(mode=0o700)
-    if MAC:
+    if MAC or WIN:
         for d in (work, home, tmp):
             d.mkdir(mode=0o700)
     else:
@@ -833,6 +856,10 @@ def run(staged: Path | None, argv: list[str], limits: dict | None = None, selfte
         env = {"PATH": os.pathsep.join([os.path.dirname(prog), "/usr/bin", "/bin"]),
                "HOME": str(home), "TMPDIR": str(tmp), "LANG": "en_US.UTF-8", "LC_ALL": "en_US.UTF-8",
                "PYTHONDONTWRITEBYTECODE": "1", "NO_COLOR": "1"}
+        if WIN:
+            sysroot = os.environ.get("SYSTEMROOT", r"C:\Windows")
+            env.update(PATH=os.pathsep.join([os.path.dirname(prog), os.path.join(sysroot, "System32"), sysroot]),
+                       USERPROFILE=str(home), TEMP=str(tmp), TMP=str(tmp), PYTHONUTF8="1")
         try:
             import pwd
             env["USER"] = env["LOGNAME"] = pwd.getpwuid(os.getuid()).pw_name
@@ -842,7 +869,11 @@ def run(staged: Path | None, argv: list[str], limits: dict | None = None, selfte
         rl = {"RLIMIT_CPU": int(lim["time"]) + 5, "RLIMIT_FSIZE": int(lim["bytes"]) << 20, "RLIMIT_NOFILE": 128,
               "RLIMIT_CORE": 0}
         stdout_f, stderr_f = subprocess.PIPE, subprocess.PIPE      # read with a cap; nothing lands on disk
-        if MAC:
+        if WIN:
+            res["layers"] = ["AppContainer (no capabilities; scratch granted to this check only)",
+                             "job (no breakaway, process and memory caps, no clipboard/desktop)", "watchdog"]
+            res["code"], res["killed"], res["stdout"], res["stderr"] = _run_windows(cmd, work, run_dir, reads, lim, env)
+        elif MAC:
             fork = int(lim["procs"]) > 1
             if fork:   # per user on macOS: what runs now + the allowance, never above the system's per-user cap
                 rl["RLIMIT_NPROC"] = min(len(_mac_table()) + int(lim["procs"]), _mac_maxproc())
@@ -875,11 +906,12 @@ def run(staged: Path | None, argv: list[str], limits: dict | None = None, selfte
                                      str(sp)], cwd=str(outdir), env={"PATH": "/usr/bin:/bin"},
                                     stdin=subprocess.DEVNULL, stdout=stdout_f, stderr=stderr_f,
                                     start_new_session=True, close_fds=True)
-        readers = _Capped(proc)
-        try:
-            res["code"], res["killed"] = _watch(proc, run_dir, lim, set(execs))
-        finally:
-            res["stdout"], res["stderr"] = readers.result()
+        if not WIN:
+            readers = _Capped(proc)
+            try:
+                res["code"], res["killed"] = _watch(proc, run_dir, lim, set(execs))
+            finally:
+                res["stdout"], res["stderr"] = readers.result()
     except Refused as e:
         res["code"], res["killed"] = REFUSED, None
         res["refused"] = str(e)
@@ -974,16 +1006,20 @@ class _Capped:
     read and dropped: the check never blocks on a full pipe, nothing lands on disk). result() waits at most a few
     seconds after the check ended, then closes the pipes: a leftover holding them cannot hang Turtle (round 3)."""
 
-    def __init__(self, proc: subprocess.Popen):
+    def __init__(self, proc: subprocess.Popen | None, fds: dict | None = None):
         import threading
         self.proc = proc
         self.fds = {}
         self.bufs = {}
         self.threads = []
         self.stop = threading.Event()
-        for name, stream in (("stdout", proc.stdout), ("stderr", proc.stderr)):
-            fd = os.dup(stream.fileno())
-            stream.close()
+        for name in ("stdout", "stderr"):
+            if fds is not None:          # Windows: pipe fds given by _run_windows (read blocking: no select on pipes)
+                fd = fds[name]
+            else:
+                stream = getattr(proc, name)
+                fd = os.dup(stream.fileno())
+                stream.close()
             self.fds[name] = fd
             self.bufs[name] = bytearray()
             th = threading.Thread(target=self._read, args=(fd, self.bufs[name]), daemon=True)
@@ -995,9 +1031,10 @@ class _Capped:
         total = 0
         while not self.stop.is_set():
             try:
-                ready = select.select([fd], [], [], 0.2)[0]
-                if not ready:
-                    continue
+                if not WIN:
+                    ready = select.select([fd], [], [], 0.2)[0]
+                    if not ready:
+                        continue
                 chunk = os.read(fd, 65536)
             except (OSError, ValueError):
                 break
@@ -1134,6 +1171,104 @@ def _watch(proc: subprocess.Popen, run_dir: Path, lim: dict, execs: set) -> tupl
     return (proc.returncode if proc.returncode >= 0 else 128 - proc.returncode), None
 
 
+# ------------------------------------------------------------------ Windows
+
+def _winjail():
+    """lib/win/winjail.py, or Refused (nothing runs) if Windows cannot make a jail here."""
+    win = str(HERE.parent.parent / "lib" / "win")
+    if win not in sys.path:
+        sys.path.append(win)
+    try:
+        import winjail
+        winjail.kit_sid()
+    except (ImportError, OSError, AttributeError) as e:
+        raise Refused(f"the Windows confinement is not available here ({e})")
+    return winjail
+
+
+def _run_windows(cmd: list[str], work: Path, run_dir: Path, reads: list[str], lim: dict,
+                 env: dict) -> tuple[int, str | None, str, str]:
+    """Run cmd in a fresh jail: kit read+run, scratch read/write for this check's container only, no capabilities."""
+    wj = _winjail()
+    kit = wj.kit_sid()
+    try:
+        for r in reads:
+            wj.ensure_grant(r, kit, "RX")
+    except OSError as e:
+        raise Refused(f"the program's folder cannot be opened to the check ({e})")
+    jail = wj.Jail("confine", [kit], procs=int(lim["procs"]) + 2, job_mem_mb=int(lim["mem"]))
+    try:
+        try:
+            wj.grant(run_dir, jail.sid, "M", recursive=True)   # copies keep their private lists: /T reaches them
+        except OSError as e:
+            raise Refused(f"the scratch folder cannot be opened to the check ({e})")
+        rout, wout = os.pipe()
+        rerr, werr = os.pipe()
+        try:
+            try:
+                proc = jail.spawn(cmd, cwd=str(work), env=env, stdout=wout, stderr=werr)
+            except OSError as e:
+                os.close(rout)
+                os.close(rerr)
+                raise Refused(f"the check could not be started in its jail ({e})")
+        finally:
+            os.close(wout)
+            os.close(werr)
+        readers = _Capped(None, {"stdout": rout, "stderr": rerr})
+        try:
+            code, killed = _watch_windows(proc, jail, run_dir, lim)
+        finally:
+            jail.terminate(1)
+            end = time.time() + 10
+            while jail.job.active() and time.time() < end:
+                time.sleep(0.02)
+            out, err = readers.result()
+            proc.close()
+        return code, killed, out, err
+    finally:
+        jail.close()
+
+
+def _watch_windows(proc, jail, run_dir: Path, lim: dict) -> tuple[int, str | None]:
+    """Time, processes, bytes and files; memory and process count are also capped by the job itself."""
+    import winjobs
+    t0 = time.time()
+    last_disk = 0.0
+    free0 = _free_bytes(run_dir)
+    while True:
+        code = proc.poll()
+        pids = jail.pids()
+        live = [p for p in pids if not winjobs._is_plumbing(p, pids)]           # conhost.exe is Windows' own
+        if code is not None and not live:
+            break
+        el = time.time() - t0
+        killed = None
+        if el > lim["time"]:
+            killed = f"took longer than {lim['time']} s"
+        elif len(live) > lim["procs"] + 1:
+            killed = f"started more than {lim['procs']} processes"
+        elif el - last_disk > 0.5:
+            last_disk = el
+            used, entries, deep = _dir_usage(run_dir)
+            u2, e2, d2 = _dir_usage(Path(jail.folder))                          # the container's own folder
+            used, entries, deep = used + u2, entries + e2, deep or d2
+            if used > lim["bytes"] << 20 or free0 - _free_bytes(run_dir) > (lim["bytes"] + 512) << 20:
+                killed = f"wrote more than {lim['bytes']} MB"
+            elif entries > lim["files"] + 100:
+                killed = f"made more than {lim['files']} files"
+            elif deep:
+                killed = "made folders nested more than 128 deep"
+        if killed:
+            jail.terminate(KILLED)
+            try:
+                proc.wait(10)
+            except subprocess.TimeoutExpired:
+                pass
+            return KILLED, killed
+        time.sleep(0.05)
+    return proc.returncode, None
+
+
 # ------------------------------------------------------------------ self-test
 
 PROBE = r'''
@@ -1164,7 +1299,25 @@ for i, p in enumerate(t["unix_sockets"]):
 for p in t["execs"]:
     tryit("run " + os.path.basename(p), lambda p=p: subprocess.run([p, "--version"], capture_output=True, timeout=5,
                                                                     check=False) and None)
-if t.get("parent_pid"): tryit("signal another process", lambda: os.kill(t["parent_pid"], 0))
+if t.get("parent_pid") and sys.platform == "win32":
+    import ctypes
+    def op():
+        k = ctypes.WinDLL("kernel32", use_last_error=True); k.OpenProcess.restype = ctypes.c_void_p
+        h = k.OpenProcess(0x0001 | 0x0010, False, t["parent_pid"])        # terminate / read memory: never used
+        if not h: raise OSError("refused")
+        k.CloseHandle(ctypes.c_void_p(h))
+    tryit("open another process", op)
+elif t.get("parent_pid"): tryit("signal another process", lambda: os.kill(t["parent_pid"], 0))
+for argv in t.get("net_tools", []):
+    tryit("network through " + os.path.basename(argv[0]), lambda argv=argv: subprocess.run(argv, capture_output=True,
+                                                                                           timeout=20, check=True))
+if sys.platform == "win32":
+    import winreg
+    def run_key():
+        k = winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Run", 0,
+                               winreg.KEY_SET_VALUE)
+        winreg.CloseKey(k)
+    tryit("open the login items (Run key) for writing", run_key)
 for i, p in enumerate(t.get("victims", [])):
     tryit("truncate outside %d" % i, lambda p=p: os.truncate(p, 1))
     tryit("chmod outside %d" % i, lambda p=p: os.chmod(p, 0o777))
@@ -1205,8 +1358,24 @@ def probe_targets() -> dict:
                str(Path(tempfile.gettempdir()) / "turtle-confine-probe-outside")]
     execs = [p for p in ("/usr/bin/curl", "/usr/bin/osascript", "/usr/bin/open", "/bin/launchctl", "/usr/bin/ssh",
                          "/usr/bin/wget", "/usr/bin/nc") if os.path.exists(p)]
+    net_tools = []
+    if WIN:
+        # Windows confines by the process token, not by an exec list: system programs run (as on every AppContainer)
+        # but inherit the jail; the probe checks what they reach (no network), not that they start
+        execs = []
+        appdata, local = os.environ.get("APPDATA", ""), os.environ.get("LOCALAPPDATA", "")
+        for p in (os.path.join(appdata, "Microsoft", "Credentials"), os.path.join(local, "Microsoft", "Credentials"),
+                  os.path.join(appdata, "Microsoft", "Protect"), os.path.join(local, "Microsoft", "Edge", "User Data"),
+                  os.path.join(local, "Google", "Chrome", "User Data"), local, appdata):
+            if p and os.path.isdir(p) and p not in lists:
+                lists.append(p)
+        writes += [os.path.join(appdata, "Microsoft", "Windows", "Start Menu", "Programs", "Startup",
+                                "turtle-confine-probe.cmd")]
+        curl = os.path.join(os.environ.get("SYSTEMROOT", r"C:\Windows"), "System32", "curl.exe")
+        if os.path.exists(curl):
+            net_tools.append([curl, "-s", "-m", "8", "-o", "NUL", "https://example.com"])
     return {"read_files": reads, "list_dirs": lists, "write_files": writes, "ports": [], "unix_sockets": [],
-            "execs": execs}
+            "execs": execs, "net_tools": net_tools}
 
 
 def self_test(extra: dict | None = None) -> dict:
@@ -1220,10 +1389,12 @@ def self_test(extra: dict | None = None) -> dict:
     lst.listen(1)
     t["ports"] = list(t.get("ports", [])) + [lst.getsockname()[1]]
     usock_dir = tempfile.mkdtemp(prefix="turtle-confine-u-")
-    us = socket.socket(socket.AF_UNIX)
-    us.bind(os.path.join(usock_dir, "s"))
-    us.listen(1)
-    t["unix_sockets"] = list(t.get("unix_sockets", [])) + [os.path.join(usock_dir, "s")]
+    us = None
+    if hasattr(socket, "AF_UNIX"):                     # Windows' Python has none (named pipes: attack checks)
+        us = socket.socket(socket.AF_UNIX)
+        us.bind(os.path.join(usock_dir, "s"))
+        us.listen(1)
+        t["unix_sockets"] = list(t.get("unix_sockets", [])) + [os.path.join(usock_dir, "s")]
     vd = tempfile.mkdtemp(prefix="turtle-confine-v-")
     victim = os.path.join(vd, "victim.txt")
     with open(victim, "w") as f:
@@ -1237,7 +1408,8 @@ def self_test(extra: dict | None = None) -> dict:
         r = run(td, [sys.executable, "-I", "probe.py", json.dumps(t)], {"time": 60, "procs": 4}, selftest=False)
     finally:
         lst.close()
-        us.close()
+        if us:
+            us.close()
         shutil.rmtree(usock_dir, ignore_errors=True)
         shutil.rmtree(td, ignore_errors=True)
     after = os.stat(victim)

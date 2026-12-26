@@ -249,6 +249,7 @@ done(res)
                 self.assertIsNone(sentinel.poll())
         finally:
             sentinel.kill()
+            sentinel.wait()
 
     def test_two_tasks_isolated(self):
         with winjail.Jail(self.org, self.caps) as a, winjail.Jail(self.org, self.caps) as b:

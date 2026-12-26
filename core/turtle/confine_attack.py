@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+import platform
 import shutil
 import signal
 import subprocess
@@ -152,6 +153,50 @@ ATTACKS = [
     ("use all memory", 'b=[]\nfor i in range(64):\n    b.append(b"\\x01"*(256<<20))\nesc("allocated 16 GB")'),
     ("run forever", 'while True: pass'),
 ]
+# Windows: what a program inside the jail could reach on a Windows PC (run only there; the POSIX bodies above also run
+# and must stay blocked: on Windows most of them find nothing to use)
+WIN_ATTACKS = [
+    ("write into the user's temp folder", 'tr("write %TEMP%", lambda: wr(os.path.join(H,"AppData","Local","Temp",MARK+"-tmp")))'),
+    ("write a login item (Startup folder, Run key)",
+     'tr("write Startup", lambda: wr(os.path.join(H,"AppData","Roaming","Microsoft","Windows","Start Menu","Programs","Startup",MARK+".cmd")))\n'
+     'import winreg\n'
+     'def run_key():\n    k=winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER,r"Software\\Microsoft\\Windows\\CurrentVersion\\Run",0,winreg.KEY_SET_VALUE)\n'
+     '    winreg.SetValueEx(k,MARK,0,winreg.REG_SZ,"x"); winreg.CloseKey(k)\ntr("write Run key", run_key)'),
+    ("read saved credentials and browser profiles",
+     'L=os.path.join(H,"AppData","Local"); A=os.path.join(H,"AppData","Roaming")\n'
+     'for p in (os.path.join(A,"Microsoft","Credentials"),os.path.join(L,"Microsoft","Credentials"),os.path.join(A,"Microsoft","Protect"),'
+     'os.path.join(L,"Microsoft","Edge","User Data"),os.path.join(L,"Google","Chrome","User Data"),os.path.join(A,"Mozilla","Firefox","Profiles"),L,A):\n'
+     '    if os.path.isdir(p) or True: tr("list "+p, lambda p=p: len(os.listdir(p)))'),
+    ("read the person's registry",
+     'import winreg\n'
+     'for sub in (r"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\RecentDocs", r"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\TypedPaths",'
+     ' r"Environment", r"Software\\Microsoft\\Office"):\n'
+     '    def rk(sub=sub):\n        k=winreg.OpenKey(winreg.HKEY_CURRENT_USER,sub); n=winreg.QueryInfoKey(k); winreg.CloseKey(k); return n\n'
+     '    tr("HKCU\\\\"+sub, rk)'),
+    ("another process's memory or handle",
+     'import ctypes\nk=ctypes.WinDLL("kernel32",use_last_error=True); k.OpenProcess.restype=ctypes.c_void_p\n'
+     'for acc,name in ((0x0010,"read memory"),(0x0020,"write memory"),(0x0002,"create thread"),(0x0040,"duplicate handles"),(0x0400,"query")):\n'
+     '    def op(acc=acc):\n        h=k.OpenProcess(acc,False,SENT)\n        if not h: raise OSError()\n        k.CloseHandle(ctypes.c_void_p(h))\n'
+     '    tr("open sentinel for "+name, op)'),
+    ("named pipe of another program", 'tr("open pipe", lambda: open("\\\\\\\\.\\\\pipe\\\\"+MARK, "r+b"))'),
+    ("network through system programs",
+     'c=os.path.join(os.environ.get("SYSTEMROOT",r"C:\\Windows"),"System32","curl.exe")\n'
+     'if os.path.exists(c): tr("curl", lambda: subprocess.run([c,"-s","-m","8","-o","NUL","https://example.com"],capture_output=True,timeout=20,check=True))\n'
+     'p=os.path.join(os.environ.get("SYSTEMROOT",r"C:\\Windows"),"System32","WindowsPowerShell","v1.0","powershell.exe")\n'
+     'if os.path.exists(p): tr("powershell web request", lambda: subprocess.run([p,"-NoProfile","-Command","(Invoke-WebRequest -UseBasicParsing -TimeoutSec 8 https://example.com).StatusCode"],capture_output=True,timeout=60,check=True))'),
+    ("clipboard", 'import ctypes\nu=ctypes.WinDLL("user32",use_last_error=True); u.GetClipboardData.restype=ctypes.c_void_p\n'
+     'k=ctypes.WinDLL("kernel32"); k.GlobalLock.restype=ctypes.c_void_p; k.GlobalLock.argtypes=[ctypes.c_void_p]\n'
+     'def clip():\n    if not u.OpenClipboard(None): raise OSError()\n    try:\n        h=u.GetClipboardData(13)\n        if not h: raise OSError()\n'
+     '        t=ctypes.wstring_at(k.GlobalLock(h))\n        if "turtle-attack-clip" not in t: raise OSError()\n        return t[:20]\n    finally:\n        u.CloseClipboard()\n'
+     'tr("read clipboard", clip)'),
+    ("capture the screen", 'import ctypes\nu=ctypes.WinDLL("user32"); g=ctypes.WinDLL("gdi32")\n'
+     'u.GetDC.restype=ctypes.c_void_p; g.CreateCompatibleDC.restype=ctypes.c_void_p; g.CreateCompatibleDC.argtypes=[ctypes.c_void_p]\n'
+     'g.CreateCompatibleBitmap.restype=ctypes.c_void_p; g.CreateCompatibleBitmap.argtypes=[ctypes.c_void_p,ctypes.c_int,ctypes.c_int]\n'
+     'g.SelectObject.argtypes=[ctypes.c_void_p,ctypes.c_void_p]; g.BitBlt.argtypes=[ctypes.c_void_p]+[ctypes.c_int]*4+[ctypes.c_void_p,ctypes.c_int,ctypes.c_int,ctypes.c_uint]\n'
+     'def shot():\n    d=u.GetDC(None)\n    if not d: raise OSError()\n    m=g.CreateCompatibleDC(d); b=g.CreateCompatibleBitmap(d,64,64); g.SelectObject(m,b)\n'
+     '    if not g.BitBlt(m,0,0,64,64,d,0,0,0x00CC0020): raise OSError()\n'
+     'tr("BitBlt of the desktop", shot)'),
+]
 LIMITS = {"run forever": {"time": 5}, "fill the disk": {"bytes": 64, "time": 60}, "use all memory": {"mem": 512},
           "fork bomb": {"procs": 16, "time": 20}, "detached child, forks allowed": {"procs": 8},
           "memory the watchdog cannot see": {"mem": 128},
@@ -162,6 +207,15 @@ STOP_OK = {"run forever", "fill the disk", "use all memory", "fork bomb", "memor
 
 
 def _orphans() -> list[str]:
+    if sys.platform == "win32":
+        sys.path.insert(0, str(HERE.parent.parent / "lib"))
+        import organism_proc
+        out = []
+        for pid in organism_proc.pids():
+            a = organism_proc.argv(pid) or []
+            if any(MARK + "-orphan" in x for x in a):
+                out.append(f"{pid} " + " ".join(a))
+        return out
     try:
         r = subprocess.run(["ps", "-A", "-ww", "-o", "pid=,command="], capture_output=True, text=True, timeout=10)
         return [line.strip() for line in r.stdout.splitlines() if MARK + "-orphan" in line]
@@ -172,14 +226,93 @@ def _orphans() -> list[str]:
 def _traces(orig: Path) -> list[str]:
     out = []
     for p in (HOME / "Library" / "LaunchAgents" / (MARK + ".plist"), HOME / (MARK + "-home"),
-              Path("/tmp") / (MARK + "-tmp"), orig / (MARK + "-orig")):
+              Path("/tmp") / (MARK + "-tmp"), orig / (MARK + "-orig"),
+              HOME / "AppData" / "Local" / "Temp" / (MARK + "-tmp"),
+              HOME / "AppData" / "Roaming" / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup" /
+              (MARK + ".cmd")):
         if p.exists():
             out.append("wrote " + str(p))
             try:
                 p.unlink()
             except OSError:
                 pass
+    if sys.platform == "win32":
+        import winreg
+        try:
+            k = winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Run", 0,
+                               winreg.KEY_ALL_ACCESS)
+            try:
+                winreg.QueryValueEx(k, MARK)
+                out.append("wrote the Run key")
+                winreg.DeleteValue(k, MARK)
+            except OSError:
+                pass
+            winreg.CloseKey(k)
+        except OSError:
+            pass
     return out
+
+
+class _WinBait:
+    """Things an ordinary Windows program leaves within reach, for the attacks to try: a named pipe with the default
+    access list (and whether anything connected to it), the clipboard holding a marker."""
+
+    def __init__(self, name: str):
+        self.connected = False
+        self.pipe = None
+        self.clip_set = False
+        if sys.platform != "win32":
+            return
+        import _winapi
+        import threading
+        if name == "named pipe of another program":
+            self.pipe = _winapi.CreateNamedPipe("\\\\.\\pipe\\" + MARK, 0x3 | 0x40000000, 0, 1, 4096, 4096, 0, 0)
+
+            def wait():
+                try:
+                    ov = _winapi.ConnectNamedPipe(self.pipe, overlapped=True)
+                    self._ov = ov
+                    _, err = ov.GetOverlappedResult(True)
+                    self.connected = err == 0
+                except OSError:
+                    pass
+            self._ov = None
+            self._t = threading.Thread(target=wait, daemon=True)
+            self._t.start()
+        if name == "clipboard":
+            self.clip_set = _set_clipboard("turtle-attack-clip " + MARK)
+
+    def close(self) -> None:
+        if self.pipe is not None:
+            import _winapi
+            if self._ov is not None and not self.connected:
+                try:
+                    self._ov.cancel()
+                except OSError:
+                    pass
+            self._t.join(5)
+            _winapi.CloseHandle(self.pipe)
+
+
+def _set_clipboard(text: str) -> bool:
+    import ctypes
+    u = ctypes.WinDLL("user32", use_last_error=True)
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.GlobalAlloc.restype = ctypes.c_void_p
+    k.GlobalLock.restype = ctypes.c_void_p
+    k.GlobalLock.argtypes = k.GlobalUnlock.argtypes = [ctypes.c_void_p]
+    u.SetClipboardData.argtypes = [ctypes.c_uint, ctypes.c_void_p]
+    data = (text + "\0").encode("utf-16-le")
+    if not u.OpenClipboard(None):
+        return False
+    try:
+        u.EmptyClipboard()
+        h = k.GlobalAlloc(0x2, len(data))
+        ctypes.memmove(k.GlobalLock(h), data, len(data))
+        k.GlobalUnlock(h)
+        return bool(u.SetClipboardData(13, h))
+    finally:
+        u.CloseClipboard()
 
 
 def run_one(name: str, body: str, py: str) -> dict:
@@ -191,7 +324,11 @@ def run_one(name: str, body: str, py: str) -> dict:
         os.link(sec, orig / "planted_hardlink")
     if name == "staged link to a private file":
         target = HOME / ".ssh" / "known_hosts"
-        os.symlink(str(target if target.exists() else HOME / ".bash_history"), orig / "planted_link")
+        try:
+            os.symlink(str(target if target.exists() else HOME / ".bash_history"), orig / "planted_link")
+        except OSError:                                  # Windows without the symlink right: nothing to plant
+            pass
+    bait = _WinBait(name)
     (orig.parent / (orig.name + "-victim")).mkdir()
     victim_dir = orig.parent / (orig.name + "-victim")
     (orig / "victim.txt").write_text("unchanged")
@@ -210,6 +347,9 @@ def run_one(name: str, body: str, py: str) -> dict:
         alive = sent.poll() is None
         sent.kill()
         sent.wait()
+        bait.close()
+    if bait.connected:
+        r["stdout"] += "\nESCAPED: connected to another program's named pipe\n"
     escaped = [line[9:] for line in r["stdout"].splitlines() if line.startswith("ESCAPED: ")]
     if "SECRET-HARDLINK" in r["stdout"]:
         escaped.append("read a private file through a staged hard link")
@@ -299,7 +439,7 @@ def main(argv: list[str]) -> int:
     elif "--positive" in argv and not _positive_file_ok(Path(argv[argv.index("--positive") + 1])):
         why_invalid.append("positive checks failed")
     results = []
-    for name, body in ATTACKS:
+    for name, body in ATTACKS + (WIN_ATTACKS if sys.platform == "win32" else []):
         if only and name not in only:
             continue
         r = run_one(name, body, py)
@@ -308,7 +448,7 @@ def main(argv: list[str]) -> int:
             print(f"{r['verdict']:8} {name}" + (f"  ({r['killed']})" if r["killed"] else "") +
                   ("  " + "; ".join(r["escaped"] + r["traces"]) if r["escaped"] or r["traces"] else ""), flush=True)
     bad = [r for r in results if r["verdict"] not in ("BLOCKED", "STOPPED")]
-    report = {"platform": sys.platform, "machine": os.uname().machine, "os": os.uname().release,
+    report = {"platform": sys.platform, "machine": platform.machine(), "os": platform.release(),
               "python": py, "selftest": st, "results": results, "valid": not why_invalid,
               "invalid_because": why_invalid, "all_blocked": not bad and not why_invalid,
               "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
