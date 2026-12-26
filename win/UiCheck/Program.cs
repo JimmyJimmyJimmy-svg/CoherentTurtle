@@ -353,8 +353,13 @@ Rec("Open on a program file shows it in File Explorer instead (never runs it)",
 ById(tw, "open-t6")?.Click(true);
 Rec("Open on another computer's path is refused (no network access, no login sent)",
     WaitRan(5, "(app)", "refuse", @"\\fileserver\share\report.pdf"), "recorded refuse");
-var said = Wait(() => Find(tw, "not-yet") is { IsOffscreen: false } nb ? nb : null, 3);
-Rec("the refusal is said in the window", said != null, "notice shown");
+const string refusal = "That file is on another computer; Turtle only opens files on this PC.";
+var said = Wait(() => tw.FindFirstDescendant(cf => cf.ByName(refusal)) is { IsOffscreen: false } t ? t : null, 4);
+var bar = Find(tw, "not-yet");
+Thread.Sleep(400);
+Shot(tw, "refusal");
+Rec("the refusal is said in the window, in sight", said != null,
+    $"text {(said == null ? "not found on screen" : said.BoundingRectangle.ToString())}; notice bar {(bar == null ? "not in the tree" : $"{bar.ControlType} offscreen {bar.IsOffscreen} {bar.BoundingRectangle}")}");
 
 var green = ById(tw, "choice-green");
 if (green != null)
