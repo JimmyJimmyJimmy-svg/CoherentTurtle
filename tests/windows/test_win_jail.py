@@ -314,10 +314,11 @@ sys.path.insert(0, {str(KIT / 'lib' / 'win')!r})
 import winjail
 j = winjail.Jail({self.org!r}, {self.caps!r}, records={str(recs)!r})
 open({str(self.base / 'holder_name.txt')!r}, 'w').write(j.name)
-p = j.spawn([sys.executable, '-I', '-S', '-c', "import time\nwhile True:\n open(r'{beat}','w').write(str(time.time())); time.sleep(0.05)"],
-            env={{'SYSTEMROOT': os.environ['SYSTEMROOT']}})
+p = j.spawn([sys.executable, '-I', '-S', {str(self.work / 'beat.py')!r}], env={{'SYSTEMROOT': os.environ['SYSTEMROOT']}})
 time.sleep(600)
 """)
+        (self.work / "beat.py").write_text(
+            "import time\nwhile True:\n    open(" + repr(str(beat)) + ", 'w').write(str(time.time())); time.sleep(0.05)\n")
         h = subprocess.Popen([PY, str(holder)])
         try:
             self.assertTrue(wait_for(beat.exists, 30))
@@ -377,9 +378,13 @@ done(sys.argv[1])
     def test_bridge_forward_stream_and_speed(self):
         model = _stream_server()
         direct = _client_measure(model)
+        os.environ["TURTLE_JAIL_DEBUG"] = "1"
+        rlog = open(self.base / "relay_fwd.log", "w")
         with winjail.Jail(self.org, self.caps) as j:
-            m = j.bridge(PY, {model: 0})
+            m = j.bridge(PY, {model: 0}, log=rlog)
             _, r = self.run_child(j, CLIENT, args=(m[model],), wait=180)
+        rlog.close()
+        r["_relay_log"] = (self.base / "relay_fwd.log").read_text()[-600:]
         RESULTS["bridge_forward"] = {"direct_outside": direct, "through_bridge": r}
         self.assertEqual(r.get("bulk_ok"), True, r)
         self.assertEqual(r.get("tokens"), 2000, r)
@@ -387,8 +392,11 @@ done(sys.argv[1])
         self.assertLess(r["token_latency_ms_p50"], 100, r)            # streaming works at all (speed is recorded)
 
     def test_bridge_reverse(self):
+        os.environ["TURTLE_JAIL_DEBUG"] = "1"
+        rlog = open(self.base / "relay_rev.log", "w")
+        self.addCleanup(lambda: print("relay_rev.log:", (self.base / "relay_rev.log").read_text()[-600:]))
         with winjail.Jail(self.org, self.caps) as j:
-            j.bridge(PY, {}, reverse=True)
+            j.bridge(PY, {}, reverse=True, log=rlog)
             _, _ = self.run_child(j, r'''
 import http.server, threading
 class H(http.server.BaseHTTPRequestHandler):

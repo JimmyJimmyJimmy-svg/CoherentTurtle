@@ -704,7 +704,7 @@ class Jail:
         return rf"\\.\pipe\coherent-turtle-{secrets.token_hex(12)}-{kind}"
 
     def bridge(self, python: str, forwards: dict[int, int] | None = None, reverse: bool = False,
-               pool: int = 4, timeout: float = 30) -> dict[int, int]:
+               pool: int = 4, timeout: float = 30, log=None) -> dict[int, int]:
         """Start the relay inside the jail. forwards: {outside port: inside port or 0}; returns {outside: inside}.
         reverse=True lets expose() reach the task's servers. python: an interpreter the container may run (kit)."""
         spec = {"forward": [], "reverse": None, "ready": os.path.join(self.temp, f"relay-{secrets.token_hex(4)}.json")}
@@ -724,7 +724,9 @@ class Jail:
             json.dump(spec, f)
         env = {k: os.environ[k] for k in ("SYSTEMROOT", "WINDIR", "PATH") if k in os.environ}
         env.update(TEMP=self.temp, TMP=self.temp)
-        self._relay = self.spawn([python, "-I", "-S", str(HERE / "jailrelay.py"), spec_path], env=env)
+        if os.environ.get("TURTLE_JAIL_DEBUG"):
+            env["TURTLE_JAIL_DEBUG"] = "1"
+        self._relay = self.spawn([python, "-I", "-S", str(HERE / "jailrelay.py"), spec_path], env=env, stderr=log)
         end = time.time() + timeout
         while not os.path.exists(spec["ready"]):
             if self._relay.poll() is not None:

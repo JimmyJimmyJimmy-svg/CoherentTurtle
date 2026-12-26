@@ -21,6 +21,7 @@ from two threads, which would deadlock a duplex copy.
 from __future__ import annotations
 
 import json
+import os
 import socket
 import sys
 import threading
@@ -32,6 +33,12 @@ except ImportError:                                   # imported on other system
     _winapi = None
 
 CHUNK = 65536
+DEBUG = bool(os.environ.get("TURTLE_JAIL_DEBUG"))
+
+
+def _say(what: str, e: BaseException) -> None:
+    if DEBUG:
+        print(f"jailrelay: {what}: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
 ERROR_PIPE_BUSY = 231
 FILE_FLAG_OVERLAPPED = 0x40000000
 # read data, write data, read attributes, synchronize: never GENERIC_WRITE (on a pipe that includes creating instances
@@ -78,7 +85,8 @@ class PipeEnd:
         """Up to n bytes; b'' at the end (the other side closed, or this end was closed)."""
         try:
             ov, res = self._io(lambda: _winapi.ReadFile(self.h, n, overlapped=True))
-        except OSError:
+        except OSError as e:
+            _say("pipe read", e)
             return b""
         if ov is None or res[1] not in (0, 234):       # 234 ERROR_MORE_DATA (message mode only)
             return b""
@@ -90,7 +98,8 @@ class PipeEnd:
             chunk = bytes(view)
             try:
                 ov, res = self._io(lambda: _winapi.WriteFile(self.h, chunk, overlapped=True))
-            except OSError:
+            except OSError as e:
+                _say("pipe write", e)
                 return False
             if ov is None or res[1] or not res[0]:
                 return False
@@ -211,7 +220,8 @@ def serve_forward(port: int, pipe_name: str) -> socket.socket:
 def _forward_one(c: socket.socket, pipe_name: str) -> None:
     try:
         p = open_client(pipe_name)
-    except OSError:
+    except OSError as e:
+        _say("open forward pipe", e)
         c.close()
         return
     pump(c, p)
@@ -222,7 +232,8 @@ def reverse_worker(pipe_name: str, stop: threading.Event) -> None:
     while not stop.is_set():
         try:
             p = open_client(pipe_name, timeout=3600)
-        except OSError:
+        except OSError as e:
+            _say("open reverse pipe", e)
             time.sleep(0.5)
             continue
         head = b""
