@@ -265,7 +265,12 @@ def seed(bin_: str, config_dir: Path | None = None, cwd: Path | None = None) -> 
         try:
             if d == dirs[0]:
                 d.mkdir(mode=0o700, parents=True, exist_ok=True)
-            fd = os.open(d, os.O_RDONLY)          # the lock is on the folder itself: no lock file in a project's
+            if os.name == "nt":                   # Windows cannot lock a folder: a lock file named from it, in temp
+                lk_name = hashlib.sha256(str(d.resolve()).lower().encode()).hexdigest()[:16]
+                fd = os.open(Path(tempfile.gettempdir()) / f"opencode-seed-{lk_name}.lock", os.O_RDWR | os.O_CREAT,
+                             0o600)
+            else:
+                fd = os.open(d, os.O_RDONLY)      # the lock is on the folder itself: no lock file in a project's
             try:                                  # .opencode for git to pick up (check round test.2)
                 fcntl.flock(fd, fcntl.LOCK_EX)
                 for old in d.glob(".node_modules.seed-*"):      # left by a session stopped mid-copy

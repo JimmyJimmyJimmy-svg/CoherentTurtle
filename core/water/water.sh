@@ -183,6 +183,13 @@ exec 9>"$ROOT/.organism/run/water.lock"
 # flock(1) and setsid(1) are util-linux; where they are missing (macOS) lib/portable.py does the same through Python
 if command -v flock >/dev/null 2>&1 && [[ -z "${ORGANISM_FORCE_PORTABLE:-}" ]]; then
   flock -w 30 -x 9 || die "another start of this organism is stuck holding water.lock (30 s)" 6
+elif [[ "${OSTYPE:-}" == msys* || "${OSTYPE:-}" == cygwin* ]]; then
+  # Windows: a native Python cannot use this shell's descriptor 9, and the lock would end with it; a holder keeps
+  # the lock until this shell (its Windows pid) ends (lib/portable.py hold)
+  $PY "$KIT/lib/portable.py" hold "$ROOT/.organism/run/water.lock" "$(cat /proc/$$/winpid)" 30 "$TMPD/lock.ok" \
+    </dev/null >/dev/null 2>&1 &
+  for _ in $(seq 1 330); do [[ -e "$TMPD/lock.ok" || -e "$TMPD/lock.ok.fail" ]] && break; sleep 0.1; done
+  [[ -e "$TMPD/lock.ok" ]] || die "another start of this organism is stuck holding water.lock (30 s)" 6
 else
   $PY "$KIT/lib/portable.py" flock 9 30 || die "another start of this organism is stuck holding water.lock (30 s)" 6
 fi
