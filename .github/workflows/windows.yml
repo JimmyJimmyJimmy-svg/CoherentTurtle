@@ -92,6 +92,12 @@ jobs:
           path: ${{ runner.temp }}/w4
           if-no-files-found: ignore
 
+      - name: W4c MSYS2 bash inside a turn's jail (measurement, not a gate)
+        if: success() || failure()
+        continue-on-error: true
+        run: |
+          & $env:PINNED_PY -B tests/windows/measure_msys_jail.py "$PWD"
+
       - name: W1 environment-read measurement (not a gate; test_win_jobs flake)
         if: success() || failure()
         continue-on-error: true
