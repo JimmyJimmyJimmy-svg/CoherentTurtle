@@ -1,0 +1,52 @@
+# windows: the Windows 11 port of Coherent Turtle (plan: WINDOWS_PORT_PLAN.md, stages W0-W10). Runs on pushes of the
+# Windows work branch only, never on tags (nothing here publishes). GitHub's windows-latest is Windows Server 2025 in a
+# VM without a GPU: it proves the software and gives CPU numbers, never a GPU verdict.
+# W0 (this stage): the baseline. It records what of the toolkit runs on Windows as it is; it is a measurement, so the
+# test step does not fail on test failures. Later stages turn each suite into a gate as it is made to pass.
+name: windows
+permissions:
+  contents: read
+on:
+  workflow_dispatch:
+  push:
+    branches: [win-022]
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  baseline:
+    runs-on: windows-latest
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Machine
+        run: |
+          Get-ComputerInfo -Property OsName,OsVersion,OsBuildNumber,CsNumberOfLogicalProcessors,CsTotalPhysicalMemory | Format-List
+          Get-CimInstance Win32_VideoController | Format-List Name,DriverVersion,AdapterCompatibility
+          Get-PSDrive C | Format-List Used,Free
+
+      - name: Pinned Python (tools.lock windows-x64, sha256 checked)
+        run: |
+          $py = python tests/windows/fetch_tools.py "$PWD"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          & $py -V
+          "PINNED_PY=$py" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: W0 baseline (measurement; records failures, does not gate on them)
+        run: |
+          & $env:PINNED_PY -B tests/windows/baseline.py "$PWD" "$env:RUNNER_TEMP/w0" --python "$env:PINNED_PY" --jobs 4
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          Get-Content "$env:RUNNER_TEMP/w0/baseline.md" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+
+      - name: Upload baseline
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-w0-baseline
+          path: ${{ runner.temp }}/w0
+          if-no-files-found: error
