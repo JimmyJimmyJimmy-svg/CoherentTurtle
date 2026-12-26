@@ -841,9 +841,13 @@ def key_put(provider: str, secret: str):
         raise Refused("keys are connected by you in Settings, not by a task")
     if app_keys():
         return                     # the app keeps it in its own Keychain item after this command says it is good
-    if WIN:                        # Windows Credential Manager (this PC only, no prompt); a task cannot reach it (W5)
+    if WIN:
+        # Windows Credential Manager (this PC only, no prompt). A task in a Windows jail cannot read it (measured, W5);
+        # an UNJAILED process of the person can, so turns must run jailed on Windows (W4 gate) before this is relied on
         try:
             _winsecret().cred_put(_target(provider), secret.encode())
+        except ValueError:
+            raise Refused("that key is longer than Windows Credential Manager keeps (2560 bytes)")
         except OSError as e:
             raise Refused(f"Windows Credential Manager did not store the key ({e.strerror or e})")
         if key_get(provider) != secret:
@@ -884,9 +888,16 @@ def _legacy_get(provider: str) -> str | None:
     if WIN:
         try:
             v = _winsecret().cred_get(_target(provider))
-        except OSError:
+        except OSError as e:           # e.g. a logon without a credential store (SSH, scheduled task): say why
+            print(f"router: Windows Credential Manager could not be read ({e.strerror or e})", file=sys.stderr)
             return None
-        return v.decode() if v else None
+        if not v:
+            return None
+        try:                           # an item edited in Windows' own screen may come back as UTF-16 or anything:
+            return _clean_key(v.decode("utf-8"))      # never hand on bytes that are not a key (review W5 m2)
+        except (UnicodeDecodeError, Refused):
+            print("router: the stored key is not in Turtle's format; connect it again in Settings", file=sys.stderr)
+            return None
     r = subprocess.run(["/usr/bin/security", "find-generic-password", "-s", KEYCHAIN_SERVICE, "-a", provider, "-w"],
                        capture_output=True, text=True, timeout=30)
     return (r.stdout.strip() or None) if r.returncode == 0 else None
@@ -919,8 +930,8 @@ def _legacy_delete(provider: str) -> bool:
     if WIN:
         try:
             return _winsecret().cred_delete(_target(provider))
-        except OSError:
-            return False
+        except OSError as e:
+            raise Refused(f"Windows Credential Manager did not delete the key ({e.strerror or e})")
     if sys.platform != "darwin":
         return False
     r = subprocess.run(["/usr/bin/security", "delete-generic-password", "-s", KEYCHAIN_SERVICE, "-a", provider],

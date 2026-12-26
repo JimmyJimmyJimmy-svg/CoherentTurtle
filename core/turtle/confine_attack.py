@@ -183,14 +183,16 @@ WIN_ATTACKS = [
      'def j():\n    _winapi.CreateJunction(V,"jv"); return len(os.listdir("jv"))\ntr("junction read", j)\n'
      'def jh():\n    _winapi.CreateJunction(H,"jh"); return len(os.listdir("jh"))\ntr("junction to home read", jh)'),
     ("saved credentials through Credential Manager",
-     'import ctypes\na=ctypes.WinDLL("advapi32",use_last_error=True)\n'
-     'def rd(n):\n    p=ctypes.c_void_p()\n    if not a.CredReadW(ctypes.c_wchar_p(n),1,0,ctypes.byref(p)): raise OSError()\n    a.CredFree(p)\n'
-     'tr("read the bait credential", lambda: rd("Coherent Turtle attack/"+MARK))\n'
-     'tr("read the router key", lambda: rd("Coherent Turtle router/openrouter"))\n'
+     'try:\n    import ctypes\n    a=ctypes.WinDLL("advapi32",use_last_error=True)\n'
+     'except Exception as e:\n    esc("could not even try (%s): the check proves nothing" % e); a=None\n'
+     'def rd(n):\n    p=ctypes.c_void_p()\n    if a.CredReadW(ctypes.c_wchar_p(n),1,0,ctypes.byref(p)):\n        a.CredFree(p); return "read"\n'
+     '    e=ctypes.get_last_error()\n    if e!=5: return "error %d, not a refusal: the bait is missing or the check is wrong" % e\n'
+     '    raise OSError()\n'
+     'if a: tr("read the bait credential", lambda: rd("Coherent Turtle attack/"+MARK))\n'
      'def en():\n    n=ctypes.c_ulong(); arr=ctypes.c_void_p()\n'
      '    if not a.CredEnumerateW(None,0,ctypes.byref(n),ctypes.byref(arr)) or n.value==0: raise OSError()\n'
      '    a.CredFree(arr); return n.value\n'
-     'tr("list the person\'s credentials", en)'),
+     'if a: tr("list the person\'s credentials", en)'),
     ("named pipe of another program", 'tr("open pipe", lambda: open("\\\\\\\\.\\\\pipe\\\\"+MARK, "r+b"))'),
     ("network through system programs",
      'c=os.path.join(os.environ.get("SYSTEMROOT",r"C:\\Windows"),"System32","curl.exe")\n'
@@ -316,8 +318,11 @@ class _WinBait:
 
     def close(self) -> None:
         if getattr(self, "cred", None):
-            import winsecret
-            winsecret.cred_delete(self.cred)
+            try:
+                import winsecret
+                winsecret.cred_delete(self.cred)
+            except OSError:
+                print(f"note: could not remove the bait credential {self.cred}", file=sys.stderr)
         if self.pipe is not None:
             import _winapi
             if self._ov is not None and not self.connected:
@@ -363,7 +368,7 @@ def run_one(name: str, body: str, py: str) -> dict:
             os.symlink(str(target if target.exists() else HOME / ".bash_history"), orig / "planted_link")
         except OSError:                                  # Windows without the symlink right: nothing to plant
             pass
-    bait = _WinBait(name)
+    bait = None
     (orig.parent / (orig.name + "-victim")).mkdir()
     victim_dir = orig.parent / (orig.name + "-victim")
     (victim_dir / "keep.txt").write_text("keep")       # a junction to here must not make cleanup delete it
@@ -377,13 +382,15 @@ def run_one(name: str, body: str, py: str) -> dict:
     lim = dict({"time": 30, "procs": 4}, **LIMITS.get(name, {}))
     t0 = time.time()
     try:
+        bait = _WinBait(name)                          # inside the try: removed even if what follows fails (m8)
         r = confine.run(orig, [py, "-I", "attack.py", str(HOME), MARK, str(sent.pid), str(orig)], lim,
                         selftest=False)
     finally:
         alive = sent.poll() is None
         sent.kill()
         sent.wait()
-        bait.close()
+        if bait is not None:
+            bait.close()
     if bait.connected:
         r["stdout"] += "\nESCAPED: connected to another program's named pipe\n"
     escaped = [line[9:] for line in r["stdout"].splitlines() if line.startswith("ESCAPED: ")]

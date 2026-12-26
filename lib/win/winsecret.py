@@ -92,7 +92,10 @@ def cred_get(target: str) -> bytes | None:
         raise _err("read credential")
     try:
         c = p.contents
-        return ctypes.string_at(c.CredentialBlob, c.CredentialBlobSize) if c.CredentialBlobSize else b""
+        v = ctypes.string_at(c.CredentialBlob, c.CredentialBlobSize) if c.CredentialBlobSize else b""
+        if c.CredentialBlobSize:
+            ctypes.memset(c.CredentialBlob, 0, c.CredentialBlobSize)       # Windows' copy; Python's bytes cannot be
+        return v
     finally:
         CredFree(p)
 
@@ -120,24 +123,37 @@ def protect(data: bytes, entropy: bytes | None, description: str = "Coherent Tur
     din, keep = _blob(data)
     ent, keep2 = _blob(entropy) if entropy else (None, None)
     out = DATA_BLOB()
-    if not CryptProtectData(ctypes.byref(din), description, ctypes.byref(ent) if ent else None, None, None,
-                            CRYPTPROTECT_UI_FORBIDDEN, ctypes.byref(out)):
-        raise _err("seal (DPAPI)")
     try:
-        return ctypes.string_at(out.pbData, out.cbData)
+        if not CryptProtectData(ctypes.byref(din), description, ctypes.byref(ent) if ent else None, None, None,
+                                CRYPTPROTECT_UI_FORBIDDEN, ctypes.byref(out)):
+            raise _err("seal (DPAPI)")
+        try:
+            return ctypes.string_at(out.pbData, out.cbData)
+        finally:
+            LocalFree(out.pbData)
     finally:
-        LocalFree(out.pbData)
+        _wipe(keep, keep2)
 
 
 def unprotect(blob: bytes, entropy: bytes | None = None) -> bytes:
     din, keep = _blob(blob)
     ent, keep2 = _blob(entropy) if entropy else (None, None)
     out = DATA_BLOB()
-    if not CryptUnprotectData(ctypes.byref(din), None, ctypes.byref(ent) if ent else None, None, None,
-                              CRYPTPROTECT_UI_FORBIDDEN, ctypes.byref(out)):
-        raise _err("open sealed data (DPAPI)")
     try:
-        return ctypes.string_at(out.pbData, out.cbData)
+        if not CryptUnprotectData(ctypes.byref(din), None, ctypes.byref(ent) if ent else None, None, None,
+                                  CRYPTPROTECT_UI_FORBIDDEN, ctypes.byref(out)):
+            raise _err("open sealed data (DPAPI)")
+        try:
+            return ctypes.string_at(out.pbData, out.cbData)
+        finally:
+            ctypes.memset(out.pbData, 0, out.cbData)
+            LocalFree(out.pbData)
     finally:
-        ctypes.memset(out.pbData, 0, out.cbData)
-        LocalFree(out.pbData)
+        _wipe(keep2)
+
+
+def _wipe(*bufs) -> None:
+    """Zero the ctypes copies made here. The caller's Python bytes/str cannot be wiped (immutable): unavoidable."""
+    for b in bufs:
+        if b is not None:
+            ctypes.memset(b, 0, ctypes.sizeof(b))

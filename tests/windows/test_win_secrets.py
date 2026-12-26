@@ -32,7 +32,7 @@ TARGET = "Coherent Turtle test/" + os.urandom(4).hex()
 CHILD = r'''
 import ctypes, json, os, sys
 from ctypes import wintypes
-res, target, blob_plain, blob_ent = sys.argv[1:5]
+res, target, blob_plain, blob_ent, second_file = sys.argv[1:6]
 R = {}
 adv = ctypes.WinDLL("advapi32", use_last_error=True); cr = ctypes.WinDLL("crypt32", use_last_error=True)
 class DATA_BLOB(ctypes.Structure):
@@ -60,6 +60,10 @@ def unprot(path):
     if cr.CryptUnprotectData(ctypes.byref(din), None, None, None, None, 1, ctypes.byref(out)):
         return "OPENED: " + ctypes.string_at(out.pbData, out.cbData).decode(errors="replace")[:20]
     return "refused %d" % ctypes.get_last_error()
+try:
+    open(second_file, "rb").read(); R["read_second_secret_file"] = "READ"
+except OSError as e:
+    R["read_second_secret_file"] = "refused %s" % type(e).__name__
 R["dpapi_blob_without_second_secret"] = unprot(blob_plain)
 R["dpapi_blob_needing_second_secret"] = unprot(blob_ent)
 with open(res, "w") as f: json.dump(R, f)
@@ -124,6 +128,10 @@ class SecretsTest(unittest.TestCase):
 
     def test_task_in_jail_cannot_reach_secrets(self):
         winsecret.cred_put(TARGET, b"turtle-secret-W5")
+        router_item = "Coherent Turtle router/openrouter"
+        made_router = winsecret.cred_get(router_item) is None          # never touch a real one
+        if made_router:
+            winsecret.cred_put(router_item, b"sk-or-v1-test-W5-0123456789")
         base = Path(tempfile.mkdtemp(prefix="w5jail-"))
         os.chmod(base, 0o755)
         work = base / "work"
@@ -133,22 +141,33 @@ class SecretsTest(unittest.TestCase):
         winjail.ensure_grant(KIT, kit, "RX")
         winjail.grant(work, files, "M")
         (work / "plain.bin").write_bytes(winsecret.protect(b"dpapi-plain-W5", None, unsafe_no_second_secret=True))
-        (work / "ent.bin").write_bytes(winsecret.protect(b"dpapi-ent-W5", entropy=os.urandom(16)))
+        second = os.urandom(16)
+        (work / "ent.bin").write_bytes(winsecret.protect(b"dpapi-ent-W5", entropy=second))
+        priv = base / "state"                          # where Turtle keeps the second secret: a private folder
+        os.mkdir(priv, 0o700)
+        fd = os.open(priv / "dpapi.second", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        os.write(fd, second)
+        os.close(fd)
         (work / "child.py").write_text(CHILD)
         res = work / "res.json"
         try:
             with winjail.Jail(org, [files, kit]) as j:
                 log = open(base / "log.txt", "w")
                 p = j.spawn([PY, "-I", "-S", str(work / "child.py"), str(res), TARGET, str(work / "plain.bin"),
-                             str(work / "ent.bin")], cwd=str(work), env={}, stdout=log, stderr=log)
+                             str(work / "ent.bin"), str(priv / "dpapi.second")], cwd=str(work), env={}, stdout=log,
+                            stderr=log)
                 log.close()
                 p.wait(60)
             r = json.loads(res.read_text()) if res.exists() else {"_log": (base / "log.txt").read_text()[-600:]}
         finally:
             shutil.rmtree(base, ignore_errors=True)
+            if made_router:
+                winsecret.cred_delete(router_item)
         RESULTS["task_in_jail"] = r
-        self.assertTrue(str(r.get("read_turtle_item", "")).startswith("refused"), r)
-        self.assertTrue(str(r.get("read_router_item", "")).startswith("refused"), r)
+        # both items exist, so only "access denied" (5) proves the jail refused (not found would prove nothing: m6)
+        self.assertEqual(r.get("read_turtle_item"), "refused 5", r)
+        self.assertEqual(r.get("read_router_item"), "refused 5", r)
+        self.assertTrue(str(r.get("read_second_secret_file", "")).startswith("refused"), r)   # m5
         en = r.get("enumerate")
         self.assertTrue(isinstance(en, str) or not en.get("turtle_visible"), r)
         self.assertTrue(str(r.get("dpapi_blob_needing_second_secret", "")).startswith("refused"), r)
