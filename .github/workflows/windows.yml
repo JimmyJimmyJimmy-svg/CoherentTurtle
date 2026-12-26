@@ -131,6 +131,9 @@ jobs:
           dotnet publish win/CoherentTurtle -c Release -r win-x64 -p:Platform=x64 -o "$env:RUNNER_TEMP/app"
           if ($LASTEXITCODE -ne 0) { exit 1 }
           Get-ChildItem "$env:RUNNER_TEMP/app" | Measure-Object -Property Length -Sum | Format-List Count,Sum
+          # the resource index (.pri) and compiled XAML (.xbf) an unpackaged WinUI app needs next to its .exe
+          Get-ChildItem "$env:RUNNER_TEMP/app" -Recurse -Include *.pri,*.xbf | Format-Table Name,Length,Directory -AutoSize
+          Get-ChildItem win/CoherentTurtle/bin -Recurse -Include *.pri,*.xbf -ErrorAction SilentlyContinue | Format-Table Name,Length,Directory -AutoSize
           "### W6 app build" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
           "$((Get-ChildItem $env:RUNNER_TEMP/app -Recurse | Measure-Object -Property Length -Sum).Sum / 1MB) MB, $((Get-ChildItem $env:RUNNER_TEMP/app -Recurse).Count) files" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
 
@@ -151,6 +154,7 @@ jobs:
           Get-WinEvent -FilterHashtable @{LogName='Application'; StartTime=(Get-Date).AddMinutes(-30)} -ErrorAction SilentlyContinue |
             Where-Object { $_.LevelDisplayName -in 'Error','Critical' -or $_.ProviderName -in '.NET Runtime','Application Error' } |
             Select-Object -First 15 | Format-List TimeCreated,ProviderName,Id,Message
+          $env:MICROSOFT_WINDOWSAPPRUNTIME_BASE_DIRECTORY
           & "$env:RUNNER_TEMP/app/CoherentTurtle.exe" --sample win/UiCheck/sample_state.json --record "$env:RUNNER_TEMP/ui/direct.jsonl" --show
           Start-Sleep 5
           Get-Process CoherentTurtle -ErrorAction SilentlyContinue | Format-List Id,MainWindowTitle
