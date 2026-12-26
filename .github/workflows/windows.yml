@@ -92,11 +92,11 @@ jobs:
           path: ${{ runner.temp }}/w4
           if-no-files-found: ignore
 
-      - name: W4c-2 named pipes under a restricted token (measurement, not a gate)
+      - name: W4c-2 cmd.exe and OpenCode starts under a restricted token (measurement, not a gate)
         if: success() || failure()
         continue-on-error: true
         run: |
-          & $env:PINNED_PY -B tests/windows/measure_token_pipe.py
+          & $env:PINNED_PY -B tests/windows/measure_token_spawn.py
 
       - name: W1 environment-read measurement (not a gate; test_win_jobs flake)
         if: success() || failure()

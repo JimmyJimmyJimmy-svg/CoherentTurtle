@@ -925,7 +925,7 @@ RESTRICTING = ("S-1-1-0", "S-1-5-12", "S-1-5-32-545", "S-1-5-11")    # Everyone,
 DISABLE_MAX_PRIVILEGE = 0x1
 DACL_INFO, PROTECTED_DACL, UNPROTECTED_DACL = 0x4, 0x80000000, 0x20000000
 SE_DACL_PROTECTED = 0x1000
-READ_ATTRIBUTES_ONLY = "0x100080"        # SYNCHRONIZE | FILE_READ_ATTRIBUTES: no listing, no contents
+READ_ATTRIBUTES_ONLY = "0x1000a0"        # SYNCHRONIZE | FILE_READ_ATTRIBUTES | FILE_TRAVERSE: no listing, no contents
 MODIFY, READ_RUN = "0x1301bf", "0x1200a9"
 _WINSTA_LOCK = threading.Lock()
 
@@ -1011,7 +1011,7 @@ def add_ace(path: str | os.PathLike, sid: str, rights: str, inherit: bool = True
 
 
 def grant_path_attributes(path: str | os.PathLike, sid: str) -> None:
-    """Let sid read the ATTRIBUTES (never the listing or contents) of every folder above path, below the drive root:
+    """Let sid read the ATTRIBUTES and pass through (never list or read) every folder above path, below the drive root:
     a program's realpath (Bun, OpenCode) stats each one (run 52011859440 stopped on the person's AppData folder).
     Folders the person may not change (system ones such as C:\\Users) already let Users read them: skipped."""
     p = Path(os.path.abspath(path))
