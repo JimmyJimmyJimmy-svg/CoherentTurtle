@@ -18,6 +18,7 @@ import json
 import os
 import platform
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -99,28 +100,80 @@ def cause_of(text: str) -> str:
     return "other"
 
 
-def run_test(kit: Path, py: str, t: Path) -> dict:
+MIN_FREE = 3 << 30          # a test is stopped when a watched drive falls below this (it filled the runner's C: twice)
+
+
+def _free(path: str) -> int:
+    try:
+        return shutil.disk_usage(path).free
+    except OSError:
+        return 1 << 62
+
+
+def _tree_size(p: Path) -> int:
+    n = 0
+    for root, _dirs, files in os.walk(p):
+        for f in files:
+            try:
+                n += os.lstat(os.path.join(root, f)).st_size
+            except OSError:
+                pass
+    return n
+
+
+def _kill_tree(proc: subprocess.Popen) -> None:
+    if sys.platform == "win32":
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True)
+    else:
+        proc.kill()
+
+
+def run_test(kit: Path, py: str, t: Path, scratch: Path) -> dict:
     lim = 120
     mm = re.search(r"^# test-timeout: (\d+)", t.read_text(encoding="utf-8", errors="replace"), re.M)
     if mm:
         lim = int(mm.group(1))
     lim = min(lim, 300)
-    env = dict(os.environ, PYTHONUTF8="1", PYTHONIOENCODING="utf-8")
+    tmp = scratch / t.stem
+    tmp.mkdir(parents=True, exist_ok=True)
+    env = dict(os.environ, PYTHONUTF8="1", PYTHONIOENCODING="utf-8", TEMP=str(tmp), TMP=str(tmp), TMPDIR=str(tmp))
+    watch = {str(tmp), os.environ.get("SystemDrive", "C:") + "\\" if sys.platform == "win32" else "/"}
+    low_before = {w: _free(w) for w in watch}
     t0 = time.time()
-    try:
-        r = subprocess.run([py, "-B", str(t)], capture_output=True, text=True, timeout=lim, cwd=str(kit), env=env,
-                           encoding="utf-8", errors="replace")
-        rc, out = r.returncode, (r.stdout or "") + "\n" + (r.stderr or "")
-    except subprocess.TimeoutExpired as e:
-        rc = "timeout"
-        out = ((e.stdout or b"").decode("utf-8", "replace") if isinstance(e.stdout, bytes) else (e.stdout or "")) + \
-              ((e.stderr or b"").decode("utf-8", "replace") if isinstance(e.stderr, bytes) else (e.stderr or ""))
+    rc: object = None
+    stopped = ""
+    with open(tmp.parent / (t.stem + ".out"), "w+", encoding="utf-8", errors="replace") as out_f:
+        proc = subprocess.Popen([py, "-B", str(t)], stdout=out_f, stderr=subprocess.STDOUT, cwd=str(kit), env=env)
+        while True:
+            try:
+                rc = proc.wait(timeout=1)
+                break
+            except subprocess.TimeoutExpired:
+                pass
+            if time.time() - t0 > lim:
+                stopped = "timeout"
+            else:
+                low = [w for w in watch if _free(w) < MIN_FREE]
+                if low:
+                    stopped = "disk-hog"
+            if stopped:
+                _kill_tree(proc)
+                proc.wait(timeout=60)
+                rc = stopped
+                break
+        out_f.seek(0)
+        out = out_f.read()
+    size = _tree_size(tmp)
+    free_after = {w: _free(w) for w in watch}
+    shutil.rmtree(tmp, ignore_errors=True)
     ran = re.search(r"Ran (\d+) tests?", out)
     fails = re.search(r"FAILED \(([^)]*)\)", out)
     return {"test": t.relative_to(kit).as_posix(), "rc": rc, "secs": round(time.time() - t0, 1),
             "ran": int(ran.group(1)) if ran else None, "unittest_failed": fails.group(1) if fails else "",
-            "cause": "" if rc == 0 else ("timeout" if rc == "timeout" else cause_of(out)),
+            "cause": "" if rc == 0 else (stopped or cause_of(out)),
             "error": "" if rc == 0 else first_error(out),
+            "temp_mb": size >> 20,
+            "free_drop_mb": {w: (low_before[w] - free_after[w]) >> 20 for w in watch},
             "tail": "\n".join(out.strip().splitlines()[-30:]) if rc != 0 else ""}
 
 
@@ -152,8 +205,10 @@ def main() -> int:
     if a.only:
         tests = [t for t in tests if re.search(a.only, t.name)]
     res["shell_suites_not_run"] = sorted(p.relative_to(kit).as_posix() for p in (kit / "tests").rglob("test_*.sh"))
+    scratch = out / "scratch"
     with cf.ThreadPoolExecutor(max_workers=a.jobs) as ex:
-        res["tests"] = list(ex.map(lambda t: run_test(kit, a.python, t), tests))
+        res["tests"] = list(ex.map(lambda t: run_test(kit, a.python, t, scratch), tests))
+    shutil.rmtree(scratch, ignore_errors=True)
     (out / "baseline.json").write_text(json.dumps(res, indent=1), encoding="utf-8")
 
     imp_bad = [r for r in res["imports"] if not r["ok"]]
@@ -168,6 +223,9 @@ def main() -> int:
           "## Test failures by cause", ""]
     for c, names in sorted(by_cause.items(), key=lambda kv: -len(kv[1])):
         md.append(f"- **{c}** ({len(names)}): " + ", ".join(sorted(names)))
+    md += ["", "## Disk per test (temp folder size at the end; free-space drop per watched drive)", ""]
+    for r in sorted(res["tests"], key=lambda r: -max(list(r["free_drop_mb"].values()) + [r["temp_mb"]]))[:15]:
+        md.append(f"- `{Path(r['test']).name}`: temp {r['temp_mb']} MB, drop {r['free_drop_mb']}")
     md += ["", "## First error per failing test", ""]
     for r in res["tests"]:
         if r["rc"] != 0:

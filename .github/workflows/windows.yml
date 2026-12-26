@@ -51,7 +51,7 @@ jobs:
       - name: W0 baseline (measurement; records failures, does not gate on them)
         if: success() || failure()
         run: |
-          & $env:PINNED_PY -B tests/windows/baseline.py "$PWD" "$env:RUNNER_TEMP/w0" --python "$env:PINNED_PY" --jobs 4
+          & $env:PINNED_PY -B tests/windows/baseline.py "$PWD" "$env:RUNNER_TEMP/w0" --python "$env:PINNED_PY" --jobs 3
           if ($LASTEXITCODE -ne 0) { exit 1 }
           Get-Content "$env:RUNNER_TEMP/w0/baseline.md" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
 
