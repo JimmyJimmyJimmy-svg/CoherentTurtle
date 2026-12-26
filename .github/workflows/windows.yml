@@ -58,6 +58,12 @@ jobs:
           }
           exit $fail
 
+      - name: W3d LPAC / desktop measurement (not a gate)
+        if: success() || failure()
+        continue-on-error: true
+        run: |
+          & $env:PINNED_PY -B tests/windows/measure_lpac.py
+
       # W3 gate: the hostile checks of core/turtle/confine_attack.py through `confine run` (Windows jail); every attack
       # must be blocked or stopped, and the positive control must run (else nothing proved anything)
       - name: W3 confine attack (gate)
