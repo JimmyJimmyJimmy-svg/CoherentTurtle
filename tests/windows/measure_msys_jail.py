@@ -150,6 +150,23 @@ SCRIPT = ("echo hi; echo a | cat; x=$(echo sub); echo $x; ls / | head -3; "
           "\"$PY\" -c 'print(\"py ok\")'; echo end")
 
 
+def both(target: str) -> list[str]:
+    """The global directory the runtime asked for and its per-session twin (\\Sessions\\BNOLINKS\\<n> links to the
+    session's BaseNamedObjects); measured: it needs both (run 51996030232)."""
+    name = target.rsplit("\\", 1)[1]
+    return [f"\\BaseNamedObjects\\{name}", f"{BNO}\\{name}"]
+
+
+def make_all(target: str, sddl: str):
+    hs, notes = [], []
+    for p in both(target):
+        h = make_dir(p, sddl)
+        (notes if isinstance(h, str) else hs).append(h if isinstance(h, str) else None)
+        if isinstance(h, str):
+            notes[-1] = f"{p}: {h}"
+    return hs, [n for n in notes if n]
+
+
 def path_from_error(text: str) -> str | None:
     import re
     m = re.search(r"NtCreateDirectoryObject\((\\[^)]+)\)", text)
@@ -173,16 +190,15 @@ def main() -> int:
     R["target"] = target
     if target:
         for tag, sid in (("B_all_app_packages", "S-1-15-2-1"), ("C_kit_capability", ks)):
-            h = make_dir(target, f"D:(A;OICI;GA;;;{user})(A;OICI;GA;;;SY)(A;OICI;GA;;;{sid})")
-            if isinstance(h, str):
-                R[tag] = h
-                continue
+            hs, notes = make_all(target, f"D:(A;OICI;GA;;;{user})(A;OICI;GA;;;SY)(A;OICI;GA;;;{sid})")
+            R[tag + "_made"] = notes or "both"
             try:
                 R[tag] = jailed(bash, [ks], SCRIPT, env)
                 R[tag + "_outside_bash_after"] = subprocess.run([bash, "-c", "echo outside ok"], capture_output=True,
                                                                 text=True, timeout=60).stdout.strip()
             finally:
-                k32.CloseHandle(h)
+                for h in hs:
+                    k32.CloseHandle(h)
             time.sleep(1)
     # D: a hard-linked second copy of the runtime under another folder (another key)
     try:
@@ -202,13 +218,14 @@ def main() -> int:
         t2 = path_from_error(a2)
         R["D_target"] = t2
         if t2:
-            h = make_dir(t2, f"D:(A;OICI;GA;;;{user})(A;OICI;GA;;;SY)(A;OICI;GA;;;S-1-15-2-1)")
-            if isinstance(h, str):
-                R["D_copy"] = h
-            else:
-                try:
-                    R["D_copy"] = jailed(b2, [ks], SCRIPT, env)
-                finally:
+            hs, notes = make_all(t2, f"D:(A;OICI;GA;;;{user})(A;OICI;GA;;;SY)(A;OICI;GA;;;S-1-15-2-1)")
+            R["D_made"] = notes or "both"
+            try:
+                R["D_copy"] = jailed(b2, [ks], SCRIPT, env)
+                R["D_outside_original_bash_meanwhile"] = subprocess.run(
+                    [bash, "-c", "echo outside ok"], capture_output=True, text=True, timeout=60).stdout.strip()
+            finally:
+                for h in hs:
                     k32.CloseHandle(h)
     except Exception as e:      # noqa: BLE001
         R["D_copy"] = f"error {e!r}"
