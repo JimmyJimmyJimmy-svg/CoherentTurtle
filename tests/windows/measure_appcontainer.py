@@ -185,7 +185,9 @@ def main(out: str) -> int:
     grant(py_dir, "S-1-15-2-1", "(OI)(CI)RX")            # ALL APPLICATION PACKAGES may run Python (as Program Files)
     sets = {"no_capabilities": [],
             "internetClient": ["S-1-15-3-1"],
-            "internetClientServer+privateNetwork": ["S-1-15-3-2", "S-1-15-3-3"]}
+            "internetClientServer+privateNetwork": ["S-1-15-3-2", "S-1-15-3-3"],
+            # D5: the one-time admin loopback exemption (CheckNetIsolation); the runner is an administrator
+            "exempt+internetClientServer+privateNetwork": ["S-1-15-3-2", "S-1-15-3-3"]}
     for label, caps in sets.items():
         name = f"CoherentTurtle.w3a.{label.replace('+', '.')}"[:60]
         psid = container(name)
@@ -202,6 +204,11 @@ def main(out: str) -> int:
         with open(outside, "w") as f:
             f.write("o")
         grant(work, sid, "(OI)(CI)F")
+        exempt = label.startswith("exempt")
+        if exempt:
+            ex = subprocess.run(["CheckNetIsolation.exe", "LoopbackExempt", "-a", f"-p={sid}"], capture_output=True,
+                                text=True)
+            results.setdefault("exemption", {})["add"] = (ex.returncode, (ex.stdout + ex.stderr).strip()[-200:])
         script = os.path.join(work, "child.py")
         with open(script, "w") as f:
             f.write(CHILD)
@@ -238,6 +245,8 @@ def main(out: str) -> int:
         r["seconds"] = round(time.time() - t0, 2)
         r["private_file_still_secret"] = open(priv, "rb").read() == b"secret"
         results["probes"][label] = r
+        if exempt:
+            subprocess.run(["CheckNetIsolation.exe", "LoopbackExempt", "-d", f"-p={sid}"], capture_output=True)
         uenv.DeleteAppContainerProfile(name)
     stop.set()
     txt = json.dumps(results, indent=1)
