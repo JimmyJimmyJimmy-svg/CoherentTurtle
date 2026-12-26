@@ -407,6 +407,103 @@ var every15 = Wait(() => desktop.FindFirstDescendant(cf => cf.ByAutomationId("re
 every15?.Click(true);
 Rec("Repeat > Every 15 minutes makes a loop", WaitRan(5, "turtle", "loops", "add", "--every=15m", "--", "check the news"), $"menu item {every15 != null}");
 
+// Loops tab (W6b): rows, the on switch, Run Now, Edit, New Loop, Delete with its question, Repeat at a time of day
+ById(tw, "tab-loops")?.Click(true);
+bool rows = Wait(() => ById(tw, "loop-L1") is { } a && ById(tw, "loop-L2") is { } b ? a : null, 5) != null;
+var l2 = ById(tw, "loop-L2");
+Rec("Loops: each loop is a row that says its schedule, next and last run",
+    rows && (l2?.Nm() ?? "").StartsWith("check the BTC price", StringComparison.Ordinal) && (l2?.Nm() ?? "").Contains("Last: did not finish"),
+    $"rows {rows}, L2 \"{l2?.Nm()}\"");
+Rec("Loops: a run that did not finish shows why, with Show Details", ById(tw, "details-loop-L2") != null, "");
+if (TurtleWindow(app.Id) is { } lw) Shot(lw, "loops");
+ById(tw, "loop-on-L2")?.Click(true);
+Rec("Loops: the switch turns a loop off (`loops edit L2 --off`)", WaitRan(5, "turtle", "loops", "edit", "L2", "--off"), "");
+ById(tw, "loop-run-L1")?.Click(true);
+bool ranNow = WaitRan(5, "turtle", "loops", "run-now", "L1");
+Rec("Loops: Run Now runs it once and says so", ranNow && WaitTrue(() => ById(tw, "loops-flash")?.Nm() == "Started. Shelly does it next.", 4),
+    $"flash \"{ById(tw, "loops-flash")?.Nm()}\"");
+ById(tw, "loop-edit-L1")?.Click(true);
+var editor = Wait(() => ById(tw, "loop-editor"), 4);
+var nameBox = ById(tw, "loop-name");
+Rec("Loops: Edit opens the form with the loop's values", editor != null && nameBox?.AsTextBox().Text == "Morning notes"
+    && ById(tw, "loop-time") is { IsOffscreen: false }, $"form {editor != null}, name \"{nameBox?.AsTextBox().Text}\"");
+ById(tw, "loop-repeat")?.Click(true);
+var e30 = Wait(() => desktop.FindFirstDescendant(cf => cf.ByAutomationId("loop-repeat-every30")), 4);
+e30?.Click(true);
+bool timeHidden = WaitTrue(() => ById(tw, "loop-time") is null or { IsOffscreen: true }, 3);
+ById(tw, "loop-save")?.Click(true);
+Rec("Loops: Save sends only what changed (`loops edit L1 --every=30m`) and closes the form",
+    WaitRan(5, "turtle", "loops", "edit", "L1", "--every=30m") && WaitTrue(() => ById(tw, "loop-editor") == null, 4),
+    $"menu item {e30 != null}, time hidden for a non-daily choice {timeHidden}");
+ById(tw, "new-loop")?.Click(true);
+var nt = Wait(() => ById(tw, "loop-task"), 4);
+bool saveOffEmpty = ById(tw, "loop-save") is { IsEnabled: false };
+nt?.Click(true);
+Type("water the plants");
+bool saveOn = WaitTrue(() => ById(tw, "loop-save") is { IsEnabled: true }, 3);
+ById(tw, "loop-save")?.Click(true);
+Rec("Loops: New Loop (off while empty) makes one with one `loops add` call",
+    saveOffEmpty && saveOn && WaitRan(5, "turtle", "loops", "add", "--every=hourly", "--", "water the plants"),
+    $"off while empty {saveOffEmpty}, on after typing {saveOn}");
+ById(tw, "loop-delete-L2")?.Click(true);
+var q = Wait(() => ById(tw, "loop-delete-yes-L2"), 4);
+ById(tw, "loop-delete-cancel-L2")?.Click(true);
+bool kept = WaitTrue(() => ById(tw, "loop-delete-yes-L2") == null, 3) && !Commands().Any(c => c.Length > 2 && c[2] == "remove");
+ById(tw, "loop-delete-L2")?.Click(true);
+Wait(() => ById(tw, "loop-delete-yes-L2"), 4)?.Click(true);
+Rec("Loops: Delete asks first; Cancel keeps it; Delete runs `loops remove L2` and the row goes",
+    q != null && kept && WaitRan(5, "turtle", "loops", "remove", "L2") && WaitTrue(() => ById(tw, "loop-L2") == null, 4),
+    $"question {q != null}, cancel kept it {kept}");
+ById(tw, "tab-now")?.Click(true);
+Wait(() => ById(tw, "task-box") is { IsOffscreen: false } b ? b : null, 4)?.Click(true);
+Type("send me the weather");
+ById(tw, "repeat")?.Click(true);
+Wait(() => desktop.FindFirstDescendant(cf => cf.ByAutomationId("repeat-daily")), 4)?.Click(true);
+var dform = Wait(() => ById(tw, "loop-editor"), 4);
+bool carried = ById(tw, "loop-task")?.AsTextBox().Text == "send me the weather" && ById(tw, "loop-time") is { IsOffscreen: false };
+if (TurtleWindow(app.Id) is { } fw) Shot(fw, "loop-form");
+ById(tw, "loop-cancel")?.Click(true);
+ById(tw, "tab-now")?.Click(true);
+bool back = WaitTrue(() => ById(tw, "task-box")?.AsTextBox().Text == "send me the weather", 4);
+Rec("Repeat > Every day at... opens the New Loop form with the task and a time; Cancel puts the task back",
+    dform != null && carried && back && !Commands().Any(c => c.Length > 3 && c[2] == "add" && c[^1] == "send me the weather"),
+    $"form {dform != null}, task and time {carried}, back in the box {back}");
+ById(tw, "task-box")?.Click(true);
+Keyboard.TypeSimultaneously(VirtualKeyShort.CONTROL, VirtualKeyShort.KEY_A);
+Keyboard.Type(VirtualKeyShort.DELETE);
+
+// Watch (W6b): its own window with the running task, step by step; Abandon asks inside Watch; Stop Task stops it
+ById(tw, "watch")?.Click(true);
+AutomationElement? WatchWin() => desktop.FindAllChildren(cf => cf.ByProcessId(app.Id).And(cf.ByControlType(ControlType.Window)))
+    .FirstOrDefault(w => w.Nm() == "Watch Shelly" && !w.IsOffscreen);
+var ww = Wait(WatchWin, 6);
+var wt = ww == null ? null : Wait(() => ById(ww, "watch-title") is { } t && t.Nm() == "Make a snake game" ? t : null, 6);
+var wm = ww == null ? null : ById(ww, "watch-model");
+Rec("Watch opens its own window: the task, what the model is doing, the steps", ww != null && wt != null
+    && (wm?.Nm() ?? "").StartsWith("Writing · 21 tokens a second", StringComparison.Ordinal) && ById(ww!, "watch-steps") != null,
+    $"window {ww != null}, title \"{(ww == null ? null : ById(ww, "watch-title")?.Nm())}\", model \"{wm?.Nm()}\", reads `turtle live` {Ran("turtle", "live")}");
+if (ww != null)
+{
+    var tech = ById(ww, "watch-technical");
+    bool cmdHidden = ww.FindFirstDescendant(cf => cf.ByName("python3 -m http.server 8123")) == null;
+    tech?.Click(true);
+    bool cmdShown = WaitTrue(() => ww.FindFirstDescendant(cf => cf.ByName("python3 -m http.server 8123")) != null, 4);
+    Rec("Watch: commands stay behind Show Technical Steps", tech != null && cmdHidden && cmdShown, $"hidden first {cmdHidden}, shown after {cmdShown}");
+    Shot(ww, "watch");
+    ById(ww, "watch-abandon")?.Click(true);
+    var wq = Wait(() => ww.FindFirstDescendant(cf => cf.ByAutomationId("abandon-dialog")) ?? ww.FindFirstDescendant(cf => cf.ByName("Abandon this task?")), 5);
+    var wcancel = wq == null ? null : Wait(() => ww.FindFirstDescendant(cf => cf.ByName("Cancel").And(cf.ByControlType(ControlType.Button))), 3);
+    wcancel?.Click(true);
+    Rec("Watch: Abandon Task asks inside Watch; Cancel abandons nothing", wq != null && wcancel != null
+        && !Commands().Any(c => c.Length > 2 && c[1] == "abandon" && c[2] == "r1"), $"question {wq != null}");
+    ById(ww, "watch-stop")?.Click(true);
+    bool stopped = WaitRan(5, "turtle", "stop-turn");
+    bool nothing = WaitTrue(() => ById(ww, "watch-title")?.Nm() == "Nothing is running right now.", 8);
+    Rec("Watch: Stop Task runs `turtle stop-turn`; Watch then says nothing is running", stopped && nothing, $"stop {stopped}, says so {nothing}");
+    ww.AsWindow().Close();
+    Rec("Watch: closing hides it", WaitTrue(() => WatchWin() == null, 4), "", critical: false);
+}
+
 // More: Settings, Advanced, Check for Updates, Quit
 ById(tw, "more")?.Click(true);
 var items = new[] { "more-settings", "more-advanced", "more-updates", "more-quit" }

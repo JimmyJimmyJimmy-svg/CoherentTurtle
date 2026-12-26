@@ -1682,6 +1682,1097 @@
     "outcome": "e2e_fail"
    },
    "expect": "E2E Fail"
+  },
+  {
+   "fn": "loopNext",
+   "in": {
+    "loop": {
+     "id": "L1",
+     "on": false,
+     "next_in_min": 5
+    },
+    "now": "2026-12-23T10:00:00Z"
+   },
+   "expect": "Off"
+  },
+  {
+   "fn": "loopNext",
+   "in": {
+    "loop": {
+     "id": "L1",
+     "last_result": "working",
+     "next_in_min": 5
+    },
+    "now": "2026-12-23T10:00:00Z"
+   },
+   "expect": "Running now"
+  },
+  {
+   "fn": "loopNext",
+   "in": {
+    "loop": {
+     "id": "L1"
+    },
+    "now": "2026-12-23T10:00:00Z"
+   },
+   "expect": "Not scheduled yet"
+  },
+  {
+   "fn": "loopNext",
+   "in": {
+    "loop": {
+     "id": "L1",
+     "next_in_min": 0
+    },
+    "now": "2026-12-23T10:00:00Z"
+   },
+   "expect": "Next run any moment"
+  },
+  {
+   "fn": "loopNext",
+   "in": {
+    "loop": {
+     "id": "L1",
+     "next_in_min": 12
+    },
+    "now": "2026-12-23T10:00:00Z"
+   },
+   "expect": "Next run in 12 min"
+  },
+  {
+   "fn": "loopNext",
+   "in": {
+    "loop": {
+     "id": "L1",
+     "next_in_min": 120
+    },
+    "now": "2026-12-23T10:00:00Z"
+   },
+   "expect": "Next run in 2 h"
+  },
+  {
+   "fn": "loopNext",
+   "in": {
+    "loop": {
+     "id": "L1",
+     "next_in_min": 125
+    },
+    "now": "2026-12-23T10:00:00Z"
+   },
+   "expect": "Next run in 2 h 5 min"
+  },
+  {
+   "fn": "loopNext",
+   "in": {
+    "loop": {
+     "id": "L1",
+     "next_run_at": "2026-12-23T10:00:30Z"
+    },
+    "now": "2026-12-23T10:00:00Z"
+   },
+   "expect": "Next run in 1 min"
+  },
+  {
+   "fn": "loopNext",
+   "in": {
+    "loop": {
+     "id": "L1",
+     "next_run_at": "2026-12-23T09:59:30Z"
+    },
+    "now": "2026-12-23T10:00:00Z"
+   },
+   "expect": "Next run any moment"
+  },
+  {
+   "fn": "loopNext",
+   "in": {
+    "loop": {
+     "id": "L1",
+     "next_run_at": "2026-12-24T08:00:00Z"
+    },
+    "now": "2026-12-23T10:00:00Z"
+   },
+   "expect": "Next run tomorrow at 08:00"
+  },
+  {
+   "fn": "loopNext",
+   "in": {
+    "loop": {
+     "id": "L1",
+     "next_run_at": "2026-12-24T08:00:00Z"
+    },
+    "now": "2026-12-23T10:00:00Z",
+    "twelve": true
+   },
+   "expect": "Next run tomorrow at 8:00 AM"
+  },
+  {
+   "fn": "loopNext",
+   "in": {
+    "loop": {
+     "id": "L1",
+     "next_run_at": "2026-12-23T23:30:00Z"
+    },
+    "now": "2026-12-23T08:00:00Z"
+   },
+   "expect": "Next run today at 23:30"
+  },
+  {
+   "fn": "loopNext",
+   "in": {
+    "loop": {
+     "id": "L1",
+     "next_run_at": "2026-12-28T18:05:00Z"
+    },
+    "now": "2026-12-23T10:00:00Z",
+    "twelve": true
+   },
+   "expect": "Next run Monday at 6:05 PM"
+  },
+  {
+   "fn": "loopNext",
+   "in": {
+    "loop": {
+     "id": "L1",
+     "next_run_at": "2026-12-23T23:30:00Z"
+    },
+    "now": "2026-12-23T08:00:00Z",
+    "tz_minutes": 60
+   },
+   "expect": "Next run tomorrow at 00:30"
+  },
+  {
+   "fn": "loopNext",
+   "in": {
+    "loop": {
+     "id": "L1",
+     "next_run_at": "2026-12-23T23:30:00Z"
+    },
+    "now": "2026-12-23T08:00:00Z",
+    "tz_minutes": 60,
+    "twelve": true
+   },
+   "expect": "Next run tomorrow at 12:30 AM"
+  },
+  {
+   "fn": "loopNext",
+   "in": {
+    "loop": {
+     "id": "L1",
+     "next_in_min": 1440
+    },
+    "now": "2026-12-23T10:00:00Z"
+   },
+   "expect": "Next run tomorrow at 10:00"
+  },
+  {
+   "fn": "loopLast",
+   "in": {
+    "loop": {
+     "id": "L1"
+    },
+    "now": "2026-12-23T10:00:00Z"
+   },
+   "expect": "Not run yet"
+  },
+  {
+   "fn": "loopLast",
+   "in": {
+    "loop": {
+     "id": "L1",
+     "last_result": "queued"
+    },
+    "now": "2026-12-23T10:00:00Z"
+   },
+   "expect": "Waiting to start"
+  },
+  {
+   "fn": "loopLast",
+   "in": {
+    "loop": {
+     "id": "L1",
+     "last_result": "working"
+    },
+    "now": "2026-12-23T10:00:00Z"
+   },
+   "expect": "Working on it now"
+  },
+  {
+   "fn": "loopLast",
+   "in": {
+    "loop": {
+     "id": "L1",
+     "last_result": "done"
+    },
+    "now": "2026-12-23T10:00:00Z"
+   },
+   "expect": "Last: done"
+  },
+  {
+   "fn": "loopLast",
+   "in": {
+    "loop": {
+     "id": "L1",
+     "last_result": "done",
+     "last_result_at": "2026-12-23T09:42:00Z"
+    },
+    "now": "2026-12-23T10:00:00Z"
+   },
+   "expect": "Last: done 09:42"
+  },
+  {
+   "fn": "loopLast",
+   "in": {
+    "loop": {
+     "id": "L1",
+     "last_result": "done",
+     "last_result_at": "2026-12-23T13:42:00Z"
+    },
+    "now": "2026-12-23T10:00:00Z",
+    "twelve": true
+   },
+   "expect": "Last: done 1:42 PM"
+  },
+  {
+   "fn": "loopLast",
+   "in": {
+    "loop": {
+     "id": "L1",
+     "last_result": "failed",
+     "last_run_at": "2026-12-22T18:00:00Z"
+    },
+    "now": "2026-12-23T10:00:00Z"
+   },
+   "expect": "Last: did not finish yesterday 18:00"
+  },
+  {
+   "fn": "loopLast",
+   "in": {
+    "loop": {
+     "id": "L1",
+     "last_result": "stopped",
+     "last_result_at": "2026-12-19T07:05:00Z"
+    },
+    "now": "2026-12-23T10:00:00Z"
+   },
+   "expect": "Last: stopped Sat 07:05"
+  },
+  {
+   "fn": "loopLast",
+   "in": {
+    "loop": {
+     "id": "L1",
+     "last_result": "skipped_busy",
+     "last_result_at": "2026-12-12T07:05:00Z"
+    },
+    "now": "2026-12-23T10:00:00Z"
+   },
+   "expect": "Last: skipped, the last run was still going 12 Dec"
+  },
+  {
+   "fn": "loopLast",
+   "in": {
+    "loop": {
+     "id": "L1",
+     "last_result": "gave_up_early"
+    },
+    "now": "2026-12-23T10:00:00Z"
+   },
+   "expect": "Last: gave up early"
+  },
+  {
+   "fn": "loopLast",
+   "in": {
+    "loop": {
+     "id": "L1",
+     "last_result": "done",
+     "last_result_at": "2026-12-22T23:30:00Z"
+    },
+    "now": "2026-12-23T10:00:00Z",
+    "tz_minutes": 60
+   },
+   "expect": "Last: done 00:30"
+  },
+  {
+   "fn": "loopLast",
+   "in": {
+    "loop": {
+     "id": "L1",
+     "last_result": "done",
+     "last_result_at": "2026-12-23T09:42:00.123Z"
+    },
+    "now": "2026-12-23T10:00:00Z"
+   },
+   "expect": "Last: done"
+  },
+  {
+   "fn": "loopTitle",
+   "in": {
+    "loop": {
+     "id": "L1",
+     "name": "  Morning notes ",
+     "task": "x"
+    }
+   },
+   "expect": "Morning notes"
+  },
+  {
+   "fn": "loopTitle",
+   "in": {
+    "loop": {
+     "id": "L1",
+     "name": " ",
+     "task": "  "
+    }
+   },
+   "expect": "Loop"
+  },
+  {
+   "fn": "loopTitle",
+   "in": {
+    "loop": {
+     "id": "L1",
+     "task": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    }
+   },
+   "expect": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  {
+   "fn": "loopTitle",
+   "in": {
+    "loop": {
+     "id": "L1",
+     "task": "🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢"
+    }
+   },
+   "expect": "🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢"
+  },
+  {
+   "fn": "loopScheduleWords",
+   "in": {
+    "loop": {
+     "id": "L1",
+     "schedule": "Every 30 minutes",
+     "every_min": 15
+    }
+   },
+   "expect": "Every 30 minutes"
+  },
+  {
+   "fn": "loopScheduleWords",
+   "in": {
+    "loop": {
+     "id": "L1",
+     "every_min": 45
+    }
+   },
+   "expect": "Every 45 minutes"
+  },
+  {
+   "fn": "loopScheduleWords",
+   "in": {
+    "loop": {
+     "id": "L1",
+     "every_min": 120
+    }
+   },
+   "expect": "Every 2 hours"
+  },
+  {
+   "fn": "loopScheduleWords",
+   "in": {
+    "loop": {
+     "id": "L1",
+     "daily": "08:00",
+     "days": "weekdays"
+    }
+   },
+   "expect": "Weekdays at 08:00"
+  },
+  {
+   "fn": "loopScheduleWords",
+   "in": {
+    "loop": {
+     "id": "L1",
+     "daily": "8:00"
+    }
+   },
+   "expect": "Every day at 8:00"
+  },
+  {
+   "fn": "loopScheduleWords",
+   "in": {
+    "loop": {
+     "id": "L1",
+     "daily": "25:00"
+    }
+   },
+   "expect": "No schedule"
+  },
+  {
+   "fn": "loopScheduleEvery",
+   "in": {
+    "loop": {
+     "id": "L1",
+     "daily": "07:30"
+    }
+   },
+   "expect": "daily@07:30"
+  },
+  {
+   "fn": "loopScheduleEvery",
+   "in": {
+    "loop": {
+     "id": "L1",
+     "daily": "07:30",
+     "days": "weekdays",
+     "every_min": 30
+    }
+   },
+   "expect": "weekdays@07:30"
+  },
+  {
+   "fn": "loopScheduleEvery",
+   "in": {
+    "loop": {
+     "id": "L1",
+     "every_min": 60
+    }
+   },
+   "expect": "hourly"
+  },
+  {
+   "fn": "loopScheduleEvery",
+   "in": {
+    "loop": {
+     "id": "L1",
+     "every_min": 90
+    }
+   },
+   "expect": "90m"
+  },
+  {
+   "fn": "loopScheduleEvery",
+   "in": {
+    "loop": {
+     "id": "L1",
+     "every_min": 0
+    }
+   },
+   "expect": null
+  },
+  {
+   "fn": "shownSchedule",
+   "in": {
+    "words": "Every day at 18:30"
+   },
+   "expect": "Every day at 18:30"
+  },
+  {
+   "fn": "shownSchedule",
+   "in": {
+    "words": "Every day at 18:30",
+    "twelve": true
+   },
+   "expect": "Every day at 6:30 PM"
+  },
+  {
+   "fn": "shownSchedule",
+   "in": {
+    "words": "Weekdays at 00:05 and 12:00",
+    "twelve": true
+   },
+   "expect": "Weekdays at 12:05 AM and 12:00 PM"
+  },
+  {
+   "fn": "shownSchedule",
+   "in": {
+    "words": "Every 30 minutes",
+    "twelve": true
+   },
+   "expect": "Every 30 minutes"
+  },
+  {
+   "fn": "parseClock",
+   "in": {
+    "s": "08:05"
+   },
+   "expect": [
+    8,
+    5
+   ]
+  },
+  {
+   "fn": "parseClock",
+   "in": {
+    "s": "8:05"
+   },
+   "expect": [
+    8,
+    5
+   ]
+  },
+  {
+   "fn": "parseClock",
+   "in": {
+    "s": "24:00"
+   },
+   "expect": null
+  },
+  {
+   "fn": "parseClock",
+   "in": {
+    "s": "08:5"
+   },
+   "expect": null
+  },
+  {
+   "fn": "parseClock",
+   "in": {
+    "s": "08::05"
+   },
+   "expect": [
+    8,
+    5
+   ]
+  },
+  {
+   "fn": "parseClock",
+   "in": {
+    "s": "+8:05"
+   },
+   "expect": [
+    8,
+    5
+   ]
+  },
+  {
+   "fn": "parseClock",
+   "in": {
+    "s": "x8:05"
+   },
+   "expect": null
+  },
+  {
+   "fn": "size",
+   "in": {
+    "bytes": 1
+   },
+   "expect": "1 byte"
+  },
+  {
+   "fn": "size",
+   "in": {
+    "bytes": 812
+   },
+   "expect": "812 bytes"
+  },
+  {
+   "fn": "size",
+   "in": {
+    "bytes": 2400
+   },
+   "expect": "2.4 KB"
+  },
+  {
+   "fn": "size",
+   "in": {
+    "bytes": 999950
+   },
+   "expect": "1.0 MB"
+  },
+  {
+   "fn": "size",
+   "in": {
+    "bytes": 1100000
+   },
+   "expect": "1.1 MB"
+  },
+  {
+   "fn": "size",
+   "in": {
+    "bytes": 3000000000
+   },
+   "expect": "3.0 GB"
+  },
+  {
+   "fn": "runNowText",
+   "in": {
+    "reply": {
+     "loop": {
+      "id": "L1",
+      "last_result": "queued"
+     }
+    }
+   },
+   "expect": "Started. Turtle does it next."
+  },
+  {
+   "fn": "runNowText",
+   "in": {
+    "reply": {
+     "loop": {
+      "id": "L1",
+      "skipped": true
+     }
+    },
+    "name": "Shelly"
+   },
+   "expect": "Already waiting to run; not added again."
+  },
+  {
+   "fn": "runNowText",
+   "in": {
+    "reply": {
+     "loop": {
+      "id": "L1",
+      "last_result": "skipped_busy"
+     }
+    }
+   },
+   "expect": "Already waiting to run; not added again."
+  },
+  {
+   "fn": "loopEditArguments",
+   "in": {
+    "id": "L1",
+    "on": false
+   },
+   "expect": [
+    "turtle",
+    "loops",
+    "edit",
+    "L1",
+    "--off"
+   ]
+  },
+  {
+   "fn": "loopEditArguments",
+   "in": {
+    "id": "L1",
+    "name": "  ",
+    "every": "daily@08:00",
+    "notify": true,
+    "task": "--on"
+   },
+   "expect": [
+    "turtle",
+    "loops",
+    "edit",
+    "L1",
+    "--name=",
+    "--every=daily@08:00",
+    "--notify=on",
+    "--",
+    "--on"
+   ]
+  },
+  {
+   "fn": "liveTitle",
+   "in": {
+    "live": {
+     "running": true,
+     "request": "  make a snake game"
+    }
+   },
+   "expect": "Make a snake game"
+  },
+  {
+   "fn": "liveTitle",
+   "in": {
+    "live": {
+     "running": true,
+     "activity": {
+      "kind": "plan_step",
+      "line": "Step 2 of 3: write the scoring",
+      "task": "make a snake game"
+     },
+     "request": "make a snake game"
+    }
+   },
+   "expect": "Step 2 of 3: write the scoring"
+  },
+  {
+   "fn": "liveTitle",
+   "in": {
+    "live": {
+     "running": true,
+     "activity": {
+      "kind": "task",
+      "line": "Working on: x",
+      "what": "tidy up"
+     }
+    }
+   },
+   "expect": "Tidy up"
+  },
+  {
+   "fn": "liveTitle",
+   "in": {
+    "live": {
+     "running": true,
+     "asked": "éclair recipe"
+    }
+   },
+   "expect": "Éclair recipe"
+  },
+  {
+   "fn": "liveTitle",
+   "in": {
+    "live": {
+     "running": true
+    }
+   },
+   "expect": "Working"
+  },
+  {
+   "fn": "liveMeta",
+   "in": {
+    "live": {
+     "minutes": 12,
+     "steps": 9,
+     "last_activity_sec": 3
+    }
+   },
+   "expect": "Working for 12 min · 9 steps so far · active 3 s ago"
+  },
+  {
+   "fn": "liveMeta",
+   "in": {
+    "live": {
+     "minutes": 0.5,
+     "steps": 1,
+     "last_activity_sec": 75
+    }
+   },
+   "expect": "Working for under a minute · 1 step so far · active 1 min ago"
+  },
+  {
+   "fn": "liveMeta",
+   "in": {
+    "live": {
+     "steps": 0,
+     "last_activity_sec": 200,
+     "stall_after_sec": 300
+    }
+   },
+   "expect": ""
+  },
+  {
+   "fn": "liveMeta",
+   "in": {
+    "live": {
+     "last_activity_sec": 200,
+     "stall_after_sec": 600
+    }
+   },
+   "expect": "active 3 min ago"
+  },
+  {
+   "fn": "contextLine",
+   "in": {
+    "live": {
+     "context": {
+      "used": 12300,
+      "budget": 54000
+     }
+    }
+   },
+   "expect": "Context: 12,300 of 54,000 tokens (22%)"
+  },
+  {
+   "fn": "contextLine",
+   "in": {
+    "live": {
+     "context": {
+      "used": 60000,
+      "budget": 54000
+     }
+    }
+   },
+   "expect": "Context: 60,000 of 54,000 tokens (100%)"
+  },
+  {
+   "fn": "contextLine",
+   "in": {
+    "live": {
+     "context": {
+      "used": 0,
+      "budget": 54000
+     }
+    }
+   },
+   "expect": null
+  },
+  {
+   "fn": "contextLine",
+   "in": {
+    "live": {}
+   },
+   "expect": null
+  },
+  {
+   "fn": "liveActivity",
+   "in": {
+    "live": {
+     "preparing": true,
+     "last_activity_sec": 5
+    }
+   },
+   "expect": [
+    "Getting the model ready before the task starts",
+    false
+   ]
+  },
+  {
+   "fn": "liveActivity",
+   "in": {
+    "live": {}
+   },
+   "expect": [
+    "Starting up...",
+    false
+   ]
+  },
+  {
+   "fn": "liveActivity",
+   "in": {
+    "live": {
+     "last_activity_sec": 4
+    }
+   },
+   "expect": [
+    "Last activity 4 s ago",
+    false
+   ]
+  },
+  {
+   "fn": "liveActivity",
+   "in": {
+    "live": {
+     "last_activity_sec": 90
+    }
+   },
+   "expect": [
+    "Last activity 2 min ago",
+    false
+   ]
+  },
+  {
+   "fn": "liveActivity",
+   "in": {
+    "live": {
+     "last_activity_sec": 150,
+     "stall_after_sec": 300
+    },
+    "name": "Shelly"
+   },
+   "expect": [
+    "No activity for 3 min. Shelly may be stuck; it stops a stuck task by itself after 5 min, or you can stop it now.",
+    true
+   ]
+  },
+  {
+   "fn": "modelLine",
+   "in": {
+    "model": {
+     "phase": "checking"
+    }
+   },
+   "expect": [
+    "Checking the model is ready...",
+    null
+   ]
+  },
+  {
+   "fn": "modelLine",
+   "in": {
+    "model": {
+     "phase": "loading",
+     "name": "unsloth/Qwen3-8B-GGUF · Qwen3-8B-Q4_K_M",
+     "pct": 43,
+     "since_sec": 41
+    }
+   },
+   "expect": [
+    "Loading Qwen3 8B into memory · 43% · 0:41",
+    0.43
+   ]
+  },
+  {
+   "fn": "modelLine",
+   "in": {
+    "model": {
+     "phase": "loading",
+     "since_sec": 3700
+    }
+   },
+   "expect": [
+    "Loading The Model into memory · 1:01:40",
+    null
+   ]
+  },
+  {
+   "fn": "modelLine",
+   "in": {
+    "model": {
+     "phase": "testing",
+     "name": "Qwen3-8B-Q4_K_M"
+    }
+   },
+   "expect": [
+    "Qwen3 8B is loaded; checking it answers...",
+    null
+   ]
+  },
+  {
+   "fn": "modelLine",
+   "in": {
+    "model": {
+     "phase": "reading",
+     "prompt_pct": 50,
+     "since_sec": 5
+    }
+   },
+   "expect": [
+    "Reading your request and its files · 50% · 0:05",
+    0.5
+   ]
+  },
+  {
+   "fn": "modelLine",
+   "in": {
+    "model": {
+     "phase": "reading"
+    }
+   },
+   "expect": [
+    "Waiting for the model to read your request · 0:00",
+    null
+   ]
+  },
+  {
+   "fn": "modelLine",
+   "in": {
+    "model": {
+     "phase": "thinking",
+     "tokens_per_sec": 7.25,
+     "since_sec": 12
+    }
+   },
+   "expect": [
+    "Thinking · 7.2 tokens a second · 0:12",
+    null
+   ]
+  },
+  {
+   "fn": "modelLine",
+   "in": {
+    "model": {
+     "phase": "writing",
+     "tokens_per_sec": 12.5,
+     "since_sec": 61
+    }
+   },
+   "expect": [
+    "Writing · 12 tokens a second · 1:01",
+    null
+   ]
+  },
+  {
+   "fn": "modelLine",
+   "in": {
+    "model": {
+     "phase": "writing",
+     "tokens_per_sec": 2.35
+    }
+   },
+   "expect": [
+    "Writing · 2.4 tokens a second · 0:00",
+    null
+   ]
+  },
+  {
+   "fn": "modelLine",
+   "in": {
+    "model": {
+     "phase": "writing",
+     "tokens_per_sec": 31.7
+    }
+   },
+   "expect": [
+    "Writing · 32 tokens a second · 0:00",
+    null
+   ]
+  },
+  {
+   "fn": "modelLine",
+   "in": {
+    "model": {
+     "phase": "idle"
+    }
+   },
+   "expect": null
+  },
+  {
+   "fn": "size",
+   "in": {
+    "bytes": 2250
+   },
+   "expect": "2.2 KB"
+  },
+  {
+   "fn": "size",
+   "in": {
+    "bytes": 2350
+   },
+   "expect": "2.4 KB"
+  },
+  {
+   "fn": "size",
+   "in": {
+    "bytes": 2050
+   },
+   "expect": "2.0 KB"
+  },
+  {
+   "fn": "modelLine",
+   "in": {
+    "model": {
+     "phase": "writing",
+     "tokens_per_sec": 0.05
+    }
+   },
+   "expect": [
+    "Writing · 0.1 tokens a second · 0:00",
+    null
+   ]
+  },
+  {
+   "fn": "modelLine",
+   "in": {
+    "model": {
+     "phase": "writing",
+     "tokens_per_sec": 13.5
+    }
+   },
+   "expect": [
+    "Writing · 14 tokens a second · 0:00",
+    null
+   ]
+  },
+  {
+   "fn": "spendLine",
+   "in": {
+    "state": {
+     "spend": {
+      "spent_usd": 0.125,
+      "cap_usd": 2.5,
+      "period": "day"
+     }
+    }
+   },
+   "expect": "Spent 0.12 of 2.50 USD this day"
   }
  ]
 }

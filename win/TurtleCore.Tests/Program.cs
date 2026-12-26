@@ -188,13 +188,15 @@ m.TaskText = "check the news";
 m.RepeatTask(RepeatChoice.Every30).Wait();
 Check(Last() == "turtle loops add --every=30m -- check the news" && m.TaskText == "" && m.Flash!.StartsWith("Loop made: Shelly will do this every 30 minutes"),
       "Repeat every 30 minutes runs `turtle loops add --every=30m -- <task>`");
-string? said = null;
-m.NotYet += s => said = s;
 m.TaskText = "water the plants";
 int before = m.Toolkit.Ran.Count;
 m.RepeatTask(RepeatChoice.Daily).Wait();
-Check(m.Toolkit.Ran.Count == before && m.Tab == PanelTab.Loops && said != null && m.TaskText == "water the plants",
-      "Repeat at a time of day: no command, the Loops tab, said plainly, the task kept");
+Check(m.Toolkit.Ran.Count == before && m.Tab == PanelTab.Loops && m.LoopDraft?.Task == "water the plants"
+      && m.LoopDraft.Choice == RepeatChoice.Daily && m.TaskText == "",
+      "Repeat at a time of day: no command yet, the New Loop form in Loops with the task");
+m.CancelLoopDraft();
+Check(m.LoopDraft == null && m.TaskText == "water the plants", "Cancel puts the task back in the task box");
+m.TaskText = "";
 m.TaskText = "half-typed words";
 m.TryAgain("tidy the downloads folder").Wait();
 Check(Last() == "turtle urgent tidy the downloads folder" && m.TaskText == "half-typed words" && m.Flash == "Asked again.",
@@ -204,6 +206,54 @@ m.Decide("walls/root-to-owner/colour.json", "single-select", "green").Wait();
 Check(Last() == "decide walls/root-to-owner/colour.json --option green", "a decision button runs `decide <path> --option <id>`");
 m.SetTab(PanelTab.Artifacts);
 Check(m.ArtifactsNew == null && m.Config.ArtifactsSeen == 3, "opening Artifacts marks them seen");
+// 6c. Loops (the Mac Loops tab's actions; the sample answers like the toolkit)
+m.SetTab(PanelTab.Loops);
+m.LoadLoops().Wait();
+Check(m.Loops?.Count == 3 && Last() == "turtle loops --json", $"Loops reads `turtle loops --json` (the 2 sample loops + the one Repeat made: {m.Loops?.Count})");
+var l2 = m.Loops!.First(x => x.Id == "L2");
+Check(l2.Title.StartsWith("check the BTC price") && LoopText.LoopLastBad(l2), "a loop without a name shows its task; a failed run is marked");
+m.SetLoop(l2, false).Wait();
+Check(Last() == "turtle loops --json" && m.Toolkit.Ran[^2].Args.SequenceEqual(new[] { "turtle", "loops", "edit", "L2", "--off" })
+      && m.Loops!.First(x => x.Id == "L2").On == false && m.LoopsBusy.Count == 0, "the switch runs `loops edit <id> --off`, then reads the list");
+m.RunLoopNow(m.Loops!.First(x => x.Id == "L1")).Wait();
+Check(m.Toolkit.Ran.Any(x => string.Join(" ", x.Args) == "turtle loops run-now L1") && m.Flash == "Started. Shelly does it next.", "Run Now");
+m.RunLoopNow(m.Loops!.First(x => x.Id == "L1")).Wait();
+Check(m.Flash == "Already waiting to run; not added again.", "Run Now again while it waits: not added again");
+m.EditLoop(m.Loops!.First(x => x.Id == "L1"));
+Check(m.LoopDraft is { Editing: "L1", Choice: RepeatChoice.Daily, Hour: 8, Minute: 0, Name: "Morning notes" }, "Edit opens the form with the loop's values");
+m.LoopDraft!.Hour = 18; m.LoopDraft.Minute = 30;
+m.SaveLoopDraft().Wait();
+Check(m.Toolkit.Ran.Any(x => x.Args.SequenceEqual(new[] { "turtle", "loops", "edit", "L1", "--every=daily@18:30" })) && m.LoopDraft == null
+      && m.Flash == "Loop saved.", "Save sends only what changed (`--every=daily@18:30`)");
+m.NewLoop();
+m.LoopDraft!.Task = "  tidy the downloads folder "; m.LoopDraft.Name = "--on"; m.LoopDraft.Choice = RepeatChoice.Weekdays;
+m.LoopDraft.Hour = 7; m.LoopDraft.Minute = 5; m.LoopDraft.Notify = false;
+m.SaveLoopDraft().Wait();
+Check(m.Toolkit.Ran.Any(x => x.Args.SequenceEqual(new[] { "turtle", "loops", "add", "--every=weekdays@07:05", "--name=--on", "--notify=off", "--", "tidy the downloads folder" }))
+      && m.Loops!.Count == 4 && m.Flash!.StartsWith("Loop made: Shelly will do this weekdays at"), "New Loop: one `loops add` call, a name like --on stays a name");
+var l3 = m.Loops!.First(x => x.Name == "--on");
+m.RemoveLoop(l3).Wait();
+Check(m.Toolkit.Ran.Any(x => string.Join(" ", x.Args) == $"turtle loops remove {l3.Id}") && m.Loops!.Count == 3 && m.Flash == "Loop deleted.", "Delete");
+m.EditLoop(m.Loops!.First(x => x.Id == "L2"));
+m.RemoveLoop(m.Loops!.First(x => x.Id == "L2")).Wait();
+int beforeSave = m.Toolkit.Ran.Count;
+m.SaveLoopDraft().Wait();
+Check(m.LoopDraft == null && m.Flash == "This loop was deleted." && !m.Toolkit.Ran.Skip(beforeSave).Any(x => x.Args.Contains("add")),
+      "saving a loop deleted meanwhile never makes it again");
+var bad = new TurtleLoop { Id = "L9" };
+m.RunLoopNow(bad).Wait();
+Check(m.LoopsNote == "That didn't work: No such loop", $"a refused change is said in plain words ({m.LoopsNote})");
+// 6d. Watch reads `turtle live` (sample: the running task; after Stop Task nothing runs)
+m.RefreshLive().Wait();
+Check(Last() == "turtle live" && m.Live?.Running == true && LiveText.Title(m.Live) == "Make a snake game"
+      && LiveText.ModelLine(m.Live.Model!)?.Text.StartsWith("Writing · 21 tokens a second") == true
+      && LiveText.Steps(m.Live.Events, false).Hidden == 1, "Watch: `turtle live` read and said like the Mac");
+m.AskAbandon(m.State.Requests!.First(x => x.Id == "r1"), "watch");
+Check(m.AbandonAsk?.From == "watch", "Abandon from Watch is asked in Watch");
+m.CancelAbandon();
+m.StopTask().Wait();
+m.RefreshLive().Wait();
+Check(m.Live?.Running == false, "after Stop Task, Watch says nothing is running");
 var lines = File.ReadAllLines(rec);
 Check(lines.Length == m.Toolkit.Ran.Count && lines[0].Contains("\"turtle\",\"pause\""), $"the record file holds every command ({lines.Length})");
 File.Delete(rec);

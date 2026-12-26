@@ -52,6 +52,16 @@ internal sealed class TurtleWindow : Window
     readonly TextBlock flash = new() { TextWrapping = TextWrapping.Wrap, FontSize = 12 };
     readonly TextBlock error = new() { TextWrapping = TextWrapping.Wrap, FontSize = 12 };
     readonly HashSet<string> openDetails = new();
+    readonly HashSet<string> confirmDelete = new();
+    // the New/Edit Loop form: built once, so typing and focus survive a redraw (bound to m.LoopDraft)
+    readonly TextBox loopTask = new() { AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, MinHeight = 56, MaxHeight = 110 };
+    readonly TextBox loopName = new() { PlaceholderText = "Name (optional)" };
+    readonly ComboBox loopRepeat = new() { MinWidth = 220 };
+    readonly TimePicker loopTime = new() { MinuteIncrement = 1 };
+    readonly CheckBox loopNotify = new() { Content = "Tell me when each run is done" };
+    readonly Button loopSave = new();
+    LoopDraft? shownDraft;
+    bool fillingDraft;
     bool settingTab;
     bool quitting;
     DateTime lastDeactivated = DateTime.MinValue;
@@ -74,6 +84,7 @@ internal sealed class TurtleWindow : Window
         Activated += (_, a) => { if (a.WindowActivationState == WindowActivationState.Deactivated) lastDeactivated = DateTime.UtcNow; };
 
         BuildStatic();
+        BuildLoopEditor();
         scroll.Content = body;
         // Pause, Folder and More stay at the bottom, outside the scrolling part (always reachable)
         var root = new GroupGrid();
@@ -134,7 +145,17 @@ internal sealed class TurtleWindow : Window
     public void CloseForQuit()
     {
         quitting = true;
+        watch?.CloseForQuit();
         Close();
+    }
+
+    WatchWindow? watch;
+
+    /// Watch: the running task step by step, in its own window (the Mac's live window).
+    void ShowWatch()
+    {
+        watch ??= new WatchWindow(m, assets);
+        watch.ShowNear(AppWindow.Position, AppWindow.Size);
     }
 
     double Scale => (Content as FrameworkElement)?.XamlRoot?.RasterizationScale ?? Native.GetDpiForSystem() / 96.0;
@@ -394,6 +415,9 @@ internal sealed class TurtleWindow : Window
             s = m.State == null ? "" : System.Text.Json.JsonSerializer.Serialize(m.State),
             m.Error, m.Busy, m.SendFailed, m.PendingTask, tab = m.Tab.ToString(), m.SafetyShown, m.SnapshotsShown,
             open = string.Join(",", openDetails), seen = m.Config.ArtifactsSeen,
+            loops = m.Loops == null ? null : System.Text.Json.JsonSerializer.Serialize(m.Loops), m.LoopsNote,
+            busyLoops = string.Join(",", m.LoopsBusy), draft = m.LoopDraft == null ? 0 : m.LoopDraft.GetHashCode(), m.LoopSaving,
+            m.Flash, del = string.Join(",", confirmDelete),
             minute = DateTime.UtcNow.ToString("yyyyMMddHHmm"),       // "12 min ago" moves on (review m14)
         });
         if (key != lastKey)
@@ -529,7 +553,7 @@ internal sealed class TurtleWindow : Window
                 row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
                 if (Presenter.Since(now.Minutes) is string since) row.Children.Add(Text(since, 12, secondary: true));
                 var btns = Row(6,
-                    Btn("Watch", "watch", () => m.Say("Watching a task as it happens comes in the next Windows test build."),
+                    Btn("Watch", "watch", ShowWatch,
                         help: $"Watch {name} at work"),
                     Btn("Stop Task", "stop-task", async () => await m.StopTask()));
                 if (m.RunningRequest is { } rq)
@@ -623,7 +647,7 @@ internal sealed class TurtleWindow : Window
         var right = Row(2);
         if (r.State == "working")
             right.Children.Add(IconBtn("", $"Watch {name} at work", "watch-" + r.Id,
-                () => m.Say("Watching a task as it happens comes in the next Windows test build.")));
+                ShowWatch));
         if (Presenter.CanAbandon(r))
             right.Children.Add(IconBtn("", "Abandon task: " + (r.Asked ?? ""), "abandon-" + r.Id, () => m.AskAbandon(r),
                 $"Abandon: {name} will not go back to this task"));
@@ -754,11 +778,7 @@ internal sealed class TurtleWindow : Window
         }
         else if (m.Tab == PanelTab.Loops)
         {
-            var on = m.State?.LoopsOn ?? 0;
-            var p = Stack(8, Text(on == 1 ? "1 loop is on." : $"{on} loops are on.", 13),
-                Text("Making and changing loops in this window comes in the next Windows test build. The Repeat button by the task box makes a loop now.", 12, secondary: true));
-            AutomationProperties.SetAutomationId(p, "loops-place");
-            placeParts.Children.Add(p);
+            placeParts.Children.Add(m.LoopDraft != null ? LoopEditor(name) : LoopsList(name));
         }
         else if (m.Tab == PanelTab.Artifacts)
         {
@@ -768,6 +788,214 @@ internal sealed class TurtleWindow : Window
             AutomationProperties.SetAutomationId(p, "artifacts-place");
             placeParts.Children.Add(p);
         }
+    }
+
+    // ---------- Loops (Tabs.swift LoopsView, LoopRow, LoopEditor)
+
+    UIElement LoopsList(string name)
+    {
+        var p = Stack(8);
+        AutomationProperties.SetAutomationId(p, "loops-place");
+        AutomationProperties.SetName(p, "Loops");
+        var head = new Grid();
+        head.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var cap = Caption("Loops");
+        cap.VerticalAlignment = VerticalAlignment.Center;
+        head.Children.Add(cap);
+        var add = Btn("New Loop", "new-loop", m.NewLoop);
+        Grid.SetColumn(add, 1);
+        head.Children.Add(add);
+        p.Children.Add(head);
+        if (m.Flash is string f) p.Children.Add(Text(f, 12, secondary: true, id: "loops-flash"));
+        if (m.LoopsNote is string note)
+        {
+            var t = Text(note, 12, id: "loops-note");
+            t.Foreground = Res("SystemFillColorCriticalBrush");
+            p.Children.Add(t);
+        }
+        if (m.Loops is List<TurtleLoop> loops)
+        {
+            if (loops.Count == 0)
+            {
+                p.Children.Add(Text($"A loop is a task {name} does again on a schedule. For example: every morning, read my notes "
+                    + "and write a summary. Or: every 30 minutes, check the BTC price.", 13, secondary: true, id: "loops-empty"));
+                p.Children.Add(Text("Type a task in Now and choose Repeat, or click New Loop.", 12, secondary: true));
+            }
+            else foreach (var l in loops) p.Children.Add(LoopRow(l, name));
+        }
+        else if (m.LoopsNote == null)
+        {
+            p.Children.Add(Row(6, new ProgressRing { IsActive = true, Width = 14, Height = 14 }, Text("Reading loops...", 13, secondary: true)));
+        }
+        return p;
+    }
+
+    UIElement LoopRow(TurtleLoop l, string name)
+    {
+        var now = DateTimeOffset.UtcNow;
+        bool bad = LoopText.LoopLastBad(l), changing = m.LoopsBusy.Contains(l.Id);
+        var title = Text(l.Title, 13, bold: true, maxLines: 1);
+        if (!string.IsNullOrEmpty(l.Task)) ToolTipService.SetToolTip(title, l.Task);
+        var sched = LoopText.ShownSchedule(l.ScheduleWords, m.Clocks) + " · " + LoopText.LoopNext(l, now, m.Clocks);
+        var last = LoopText.LoopLast(l, now, m.Clocks);
+        var lastLine = Row(4);
+        if (bad) lastLine.Children.Add(new FontIcon { Glyph = "\uE814", FontSize = 12, Foreground = Res("SystemFillColorCautionBrush") });
+        var lt = Text(last, 12, secondary: !bad);
+        if (bad) lt.Foreground = Res("SystemFillColorCautionBrush");
+        lastLine.Children.Add(lt);
+        var mid = Stack(2, title, Text(sched, 12, secondary: true), lastLine);
+
+        var sw = new ToggleSwitch { IsOn = l.IsOn, IsEnabled = !changing, OnContent = "", OffContent = "", MinWidth = 0 };
+        AutomationProperties.SetName(sw, l.Title + ": on");
+        AutomationProperties.SetAutomationId(sw, "loop-on-" + l.Id);
+        ToolTipService.SetToolTip(sw, l.IsOn ? $"On: {name} runs this on its schedule" : "Off: this loop does not run");
+        sw.Toggled += async (_, _) => { if (sw.IsOn != l.IsOn) await m.SetLoop(l, sw.IsOn); };
+
+        var g = new Grid { ColumnSpacing = 8 };
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        g.Children.Add(mid);
+        Grid.SetColumn(sw, 1);
+        sw.VerticalAlignment = VerticalAlignment.Top;
+        g.Children.Add(sw);
+        var box = Stack(6, g);
+        // why the last run did not finish; Run Now below is this loop's Try Again
+        if (l.LastFailed) box.Children.Add(Failure("loop-" + l.Id, l.LastReason, l.LastDetails, null, null, l.Title));
+        if (l.LastWantedFolder is string folder)
+            box.Children.Add(Text($"It needed the folder {folder}. Letting {name} use more folders comes with Settings in the next Windows test build.", 12, secondary: true));
+        if (confirmDelete.Contains(l.Id))
+        {
+            var q = Row(8, Text("Delete this loop? Files it made are kept.", 12));
+            q.Children.Add(Btn("Cancel", "loop-delete-cancel-" + l.Id, () => { confirmDelete.Remove(l.Id); Render(); }));
+            var del = Btn("Delete", "loop-delete-yes-" + l.Id, async () => { confirmDelete.Remove(l.Id); await m.RemoveLoop(l); });
+            del.IsEnabled = !changing;
+            AutomationProperties.SetName(del, "Delete loop: " + l.Title);
+            q.Children.Add(del);
+            box.Children.Add(q);
+        }
+        else
+        {
+            var links = Row(14);
+            links.Children.Add(Link("Run Now", "loop-run-" + l.Id, "Run Now: " + l.Title, async () => await m.RunLoopNow(l),
+                !(l.Running || changing), l.Running ? "This loop is running now" : "Run it once now; the schedule stays the same"));
+            links.Children.Add(Link("Edit", "loop-edit-" + l.Id, "Edit: " + l.Title, () => m.EditLoop(l), !changing));
+            links.Children.Add(Link("Delete", "loop-delete-" + l.Id, "Delete: " + l.Title, () => { confirmDelete.Add(l.Id); Render(); }, !changing));
+            box.Children.Add(links);
+        }
+        var card = new GroupGrid { Padding = new Thickness(10, 8, 10, 8), CornerRadius = new CornerRadius(7), Background = Res("SubtleFillColorSecondaryBrush") };
+        card.Children.Add(box);
+        AutomationProperties.SetAutomationId(card, "loop-" + l.Id);
+        AutomationProperties.SetName(card, $"{l.Title}. {sched}. {last}");
+        return card;
+    }
+
+    static HyperlinkButton Link(string text, string id, string spoken, Action onClick, bool enabled = true, string? help = null)
+    {
+        var b = new HyperlinkButton { Content = text, FontSize = 12, Padding = new Thickness(0), IsEnabled = enabled };
+        AutomationProperties.SetAutomationId(b, id);
+        AutomationProperties.SetName(b, spoken);
+        if (help != null) ToolTipService.SetToolTip(b, help);
+        b.Click += (_, _) => onClick();
+        return b;
+    }
+
+    void BuildLoopEditor()
+    {
+        AutomationProperties.SetAutomationId(loopTask, "loop-task");
+        AutomationProperties.SetAutomationId(loopName, "loop-name");
+        AutomationProperties.SetName(loopName, "Name (optional)");
+        AutomationProperties.SetAutomationId(loopRepeat, "loop-repeat");
+        AutomationProperties.SetName(loopRepeat, "Repeat");
+        AutomationProperties.SetAutomationId(loopTime, "loop-time");
+        AutomationProperties.SetName(loopTime, "At");
+        AutomationProperties.SetAutomationId(loopNotify, "loop-notify");
+        AutomationProperties.SetAutomationId(loopSave, "loop-save");
+        loopSave.Style = (Style)Application.Current.Resources["AccentButtonStyle"];
+        loopTask.PlaceholderText = "For example: check the BTC price and tell me if it moved more than 3%";
+        loopTask.TextChanged += (_, _) => { if (!fillingDraft && m.LoopDraft is LoopDraft d) d.Task = loopTask.Text; UpdateLoopSave(); };
+        loopName.TextChanged += (_, _) => { if (!fillingDraft && m.LoopDraft is LoopDraft d) d.Name = loopName.Text; };
+        loopRepeat.SelectionChanged += (_, _) =>
+        {
+            if (fillingDraft || m.LoopDraft is not LoopDraft d) return;
+            d.Choice = loopRepeat.SelectedItem is ComboBoxItem { Tag: RepeatChoice c } ? c : null;
+            loopTime.Visibility = d.Choice is RepeatChoice ch && LoopWords.NeedsTime(ch) ? Visibility.Visible : Visibility.Collapsed;
+            UpdateLoopSave();
+            FitSize();
+        };
+        loopTime.SelectedTimeChanged += (_, _) =>
+        {
+            if (fillingDraft || m.LoopDraft is not LoopDraft d || loopTime.SelectedTime is not TimeSpan t) return;
+            d.Hour = t.Hours; d.Minute = t.Minutes;
+        };
+        loopNotify.Checked += (_, _) => { if (!fillingDraft && m.LoopDraft is LoopDraft d) d.Notify = true; };
+        loopNotify.Unchecked += (_, _) => { if (!fillingDraft && m.LoopDraft is LoopDraft d) d.Notify = false; };
+        loopSave.Click += async (_, _) => await m.SaveLoopDraft();
+        loopTask.PreviewKeyDown += async (_, e) =>
+        {
+            if (e.Key != VirtualKey.Enter) return;
+            if (InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift).HasFlag(CoreVirtualKeyStates.Down)) return;
+            e.Handled = true;
+            if (loopSave.IsEnabled) await m.SaveLoopDraft();
+        };
+    }
+
+    void UpdateLoopSave()
+    {
+        var d = m.LoopDraft;
+        loopSave.IsEnabled = d != null && d.Task.Trim().Length > 0 && d.Schedule != null && !m.LoopSaving;
+    }
+
+    /// Puts a newly opened form's values into the controls (only when a different form opens: typing is never undone).
+    void FillLoopEditor(LoopDraft d, string name)
+    {
+        fillingDraft = true;
+        try
+        {
+            loopTask.Text = d.Task;
+            loopName.Text = d.Name;
+            loopRepeat.Items.Clear();
+            if (d.Keep is LoopSchedule k)
+                loopRepeat.Items.Add(new ComboBoxItem { Content = LoopText.ShownSchedule(d.KeepWords ?? k.Words, m.Clocks) + " (as now)", Tag = null });
+            foreach (var c in LoopWords.All)
+            {
+                var it = new ComboBoxItem { Content = LoopWords.Title(c), Tag = c };
+                AutomationProperties.SetAutomationId(it, "loop-repeat-" + c.ToString().ToLowerInvariant());
+                loopRepeat.Items.Add(it);
+            }
+            loopRepeat.SelectedItem = loopRepeat.Items.Cast<ComboBoxItem>().FirstOrDefault(i => Equals(i.Tag, d.Choice));
+            loopTime.SelectedTime = new TimeSpan(d.Hour, d.Minute, 0);
+            loopTime.Visibility = d.Choice is RepeatChoice ch && LoopWords.NeedsTime(ch) ? Visibility.Visible : Visibility.Collapsed;
+            loopNotify.IsChecked = d.Notify;
+        }
+        finally { fillingDraft = false; }
+    }
+
+    UIElement LoopEditor(string name)
+    {
+        var d = m.LoopDraft!;
+        if (!ReferenceEquals(d, shownDraft)) { shownDraft = d; FillLoopEditor(d, name); }
+        var editing = d.Editing != null;
+        AutomationProperties.SetName(loopTask, $"What should {name} do each time?");
+        loopSave.Content = editing ? "Save" : "Make Loop";
+        AutomationProperties.SetName(loopSave, editing ? "Save" : "Make Loop");
+        UpdateLoopSave();
+        foreach (var c in new FrameworkElement[] { loopTask, loopName, loopRepeat, loopTime, loopNotify, loopSave })
+            if (c.Parent is Panel old) old.Children.Remove(c);
+        var form = Stack(8, Text(editing ? "Edit Loop" : "New Loop", 15, bold: true),
+            Stack(4, Text($"What should {name} do each time?", 12, secondary: true), loopTask),
+            loopName, Row(10, loopRepeat), loopTime, loopNotify);
+        if (m.LoopsNote is string note)
+        {
+            var t = Text(note, 12, id: "loops-note");
+            t.Foreground = Res("SystemFillColorCriticalBrush");
+            form.Children.Add(t);
+        }
+        var buttons = Row(8, Btn("Cancel", "loop-cancel", m.CancelLoopDraft), loopSave);
+        if (m.LoopSaving) buttons.Children.Add(new ProgressRing { IsActive = true, Width = 14, Height = 14 });
+        buttons.HorizontalAlignment = HorizontalAlignment.Right;
+        form.Children.Add(buttons);
+        return Card(form, id: "loop-editor");
     }
 
     void RenderFooter(string name)
@@ -842,7 +1070,7 @@ internal sealed class TurtleWindow : Window
 
     async void MaybeAskAbandon()
     {
-        if (m.AbandonAsk is not AbandonAsk a || abandonDialog != null || Content.XamlRoot == null || !Shown) return;
+        if (m.AbandonAsk is not AbandonAsk a || a.From != "panel" || abandonDialog != null || Content.XamlRoot == null || !Shown) return;
         var name = m.TurtleName;
         abandonDialog = new ContentDialog
         {

@@ -285,6 +285,13 @@ public sealed class Toolkit
     public async Task<(AppOpenReply? Reply, string? Error)> OpenApp(string idOrUrl) =>
         DecodeReply<AppOpenReply>(await Run(new[] { "app", "open", idOrUrl, "--json" }, TimeSpan.FromSeconds(60)));
 
+    /// What is running now, for Watch (`turtle live`); null when it cannot be read.
+    public async Task<LiveState?> Live()
+    {
+        var r = await Run(new[] { "turtle", "live" }, TimeSpan.FromSeconds(30));
+        return r.Ok ? LiveState.Parse(r.Out) : null;
+    }
+
     public Task<CommandResult> Pause() => Run(new[] { "turtle", "pause" }, TimeSpan.FromSeconds(30));
     public Task<CommandResult> Resume() => Run(new[] { "turtle", "resume" }, TimeSpan.FromSeconds(30));
     public Task<CommandResult> StopTurn() => Run(new[] { "turtle", "stop-turn" }, TimeSpan.FromSeconds(30));
@@ -338,4 +345,30 @@ public sealed class Toolkit
         a.Add(task);
         return a;
     }
+
+    /// `loops edit <id> [--name=N] [--every=S] [--on|--off] [--notify=on|off] [-- <task>]`: only what changed. An
+    /// empty name (`--name=`) gives the loop the start of its task as its name again.
+    public static List<string> LoopEditArguments(string id, string? name = null, string? every = null, bool? on = null,
+                                                 bool? notify = null, string? task = null)
+    {
+        var a = new List<string> { "turtle", "loops", "edit", id };
+        if (name != null) a.Add("--name=" + name.Trim());
+        if (every != null) a.Add("--every=" + every);
+        if (on is bool o) a.Add(o ? "--on" : "--off");
+        if (notify is bool n) a.Add("--notify=" + (n ? "on" : "off"));
+        if (task != null) { a.Add("--"); a.Add(task); }
+        return a;
+    }
+
+    public async Task<(LoopList? Value, string? Error)> Loops() =>
+        DecodeReply<LoopList>(await Run(new[] { "turtle", "loops", "--json" }, TimeSpan.FromSeconds(30)));
+    public async Task<(LoopReply? Value, string? Error)> AddLoop(string every, string? name, string task, bool notify = true) =>
+        DecodeReply<LoopReply>(await Run(LoopAddArguments(every, name, task, notify), TimeSpan.FromSeconds(30)));
+    public async Task<(LoopReply? Value, string? Error)> EditLoop(string id, string? name = null, string? every = null,
+                                                                  bool? on = null, bool? notify = null, string? task = null) =>
+        DecodeReply<LoopReply>(await Run(LoopEditArguments(id, name, every, on, notify, task), TimeSpan.FromSeconds(30)));
+    public async Task<(LoopReply? Value, string? Error)> RemoveLoop(string id) =>
+        DecodeReply<LoopReply>(await Run(new[] { "turtle", "loops", "remove", id }, TimeSpan.FromSeconds(30)));
+    public async Task<(LoopReply? Value, string? Error)> RunLoopNow(string id) =>
+        DecodeReply<LoopReply>(await Run(new[] { "turtle", "loops", "run-now", id }, TimeSpan.FromSeconds(30)));
 }

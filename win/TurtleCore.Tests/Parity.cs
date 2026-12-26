@@ -27,6 +27,17 @@ static class Parity
         _ => Mood.Problem,
     };
 
+    static TurtleLoop Loop(JsonObject i) => JsonSerializer.Deserialize<TurtleLoop>(i["loop"]!.ToJsonString())!;
+    /// The case's clock: a fixed offset from UTC in minutes and whether times are 12-hour.
+    static Clocks Cal(JsonObject i)
+    {
+        var mins = (int)(Num(i, "tz_minutes") ?? 0);
+        var zone = mins == 0 ? TimeZoneInfo.Utc
+            : TimeZoneInfo.CreateCustomTimeZone("parity", TimeSpan.FromMinutes(mins), "parity", "parity");
+        return new Clocks(zone, i["twelve"]?.GetValue<bool>() ?? false);
+    }
+    static bool? Bool(JsonObject i, string k) => i[k]?.GetValue<bool>();
+
     public static JsonNode? Run(string fn, JsonObject i)
     {
         var name = Str(i, "name") ?? Presenter.DefaultName;
@@ -69,6 +80,33 @@ static class Parity
                 return d == null ? null : L(d);
             case "abandonArguments": return L(Toolkit.AbandonArguments(Str(i, "id")!, Str(i, "reason")));
             case "jsonCandidates": return L(Toolkit.JsonCandidates(Str(i, "out")!));
+            case "loopNext": return S(LoopText.LoopNext(Loop(i), Now(i), Cal(i)));
+            case "loopLast": return S(LoopText.LoopLast(Loop(i), Now(i), Cal(i)));
+            case "loopTitle": return S(Loop(i).Title);
+            case "loopScheduleWords": return S(Loop(i).ScheduleWords);
+            case "loopScheduleEvery": return S(LoopSchedule.Of(Loop(i))?.EveryArg);
+            case "shownSchedule": return S(LoopText.ShownSchedule(Str(i, "words")!, Cal(i)));
+            case "parseClock":
+                return LoopText.ParseClock(Str(i, "s")!) is (int h, int m) ? new JsonArray(h, m) : null;
+            case "size": return S(LoopText.Size((long)Num(i, "bytes")!));
+            case "runNowText":
+                return S(LoopText.RunNowText(Obj<LoopReply>(i, "reply"), name));
+            case "loopEditArguments":
+                return L(Toolkit.LoopEditArguments(Str(i, "id")!, Str(i, "name"), Str(i, "every"), Bool(i, "on"),
+                                                   Bool(i, "notify"), Str(i, "task")));
+            case "liveTitle": return S(LiveText.Title(LiveState.Parse(i["live"]!.ToJsonString())!));
+            case "liveMeta": return S(LiveText.Meta(LiveState.Parse(i["live"]!.ToJsonString())!));
+            case "contextLine": return S(LiveText.ContextLine(LiveState.Parse(i["live"]!.ToJsonString())!));
+            case "liveActivity":
+            {
+                var (t, st) = LiveText.Activity(LiveState.Parse(i["live"]!.ToJsonString())!, name);
+                return new JsonArray(t, st);
+            }
+            case "modelLine":
+            {
+                var a = JsonSerializer.Deserialize<LiveState.ModelActivity>(i["model"]!.ToJsonString())!;
+                return LiveText.ModelLine(a) is { } ml ? new JsonArray(ml.Text, ml.Progress) : null;
+            }
             case "message":
                 return S(new CommandResult((int)Num(i, "code")!, Str(i, "out")!, Str(i, "err")!, false).Message);
             default: throw new InvalidOperationException("unknown parity function " + fn);

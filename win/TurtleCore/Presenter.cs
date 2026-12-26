@@ -60,6 +60,28 @@ public static class Presenter
         return Rune.IsLower(r);
     }
 
+    /// Swift's String(format: "%.<digits>f"): the double's exact value rounded half to even (C's printf). .NET's own
+    /// "F" formatting rounds an exact half away from zero (2.25 -> "2.3" where the Mac says "2.2").
+    public static string Printf(double v, int digits)
+    {
+        if (double.IsNaN(v) || double.IsInfinity(v)) return v.ToString(CultureInfo.InvariantCulture);
+        long bits = BitConverter.DoubleToInt64Bits(v);
+        bool neg = bits < 0;
+        int exp = (int)((bits >> 52) & 0x7FF);
+        long man = bits & 0xFFFFFFFFFFFFFL;
+        if (exp == 0) exp = 1; else man |= 1L << 52;
+        exp -= 1075;                                            // v = man * 2^exp
+        var num = new System.Numerics.BigInteger(man) * System.Numerics.BigInteger.Pow(10, digits);
+        var den = System.Numerics.BigInteger.One;
+        if (exp >= 0) num <<= exp; else den <<= -exp;
+        var q = System.Numerics.BigInteger.DivRem(num, den, out var r);
+        int c = (r * 2).CompareTo(den);
+        if (c > 0 || (c == 0 && !q.IsEven)) q += 1;
+        var t = q.ToString(CultureInfo.InvariantCulture).PadLeft(digits + 1, '0');
+        var body = digits > 0 ? t[..^digits] + "." + t[^digits..] : t;
+        return (neg ? "-" : "") + body;
+    }
+
     internal static string? NonEmpty(string? s)
     {
         var t = s?.Trim();
@@ -526,10 +548,10 @@ public static class Presenter
     public static string? SpendLine(AppState s)
     {
         if ((s.DefaultPipe ?? "open") == "open" && !((s.Spend?.CapUsd ?? 0) > 0)) return null;
-        var spent = (s.Spend?.SpentUsd ?? 0).ToString("F2", CultureInfo.InvariantCulture);
+        var spent = Printf(s.Spend?.SpentUsd ?? 0, 2);
         var period = s.Spend?.Period ?? "month";
         if (s.Spend?.CapUsd is double cap && cap > 0)
-            return $"Spent {spent} of {cap.ToString("F2", CultureInfo.InvariantCulture)} USD this {period}";
+            return $"Spent {spent} of {Printf(cap, 2)} USD this {period}";
         return $"Spent {spent} USD this {period}";
     }
 

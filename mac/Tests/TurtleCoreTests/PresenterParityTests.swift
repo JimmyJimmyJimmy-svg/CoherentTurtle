@@ -19,6 +19,14 @@ final class PresenterParityTests: XCTestCase {
 
     func moodWord(_ m: Mood) -> String { m.rawValue }
 
+    func loop(_ i: [String: Any]) -> TurtleLoop { dec(TurtleLoop.self, i["loop"])! }
+    /// The case's clock: a fixed offset from UTC in minutes and whether times are 12-hour (en_US) or 24-hour (en_GB).
+    func cal(_ i: [String: Any]) -> Calendar {
+        var c = Calendar(identifier: .gregorian)
+        c.timeZone = TimeZone(secondsFromGMT: Int(num(i, "tz_minutes") ?? 0) * 60)!
+        c.locale = Locale(identifier: (i["twelve"] as? Bool) == true ? "en_US" : "en_GB")
+        return c
+    }
     func run(_ fn: String, _ i: [String: Any]) throws -> Any? {
         let name = str(i, "name") ?? Presenter.defaultName
         let now = Presenter.date(str(i, "now")) ?? Date()
@@ -59,6 +67,26 @@ final class PresenterParityTests: XCTestCase {
             return Toolkit.decideArguments(path: str(i, "path")!, inputType: str(i, "input_type"), optionId: str(i, "option")!)
         case "abandonArguments": return Toolkit.abandonArguments(id: str(i, "id")!, reason: str(i, "reason"))
         case "jsonCandidates": return Toolkit.jsonCandidates(str(i, "out")!)
+        case "loopNext": return Presenter.loopNext(loop(i), now: now, calendar: cal(i))
+        case "loopLast": return Presenter.loopLast(loop(i), now: now, calendar: cal(i))
+        case "loopTitle": return loop(i).title
+        case "loopScheduleWords": return loop(i).scheduleWords
+        case "loopScheduleEvery": return LoopSchedule(loop(i))?.every
+        case "shownSchedule": return Presenter.shownSchedule(str(i, "words")!, calendar: cal(i))
+        case "parseClock": return Presenter.parseClock(str(i, "s")!).map { [$0.hour, $0.minute] }
+        case "size": return Presenter.size(Int64(num(i, "bytes")!))
+        case "runNowText": return Presenter.runNowText(dec(LoopReply.self, i["reply"]), name: name)
+        case "loopEditArguments":
+            return Toolkit.loopEditArguments(id: str(i, "id")!, name: str(i, "name"), every: str(i, "every"),
+                                             on: i["on"] as? Bool, notify: i["notify"] as? Bool, task: str(i, "task"))
+        case "liveTitle": return Presenter.liveTitle(dec(LiveState.self, i["live"])!)
+        case "liveMeta": return Presenter.liveMeta(dec(LiveState.self, i["live"])!)
+        case "contextLine": return Presenter.contextLine(dec(LiveState.self, i["live"])!)
+        case "liveActivity":
+            let a = Presenter.activity(dec(LiveState.self, i["live"])!, name: name)
+            return [a.text, a.stalled] as [Any]
+        case "modelLine":
+            return Presenter.modelLine(dec(LiveState.ModelActivity.self, i["model"])!).map { [$0.text, $0.progress as Any? ?? NSNull()] as [Any] }
         case "message":
             return CommandResult(code: Int32(num(i, "code")!), out: str(i, "out")!, err: str(i, "err")!, timedOut: false).message
         default: throw NSError(domain: "parity", code: 1, userInfo: [NSLocalizedDescriptionKey: "unknown function \(fn)"])

@@ -126,5 +126,77 @@
  "model": {
   "model": "Qwen3-8B-Q4_K_M.gguf",
   "engine": "llama.cpp"
+ },
+ "sample_loops": [
+  {
+   "id": "L1",
+   "name": "Morning notes",
+   "task": "read my notes and write a summary",
+   "schedule": "Every day at 08:00",
+   "daily": "08:00",
+   "days": "all",
+   "on": true,
+   "notify": true,
+   "next_in_min": 600,
+   "last_result": "done",
+   "last_result_at": "2026-12-25T08:04:00Z"
+  },
+  {
+   "id": "L2",
+   "task": "check the BTC price and tell me if it moved more than 3%",
+   "schedule": "Every 30 minutes",
+   "every_min": 30,
+   "on": true,
+   "notify": false,
+   "next_in_min": 12,
+   "last_result": "failed",
+   "last_result_at": "2026-12-25T09:30:00Z",
+   "last_reason": "the price site did not answer",
+   "last_details": [
+    "GET https://example.invalid/price: timeout"
+   ]
+  }
+ ],
+ "sample_live": {
+  "running": true,
+  "request": "make a snake game",
+  "minutes": 4,
+  "steps": 7,
+  "last_activity_sec": 3,
+  "stall_after_sec": 600,
+  "activity": {
+   "kind": "task",
+   "line": "Working on: make a snake game",
+   "task": "make a snake game"
+  },
+  "context": {
+   "used": 12300,
+   "budget": 54000
+  },
+  "model": {
+   "phase": "writing",
+   "name": "unsloth/Qwen3-8B-GGUF · Qwen3-8B-Q4_K_M",
+   "tokens_per_sec": 21.4,
+   "since_sec": 19,
+   "text": "function step() {\n  snake.unshift(head);\n"
+  },
+  "events": [
+   {
+    "kind": "action",
+    "text": "Planned 3 steps"
+   },
+   {
+    "kind": "action",
+    "text": "Wrote snake.html"
+   },
+   {
+    "kind": "command",
+    "text": "python3 -m http.server 8123"
+   },
+   {
+    "kind": "said",
+    "text": "The board draws; now the scoring."
+   }
+  ]
  }
 }

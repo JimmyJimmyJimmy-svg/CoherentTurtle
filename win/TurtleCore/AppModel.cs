@@ -5,7 +5,8 @@ namespace TurtleCore;
 public enum PanelTab { Now, Loops, Artifacts }
 
 /// The Abandon question: which task, its words, the message that asked for it (if typed).
-public sealed record AbandonAsk(string Id, string Asked, string? Typed);
+/// From: the window that asked ("panel" = the Turtle window, "watch" = Watch); only that window shows the question.
+public sealed record AbandonAsk(string Id, string Asked, string? Typed, string From = "panel");
 
 /// The Turtle window's state and what its buttons do (AppModel.swift's panel part). No UI types: the window reads it
 /// and calls it; `Changed` says when to draw again. Every action is an existing toolkit command.
@@ -27,6 +28,18 @@ public sealed class AppModel
     public bool SafetyShown { get; private set; }
     public bool SnapshotsShown { get; private set; }
     public AbandonAsk? AbandonAsk { get; private set; }
+    /// The Loops tab: the list (null until read), a red line when it could not be read or a change failed, the loops
+    /// whose change is on its way (their buttons wait), and the New/Edit form when open.
+    public List<TurtleLoop>? Loops { get; private set; }
+    public string? LoopsNote { get; private set; }
+    public HashSet<string> LoopsBusy { get; } = new();
+    public LoopDraft? LoopDraft { get; private set; }
+    public Clocks Clocks { get; set; } = Clocks.Local;
+    /// Watch: the running task as it happens (read every 2 s while Watch is open); null before the first read.
+    public LiveState? Live { get; private set; }
+    public bool LiveRead { get; private set; }
+    string? sampleLive;
+    List<TurtleLoop>? sampleLoops;
     /// Sample mode (CI ui-check and previews): a fixed state, commands recorded instead of run.
     public bool Preview => Toolkit.Sample;
     public bool SetUp => Config.FirstRunDone || Preview;
@@ -53,7 +66,12 @@ public sealed class AppModel
     {
         var tk = new Toolkit("sample-kit") { Sample = true };
         var cfg = new AppConfig { FirstRunDone = true, OrganismPath = Path.GetTempPath(), ArtifactsSeen = 1 };
-        var m = new AppModel(tk, cfg) { State = AppState.Decode(File.ReadAllText(stateFile)) };
+        var text = File.ReadAllText(stateFile);
+        var m = new AppModel(tk, cfg) { State = AppState.Decode(text) };
+        // the sample's loops (a key AppState does not read): `loops` commands answer from them and change them
+        if (System.Text.Json.Nodes.JsonNode.Parse(text)?["sample_loops"] is System.Text.Json.Nodes.JsonNode sl)
+            m.sampleLoops = sl.Deserialize<List<TurtleLoop>>(Json.Options);
+        if (System.Text.Json.Nodes.JsonNode.Parse(text)?["sample_live"] is System.Text.Json.Nodes.JsonNode lv) m.sampleLive = lv.ToJsonString();
         tk.SampleReply = args => m.SampleEffect(args);
         if (recordFile != null)
             tk.CommandRan += rc =>
@@ -81,8 +99,60 @@ public sealed class AppModel
                 if (r != null) r.State = "abandoned";
                 break;
             case "stop-turn": s.Now = null; break;
+            case "loops": return SampleLoops(a);
+            case "live": return new CommandResult(0, s.Now == null ? "{\"running\": false}" : sampleLive ?? "{\"running\": false}", "", false);
         }
         return ok;
+    }
+
+    CommandResult SampleLoops(IReadOnlyList<string> a)
+    {
+        var all = sampleLoops ??= new();
+        string Reply(object o) => JsonSerializer.Serialize(o);
+        var verb = a.Count > 2 ? a[2] : "";
+        if (verb == "--json") return new CommandResult(0, Reply(new { loops = all }), "", false);
+        var dash = a.ToList().IndexOf("--");
+        string? Flag(string f) => a.Take(dash < 0 ? a.Count : dash).FirstOrDefault(x => x.StartsWith(f + "="))?[(f.Length + 1)..];
+        string? TaskArg() => dash >= 0 && dash + 1 < a.Count ? a[dash + 1] : null;
+        void Every(TurtleLoop l, string? e)
+        {
+            if (e == null) return;
+            l.Schedule = null; l.Daily = null; l.Days = null; l.EveryMin = null;
+            if (e.StartsWith("daily@")) l.Daily = e[6..];
+            else if (e.StartsWith("weekdays@")) { l.Daily = e[9..]; l.Days = "weekdays"; }
+            else l.EveryMin = e == "hourly" ? 60 : e.EndsWith("h") ? int.Parse(e[..^1]) * 60 : int.Parse(e.TrimEnd('m'));
+        }
+        TurtleLoop? Find(int i) => a.Count > i ? all.FirstOrDefault(l => l.Id == a[i]) : null;
+        switch (verb)
+        {
+            case "add":
+                var n = new TurtleLoop { Id = "L" + (all.Count + 1), Name = Flag("--name"), Task = TaskArg(), On = true,
+                                         Notify = Flag("--notify") != "off", NextInMin = 30 };
+                Every(n, Flag("--every"));
+                all.Insert(0, n);
+                return new CommandResult(0, Reply(new { loop = n }), "", false);
+            case "edit":
+                if (Find(3) is not TurtleLoop e) return new CommandResult(2, "", "[organism] error: no such loop", false);
+                if (Flag("--name") is string nm) e.Name = nm.Length == 0 ? null : nm;
+                Every(e, Flag("--every"));
+                if (a.Contains("--on")) e.On = true;
+                if (a.Contains("--off")) e.On = false;
+                if (Flag("--notify") is string no) e.Notify = no == "on";
+                if (TaskArg() is string t) e.Task = t;
+                return new CommandResult(0, Reply(new { loop = e }), "", false);
+            case "remove":
+                if (Find(3) is not TurtleLoop r) return new CommandResult(2, "", "[organism] error: no such loop", false);
+                all.Remove(r);
+                return new CommandResult(0, Reply(new { removed = r.Id }), "", false);
+            case "run-now":
+                if (Find(3) is not TurtleLoop q) return new CommandResult(2, "", "[organism] error: no such loop", false);
+                var was = q.LastResult;
+                q.LastResult = "queued";
+                var reply = q.Copy();
+                if (was is "queued" or "working") reply.Skipped = true;
+                return new CommandResult(0, Reply(new { loop = reply }), "", false);
+        }
+        return new CommandResult(0, "", "", false);
     }
 
     public string TurtleName => Presenter.TurtleName(State);
@@ -143,6 +213,7 @@ public sealed class AppModel
             Fire();
         }
         finally { polling = false; }
+        if (Tab == PanelTab.Loops && LoopDraft == null) await LoadLoops();
     }
 
     async Task Refresh()
@@ -160,6 +231,7 @@ public sealed class AppModel
             SaveConfig();
         }
         Fire();
+        if (t == PanelTab.Loops) _ = LoadLoops();
     }
 
     public void ToggleSafety() { SafetyShown = !SafetyShown; if (SafetyShown) SnapshotsShown = false; Fire(); }
@@ -234,10 +306,10 @@ public sealed class AppModel
         if (t.Length == 0) return;
         if (LoopWords.Minutes(c) is not int minutes)
         {
-            // a time of day is chosen in the Loops tab (its form is the next Windows stage)
+            // a time of day: the form in Loops opens with the task, so the time can be picked (Cancel puts it back)
+            LoopDraft = new LoopDraft { Task = t, Choice = c, FromTaskBox = t };
+            TaskText = "";
             Tab = PanelTab.Loops;
-            NotYet?.Invoke("Loops with a time of day are set in the Loops tab, which comes in the next Windows test build. "
-                + "Your task stays in the box.");
             Fire();
             return;
         }
@@ -294,11 +366,41 @@ public sealed class AppModel
         return reply?.Url is string u && Presenter.IsAppUrl(u) ? u : url;
     }
 
-    public void AskAbandon(AppState.Request r)
+    public void AskAbandon(AppState.Request r, string from = "panel")
     {
-        AbandonAsk = new AbandonAsk(r.Id, r.Asked ?? "", null);
-        ShowWindowRequested?.Invoke();
+        AbandonAsk = new AbandonAsk(r.Id, r.Asked ?? "", null, from);
+        if (from == "panel") ShowWindowRequested?.Invoke();
         Fire();
+    }
+
+    // ---- Watch (AppModel.swift startLive / refreshLive)
+
+    bool liveBusy;
+    CancellationTokenSource? liveTimer;
+
+    /// Watch is open: read the running task now and every 2 s until StopLive.
+    public void StartLive()
+    {
+        liveTimer?.Cancel();
+        var cts = liveTimer = new CancellationTokenSource();
+        _ = System.Threading.Tasks.Task.Run(async () =>
+        {
+            while (!cts.IsCancellationRequested)
+            {
+                await RefreshLive();
+                try { await System.Threading.Tasks.Task.Delay(2000, cts.Token); } catch (TaskCanceledException) { break; }
+            }
+        });
+    }
+
+    public void StopLive() { liveTimer?.Cancel(); liveTimer = null; }
+
+    public async Task RefreshLive()
+    {
+        if (liveBusy) return;
+        liveBusy = true;
+        try { Live = await Toolkit.Live(); LiveRead = true; Fire(); }
+        finally { liveBusy = false; }
     }
 
     public void CancelAbandon() { AbandonAsk = null; Fire(); }
@@ -323,6 +425,130 @@ public sealed class AppModel
         if (res.Ok) { Error = null; FlashFor($"Resumed. {TurtleName} picks it up again."); }
         else Error = "That didn't work: " + res.Message;
         await Refresh();
+    }
+
+    // ---- Loops (AppModel.swift loadLoops ... removeLoop)
+
+    bool loopsReading, loopsAgain;
+
+    public async Task LoadLoops()
+    {
+        if (loopsReading) { loopsAgain = true; return; }       // not dropped: read again when this one ends
+        loopsReading = true;
+        try
+        {
+            do
+            {
+                loopsAgain = false;
+                var (l, e) = await Toolkit.Loops();
+                if (l != null) { Loops = l.Loops ?? new(); LoopsNote = null; }
+                else LoopsNote = e != null ? "Loops couldn't be read: " + e : $"Loops couldn't be read. {TurtleName} will try again in a moment.";
+                Fire();
+            } while (loopsAgain);
+        }
+        finally { loopsReading = false; }
+    }
+
+    /// Show a loop change at once, then read the list again (next run times come from the toolkit).
+    async Task<bool> ApplyLoop((LoopReply? Value, string? Error) reply, string? ok)
+    {
+        if (reply.Error != null) { LoopsNote = "That didn't work: " + reply.Error; Fire(); return false; }
+        LoopsNote = null;
+        if (reply.Value?.Loop is TurtleLoop l && Loops != null)
+        {
+            var i = Loops.FindIndex(x => x.Id == l.Id);
+            if (i >= 0) Loops[i] = l; else Loops.Insert(0, l);
+        }
+        if (reply.Value?.Removed is string id) Loops?.RemoveAll(x => x.Id == id);
+        if (ok != null) FlashFor(ok); else Fire();
+        await LoadLoops();
+        return true;
+    }
+
+    public void NewLoop() { LoopDraft = new LoopDraft(); LoopsNote = null; Fire(); }
+    public void EditLoop(TurtleLoop l) { LoopDraft = new LoopDraft(l); LoopsNote = null; Fire(); }
+
+    /// Cancel on the form: a task brought over by Repeat goes back into the task box.
+    public void CancelLoopDraft()
+    {
+        if (LoopDraft?.FromTaskBox is string t && TaskText.Trim().Length == 0) TaskText = t;
+        LoopDraft = null;
+        LoopsNote = null;
+        Fire();
+    }
+
+    public bool LoopSaving { get; private set; }
+
+    /// Save the New Loop / Edit form.
+    public async Task SaveLoopDraft()
+    {
+        if (LoopDraft is not LoopDraft d || LoopSaving) return;
+        var task = d.Task.Trim();
+        if (task.Length == 0 || d.Schedule is not LoopSchedule sched) return;
+        if (TooLong(task) is string tl) { LoopsNote = tl; Fire(); return; }
+        var name = d.Name.Trim();
+        LoopSaving = true;
+        Fire();
+        try
+        {
+            if (d.Editing is string id0 && Loops?.Any(x => x.Id == id0) != true) await LoadLoops();
+            if (d.Editing is string id1 && Loops?.Any(x => x.Id == id1) != true)
+            {
+                // deleted elsewhere: never re-created by an add
+                LoopDraft = null;
+                LoopsNote = null;
+                FlashFor("This loop was deleted.");
+            }
+            else if (d.Editing is string id && Loops!.First(x => x.Id == id) is TurtleLoop old)
+            {
+                var r = await Toolkit.EditLoop(id,
+                    name: name == (old.Name ?? "") ? null : name,
+                    every: sched == LoopSchedule.Of(old) ? null : sched.EveryArg,
+                    notify: d.Notify == (old.Notify != false) ? null : d.Notify,
+                    task: task == (old.Task ?? "") ? null : task);
+                if (await ApplyLoop(r, "Loop saved.")) LoopDraft = null;
+            }
+            else
+            {
+                var r = await Toolkit.AddLoop(sched.EveryArg, name, task, d.Notify);
+                if (await ApplyLoop(r, LoopWords.LoopMade(LoopText.ShownSchedule(sched.Words, Clocks), TurtleName))) LoopDraft = null;
+            }
+        }
+        finally { LoopSaving = false; Fire(); }
+    }
+
+    /// A loop change: its buttons wait until the answer is in.
+    async Task LoopChange(string id, Func<Task> work)
+    {
+        if (!LoopsBusy.Add(id)) return;
+        Fire();
+        try { await work(); }
+        finally { LoopsBusy.Remove(id); Fire(); }
+    }
+
+    public async Task SetLoop(TurtleLoop l, bool on)
+    {
+        // shown at once; the list read after it wins
+        if (Loops?.FirstOrDefault(x => x.Id == l.Id) is TurtleLoop x) x.On = on;
+        await LoopChange(l.Id, async () =>
+        {
+            if (!await ApplyLoop(await Toolkit.EditLoop(l.Id, on: on), null)) await LoadLoops();
+        });
+    }
+
+    public async Task RunLoopNow(TurtleLoop l)
+    {
+        await LoopChange(l.Id, async () =>
+        {
+            var r = await Toolkit.RunLoopNow(l.Id);
+            await ApplyLoop(r, r.Error == null ? LoopText.RunNowText(r.Value, TurtleName) : null);
+        });
+        await Refresh();
+    }
+
+    public async Task RemoveLoop(TurtleLoop l)
+    {
+        await LoopChange(l.Id, async () => { await ApplyLoop(await Toolkit.RemoveLoop(l.Id), "Loop deleted."); });
     }
 
     public void Quit() => QuitRequested?.Invoke();
