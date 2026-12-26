@@ -35,4 +35,15 @@
     <Content Include="..\..\mac\Resources\Turtle\turtle-2x.png" Link="Assets\turtle.png" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="obj\turtle.ico" Link="Assets\turtle.ico" CopyToOutputDirectory="PreserveNewest" Condition="Exists('$(MSBuildProjectDirectory)\obj\turtle.ico')" />
   </ItemGroup>
+  <!-- `dotnet publish` of this unpackaged app leaves out the app's own resource index and compiled XAML (measured on
+       windows-latest, run 51958937717: CoherentTurtle.pri and App.xbf only in bin), and WinUI then ends the app at start
+       (0xC000027B in Microsoft.UI.Xaml.dll, run 51958611447). They are copied into the publish folder here; the
+       workflow fails the build if either is missing. -->
+  <Target Name="TurtleCopyResourcesToPublish" AfterTargets="Publish">
+    <ItemGroup>
+      <_TurtleRes Include="$(OutDir)$(TargetName).pri" />
+      <_TurtleRes Include="$(OutDir)**\*.xbf" />
+    </ItemGroup>
+    <Copy SourceFiles="@(_TurtleRes)" DestinationFiles="@(_TurtleRes->'$(PublishDir)%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
+  </Target>
 </Project>

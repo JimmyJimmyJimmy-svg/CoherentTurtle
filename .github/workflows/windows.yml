@@ -133,7 +133,7 @@ jobs:
           Get-ChildItem "$env:RUNNER_TEMP/app" | Measure-Object -Property Length -Sum | Format-List Count,Sum
           # the resource index (.pri) and compiled XAML (.xbf) an unpackaged WinUI app needs next to its .exe
           Get-ChildItem "$env:RUNNER_TEMP/app" -Recurse -Include *.pri,*.xbf | Format-Table Name,Length,Directory -AutoSize
-          Get-ChildItem win/CoherentTurtle/bin -Recurse -Include *.pri,*.xbf -ErrorAction SilentlyContinue | Format-Table Name,Length,Directory -AutoSize
+          foreach ($f in 'CoherentTurtle.pri','App.xbf') { if (-not (Test-Path "$env:RUNNER_TEMP/app/$f")) { Write-Error "$f missing from the published app"; exit 1 } }
           "### W6 app build" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
           "$((Get-ChildItem $env:RUNNER_TEMP/app -Recurse | Measure-Object -Property Length -Sum).Sum / 1MB) MB, $((Get-ChildItem $env:RUNNER_TEMP/app -Recurse).Count) files" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
 
