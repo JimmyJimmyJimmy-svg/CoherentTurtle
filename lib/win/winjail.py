@@ -1,0 +1,609 @@
+"""winjail.py — task confinement on Windows (W3, plan WINDOWS_PORT_PLAN.md section 10): the Windows counterpart of the
+macOS turn sandbox (core/turtle/access.py) and of `organism confine` (core/turtle/confine.py).
+
+A jail is three things, made together, released together:
+  container  an AppContainer profile per task (CoherentTurtle.<tag>.<nonce>). Inside it a process can open only what
+             an access list grants to its container SID or to one of its capability SIDs, or to every app package
+             (Windows' own system files). The private lists of lib/win/winacl.py name no container, so keys, sealed
+             files and state stay out of reach by construction. Loopback across the boundary is blocked both ways
+             (measured, W3a); each task has its own container, so one task cannot reach another task's servers.
+  grants     folders are granted ONCE to capability SIDs, not per task: the organism's folder and the folders the
+             person added (modify) to `files_sid(org)`, the toolkit's programs (read+run) to `kit_sid()`. A task's
+             container carries the capability SIDs it may use; a stranger's code check (confine) carries only the kit
+             one and a fresh scratch folder granted to its own container SID.
+  job        a NEW Job Object made here and nowhere else (never winjobs.make_group): breakaway is not allowed (both
+             BREAKAWAY_OK and SILENT_BREAKAWAY_OK asserted clear after setting), the clipboard, display settings,
+             system parameters, desktops and log-off are cut, and the first process is created inside it
+             (PROC_THREAD_ATTRIBUTE_JOB_LIST: no window before it joins). Stop = TerminateJobObject; Pause = suspend
+             every process in it. Processes are found by the job's own list, never by seedling group membership.
+  bridge     loopback across the boundary through named pipes Turtle serves (lib/win/jailrelay.py): forward(port)
+             gives the task a 127.0.0.1 port inside that reaches a server outside (the model, the network proxy);
+             expose() gives Turtle a 127.0.0.1 port outside that reaches a server the task runs. The pipes' access
+             list names only this task's container; their names are random and claimed first (FIRST_PIPE_INSTANCE).
+
+Handles: only the standard handles given to spawn() are inherited (PROC_THREAD_ATTRIBUTE_HANDLE_LIST); the child gets
+exactly the environment given (the caller removes secrets). Stdlib + ctypes; imported on Windows only.
+"""
+from __future__ import annotations
+
+import ctypes
+import hashlib
+import json
+import msvcrt
+import os
+import queue
+import secrets
+import socket
+import subprocess
+import sys
+import threading
+import time
+from ctypes import wintypes
+from pathlib import Path
+
+import _winapi
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE)) if str(HERE) not in sys.path else None
+import jailrelay  # noqa: E402
+import winjobs  # noqa: E402
+
+_k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+_adv = ctypes.WinDLL("advapi32", use_last_error=True)
+_uenv = ctypes.WinDLL("userenv")
+_kb = ctypes.WinDLL("kernelbase", use_last_error=True)
+_ole = ctypes.WinDLL("ole32")
+H = wintypes.HANDLE
+
+CAP_INTERNET_CLIENT = "S-1-15-3-1"
+EXTENDED_STARTUPINFO_PRESENT, CREATE_UNICODE_ENVIRONMENT = 0x80000, 0x400
+CREATE_SUSPENDED, CREATE_NO_WINDOW = 0x4, 0x08000000
+ATTR_HANDLE_LIST, ATTR_SECURITY_CAPABILITIES, ATTR_JOB_LIST = 0x20002, 0x20009, 0x2000D
+STARTF_USESTDHANDLES = 0x100
+LIMIT_ACTIVE_PROCESS, LIMIT_PROCESS_MEMORY, LIMIT_JOB_MEMORY = 0x8, 0x100, 0x200
+LIMIT_DIE_ON_UNHANDLED_EXCEPTION, LIMIT_BREAKAWAY_OK, LIMIT_SILENT_BREAKAWAY_OK = 0x400, 0x800, 0x1000
+# clipboard read/write, system parameters, display settings, desktops, log-off (not HANDLES / GLOBALATOMS: those break
+# ordinary programs and browsers; no person's data behind them)
+UI_LIMITS = 0x2 | 0x4 | 0x8 | 0x10 | 0x40 | 0x80
+HRESULT_ALREADY_EXISTS = 0x800700B7
+PIPE_ACCESS_DUPLEX, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED = 0x3, 0x00080000, 0x40000000
+PIPE_REJECT_REMOTE_CLIENTS = 0x8
+
+
+def _fn(dll, name, args, res=wintypes.BOOL):
+    f = getattr(dll, name)
+    f.argtypes, f.restype = args, res
+    return f
+
+
+class SID_AND_ATTRIBUTES(ctypes.Structure):
+    _fields_ = [("Sid", ctypes.c_void_p), ("Attributes", wintypes.DWORD)]
+
+
+class SECURITY_CAPABILITIES(ctypes.Structure):
+    _fields_ = [("AppContainerSid", ctypes.c_void_p), ("Capabilities", ctypes.POINTER(SID_AND_ATTRIBUTES)),
+                ("CapabilityCount", wintypes.DWORD), ("Reserved", wintypes.DWORD)]
+
+
+class STARTUPINFOW(ctypes.Structure):
+    _fields_ = [("cb", wintypes.DWORD), ("lpReserved", wintypes.LPWSTR), ("lpDesktop", wintypes.LPWSTR),
+                ("lpTitle", wintypes.LPWSTR), ("dwX", wintypes.DWORD), ("dwY", wintypes.DWORD),
+                ("dwXSize", wintypes.DWORD), ("dwYSize", wintypes.DWORD), ("dwXCountChars", wintypes.DWORD),
+                ("dwYCountChars", wintypes.DWORD), ("dwFillAttribute", wintypes.DWORD), ("dwFlags", wintypes.DWORD),
+                ("wShowWindow", wintypes.WORD), ("cbReserved2", wintypes.WORD), ("lpReserved2", ctypes.c_void_p),
+                ("hStdInput", H), ("hStdOutput", H), ("hStdError", H)]
+
+
+class STARTUPINFOEXW(ctypes.Structure):
+    _fields_ = [("StartupInfo", STARTUPINFOW), ("lpAttributeList", ctypes.c_void_p)]
+
+
+class PROCESS_INFORMATION(ctypes.Structure):
+    _fields_ = [("hProcess", H), ("hThread", H), ("dwProcessId", wintypes.DWORD), ("dwThreadId", wintypes.DWORD)]
+
+
+class SECURITY_ATTRIBUTES(ctypes.Structure):
+    _fields_ = [("nLength", wintypes.DWORD), ("lpSecurityDescriptor", ctypes.c_void_p), ("bInheritHandle", wintypes.BOOL)]
+
+
+CreateAppContainerProfile = _fn(_uenv, "CreateAppContainerProfile",
+                                [wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.LPCWSTR, ctypes.c_void_p, wintypes.DWORD,
+                                 ctypes.POINTER(ctypes.c_void_p)], ctypes.c_long)
+DeriveAppContainerSidFromAppContainerName = _fn(_uenv, "DeriveAppContainerSidFromAppContainerName",
+                                                [wintypes.LPCWSTR, ctypes.POINTER(ctypes.c_void_p)], ctypes.c_long)
+DeleteAppContainerProfile = _fn(_uenv, "DeleteAppContainerProfile", [wintypes.LPCWSTR], ctypes.c_long)
+GetAppContainerFolderPath = _fn(_uenv, "GetAppContainerFolderPath",
+                                [wintypes.LPCWSTR, ctypes.POINTER(wintypes.LPWSTR)], ctypes.c_long)
+DeriveCapabilitySidsFromName = _fn(_kb, "DeriveCapabilitySidsFromName",
+                                   [wintypes.LPCWSTR, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p)),
+                                    ctypes.POINTER(wintypes.DWORD), ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p)),
+                                    ctypes.POINTER(wintypes.DWORD)])
+ConvertSidToStringSidW = _fn(_adv, "ConvertSidToStringSidW", [ctypes.c_void_p, ctypes.POINTER(wintypes.LPWSTR)])
+ConvertStringSidToSidW = _fn(_adv, "ConvertStringSidToSidW", [wintypes.LPCWSTR, ctypes.POINTER(ctypes.c_void_p)])
+ConvertSDDL = _fn(_adv, "ConvertStringSecurityDescriptorToSecurityDescriptorW",
+                  [wintypes.LPCWSTR, wintypes.DWORD, ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(wintypes.ULONG)])
+FreeSid = _fn(_adv, "FreeSid", [ctypes.c_void_p], ctypes.c_void_p)
+LocalFree = _fn(_k32, "LocalFree", [ctypes.c_void_p], ctypes.c_void_p)
+CoTaskMemFree = _fn(_ole, "CoTaskMemFree", [ctypes.c_void_p], None)
+InitializeProcThreadAttributeList = _fn(_k32, "InitializeProcThreadAttributeList",
+                                        [ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD,
+                                         ctypes.POINTER(ctypes.c_size_t)])
+UpdateProcThreadAttribute = _fn(_k32, "UpdateProcThreadAttribute",
+                                [ctypes.c_void_p, wintypes.DWORD, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_size_t,
+                                 ctypes.c_void_p, ctypes.c_void_p])
+DeleteProcThreadAttributeList = _fn(_k32, "DeleteProcThreadAttributeList", [ctypes.c_void_p], None)
+CreateProcessW = _fn(_k32, "CreateProcessW",
+                     [wintypes.LPCWSTR, wintypes.LPWSTR, ctypes.c_void_p, ctypes.c_void_p, wintypes.BOOL,
+                      wintypes.DWORD, ctypes.c_void_p, wintypes.LPCWSTR, ctypes.c_void_p,
+                      ctypes.POINTER(PROCESS_INFORMATION)])
+ResumeThread = _fn(_k32, "ResumeThread", [H], wintypes.DWORD)
+GetExitCodeProcess = _fn(_k32, "GetExitCodeProcess", [H, ctypes.POINTER(wintypes.DWORD)])
+OpenProcessToken = _fn(_adv, "OpenProcessToken", [H, wintypes.DWORD, ctypes.POINTER(H)])
+GetTokenInformation = _fn(_adv, "GetTokenInformation",
+                          [H, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)])
+NtSuspendProcess = _fn(ctypes.WinDLL("ntdll"), "NtSuspendProcess", [H], ctypes.c_long)
+NtResumeProcess = _fn(ctypes.WinDLL("ntdll"), "NtResumeProcess", [H], ctypes.c_long)
+
+
+def _err(what: str) -> OSError:
+    code = ctypes.get_last_error()
+    e = ctypes.WinError(code)
+    return OSError(e.errno, f"{what}: {e.strerror}", None, code)
+
+
+def _sid_str(psid) -> str:
+    s = wintypes.LPWSTR()
+    if not ConvertSidToStringSidW(psid, ctypes.byref(s)):
+        raise _err("sid to string")
+    try:
+        return s.value
+    finally:
+        LocalFree(s)
+
+
+def user_sid() -> str:
+    """The current user's SID (TokenUser)."""
+    tok = H()
+    if not OpenProcessToken(winjobs.GetCurrentProcess(), 0x8, ctypes.byref(tok)):   # TOKEN_QUERY
+        raise _err("open token")
+    try:
+        n = wintypes.DWORD()
+        GetTokenInformation(tok, 1, None, 0, ctypes.byref(n))
+        buf = ctypes.create_string_buffer(n.value)
+        if not GetTokenInformation(tok, 1, buf, n, ctypes.byref(n)):
+            raise _err("token user")
+        return _sid_str(ctypes.cast(buf, ctypes.POINTER(ctypes.c_void_p))[0])
+    finally:
+        winjobs.CloseHandle(tok)
+
+
+def capability_sid(name: str) -> str:
+    """The capability SID Windows derives from a name (the same name gives the same SID on every PC)."""
+    gs, cs = ctypes.POINTER(ctypes.c_void_p)(), ctypes.POINTER(ctypes.c_void_p)()
+    gn, cn = wintypes.DWORD(), wintypes.DWORD()
+    if not DeriveCapabilitySidsFromName(name, ctypes.byref(gs), ctypes.byref(gn), ctypes.byref(cs), ctypes.byref(cn)):
+        raise _err("derive capability")
+    try:
+        return _sid_str(cs[0])
+    finally:
+        for arr, n in ((gs, gn.value), (cs, cn.value)):
+            for i in range(n):
+                LocalFree(arr[i])
+            LocalFree(arr)
+
+
+def _short(s: str) -> str:
+    return hashlib.sha256(s.encode("utf-8")).hexdigest()[:12]
+
+
+def files_sid(org_id: str) -> str:
+    """Capability for an organism's folder and the folders its person added (modify)."""
+    return capability_sid(f"CoherentTurtle.files.{_short(org_id)}")
+
+
+def kit_sid() -> str:
+    """Capability for the toolkit's own programs (read + run): Python, OpenCode, the shell."""
+    return capability_sid("CoherentTurtle.kit")
+
+
+def grant(path: str | os.PathLike, sid: str, rights: str = "M") -> None:
+    """Add an inheritable allow entry for `sid` on a folder (or a file). Windows carries it to what is already inside
+    (except private items: their protected lists take no inherited entries, which is the point). rights: "M" modify,
+    "RX" read and run. Idempotent; costs a walk of the folder, so callers do it once per folder, not per task."""
+    p = str(path)
+    spec = f"*{sid}:(OI)(CI){rights}" if os.path.isdir(p) else f"*{sid}:{rights}"
+    r = subprocess.run(["icacls", p, "/grant", spec, "/Q", "/C"], capture_output=True, text=True,
+                       creationflags=CREATE_NO_WINDOW)
+    if r.returncode != 0:
+        raise OSError(f"grant {rights} on {p}: {(r.stdout + r.stderr).strip()[-300:]}")
+
+
+def revoke(path: str | os.PathLike, sid: str) -> None:
+    subprocess.run(["icacls", str(path), "/remove:g", f"*{sid}", "/Q", "/C"], capture_output=True,
+                   creationflags=CREATE_NO_WINDOW)
+
+
+def _env_block(env: dict) -> ctypes.Array:
+    items = sorted(env.items(), key=lambda kv: kv[0].upper())
+    text = "".join(f"{k}={v}\0" for k, v in items if "=" not in k[1:] and "\0" not in k + str(v)) + "\0"
+    return ctypes.create_unicode_buffer(text, len(text))
+
+
+class _Job:
+    def __init__(self, procs: int = 0, mem_mb: int = 0, job_mem_mb: int = 0):
+        self.h = winjobs.CreateJobObjectW(None, None)                     # unnamed: only this handle reaches it
+        if not self.h:
+            raise _err("create job")
+        eli = winjobs._ELI()
+        flags = LIMIT_DIE_ON_UNHANDLED_EXCEPTION
+        if procs:
+            flags |= LIMIT_ACTIVE_PROCESS
+            eli.Basic.ActiveProcessLimit = procs
+        if mem_mb:
+            flags |= LIMIT_PROCESS_MEMORY
+            eli.ProcessMemoryLimit = mem_mb << 20
+        if job_mem_mb:
+            flags |= LIMIT_JOB_MEMORY
+            eli.JobMemoryLimit = job_mem_mb << 20
+        eli.Basic.LimitFlags = flags
+        if not winjobs.SetInformationJobObject(self.h, 9, ctypes.byref(eli), ctypes.sizeof(eli)):
+            raise _err("job limits")
+        ui = wintypes.DWORD(UI_LIMITS)
+        if not winjobs.SetInformationJobObject(self.h, 4, ctypes.byref(ui), 4):
+            raise _err("job ui limits")
+        got = winjobs._ELI()
+        if not winjobs.QueryInformationJobObject(self.h, 9, ctypes.byref(got), ctypes.sizeof(got), None):
+            raise _err("job limits read back")
+        if got.Basic.LimitFlags & (LIMIT_BREAKAWAY_OK | LIMIT_SILENT_BREAKAWAY_OK):
+            raise OSError("jail job allows breakaway")                      # review r2 binding note: never
+        self.limit_flags = got.Basic.LimitFlags
+
+    def pids(self) -> list[int]:
+        return winjobs.job_pids(self.h)
+
+    def active(self) -> int:
+        return winjobs.active(self.h)
+
+    def terminate(self, code: int = 1) -> None:
+        winjobs.TerminateJobObject(self.h, code)
+
+    def close(self) -> None:
+        if self.h:
+            winjobs.CloseHandle(self.h)
+            self.h = None
+
+
+class Proc:
+    """A process started in a jail: pid, wait(), returncode."""
+
+    def __init__(self, hproc, pid: int):
+        self._h, self.pid, self.returncode = hproc, pid, None
+
+    def poll(self):
+        if self.returncode is None and winjobs.WaitForSingleObject(self._h, 0) == 0:
+            code = wintypes.DWORD()
+            GetExitCodeProcess(self._h, ctypes.byref(code))
+            self.returncode = code.value
+        return self.returncode
+
+    def wait(self, timeout: float | None = None):
+        ms = 0xFFFFFFFF if timeout is None else int(timeout * 1000)
+        if winjobs.WaitForSingleObject(self._h, ms) != 0:
+            raise subprocess.TimeoutExpired("jail", timeout)
+        return self.poll()
+
+    def close(self) -> None:
+        if self._h:
+            winjobs.CloseHandle(self._h)
+            self._h = None
+
+
+class _PipeServer:
+    """Serves one pipe name: always one instance waiting; each connection goes to on_conn(PipeEnd) in a thread."""
+
+    def __init__(self, name: str, container_sid: str, on_conn):
+        self.name, self.on_conn = name, on_conn
+        sddl = (f"D:P(A;;GA;;;SY)(A;;GA;;;{user_sid()})(A;;GRGW;;;{container_sid})"
+                "S:(ML;;NW;;;LW)")                    # low label: the container runs at low integrity
+        self._sd = ctypes.c_void_p()
+        if not ConvertSDDL(sddl, 1, ctypes.byref(self._sd), None):
+            raise _err("pipe security")
+        self._sa = SECURITY_ATTRIBUTES(ctypes.sizeof(SECURITY_ATTRIBUTES), self._sd, False)
+        self._stop = threading.Event()
+        self._ov = None
+        self._first = True
+        self._h = self._instance()                     # claim the name now (FIRST_PIPE_INSTANCE), before the task runs
+        self._t = threading.Thread(target=self._loop, daemon=True)
+        self._t.start()
+
+    def _instance(self) -> int:
+        mode = PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | (FILE_FLAG_FIRST_PIPE_INSTANCE if self._first else 0)
+        self._first = False
+        return _winapi.CreateNamedPipe(self.name, mode, PIPE_REJECT_REMOTE_CLIENTS, 255, 65536, 65536, 0,
+                                       ctypes.addressof(self._sa))
+
+    def _loop(self) -> None:
+        h = self._h
+        while not self._stop.is_set():
+            try:
+                ov = _winapi.ConnectNamedPipe(h, overlapped=True)
+                self._ov = ov
+                _, err = ov.GetOverlappedResult(True)
+            except OSError:
+                err = -1
+            self._ov = None
+            if self._stop.is_set() or err:
+                _winapi.CloseHandle(h)
+                if self._stop.is_set():
+                    return
+            else:
+                threading.Thread(target=self.on_conn, args=(jailrelay.PipeEnd(h),), daemon=True).start()
+            try:
+                h = self._instance()
+            except OSError:
+                if self._stop.is_set():
+                    return
+                time.sleep(0.05)
+                h = self._instance()
+
+    def close(self) -> None:
+        self._stop.set()
+        ov = self._ov
+        if ov is not None:
+            try:
+                ov.cancel()
+            except OSError:
+                pass
+        self._t.join(5)
+        if self._sd:
+            LocalFree(self._sd)
+            self._sd = None
+
+
+def free_port() -> int:
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    p = s.getsockname()[1]
+    s.close()
+    return p
+
+
+class Jail:
+    """One task's confinement. caps: capability SIDs the task may use (files_sid(org), kit_sid(), and
+    CAP_INTERNET_CLIENT for the internet; without it the task has no network beyond its own loopback and the bridge).
+    """
+
+    def __init__(self, tag: str, caps: list[str], procs: int = 0, mem_mb: int = 0, job_mem_mb: int = 0):
+        self.name = f"CoherentTurtle.{_short(tag)}.{secrets.token_hex(6)}"
+        psid = ctypes.c_void_p()
+        hr = CreateAppContainerProfile(self.name, self.name, "Coherent Turtle task", None, 0, ctypes.byref(psid))
+        if hr != 0:
+            raise OSError(f"CreateAppContainerProfile 0x{hr & 0xffffffff:08x}")
+        self._psid = psid
+        self.sid = _sid_str(psid)
+        self.caps = list(caps)
+        self._capsids = []
+        for c in self.caps:
+            p = ctypes.c_void_p()
+            if not ConvertStringSidToSidW(c, ctypes.byref(p)):
+                raise _err("capability sid")
+            self._capsids.append(p)
+        self.job = _Job(procs, mem_mb, job_mem_mb)
+        self.folder = self._folder()                  # the container's own folder (Windows made it for this SID)
+        self.temp = os.path.join(self.folder, "Temp")
+        os.makedirs(self.temp, exist_ok=True)
+        self._servers: list[_PipeServer] = []
+        self._listeners: list[socket.socket] = []
+        self._ends: set = set()
+        self._relay: Proc | None = None
+        self._reverse_pipe: str | None = None
+        self._idle: "queue.Queue[jailrelay.PipeEnd]" = queue.Queue()
+        self.closed = False
+
+    def _folder(self) -> str:
+        p = wintypes.LPWSTR()
+        hr = GetAppContainerFolderPath(self.sid, ctypes.byref(p))
+        if hr != 0:
+            raise OSError(f"GetAppContainerFolderPath 0x{hr & 0xffffffff:08x}")
+        try:
+            return p.value
+        finally:
+            CoTaskMemFree(p)
+
+    # ------------------------------------------------------------------ processes
+    def spawn(self, argv: list[str], cwd: str | None = None, env: dict | None = None, stdin=None, stdout=None,
+              stderr=None) -> Proc:
+        """Start argv inside the container and the job. stdin/stdout/stderr: open files (or None = nothing)."""
+        if self.closed:
+            raise OSError("jail closed")
+        handles = []
+        for f in (stdin, stdout, stderr):
+            if f is None:
+                handles.append(None)
+                continue
+            src = msvcrt.get_osfhandle(f.fileno() if hasattr(f, "fileno") else f)
+            dup = _winapi.DuplicateHandle(_winapi.GetCurrentProcess(), src, _winapi.GetCurrentProcess(), 0, True,
+                                          _winapi.DUPLICATE_SAME_ACCESS)
+            handles.append(dup)
+        inherit = sorted({h for h in handles if h})
+        n_attr = 3 if inherit else 2
+        size = ctypes.c_size_t()
+        InitializeProcThreadAttributeList(None, n_attr, 0, ctypes.byref(size))
+        alist = ctypes.create_string_buffer(size.value)
+        try:
+            if not InitializeProcThreadAttributeList(alist, n_attr, 0, ctypes.byref(size)):
+                raise _err("attribute list")
+            arr = (SID_AND_ATTRIBUTES * max(1, len(self._capsids)))()
+            for i, c in enumerate(self._capsids):
+                arr[i].Sid, arr[i].Attributes = c.value, 0x4                   # SE_GROUP_ENABLED
+            sc = SECURITY_CAPABILITIES(self._psid.value, arr if self._capsids else None, len(self._capsids), 0)
+            jobs = (H * 1)(self.job.h)
+            hl = (H * max(1, len(inherit)))(*inherit)
+            for attr, val, n in ((ATTR_SECURITY_CAPABILITIES, ctypes.byref(sc), ctypes.sizeof(sc)),
+                                 (ATTR_JOB_LIST, jobs, ctypes.sizeof(jobs))) + \
+                    (((ATTR_HANDLE_LIST, hl, ctypes.sizeof(H) * len(inherit)),) if inherit else ()):
+                if not UpdateProcThreadAttribute(alist, 0, attr, ctypes.cast(val, ctypes.c_void_p), n, None, None):
+                    raise _err(f"attribute 0x{attr:x}")
+            si = STARTUPINFOEXW()
+            si.StartupInfo.cb = ctypes.sizeof(si)
+            si.lpAttributeList = ctypes.cast(alist, ctypes.c_void_p)
+            if inherit:
+                si.StartupInfo.dwFlags = STARTF_USESTDHANDLES
+                si.StartupInfo.hStdInput, si.StartupInfo.hStdOutput, si.StartupInfo.hStdError = \
+                    [h or None for h in handles]
+            pi = PROCESS_INFORMATION()
+            envb = _env_block(env if env is not None else dict(os.environ))
+            flags = EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW
+            ok = CreateProcessW(None, ctypes.create_unicode_buffer(subprocess.list2cmdline(argv)), None, None,
+                                bool(inherit), flags, envb, cwd, ctypes.byref(si), ctypes.byref(pi))
+            if not ok:
+                raise _err("start in jail")
+        finally:
+            DeleteProcThreadAttributeList(alist)
+            for h in handles:
+                if h:
+                    _winapi.CloseHandle(h)
+        inside = wintypes.BOOL()
+        winjobs.IsProcessInJob(pi.hProcess, self.job.h, ctypes.byref(inside))
+        if not inside.value:                           # never run a process that is not in the jail's job
+            winjobs.TerminateProcess(pi.hProcess, 1)
+            winjobs.CloseHandle(pi.hThread)
+            winjobs.CloseHandle(pi.hProcess)
+            raise OSError("process not in the jail job")
+        ResumeThread(pi.hThread)
+        winjobs.CloseHandle(pi.hThread)
+        return Proc(pi.hProcess, pi.dwProcessId)
+
+    def pids(self) -> list[int]:
+        return self.job.pids()
+
+    def suspend(self) -> None:
+        self._each(NtSuspendProcess)
+
+    def resume(self) -> None:
+        self._each(NtResumeProcess)
+
+    def _each(self, fn) -> None:
+        for pid in self.pids():
+            h = winjobs.OpenProcess(0x0800, False, pid)                     # PROCESS_SUSPEND_RESUME
+            if h:
+                fn(h)
+                winjobs.CloseHandle(h)
+
+    def terminate(self, code: int = 1) -> None:
+        self.job.terminate(code)
+
+    # ------------------------------------------------------------------ bridge
+    def _pipe_name(self, kind: str) -> str:
+        return rf"\\.\pipe\coherent-turtle-{secrets.token_hex(12)}-{kind}"
+
+    def bridge(self, python: str, forwards: dict[int, int] | None = None, reverse: bool = False,
+               pool: int = 4, timeout: float = 30) -> dict[int, int]:
+        """Start the relay inside the jail. forwards: {outside port: inside port or 0}; returns {outside: inside}.
+        reverse=True lets expose() reach the task's servers. python: an interpreter the container may run (kit)."""
+        spec = {"forward": [], "reverse": None, "ready": os.path.join(self.temp, f"relay-{secrets.token_hex(4)}.json")}
+        mapping = {}
+        for out_port, in_port in (forwards or {}).items():
+            name = self._pipe_name("f")
+            self._servers.append(_PipeServer(name, self.sid, lambda p, o=out_port: self._to_outside(p, o)))
+            in_port = in_port or free_port()
+            spec["forward"].append({"port": in_port, "pipe": name})
+            mapping[out_port] = in_port
+        if reverse:
+            self._reverse_pipe = self._pipe_name("r")
+            self._servers.append(_PipeServer(self._reverse_pipe, self.sid, self._idle.put))
+            spec["reverse"] = {"pipe": self._reverse_pipe, "pool": pool}
+        spec_path = os.path.join(self.temp, f"relay-{secrets.token_hex(4)}.spec.json")
+        with open(spec_path, "w", encoding="utf-8") as f:
+            json.dump(spec, f)
+        env = {k: os.environ[k] for k in ("SYSTEMROOT", "WINDIR", "PATH") if k in os.environ}
+        env.update(TEMP=self.temp, TMP=self.temp)
+        self._relay = self.spawn([python, "-I", "-S", str(HERE / "jailrelay.py"), spec_path], env=env)
+        end = time.time() + timeout
+        while not os.path.exists(spec["ready"]):
+            if self._relay.poll() is not None:
+                raise OSError(f"jail relay ended at start (exit {self._relay.returncode})")
+            if time.time() > end:
+                raise OSError("jail relay did not start")
+            time.sleep(0.02)
+        if reverse:
+            end = time.time() + timeout
+            while self._idle.qsize() < 1 and time.time() < end:
+                time.sleep(0.02)
+        return mapping
+
+    def _to_outside(self, pipe, out_port: int) -> None:
+        try:
+            c = jailrelay.nodelay(socket.create_connection(("127.0.0.1", out_port), timeout=10))
+            c.settimeout(None)
+        except OSError:
+            pipe.close()
+            return
+        jailrelay.pump(c, pipe)
+
+    def expose(self, inside_port: int) -> int:
+        """A 127.0.0.1 port outside that reaches the task's server on inside_port (bridge(reverse=True) first)."""
+        if not self._reverse_pipe:
+            raise OSError("bridge started without reverse")
+        srv = socket.socket()
+        srv.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(64)
+        self._listeners.append(srv)
+
+        def loop():
+            while True:
+                try:
+                    c, _ = srv.accept()
+                except OSError:
+                    return
+                threading.Thread(target=self._to_inside, args=(jailrelay.nodelay(c), inside_port),
+                                 daemon=True).start()
+
+        threading.Thread(target=loop, daemon=True).start()
+        return srv.getsockname()[1]
+
+    def _to_inside(self, c: socket.socket, port: int) -> None:
+        deadline = time.time() + 10
+        while time.time() < deadline:
+            try:
+                p = self._idle.get(timeout=max(0.01, deadline - time.time()))
+            except queue.Empty:
+                break
+            if p.write_all(port.to_bytes(4, "big")):
+                jailrelay.pump(c, p)
+                return
+            p.close()                                  # a stale idle pipe (its relay thread ended): try the next
+        c.close()
+
+    # ------------------------------------------------------------------ end
+    def close(self) -> None:
+        """End every process, the bridge and the container (its folder too)."""
+        if self.closed:
+            return
+        self.closed = True
+        try:
+            self.job.terminate(1)
+            end = time.time() + 10
+            while self.job.active() and time.time() < end:
+                time.sleep(0.02)
+        finally:
+            for s in self._listeners:
+                s.close()
+            for srv in self._servers:
+                srv.close()
+            while not self._idle.empty():
+                self._idle.get_nowait().close()
+            if self._relay:
+                self._relay.close()
+            self.job.close()
+            for c in self._capsids:
+                LocalFree(c)
+            DeleteAppContainerProfile(self.name)
+            FreeSid(self._psid)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
