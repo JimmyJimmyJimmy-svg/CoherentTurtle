@@ -6,6 +6,7 @@ limit: it starts at a smaller context that stays under it, or not at all (engine
 Hermetic: sparse files stand in for model files; the Mac is simulated (apple=True, ram_mb).
   python3 tests/runtime/test_metal_guard.py
 """
+import sparse_files  # noqa: E402 - NTFS needs sparse marking for model-size stand-ins (Windows)
 import json
 import os
 import sys
@@ -32,6 +33,7 @@ class MetalGuard(unittest.TestCase):
     def gguf(self, name, size):
         p = self.d / name
         with open(p, "wb") as f:
+            sparse_files.sparse(f)
             f.truncate(size)          # sparse: no disk used
         return p
 

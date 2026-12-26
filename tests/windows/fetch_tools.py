@@ -52,11 +52,11 @@ def fetch(kit: Path) -> Path:
 
 
 PTH = ("import os, sys; p = os.path.join(os.path.dirname(os.path.dirname(sys.prefix)), 'lib', 'win'); "
-       "os.path.isdir(p) and p not in sys.path and sys.path.append(p)\n")
+       "os.path.isdir(p) and (p in sys.path or sys.path.append(p) or True) and __import__('seedling_win')\n")
 
 
 def write_pth(dest: Path) -> None:
-    """lib/win (Windows stand-ins such as fcntl) on the pinned Python's path only, found relative to <kit>/.tools/python;
+    """lib/win (Windows stand-ins: fcntl, and seedling_win for os.O_NOFOLLOW) on the pinned Python's path only, found relative to <kit>/.tools/python;
     appended, so nothing Python ships is ever shadowed."""
     sp = dest / "Lib" / "site-packages"
     sp.mkdir(parents=True, exist_ok=True)

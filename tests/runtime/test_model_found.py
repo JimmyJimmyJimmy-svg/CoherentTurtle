@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """organism model found: models other apps keep on this machine are listed, read-only, and import uses them in place
 (sparse files stand in for multi-GB models)."""
+import sparse_files  # noqa: E402 - NTFS needs sparse marking for model-size stand-ins (Windows)
 import hashlib
 import json
 import os
@@ -30,6 +31,7 @@ def gguf(p: Path, mb: int = 60) -> Path:
     p.parent.mkdir(parents=True, exist_ok=True)
     with open(p, "wb") as f:
         f.write(b"GGUF")
+        sparse_files.sparse(f)
         f.truncate(mb << 20)
     return p
 
@@ -60,6 +62,7 @@ mlx.mkdir(parents=True)
 (mlx / "config.json").write_text(json.dumps({"architectures": ["LlamaForCausalLM"],
                                              "quantization": {"group_size": 64, "bits": 4}}))
 with open(mlx / "model.safetensors", "wb") as f:
+    sparse_files.sparse(f)
     f.truncate(70 << 20)
 # Unsloth's usual bitsandbytes download (cannot run on a Mac), an embedding model (not a chat model), a diffusion repo
 for repo, cfg in (("models--unsloth--Llama-3.1-8B-Instruct-bnb-4bit",
@@ -69,12 +72,14 @@ for repo, cfg in (("models--unsloth--Llama-3.1-8B-Instruct-bnb-4bit",
     d.mkdir(parents=True)
     (d / "config.json").write_text(json.dumps(cfg))
     with open(d / "model.safetensors", "wb") as f:
+        sparse_files.sparse(f)
         f.truncate(70 << 20)
 dif = hub / "models--Qwen--Qwen-Image" / "snapshots" / "r1"
 (dif / "transformer").mkdir(parents=True)
 (dif / "model_index.json").write_text("{}")
 (dif / "transformer" / "config.json").write_text(json.dumps({"architectures": ["QwenImageTransformer2DModel"]}))
 with open(dif / "transformer" / "diffusion.safetensors", "wb") as f:
+    sparse_files.sparse(f)
     f.truncate(70 << 20)
 # a split GGUF in the Hugging Face cache: its parts are links to blobs; llama.cpp finds part 2 by the name of the
 # path it is given, so it runs from the snapshot link (verified with llama.cpp b13171, 2026-12-14)

@@ -16,6 +16,7 @@ session; process-ending calls replaced by no-ops.  python3 tests/runtime/test_co
 """
 from __future__ import annotations
 
+import sparse_files  # noqa: E402 - NTFS needs sparse marking for model-size stand-ins (Windows)
 import json
 import os
 import struct
@@ -63,6 +64,7 @@ def gguf(p: Path, size: int, kv: dict, tensors: list) -> Path:
             struct.pack("<IQ", t, 0)
     with open(p, "wb") as f:
         f.write(head)
+        sparse_files.sparse(f)
         f.truncate(size)
     return p
 
@@ -134,6 +136,7 @@ def main() -> int:
         check("start gate: the 35B starts at 256K on 32 GB (no longer refused)", out["context"] == 262144, out)
         pj = W / "mmproj-F16.gguf"
         with open(pj, "wb") as fh:
+            sparse_files.sparse(fh)
             fh.truncate(857 << 20)
         oldp = M.projector_for
         M.projector_for = lambda c: pj

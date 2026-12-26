@@ -15,6 +15,7 @@ Hermetic: real GGUF v3 headers in sparse files, temp HOME and data; no network.
 """
 from __future__ import annotations
 
+import sparse_files  # noqa: E402 - NTFS needs sparse marking for model-size stand-ins (Windows)
 import json
 import os
 import re
@@ -65,6 +66,7 @@ def gguf(p: Path, size: int, kv: dict, n_tensors: int = 1) -> Path:
         head += _s(f"blk.{i}.w") + struct.pack("<I", 2) + struct.pack("<QQ", 64, 64) + struct.pack("<IQ", 12, 0)
     with open(p, "wb") as f:
         f.write(head)
+        sparse_files.sparse(f)
         f.truncate(size)
     return p
 

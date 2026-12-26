@@ -120,7 +120,20 @@ def run_test(kit: Path, py: str, t: Path) -> dict:
     return {"test": t.relative_to(kit).as_posix(), "rc": rc, "secs": round(time.time() - t0, 1),
             "ran": int(ran.group(1)) if ran else None, "unittest_failed": fails.group(1) if fails else "",
             "cause": "" if rc == 0 else ("timeout" if rc == "timeout" else cause_of(out)),
+            "error": "" if rc == 0 else first_error(out),
             "tail": "\n".join(out.strip().splitlines()[-30:]) if rc != 0 else ""}
+
+
+def first_error(text: str) -> str:
+    """The line that names what went wrong: the first exception line, else the first FAIL line, else the last line."""
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    for ln in lines:
+        if re.match(r"^[\w.]+(Error|Exception|Exit)\b", ln):
+            return ln[:240]
+    for ln in lines:
+        if ln.startswith(("FAIL", "ERROR:")):
+            return ln[:240]
+    return lines[-1][:240] if lines else ""
 
 
 def main() -> int:
@@ -155,6 +168,10 @@ def main() -> int:
           "## Test failures by cause", ""]
     for c, names in sorted(by_cause.items(), key=lambda kv: -len(kv[1])):
         md.append(f"- **{c}** ({len(names)}): " + ", ".join(sorted(names)))
+    md += ["", "## First error per failing test", ""]
+    for r in res["tests"]:
+        if r["rc"] != 0:
+            md.append(f"- `{Path(r['test']).name}` ({r['cause']}): {r['error']}")
     md += ["", "## Modules that do not load", ""]
     for r in imp_bad:
         md.append(f"- `{r['file']}`: {r['error'][:200]}")

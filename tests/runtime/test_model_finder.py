@@ -2,6 +2,7 @@
 """0.1.7 M2: the model finder (family badges, fit badges, suggestion only when it helps), unload, and delete that
 never touches a file Turtle did not download. Hermetic: a temporary data home, sparse files for models, the machine's
 memory and the running engines stubbed (no network, no engine)."""
+import sparse_files  # noqa: E402 - NTFS needs sparse marking for model-size stand-ins (Windows)
 import json
 import os
 import re
@@ -39,6 +40,7 @@ def sparse(p: Path, size: int) -> Path:
     p.parent.mkdir(parents=True, exist_ok=True)
     with open(p, "wb") as f:
         f.write(b"GGUF")
+        sparse_files.sparse(f)
         f.truncate(size)
     return p
 

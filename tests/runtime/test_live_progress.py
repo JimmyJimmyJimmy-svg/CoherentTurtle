@@ -15,6 +15,7 @@ Hermetic: stand-in servers on 127.0.0.1, a temp organism; no AI session, no real
 """
 from __future__ import annotations
 
+import sparse_files  # noqa: E402 - NTFS needs sparse marking for model-size stand-ins (Windows)
 import http.client
 import http.server
 import json
@@ -279,6 +280,7 @@ def live_part(env: dict) -> None:
     big = W / "Qwen3.5-4B-Q4_K_M.gguf"
     with open(big, "wb") as f:              # a model 4x this test process's memory: loading shows a percentage
         import organism_proc
+        sparse_files.sparse(f)
         f.truncate(max(64 << 20, 4 * (organism_proc.rss_kb(os.getpid()) or 0) * 1024))
     ch = {"model": "qwen3.5-4b", "name": "Qwen3.5 4B", "engine": "llama.cpp", "path": str(big), "format": "gguf",
           "port": 1}

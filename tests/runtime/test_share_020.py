@@ -6,6 +6,7 @@ Folder links run everywhere (pure Python, the real CLI as the app calls it). Int
 the relay feature is there (TURTLE_NET_BIN, as test_mesh3.py), everything on loopback. TURTLE_TEST_AUTO_RECEIVE=1 is
 the stand-in for "tasks run in the macOS sandbox" off a Mac (on a Mac the real check decides; see test_auto_*).
 """
+import sparse_files  # noqa: E402 - NTFS needs sparse marking for model-size stand-ins (Windows)
 import base64
 import hashlib
 import io
@@ -481,6 +482,7 @@ class Folder(Base):
         big = self.files / "big.png"
         with open(big, "wb") as f:
             f.write(png_with_text())
+            sparse_files.sparse(f)
             f.truncate(S.ARTIFACT_MAX + 1)
         sd = self.w / "a" / "turtle"
         sd.mkdir(parents=True, exist_ok=True)

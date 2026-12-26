@@ -27,6 +27,7 @@ Hermetic: temp HOME (state, data, machine dir all under it), local ports only, n
 """
 from __future__ import annotations
 
+import sparse_files  # noqa: E402 - NTFS needs sparse marking for model-size stand-ins (Windows)
 import json
 import os
 import shutil
@@ -170,6 +171,7 @@ def gguf(p: Path) -> Path:
     p.parent.mkdir(parents=True, exist_ok=True)
     with open(p, "wb") as f:
         f.write(head)
+        sparse_files.sparse(f)
         f.truncate(4 << 20)
     return p
 

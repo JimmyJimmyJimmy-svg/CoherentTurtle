@@ -12,6 +12,7 @@
 Runs anywhere (memory and pressure are given to the code, nothing is started)."""
 from __future__ import annotations
 
+import sparse_files  # noqa: E402 - NTFS needs sparse marking for model-size stand-ins (Windows)
 import json
 import os
 import struct
@@ -58,6 +59,7 @@ def gguf(p: Path, size: int, kv: dict) -> Path:
     p.parent.mkdir(parents=True, exist_ok=True)
     with open(p, "wb") as f:
         f.write(head)
+        sparse_files.sparse(f)
         f.truncate(size)
     return p
 
@@ -182,6 +184,7 @@ q.mkdir(parents=True)
                                              "runtime_min_version": "0.6.2"}))
 (q / "config.json").write_text(json.dumps({"architectures": ["Qwen4ForCausalLM"], "model_type": "qwen4_moe"}))
 with open(q / "layer_00_packed.safetensors", "wb") as f:
+    sparse_files.sparse(f)
     f.truncate(200 << 20)
 ink = W / "ink"
 ink.mkdir()
