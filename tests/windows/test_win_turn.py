@@ -185,7 +185,7 @@ class KeysOutOfReach(unittest.TestCase):
         import winjail
         self.assertTrue(winjail.names_sid(str(self.root), winjail.turn_sid(self.oid)))
         self.assertFalse(winjail.names_sid(str(self.docs), winjail.turn_sid(self.oid)))
-        self.assertTrue(winjail.names_sid(str(self.docs), winjail.turns_sid()))       # PRIVATE folder: denied
+        self.assertIn("NR", winjail.label_of(str(self.docs)))                         # PRIVATE folder: no read up
         # a breakaway start succeeds (OpenCode needs it) and its process still ends with the jail
         kid = res.get("breakaway_child")
         self.assertIsInstance(kid, int, res)

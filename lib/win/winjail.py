@@ -925,8 +925,11 @@ class Jail:
 #   restricting SIDs     the person's enabled groups (NOT the user SID) + Administrators + the turn SID + TURNS_SID.
 #                        Without the user SID, Credential Manager refuses the turn (measured); with Administrators,
 #                        the turn opens its own pipes (and reads what Administrators may read: closed below).
-#   deny entries         TURNS_SID is denied on Turtle's private lists (lib/win/winacl.py) and on the person's
-#                        PRIVATE folders (core/turtle/winturn.py), the Windows form of the Mac sandbox's PRIVATE list.
+#   deny entries         TURNS_SID is denied on Turtle's private lists (lib/win/winacl.py); a write-deny follows each
+#                        organism's own allow, so one organism's turn cannot write another's folder.
+#   labels               the person's PRIVATE places (core/turtle/winturn.py, the Windows form of the Mac list) carry
+#                        Medium + no-read-up: a Low turn reads nothing below, whatever the lists inside say.
+#   kept privilege       bypass traverse only (without it, on a standard account, NUL and child starts fail).
 # NOT isolated: the network (needs admin); network-locked turns are refused on Windows (core/turtle/winturn.py).
 # `confine` checks keep the AppContainer Jail above (no OpenCode there).
 
@@ -1110,6 +1113,13 @@ def label_of(path: str | os.PathLike) -> str:
         LocalFree(psd)
 
 
+def set_private_label(path: str | os.PathLike) -> None:
+    """Medium + NO READ UP + no write up, carried to what is inside: a Low turn can neither read nor write anything
+    below. A label travels in the SACL, so it reaches items whose access list is protected (review W4c-3 B2: a deny
+    entry did not, and a turn keeps bypass-traverse)."""
+    _set_label(path, "S:(ML;OICI;NRNW;;;ME)")
+
+
 def set_medium_label(path: str | os.PathLike) -> None:
     """Undo set_low_label: an explicit inheritable Medium label (Windows' default), carried to what is inside."""
     _set_label(path, "S:(ML;OICI;NW;;;ME)")
@@ -1135,22 +1145,6 @@ def _set_label(path, sddl: str) -> None:
         LocalFree(sd)
 
 
-def _logon_sids() -> list[str]:
-    tok = H()
-    OpenProcessToken(winjobs.GetCurrentProcess(), 0x8, ctypes.byref(tok))
-    try:
-        n = wintypes.DWORD()
-        GetTokenInformation(tok, 2, None, 0, ctypes.byref(n))
-        buf = ctypes.create_string_buffer(n.value)
-        GetTokenInformation(tok, 2, buf, n, ctypes.byref(n))
-        cnt = ctypes.cast(buf, ctypes.POINTER(wintypes.DWORD))[0]
-        arr = ctypes.cast(ctypes.addressof(buf) + ctypes.sizeof(ctypes.c_void_p),
-                          ctypes.POINTER(SID_AND_ATTRIBUTES * cnt)).contents
-        return [_sid_str(a.Sid) for a in arr if a.Attributes & 0xC0000000 == 0xC0000000]
-    finally:
-        winjobs.CloseHandle(tok)
-
-
 class LUID_AND_ATTRIBUTES(ctypes.Structure):           # 12 bytes, 4-aligned (LUID = two 32-bit halves)
     _fields_ = [("Low", wintypes.DWORD), ("High", wintypes.LONG), ("Attributes", wintypes.DWORD)]
 
@@ -1167,29 +1161,24 @@ def _privileges(tok) -> list:
 
 
 def restricted_token(turn: str, extra: list[str]) -> int:
-    """The turn token (see above). From the person's token: EVERY privilege deleted (also "bypass traverse checking",
-    so a deny on a PRIVATE folder closes everything below it, whatever the lists inside say: review W4c-3 B2);
-    Administrators and "local account and member of Administrators" made deny-only (an elevated or UAC-off account
-    then behaves like a standard one: review M1); restricted to the person's enabled groups (not the user SID, not the
-    logon SID) + Administrators + turn + extra; owner of what it makes = the person; integrity Low. Its default access
+    """The turn token (see above). From the person's token: every privilege deleted but bypass-traverse; Administrators
+    and "local account and member of Administrators" made deny-only (an elevated or UAC-off account then behaves like
+    a standard one: review W4c-3 M1); restricted to the person's enabled groups (not the user SID, not the logon SID:
+    review M5) + Administrators + turn + extra; owner of what it makes = the person; integrity Low. Its default access
     list (what the turn creates without an inherited list: processes, files) names the person, SYSTEM and the turn."""
     tok = H()
     if not OpenProcessToken(winjobs.GetCurrentProcess(), 0x1 | 0x2 | 0x8 | 0x80, ctypes.byref(tok)):
         raise _err("open own token")
     me = user_sid()
-    # measurement only (tests/windows/measure_turn_token.py): TURTLE_TOKEN_TRY=keep_traverse,logon,admin_enabled
-    tries = set(filter(None, os.environ.get("TURTLE_TOKEN_TRY", "").split(",")))
     base = [x for x in own_sids() if x not in (me, ADMINISTRATORS, LOCAL_ADMIN)]
-    if "logon" in tries:
-        base += [x for x in _logon_sids()]
     ptrs = _sid_ptrs(list(dict.fromkeys([*base, ADMINISTRATORS, turn, *extra])))
-    dis = _sid_ptrs([] if "admin_enabled" in tries else [ADMINISTRATORS, LOCAL_ADMIN])
+    dis = _sid_ptrs([ADMINISTRATORS, LOCAL_ADMIN])
     try:
         arr = (SID_AND_ATTRIBUTES * len(ptrs))(*[SID_AND_ATTRIBUTES(p.value, 0) for p in ptrs])
         darr = (SID_AND_ATTRIBUTES * max(1, len(dis)))(*[SID_AND_ATTRIBUTES(p.value, 0) for p in dis])
-        privs = _privileges(tok)
-        if "keep_traverse" in tries:
-            privs = [x for x in privs if (x.Low, x.High) != (23, 0)]        # SeChangeNotifyPrivilege LUID 23
+        # every privilege but SeChangeNotify (bypass traverse checking, LUID 23): without it AND with Administrators
+        # deny-only (every standard account), opening NUL and starting any child fails (run 52025949895)
+        privs = [x for x in _privileges(tok) if (x.Low, x.High) != (23, 0)]
         parr = (LUID_AND_ATTRIBUTES * max(1, len(privs)))(*privs)
         new = H()
         if not CreateRestrictedToken(tok, 0, len(dis), darr if dis else None, len(privs), parr if privs else None,

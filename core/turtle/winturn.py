@@ -6,8 +6,9 @@ private places and Turtle's keys. How (measured on GitHub's Windows runners, run
   writes   the turn's integrity is Low; it writes only where Turtle put a low label: the organism's folder and the
            folders the person added (grants(); the agent's home, data and TEMP live inside the organism)
   reads    the turn's token is restricted to the person's groups + Administrators + the turn SID + TURNS_SID; every
-           private list of Turtle's and the PRIVATE folders below deny TURNS_SID (a folder the person added inside one
-           gets an explicit allow, which comes first). Credential Manager refuses the turn (no user SID in its token).
+           private list of Turtle's denies TURNS_SID; the PRIVATE places below carry a Medium no-read-up label (a
+           folder the person added inside one gets its own Low label). Credential Manager refuses the turn (no user
+           SID in its token). Writes into another organism's folder: its turns' allow, then a write-deny for all turns.
   other    the person's processes (medium) cannot be opened; own window station and desktop; a job that ends with the
            runner (kill on close), no breakaway out of it.
 The agent's shell is busybox-w32 (Git for Windows' bash cannot run confined; it stays for the toolkit's own scripts,
@@ -56,7 +57,6 @@ PRIVATE_GLOBS = ["OneDrive - *"]
 KNOWN = {"Desktop": "B4BFCC3A-DB2C-424C-B029-7FE99A87C641", "Documents": "FDD39AD0-238F-46AF-ADB4-6C85480369C7",
          "Downloads": "374DE290-123F-4565-9164-39C4925E467B", "Music": "4BD8D571-6D19-48D3-BE97-422220080E43",
          "Pictures": "33E28130-4E1E-4676-835A-98395C3BC3BB", "Videos": "18989B1D-99B5-455B-841C-AB7C74E4DDFC"}
-TRAVERSE_ONLY = "0x100020"           # SYNCHRONIZE | FILE_TRAVERSE: pass through, never list or read
 WRITE_BITS = "0xd0156"               # write data/append/EA/attributes, delete (child), change list or owner
 RECORD = "win-turn-grants.json"      # in the turtle's state folder: what Turtle opened, so it can close it again
 
@@ -135,8 +135,8 @@ def grants(wj, org_id: str, root: Path, kit: Path, folders: list[str], home: Pat
     """Open what a turn of this organism may write, close the person's PRIVATE places, and close again what Turtle
     opened earlier and is no longer given. Writes are opened by an explicit allow for this organism's turn SID followed
     at once by a write-deny for every turn (TURNS_SID): another organism's turn is stopped there (review W4c-3 B1).
-    A folder given inside a PRIVATE place gets "traverse only" on the folders above it, for this organism's turns
-    only (the turn token cannot pass a folder it may not traverse). Returns (turn SID, TURNS_SID)."""
+    PRIVATE places get a Medium no-read-up label (a Low turn reads nothing below; a folder given inside one gets its
+    own Low label, which overrides it). Returns (turn SID, TURNS_SID)."""
     ts, all_turns = wj.turn_sid(org_id), wj.turns_sid()
     real = home is None
     home = Path(home or os.environ.get("USERPROFILE") or Path.home())
@@ -150,55 +150,43 @@ def grants(wj, org_id: str, root: Path, kit: Path, folders: list[str], home: Pat
                 print(f"winturn: {f} not opened to tasks ({ungrantable(Path(f), home, kit)})", file=sys.stderr)
             else:
                 given.append(Path(f))
-    all_privs = private_dirs(home, real)
-    privs = [d for d in all_privs if not any(_norm(d) == _norm(g) for g in given)]
-    for d in all_privs:
-        if d not in privs:
-            wj.remove_aces(d, all_turns, "D", "FA")  # a PRIVATE place the person gave: no longer closed
+    privs = [d for d in private_dirs(home, real) if not any(_norm(d) == _norm(g) for g in given)]
     rec_path = Path(state_dir) / RECORD if state_dir else None
     rec = _load(rec_path) if rec_path else {}
     old = rec.get(ts, {})
     now: dict = {}
     for g in given:
-        passes = []
-        for d in privs:
-            if _inside(g, d) and _norm(g) != _norm(d):
-                a = Path(g).parent
-                while _inside(a, d):
-                    passes.append(a)
-                    a = a.parent
         key = _norm(g)
-        now[key] = [str(x) for x in passes]
+        now[key] = []
         if key in _GRANTED:
             continue
-        wj.add_ace(g, ts, wj.MODIFY)                 # comes before a deny inherited from a PRIVATE folder
+        wj.add_ace(g, ts, wj.MODIFY)
         wj.add_ace(g, all_turns, WRITE_BITS, deny=True, after=ts)
         if "LW" not in wj.label_of(g):
-            wj.set_low_label(g)
-        for a in passes:
-            wj.add_ace(a, ts, TRAVERSE_ONLY, inherit=False, first=True)
+            wj.set_low_label(g)                      # also overrides a PRIVATE folder's label above it
         _GRANTED.add(key)
-    for key, passes in old.items():                 # opened before, not given any more: closed again
+    for key in old:                                 # opened before, not given any more: closed again
         if key in now or not os.path.isdir(key):
             continue
         wj.remove_aces(key, ts)
         wj.remove_aces(key, all_turns, "D")
-        wj.set_medium_label(key)
-        for a in passes:
-            if os.path.isdir(a):
-                wj.remove_aces(a, ts, "A")
+        if any(_inside(key, d) for d in privs):
+            wj.set_private_label(key)
+        else:
+            wj.set_medium_label(key)
         _GRANTED.discard(key)
     for d in privs:
         key = ("private", _norm(d))
         if key in _GRANTED:
             continue
         try:
-            wj.add_ace(d, all_turns, "FA", inherit=os.path.isdir(d), deny=True)
+            if "NR" not in wj.label_of(d):
+                wj.set_private_label(d)
         except OSError as e:
-            # Windows writes the folder's own list first, then what is inside. The turn token cannot traverse a
-            # folder it is denied, so the folder's own deny closes what is below even where an item kept its list.
-            if not wj.names_sid(d, all_turns):
+            # Windows labels the folder itself first, then what is inside; an item with a label of its own keeps it
+            if "NR" not in wj.label_of(d):
                 raise PermissionError(f"{d} could not be closed to tasks ({e}); the task was not started.")
+            print(f"winturn: closing {d} to tasks was not complete: {e}", file=sys.stderr, flush=True)
         _GRANTED.add(key)
     if rec_path:
         rec[ts] = now
