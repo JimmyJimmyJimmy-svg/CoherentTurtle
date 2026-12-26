@@ -308,8 +308,15 @@ def marked(root: Path, turn: str | None = None, own: bool = False) -> list[int]:
         pref = f"{MARK}=".encode()      # per machine: a turn of any organism keeps the slot busy
     me = os.getpid()
     out = []
+    # Windows: the console host Windows starts for every console program inherits that program's environment (the
+    # marker too) but is bookkeeping, not work: never a turn's process (W4c run 52003861586; same rule as lib/win
+    # winjobs for group membership), and only as the system's own System32 image
+    conhost = os.path.normcase(os.path.join(os.environ.get("SYSTEMROOT", r"C:\Windows"), "System32", "conhost.exe")) \
+        if os.name == "nt" else None
     for n in proc.pids():
         if n == me:
+            continue
+        if conhost and os.path.normcase(proc.exe(n) or "") == conhost:
             continue
         env = proc.environ(n)
         if not env:
