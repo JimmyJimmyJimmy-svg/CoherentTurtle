@@ -75,9 +75,17 @@ internal sealed class TurtleWindow : Window
 
         BuildStatic();
         scroll.Content = body;
+        // Pause, Folder and More stay at the bottom, outside the scrolling part (always reachable)
         var root = new GroupGrid();
         AutomationProperties.SetAutomationId(root, "turtle-window");
+        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         root.Children.Add(scroll);
+        var bottom = new StackPanel { Padding = new Thickness(16, 0, 16, 10), Spacing = 8 };
+        bottom.Children.Add(new Border { Height = 1, Background = Res("DividerStrokeColorDefaultBrush") });
+        bottom.Children.Add(footer);
+        Grid.SetRow(bottom, 1);
+        root.Children.Add(bottom);
         Content = root;
         m.Changed += () => DispatcherQueue.TryEnqueue(Render);
         m.NotYet += s => DispatcherQueue.TryEnqueue(() => { notYet.Message = s; notYet.IsOpen = true; notYet.Visibility = Visibility.Visible; FitSize(); });
@@ -122,10 +130,11 @@ internal sealed class TurtleWindow : Window
     void FitSize()
     {
         body.Measure(new Windows.Foundation.Size(Width, double.PositiveInfinity));
+        footer.Measure(new Windows.Foundation.Size(Width - 32, double.PositiveInfinity));
         var s = Scale;
         var work = WorkArea(null);
         int maxH = work.HasValue ? (int)((work.Value.Bottom - work.Value.Top) * 0.92) : 900;
-        int h = Math.Min(maxH, (int)Math.Ceiling((body.DesiredSize.Height + 40) * s));
+        int h = Math.Min(maxH, (int)Math.Ceiling((body.DesiredSize.Height + footer.DesiredSize.Height + 60) * s));
         AppWindow.ResizeClient(new SizeInt32((int)Math.Ceiling(Width * s), Math.Max(200, h)));
     }
 
@@ -339,8 +348,6 @@ internal sealed class TurtleWindow : Window
         AutomationProperties.SetAutomationId(nowAll, "now-place");
         body.Children.Add(nowAll);
         body.Children.Add(placeParts);
-        body.Children.Add(new Border { Height = 1, Background = Res("DividerStrokeColorDefaultBrush") });
-        body.Children.Add(footer);
     }
 
     void UpdateTaskButtons()

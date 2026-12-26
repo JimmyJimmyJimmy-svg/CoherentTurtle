@@ -138,7 +138,28 @@ void Shot(AutomationElement el, string name)
     catch (Exception e) { Rec($"screenshot {name}", false, e.Message); }
 }
 
-AutomationElement? ById(AutomationElement root, string id) => root.FindFirstDescendant(cf => cf.ByAutomationId(id));
+AutomationElement? Find(AutomationElement root, string id) => root.FindFirstDescendant(cf => cf.ByAutomationId(id));
+
+/// A control by its AutomationId, scrolled into view when it is below the fold (as a person scrolls to it).
+AutomationElement? ById(AutomationElement root, string id)
+{
+    var el = Find(root, id);
+    if (el == null || !el.IsOffscreen) return el;
+    try { el.Patterns.ScrollItem.PatternOrDefault?.ScrollIntoView(); } catch (Exception) { }
+    Thread.Sleep(300);
+    el = Find(root, id);
+    if (el == null || !el.IsOffscreen) return el;
+    var r = root.BoundingRectangle;
+    for (int dir = -1; dir <= 1; dir += 2)             // down first, then back up
+        for (int i = 0; i < 12 && (el == null || el.IsOffscreen); i++)
+        {
+            Mouse.MoveTo(new Point(r.Left + r.Width / 2, r.Top + r.Height / 3));
+            Mouse.Scroll(dir * 3);                    // negative = down
+            Thread.Sleep(200);
+            el = Find(root, id);
+        }
+    return el;
+}
 
 void Type(string text)
 {

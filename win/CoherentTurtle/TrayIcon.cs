@@ -148,13 +148,14 @@ internal sealed class TrayIcon : IDisposable
                 Message?.Invoke(Native.LowWord(l));
                 switch (Native.LowWord(l))
                 {
+                    // version 4 sends WM_LBUTTONDOWN, WM_LBUTTONUP and then NIN_SELECT for one click (measured, run
+                    // 51959927473): acting on both showed the window and hid it again. Only the select (and the
+                    // keyboard's) counts; likewise WM_CONTEXTMENU, not WM_RBUTTONUP, for the menu.
                     case Native.NIN_SELECT:
                     case Native.NIN_KEYSELECT:
-                    case Native.WM_LBUTTONUP:
                         Clicked?.Invoke();
                         return IntPtr.Zero;
                     case Native.WM_CONTEXTMENU:
-                    case Native.WM_RBUTTONUP:
                         Menu();
                         return IntPtr.Zero;
                 }
