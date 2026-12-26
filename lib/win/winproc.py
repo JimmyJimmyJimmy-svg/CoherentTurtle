@@ -201,10 +201,12 @@ def params(pid: int, env: bool = True) -> dict | None:
         # holds the terminating double NUL
         # (run 51934725327: a starting Python with the toolkit's layer changes its environment for longer; 4 quick
         # tries all missed once) up to 12 tries, the later ones spaced by a few milliseconds (~0.1 s at most)
+        # (runs 51962545043, 51964244263: a read right after a successful one still missed all 12 tries, so a live
+        # process looked marker-less: 30 tries, spaced up to 40 ms, ~0.8 s at most before saying "unknown")
         raw = None
-        for i in range(12):
+        for i in range(30):
             if i >= 3:
-                time.sleep(0.002 * (i - 2))
+                time.sleep(min(0.04, 0.002 * (i - 2)))
             envp, envn = _ptr(hp, pp + 0x80), _ptr(hp, pp + 0x3F0)     # Environment, EnvironmentSize
             if not (envp and envn):
                 continue
