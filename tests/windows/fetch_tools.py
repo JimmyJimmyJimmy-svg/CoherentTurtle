@@ -60,6 +60,8 @@ def fetch(kit: Path) -> Path:
         shutil.move(str(ex / "python"), str(dest))
     stamp.write_text(sha + "\n")
     write_pth(dest)
+    if not (dest / "python3.exe").exists():          # the toolkit's bash scripts call python3 (bin/organism.py)
+        os.link(exe, dest / "python3.exe")
     return exe
 
 

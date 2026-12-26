@@ -64,6 +64,20 @@ def _bash() -> str | None:
     return None
 
 
+def _pinned_python3_first() -> None:
+    """Windows: the toolkit's bash scripts call `python3`; it must be the toolkit's own Python (which loads lib/win),
+    never another one on PATH (W4c run 52002842848: 'No module named fcntl'). A hard link python3.exe next to the
+    pinned python.exe (same folder, so its DLLs are found) goes first on PATH for the script and what it starts."""
+    d = Path(sys.executable).resolve().parent
+    p3 = d / "python3.exe"
+    if not p3.exists():
+        try:
+            os.link(d / "python.exe", p3)
+        except OSError:
+            pass
+    os.environ["PATH"] = str(d) + os.pathsep + os.environ.get("PATH", "")
+
+
 def _org_root() -> Path | None:
     e = os.environ.get("ORGANISM_ROOT")
     if e:
@@ -130,6 +144,8 @@ def _run(runner: str, path: str, argv: list[str]) -> int:
         if not b:
             die(f"this command is a bash script ({path}) and no bash was found on this machine")
         cmd = [b, str(target), *argv]
+        if os.name == "nt":
+            _pinned_python3_first()
     if os.name != "nt":
         os.execv(cmd[0], cmd)
     # Windows has no exec: run it as a child, hand Ctrl-C to it, and exit with its code
