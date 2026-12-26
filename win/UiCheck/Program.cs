@@ -76,6 +76,16 @@ AutomationElement? TurtleWindow(int pid) =>
     desktop.FindAllChildren(cf => cf.ByProcessId(pid).And(cf.ByControlType(ControlType.Window)))
         .FirstOrDefault(w => w.Name == "Shelly" && !w.IsOffscreen);
 
+/// What the app has on screen and whether it is alive (said when a window is not found).
+string Diag(Process p)
+{
+    var crashLog = Path.Combine(outDir, "crash.log");
+    var wins = desktop.FindAllChildren(cf => cf.ByProcessId(p.Id))
+        .Select(w => $"[{w.ControlType} \"{w.Name}\" class {w.ClassName} offscreen {w.IsOffscreen} {w.BoundingRectangle}]");
+    return $"alive {!p.HasExited}{(p.HasExited ? $" exit 0x{p.ExitCode:X8}" : "")}, top-level: {string.Join(" ", wins)}"
+        + (File.Exists(crashLog) ? ", crash.log: " + File.ReadAllText(crashLog).Replace("\r", "").Replace("\n", " / ") : "");
+}
+
 AutomationElement[] TrayButtons()
 {
     var found = new List<AutomationElement>();
@@ -179,7 +189,7 @@ if (tray != null)
         next = overlapX && (above || below);
     }
     Rec("tray turtle: a click shows the Turtle window next to it", win != null && next,
-        $"window {(win == null ? "none" : win.BoundingRectangle.ToString())}, icon {iconRect}");
+        $"window {(win == null ? "none" : win.BoundingRectangle.ToString())}, icon {iconRect}" + (win == null ? "; " + Diag(app) : ""));
     if (win != null)
     {
         var handle = win.Properties.NativeWindowHandle.ValueOrDefault;
@@ -205,6 +215,13 @@ else
 
 // ---------------------------------------------------------------- 2. the controls, by name
 var tw = Wait(() => TurtleWindow(app.Id), 8);
+if (tw == null)
+{
+    var d1 = Diag(app);
+    Start("--show").WaitForExit(15000);           // the other way in: tells "click not received" from "window not shown"
+    tw = Wait(() => TurtleWindow(app.Id), 8);
+    Rec("diagnostic: the window after a second start (--show)", tw != null, $"before: {d1}; after: {Diag(app)}", critical: false);
+}
 Rec("Turtle window is on screen", tw != null, tw?.BoundingRectangle.ToString() ?? "none");
 if (tw == null) { Finish(); return allOk ? 0 : 1; }
 try { tw.SetForeground(); } catch (Exception) { }
