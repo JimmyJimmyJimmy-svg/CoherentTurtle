@@ -47,7 +47,7 @@ PAGES = {
 class RealChrome(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.w = Path(tempfile.mkdtemp(prefix="obc-", dir="/tmp")).resolve()
+        cls.w = Path(tempfile.mkdtemp(prefix="obc-", dir=None if os.name == "nt" else "/tmp")).resolve()
         os.environ["XDG_STATE_HOME"] = str(cls.w / "state")
         os.environ["ORGANISM_MACHINE_DIR"] = str(cls.w / "state" / "organism")
         os.environ["XDG_DATA_HOME"] = str(cls.w / "data")       # Linux: the extension copy (macOS: ~/Library)

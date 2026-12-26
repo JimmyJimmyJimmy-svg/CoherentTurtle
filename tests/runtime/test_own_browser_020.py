@@ -110,7 +110,7 @@ class FakeHost:
 
 class Base(unittest.TestCase):
     def setUp(self):
-        self.w = Path(tempfile.mkdtemp(prefix="tob-", dir="/tmp")).resolve()
+        self.w = Path(tempfile.mkdtemp(prefix="tob-", dir=None if os.name == "nt" else "/tmp")).resolve()
         self.saved = {k: os.environ.get(k) for k in ("XDG_STATE_HOME", "ORGANISM_MACHINE_DIR", "ORGANISM_ROOT",
                                                    "ORGANISM_TURN", *MARKERS)}
         for k in ("ORGANISM_ROOT", "ORGANISM_TURN", *MARKERS):

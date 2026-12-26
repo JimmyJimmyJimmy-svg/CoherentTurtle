@@ -44,6 +44,12 @@
    read never blocks. A FIFO cannot exist in a Windows folder (named pipes live only in Windows' pipe namespace), so the flag
    has nothing to do there; without the name, router.py fails at import-free call time (AttributeError).
 
+8. Private files and folders (winacl.py). os.open(..., O_CREAT, mode) with no group/other bits creates the file with
+   an owner-only access list in the same CreateFileW call (never wider, even for a moment); os.mkdir with such a mode
+   is Python's own private 0o700 folder; os.chmod sets or lifts the list; os.stat / lstat / fstat report 0o600 / 0o700
+   for objects only their owner (with SYSTEM and Administrators, POSIX root) can use. Without this, every key and
+   state file of the toolkit is readable by whoever the folder lets in, and every privacy check fails.
+
 Flags this module does not know are refused (EINVAL) on its own paths rather than dropped. Opens with none of
 O_NOFOLLOW / O_APPEND go to Python's own os.open (plus O_BINARY). Limits: O_TRUNC is a separate step after the checks
 (not atomic with the open); dir_fd with these flags raises NotImplementedError (fails closed).
@@ -56,6 +62,9 @@ import msvcrt
 import os
 import stat
 from ctypes import wintypes
+
+if os.name == "nt":
+    import winacl
 
 _NOFOLLOW = 0x10000000          # unused by the C runtime's _O_* flags (highest of those is _O_OBTAIN_DIR 0x2000)
 
@@ -121,7 +130,7 @@ if not hasattr(os, "O_NOFOLLOW"):
             return None
         return i.dwVolumeSerialNumber, i.nFileIndexHigh, i.nFileIndexLow
 
-    def _win_open(path, flags: int, mode: int) -> int:
+    def _win_open(path, flags: int, mode: int, private: bool = False) -> int:
         nofollow = bool(flags & _NOFOLLOW)
         if flags & ~_KNOWN:
             raise OSError(errno.EINVAL, f"open flags 0x{flags & ~_KNOWN:x} are not supported here", path)
@@ -153,7 +162,8 @@ if not hasattr(os, "O_NOFOLLOW"):
             p = os.fsdecode(p)
 
         def create(extra: int):
-            hh = _CreateFileW(p, access, _SHARE_ALL, None, disp, attrs | extra, None)
+            sa = ctypes.byref(winacl.private_file_attributes()) if private else None   # list set as it is created
+            hh = _CreateFileW(p, access, _SHARE_ALL, sa, disp, attrs | extra, None)
             if hh == _INVALID or hh is None:
                 e = ctypes.get_last_error()
                 if e == 5 and os.path.isdir(p):           # ERROR_ACCESS_DENIED on a folder: POSIX says EISDIR
@@ -201,11 +211,66 @@ if not hasattr(os, "O_NOFOLLOW"):
     def _open(path, flags, mode=0o777, *, dir_fd=None):
         if not flags & _TEXT:
             flags |= _BINARY
-        if not flags & _NOFOLLOW and not (flags & os.O_APPEND and not flags & os.O_TRUNC):
+        private = bool(flags & os.O_CREAT) and winacl.is_private_mode(mode)
+        if not private and not flags & _NOFOLLOW and not (flags & os.O_APPEND and not flags & os.O_TRUNC):
             return _orig_open(path, flags, mode, dir_fd=dir_fd)
         if dir_fd is not None:
             raise NotImplementedError("dir_fd unavailable on this platform")
-        return _win_open(path, flags, mode)
+        return _win_open(path, flags, mode, private)
+
+    # 8. private files and folders (winacl.py): modes without group/other bits are Windows access lists
+    _orig_mkdir, _orig_chmod = os.mkdir, os.chmod
+    _orig_stat, _orig_lstat, _orig_fstat = os.stat, os.lstat, os.fstat
+    _STAT_FIELDS = [k for k, v in vars(os.stat_result).items() if type(v).__name__ == "member_descriptor"
+                    and not k.startswith("n_")]
+
+    def _with_mode(st, mode):
+        seq = (mode,) + tuple(st)[1:]
+        extra = {k: getattr(st, k) for k in _STAT_FIELDS if k not in ("st_mode", "st_ino", "st_dev", "st_nlink",
+                 "st_uid", "st_gid", "st_size") and hasattr(st, k)}
+        return os.stat_result(seq, extra)
+
+    def _narrow(st, private_of):
+        m = st.st_mode
+        if not (stat.S_ISREG(m) or stat.S_ISDIR(m)) or not m & 0o077:
+            return st
+        try:
+            priv = private_of()
+        except OSError:
+            priv = False                                 # unreadable list: Python's mode (a privacy check fails closed)
+        return _with_mode(st, m & ~0o077) if priv else st
+
+    def _stat(path, *, dir_fd=None, follow_symlinks=True):
+        st = _orig_stat(path, dir_fd=dir_fd, follow_symlinks=follow_symlinks)
+        if isinstance(path, int):
+            return _narrow(st, lambda: winacl.is_private_handle(msvcrt.get_osfhandle(path)))
+        if dir_fd is not None:
+            return st
+        return _narrow(st, lambda: winacl.is_private_path(path))
+
+    def _lstat(path, *, dir_fd=None):
+        return _stat(path, dir_fd=dir_fd, follow_symlinks=False)
+
+    def _fstat(fd):
+        st = _orig_fstat(fd)
+        return _narrow(st, lambda: winacl.is_private_handle(msvcrt.get_osfhandle(fd)))
+
+    def _mkdir(path, mode=0o777, *, dir_fd=None):
+        # Python itself makes a 0o700 folder private on Windows (same list as winacl.PRIVATE_DIR); every other mode
+        # without group/other bits means the same here
+        return _orig_mkdir(path, 0o700 if winacl.is_private_mode(mode) else mode, dir_fd=dir_fd)
+
+    def _chmod(path, mode, *, dir_fd=None, follow_symlinks=True):
+        _orig_chmod(path, mode, dir_fd=dir_fd, follow_symlinks=follow_symlinks)    # the read-only bit
+        if dir_fd is not None or isinstance(path, int):
+            return
+        st = _orig_stat(path, follow_symlinks=follow_symlinks)
+        if not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)):
+            return                                       # a link itself (follow_symlinks=False): no list of its own
+        if winacl.is_private_mode(mode):
+            winacl.make_private(path, stat.S_ISDIR(st.st_mode))
+        elif winacl.is_private_path(path):
+            winacl.make_inherited(path)
 
     _OpenProcess = _k32.OpenProcess
     _OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
@@ -238,6 +303,8 @@ if not hasattr(os, "O_NOFOLLOW"):
     os.O_NOFOLLOW = _NOFOLLOW
     os.O_NONBLOCK = 0
     os.open = _open
+    os.mkdir, os.chmod = _mkdir, _chmod
+    os.stat, os.lstat, os.fstat = _stat, _lstat, _fstat
     os.kill = _kill
 
     import subprocess
@@ -330,6 +397,8 @@ def check() -> None:
     """Toolkit entry gate (SW-11): on Windows the stand-ins must be loaded, or link and byte protections are off."""
     if os.name == "nt" and (getattr(os, "O_NOFOLLOW", 0) != _NOFOLLOW or os.open.__module__ != __name__
                             or os.kill.__module__ != __name__ or os.getpgid.__module__ != __name__
+                            or os.stat.__module__ != __name__ or os.chmod.__module__ != __name__
+                            or os.mkdir.__module__ != __name__
                             or getattr(getattr(os, "killpg", None), "__module__", "") != "winjobs"
                             or getattr(__import__("signal"), "SIGKILL", None) != 9
                             or __import__("subprocess").Popen._execute_child.__module__ != __name__):
