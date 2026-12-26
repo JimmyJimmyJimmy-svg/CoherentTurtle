@@ -49,6 +49,7 @@ jobs:
           exit $fail
 
       - name: W0 baseline (measurement; records failures, does not gate on them)
+        if: success() || failure()
         run: |
           & $env:PINNED_PY -B tests/windows/baseline.py "$PWD" "$env:RUNNER_TEMP/w0" --python "$env:PINNED_PY" --jobs 4
           if ($LASTEXITCODE -ne 0) { exit 1 }

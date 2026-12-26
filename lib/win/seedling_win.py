@@ -6,7 +6,10 @@ Windows and the protection would silently vanish. Here os.O_NOFOLLOW is a privat
 the last path component is opened itself (CreateFileW with FILE_FLAG_OPEN_REPARSE_POINT) and, if it is a reparse point
 (symbolic link, junction, mount point, any other), the open fails with ELOOP before anything is truncated. Earlier path components are followed, as with O_NOFOLLOW on POSIX.
 
-Opens without the bit go to Python's own os.open unchanged.
+Binary by default: Python's os.open on Windows returns text-mode descriptors (the C runtime's default), so os.write
+turns "\n" into "\r\n" and os.read drops "\r" and stops at Ctrl-Z. The toolkit is written for POSIX, where descriptors
+are bytes; measured on windows-latest (run 51915918060). So every os.open here adds O_BINARY unless O_TEXT is asked for.
+Otherwise opens without O_NOFOLLOW go to Python's own os.open.
 """
 from __future__ import annotations
 
@@ -46,7 +49,12 @@ if not hasattr(os, "O_NOFOLLOW"):
     _INVALID = wintypes.HANDLE(-1).value
     _orig_open = os.open
 
+    _TEXT = getattr(os, "O_TEXT", 0x4000)
+    _BINARY = getattr(os, "O_BINARY", 0x8000)
+
     def _open(path, flags, mode=0o777, *, dir_fd=None):
+        if not flags & _TEXT:
+            flags |= _BINARY
         if not flags & _NOFOLLOW:
             return _orig_open(path, flags, mode, dir_fd=dir_fd)
         if dir_fd is not None:
@@ -93,9 +101,9 @@ if not hasattr(os, "O_NOFOLLOW"):
             if acc != os.O_RDONLY:
                 raise IsADirectoryError(errno.EISDIR, "Is a directory", p)
             raise PermissionError(errno.EACCES, "Permission denied", p)   # what os.open does on a folder here
-        crt = flags & (os.O_RDONLY | os.O_WRONLY | os.O_RDWR | os.O_APPEND | getattr(os, "O_TEXT", 0)
-                       | getattr(os, "O_BINARY", 0))
+        crt = flags & (os.O_RDONLY | os.O_WRONLY | os.O_RDWR | os.O_APPEND | _TEXT)
         fd = msvcrt.open_osfhandle(h, crt)
+        msvcrt.setmode(fd, _TEXT if flags & _TEXT else _BINARY)
         if t and acc != os.O_RDONLY:
             os.ftruncate(fd, 0)
         return fd

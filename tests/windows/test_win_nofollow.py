@@ -21,12 +21,12 @@ class WinNoFollow(unittest.TestCase):
     def setUp(self):
         self.d = Path(tempfile.mkdtemp())
         self.target = self.d / "secret.txt"
-        self.target.write_text("keep me\n")
+        self.target.write_bytes(b"keep me\n")
         self.link = self.d / "link.txt"
         os.symlink(self.target, self.link)            # the runner's account may create symbolic links
         self.tdir = self.d / "realdir"
         self.tdir.mkdir()
-        (self.tdir / "inside.txt").write_text("inside\n")
+        (self.tdir / "inside.txt").write_bytes(b"inside\n")
         self.junc = self.d / "junc"
         r = subprocess.run(["cmd", "/c", "mklink", "/J", str(self.junc), str(self.tdir)], capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -59,12 +59,12 @@ class WinNoFollow(unittest.TestCase):
             with self.assertRaises(OSError) as cm:
                 os.open(self.link, flags | os.O_NOFOLLOW, 0o600)
             self.assertEqual(cm.exception.errno, errno.ELOOP, flags)
-        self.assertEqual(self.target.read_text(), "keep me\n")
+        self.assertEqual(self.target.read_bytes(), b"keep me\n")
 
     def test_create_excl_on_existing_link_refused(self):
         with self.assertRaises(FileExistsError):
             os.open(self.link, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-        self.assertEqual(self.target.read_text(), "keep me\n")
+        self.assertEqual(self.target.read_bytes(), b"keep me\n")
 
     def test_junction_refused(self):
         with self.assertRaises(OSError) as cm:
@@ -76,6 +76,22 @@ class WinNoFollow(unittest.TestCase):
             os.open(self.tdir, os.O_RDONLY | os.O_NOFOLLOW)
         with self.assertRaises(IsADirectoryError):
             os.open(self.tdir, os.O_WRONLY | os.O_NOFOLLOW)
+
+    def test_descriptors_are_bytes_like_posix(self):
+        p = self.d / "bin.dat"
+        data = b"a\nb\r\nc\x1ad\n"                   # LF, CRLF and Ctrl-Z must all survive unchanged
+        for extra in (0, os.O_NOFOLLOW):
+            fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | extra, 0o600)
+            os.write(fd, data)
+            os.close(fd)
+            self.assertEqual(p.read_bytes(), data)
+            fd = os.open(p, os.O_RDONLY | extra)
+            self.assertEqual(os.read(fd, 100), data)
+            os.close(fd)
+        fd = os.open(p, os.O_WRONLY | os.O_TRUNC | os.O_TEXT)   # asked for text: the C runtime's text mode
+        os.write(fd, b"x\n")
+        os.close(fd)
+        self.assertEqual(p.read_bytes(), b"x\r\n")
 
     def test_without_the_flag_links_are_followed_as_before(self):
         fd = os.open(self.link, os.O_RDONLY)
