@@ -158,6 +158,28 @@ def _read(hp, addr: int, n: int, partial: bool = False) -> bytes | None:
     return buf.raw[: got.value] if partial and got.value else None
 
 
+def _read_utf16_block(hp, addr: int, limit: int) -> bytes | None:
+    """A double-NUL-ended UTF-16 block read page by page: never asks for memory past the page that holds the end, so a
+    recorded size larger than the block (it shrank or moved) cannot make the whole read fail (ReadProcessMemory gives
+    nothing when a range crosses into memory that is not there)."""
+    out = b""
+    page = 4096
+    a = addr
+    while len(out) < limit:
+        n = min(page - (a % page), limit - len(out))
+        b = _read(hp, a, n, partial=True)
+        if not b:
+            break
+        out += b
+        even = out[: len(out) - len(out) % 2]
+        if "\0\0" in even.decode("utf-16-le", "replace"):
+            return out
+        a += len(b)
+        if len(b) < n:
+            break
+    return None
+
+
 def _ptr(hp, addr: int) -> int | None:
     b = _read(hp, addr, 8)
     return int.from_bytes(b, "little") if b else None
@@ -213,7 +235,11 @@ def params(pid: int, env: bool = True) -> dict | None:
             raw = _read(hp, envp, min(envn, 1 << 22), partial=True)
             if raw is not None and "\0\0" in raw[: len(raw) - len(raw) % 2].decode("utf-16-le", "replace"):
                 break
-            raw = None
+            # the recorded size may not match the block (runs 51964244263, 51965042415: every try failed after a
+            # good read): page by page up to the end marker instead
+            raw = _read_utf16_block(hp, envp, 1 << 22)
+            if raw is not None:
+                break
         if raw is not None:
             txt = raw.decode("utf-16-le", "replace").split("\0\0", 1)[0]
             out["env"] = b"\0".join(v.encode("utf-8", "replace") for v in txt.split("\0") if v) + b"\0"
