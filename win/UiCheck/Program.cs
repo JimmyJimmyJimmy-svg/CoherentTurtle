@@ -471,8 +471,10 @@ Rec("Artifacts: Shared with me reads `--which shared`", WaitRan(5, "turtle", "ar
 ById(tw, "filter-all")?.Click(true);
 // Add a file...: Windows' own file picker; a program is refused in plain words
 ById(tw, "add-artifact")?.Click(true);
-var picker = Wait(() => desktop.FindAllChildren(cf => cf.ByProcessId(app.Id).And(cf.ByControlType(ControlType.Window)))
-    .FirstOrDefault(w => w.ClassName == "#32770"), 8);
+// the picker is a dialog owned by the Turtle window: UI Automation lists it under that window, not on the desktop
+AutomationElement? Picker() => tw.FindFirstChild(cf => cf.ByClassName("#32770"))
+    ?? desktop.FindFirstDescendant(cf => cf.ByClassName("#32770").And(cf.ByProcessId(app.Id)));
+var picker = Wait(Picker, 8);
 if (picker != null)
 {
     var fileBox = Wait(() => picker.FindFirstDescendant(cf => cf.ByAutomationId("1148")), 3);
@@ -482,6 +484,8 @@ if (picker != null)
     Keyboard.Type(VirtualKeyShort.ENTER);
 }
 bool refused = WaitTrue(() => ById(tw, "artifacts-note")?.Nm() == "That file wasn't added: A program can't be an artifact", 8);
+// a picker left open blocks the window (modal): close it so one miss stays one failed step
+for (int k = 0; k < 3 && Picker() is { } left; k++) { left.Focus(); Keyboard.Type(VirtualKeyShort.ESCAPE); Thread.Sleep(800); }
 Rec("Artifacts: Add a file... opens Windows' file picker; a program is refused in plain words",
     picker != null && refused && Ran("turtle", "artifacts", "promote", @"C:\Windows\notepad.exe", "--json"),
     $"picker {picker != null}, refused {refused}", critical: false);
