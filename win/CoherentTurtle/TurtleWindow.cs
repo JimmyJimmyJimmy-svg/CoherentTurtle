@@ -876,7 +876,13 @@ internal sealed class TurtleWindow : Window
     async void OpenPath(string path)
     {
         var d = m.Preview ? Opening.ByName(path) : Opening.Decide(path);
-        if (m.Preview) { _ = m.Toolkit.Run(new[] { "(app)", d.Action.ToString().ToLowerInvariant(), path }); return; }
+        if (m.Preview)
+        {
+            // recorded instead of carried out; what the person is told is the same as in normal use
+            _ = m.Toolkit.Run(new[] { "(app)", d.Action.ToString().ToLowerInvariant(), path });
+            if (d.Action == OpenAction.Refuse) m.Say(d.Why ?? "Turtle does not open that.");
+            return;
+        }
         try
         {
             switch (d.Action)
@@ -902,8 +908,10 @@ internal sealed class TurtleWindow : Window
     void Reveal(string path, bool folderItself = false)
     {
         var d = Opening.ByName(path);
-        if (m.Preview) { _ = m.Toolkit.Run(new[] { "(app)", d.Action == OpenAction.Refuse || d.Action == OpenAction.App ? "refuse" : folderItself ? "folder" : "reveal", path }); return; }
-        if (d.Action is OpenAction.Refuse or OpenAction.App) { m.Say(d.Why ?? "There is no file to show."); return; }
+        bool no = d.Action is OpenAction.Refuse or OpenAction.App;
+        if (m.Preview) _ = m.Toolkit.Run(new[] { "(app)", no ? "refuse" : folderItself ? "folder" : "reveal", path });
+        if (no) { m.Say(d.Why ?? "There is no file to show."); return; }
+        if (m.Preview) return;
         ShowInExplorer(d.Path, select: !folderItself);
     }
 

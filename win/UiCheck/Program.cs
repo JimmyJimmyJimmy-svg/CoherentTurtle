@@ -331,8 +331,11 @@ if (ab != null)
     Rec("Abandon > Cancel closes the question and abandons nothing", closed && !Commands().Any(c => c.Length > 1 && c[1] == "abandon"),
         $"question closed {closed}, no `turtle abandon` recorded {!Commands().Any(c => c.Length > 1 && c[1] == "abandon")}");
     Thread.Sleep(800);
+    // the first question fades out for a moment after Cancel; a click in that moment is taken by it (a person who
+    // clicks again sees nothing happen and clicks once more: so does the check, once)
     ById(tw, "abandon-r2")?.Click(true);
-    var again = Wait(Question, 6);
+    var again = Wait(Question, 3);
+    if (again == null) { Thread.Sleep(800); ById(tw, "abandon-r2")?.Click(true); again = Wait(Question, 6); }
     var go = again != null ? Wait(() => DlgButton("Abandon Task"), 3) : null;
     Thread.Sleep(600);                                  // the question fades in; a click during that is lost
     var goRect = go?.BoundingRectangle ?? Rectangle.Empty;
