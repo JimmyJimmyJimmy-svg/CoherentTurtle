@@ -420,15 +420,17 @@ class Jail:
 
     lpac: a less privileged AppContainer (opts out of what Windows grants to every app package). Measured on the
     attack run 51941005660: an ordinary AppContainer reads parts of the person's registry (recent documents, the
-    environment key), granted to every package; LPAC is granted only what Turtle grants and what Windows grants to
-    restricted packages.
+    environment key), granted to every package; LPAC would be granted only what Turtle grants and what Windows grants
+    to restricted packages. OFF by default: on windows-latest (runs 51941427499..51942216993) Turtle's Python does not
+    start under LPAC (0xC0000022 at load) even with its folder granted to the package SID or to ALL RESTRICTED
+    APPLICATION PACKAGES and traverse on every parent, while cmd.exe starts; cause not found yet (open W3 item).
     desktop: the jail's processes run on a desktop of their own that is never shown. Measured on the same run: on the
     person's desktop a task could take a picture of the screen (BitBlt); on its own desktop it sees only its own
     windows, cannot send messages to the person's programs, and cannot see keyboard or mouse input.
     """
 
     def __init__(self, tag: str, caps: list[str], procs: int = 0, mem_mb: int = 0, job_mem_mb: int = 0,
-                 lpac: bool = True, desktop: bool = True):
+                 lpac: bool = False, desktop: bool = True):
         self.name = f"CoherentTurtle.{_short(tag)}.{secrets.token_hex(6)}"
         psid = ctypes.c_void_p()
         hr = CreateAppContainerProfile(self.name, self.name, "Coherent Turtle task", None, 0, ctypes.byref(psid))
