@@ -97,6 +97,7 @@ jobs:
         continue-on-error: true
         run: |
           & $env:PINNED_PY -B tests/windows/measure_msys_jail.py "$PWD"
+          & $env:PINNED_PY -B tests/windows/measure_turn_shell.py "$PWD"
 
       - name: W1 environment-read measurement (not a gate; test_win_jobs flake)
         if: success() || failure()
