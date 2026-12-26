@@ -468,7 +468,7 @@ internal sealed class TurtleWindow : Window
         if (old is Control oc) state = oc.FocusState == FocusState.Unfocused ? FocusState.Programmatic : oc.FocusState;
         DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
         {
-            if (old != null && old.XamlRoot != null && IsInTree(old) && Visible(old) && old is Control { IsEnabled: true }) { pendingFocus = null; return; }
+            if (old != null && old.XamlRoot != null && IsInTree(old) && ShownChain(old) && old is Control { IsEnabled: true }) { pendingFocus = null; return; }
             var target = id;
             if (FormIds.Contains(id) && loopEditorCard.Visibility != Visibility.Visible) target = "new-loop";
             else if (id.StartsWith("loop-delete-", StringComparison.Ordinal) && !id.StartsWith("loop-delete-cancel-", StringComparison.Ordinal)
@@ -480,7 +480,7 @@ internal sealed class TurtleWindow : Window
         });
     }
 
-    bool Visible(FrameworkElement e)
+    bool ShownChain(FrameworkElement e)
     {
         for (DependencyObject? p = e; p != null; p = VisualTreeHelper.GetParent(p))
             if (p is UIElement u && u.Visibility != Visibility.Visible) return false;
