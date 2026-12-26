@@ -41,47 +41,170 @@ NET_LOCKED_REFUSAL = ("Not started: this task must run offline (safe mode or you
 
 
 # The Windows form of access.PRIVATE (the person's places a turn never reads unless granted): known folders, tool
-# secrets and histories in the profile, and the app data folders (Library/Application Support, browsers, mail, ...)
+# secrets and histories in the profile, the app data folders (Library/Application Support, browsers, mail, sign-in
+# caches, ...). Known folders moved elsewhere (OneDrive backup, another drive) are found through Windows too.
 PRIVATE = ["Desktop", "Documents", "Downloads", "Music", "Pictures", "Videos", "Favorites", "Contacts", "Links",
            "Saved Games", "Searches", "OneDrive", ".ssh", ".gnupg", ".aws", ".config", ".docker", ".kube", ".azure",
            ".netrc", ".git-credentials", ".npmrc", ".pypirc", ".bash_history", ".python_history", ".psql_history",
            ".mysql_history", "AppData/Roaming", "AppData/Local/Google", "AppData/Local/Microsoft/Edge",
            "AppData/Local/BraveSoftware", "AppData/Local/Mozilla", "AppData/Local/Microsoft/Credentials",
-           "AppData/Local/Microsoft/Vault", "AppData/Local/Microsoft/Outlook", "AppData/Local/Packages"]
+           "AppData/Local/Microsoft/Vault", "AppData/Local/Microsoft/Outlook", "AppData/Local/Packages",
+           "AppData/Local/Microsoft/TokenBroker", "AppData/Local/Microsoft/IdentityCache",
+           "AppData/Local/Microsoft/OneAuth", "AppData/Local/.IdentityService", "AppData/Local/Microsoft/Windows/INetCookies",
+           "AppData/Local/Microsoft/Windows/WebCache", "AppData/Local/Microsoft/Teams"]
 PRIVATE_GLOBS = ["OneDrive - *"]
+KNOWN = {"Desktop": "B4BFCC3A-DB2C-424C-B029-7FE99A87C641", "Documents": "FDD39AD0-238F-46AF-ADB4-6C85480369C7",
+         "Downloads": "374DE290-123F-4565-9164-39C4925E467B", "Music": "4BD8D571-6D19-48D3-BE97-422220080E43",
+         "Pictures": "33E28130-4E1E-4676-835A-98395C3BC3BB", "Videos": "18989B1D-99B5-455B-841C-AB7C74E4DDFC"}
+TRAVERSE_ONLY = "0x100020"           # SYNCHRONIZE | FILE_TRAVERSE: pass through, never list or read
+WRITE_BITS = "0xd0156"               # write data/append/EA/attributes, delete (child), change list or owner
+RECORD = "win-turn-grants.json"      # in the turtle's state folder: what Turtle opened, so it can close it again
 
 
-def private_dirs(home: Path) -> list[Path]:
+def _known_folder(guid: str) -> Path | None:
+    import ctypes
+    import uuid
+    from ctypes import wintypes
+
+    class GUID(ctypes.Structure):
+        _fields_ = [("b", ctypes.c_ubyte * 16)]
+    g = GUID()
+    ctypes.memmove(g.b, uuid.UUID(guid).bytes_le, 16)
+    p = wintypes.LPWSTR()
+    sh = ctypes.WinDLL("shell32")
+    if sh.SHGetKnownFolderPath(ctypes.byref(g), 0, None, ctypes.byref(p)) != 0:
+        return None
+    try:
+        return Path(p.value)
+    finally:
+        ctypes.WinDLL("ole32").CoTaskMemFree(p)
+
+
+def _norm(p) -> str:
+    return os.path.normcase(os.path.abspath(str(p))).rstrip("\\/")
+
+
+def _inside(p, top) -> bool:
+    a, b = _norm(p), _norm(top)
+    return a == b or a.startswith(b + os.sep)
+
+
+def private_dirs(home: Path, real_profile: bool) -> list[Path]:
+    """PRIVATE places that exist; a link is followed to the folder it names (closing the link itself closes nothing)."""
     out = [home / p for p in PRIVATE] + [x for g in PRIVATE_GLOBS for x in home.glob(g)]
-    return [p for p in out if os.path.lexists(p) and not os.path.islink(p)]
+    if real_profile:
+        out += [k for k in (_known_folder(g) for g in KNOWN.values()) if k]
+    res = []
+    for p in out:
+        if os.path.islink(p) or getattr(os.path, "isjunction", lambda _x: False)(str(p)):
+            p = Path(os.path.realpath(p))
+        if os.path.exists(p) and _norm(p) not in {_norm(x) for x in res}:
+            res.append(p)
+    return res
 
 
-def _ensure(key: tuple, fn) -> None:
-    if key in _GRANTED:
-        return
-    fn()
-    _GRANTED.add(key)
+def ungrantable(p: Path, home: Path, kit: Path) -> str | None:
+    """Why a folder can never be opened to tasks on Windows (the form of access.NEVER_GRANT), or None."""
+    sysroot = os.environ.get("SYSTEMROOT", r"C:\Windows")
+    if _norm(p) == _norm(Path(p).anchor):
+        return "a whole drive"
+    if _inside(home, p):
+        return "your user folder or a folder holding it"
+    for top in (sysroot, os.environ.get("PROGRAMFILES"), os.environ.get("PROGRAMFILES(X86)"),
+                os.environ.get("PROGRAMDATA"), home / "AppData" / "Local" / "Programs",
+                home / "AppData" / "Roaming" / "Microsoft" / "Windows"):          # programs, Start menu, Startup
+        if top and _inside(p, top):
+            return "a Windows or program folder"
+    for a in ("AppData", "AppData/Local", "AppData/Roaming", "AppData/LocalLow"):
+        if _inside(home / a, p):
+            return "a folder holding your programs' data"
+    if _inside(kit, p) or _inside(p, kit):
+        return "Turtle's own program folder"
+    return None
 
 
-def grants(wj, org_id: str, root: Path, kit: Path, folders: list[str], home: Path | None = None) -> tuple[str, str]:
-    """Open what a turn of this organism may write and close the person's PRIVATE folders (once per folder; a folder
-    already done costs one read of its list). Returns (turn SID, TURNS_SID)."""
+def _load(rec: Path) -> dict:
+    try:
+        return json.loads(rec.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def grants(wj, org_id: str, root: Path, kit: Path, folders: list[str], home: Path | None = None,
+           state_dir: Path | None = None) -> tuple[str, str]:
+    """Open what a turn of this organism may write, close the person's PRIVATE places, and close again what Turtle
+    opened earlier and is no longer given. Writes are opened by an explicit allow for this organism's turn SID followed
+    at once by a write-deny for every turn (TURNS_SID): another organism's turn is stopped there (review W4c-3 B1).
+    A folder given inside a PRIVATE place gets "traverse only" on the folders above it, for this organism's turns
+    only (the turn token cannot pass a folder it may not traverse). Returns (turn SID, TURNS_SID)."""
     ts, all_turns = wj.turn_sid(org_id), wj.turns_sid()
+    real = home is None
     home = Path(home or os.environ.get("USERPROFILE") or Path.home())
-    for d in [root, *[Path(f) for f in folders if os.path.isdir(f)]]:
-        def open_it(d=d):
-            wj.add_ace(d, ts, wj.MODIFY)            # explicit: comes before a deny inherited from a PRIVATE folder
-            wj.set_low_label(d)
-        _ensure((os.path.normcase(str(d)), ts), open_it)
-    for d in private_dirs(home):
-        def close_it(d=d):
-            try:
-                wj.add_ace(d, all_turns, "FA", inherit=os.path.isdir(d), deny=True)
-            except OSError as e:
-                # Windows writes the folder's own list first, then walks what is inside; an item it cannot change
-                # (in use, a list of its own) keeps its old list. Said, not fatal: Turtle's keys have their own deny
-                print(f"winturn: closing {d} to tasks was not complete: {e}", file=sys.stderr, flush=True)
-        _ensure((os.path.normcase(str(d)), all_turns), close_it)
+    why = ungrantable(root, home, kit)
+    if why:
+        raise PermissionError(f"Turtle's folder {root} is {why}; tasks cannot run there on Windows.")
+    given = [root]
+    for f in folders:
+        if os.path.isdir(f):
+            if ungrantable(Path(f), home, kit):
+                print(f"winturn: {f} not opened to tasks ({ungrantable(Path(f), home, kit)})", file=sys.stderr)
+            else:
+                given.append(Path(f))
+    all_privs = private_dirs(home, real)
+    privs = [d for d in all_privs if not any(_norm(d) == _norm(g) for g in given)]
+    for d in all_privs:
+        if d not in privs:
+            wj.remove_aces(d, all_turns, "D", "FA")  # a PRIVATE place the person gave: no longer closed
+    rec_path = Path(state_dir) / RECORD if state_dir else None
+    rec = _load(rec_path) if rec_path else {}
+    old = rec.get(ts, {})
+    now: dict = {}
+    for g in given:
+        passes = []
+        for d in privs:
+            if _inside(g, d) and _norm(g) != _norm(d):
+                a = Path(g).parent
+                while _inside(a, d):
+                    passes.append(a)
+                    a = a.parent
+        key = _norm(g)
+        now[key] = [str(x) for x in passes]
+        if key in _GRANTED:
+            continue
+        wj.add_ace(g, ts, wj.MODIFY)                 # comes before a deny inherited from a PRIVATE folder
+        wj.add_ace(g, all_turns, WRITE_BITS, deny=True, after=ts)
+        if "LW" not in wj.label_of(g):
+            wj.set_low_label(g)
+        for a in passes:
+            wj.add_ace(a, ts, TRAVERSE_ONLY, inherit=False, first=True)
+        _GRANTED.add(key)
+    for key, passes in old.items():                 # opened before, not given any more: closed again
+        if key in now or not os.path.isdir(key):
+            continue
+        wj.remove_aces(key, ts)
+        wj.remove_aces(key, all_turns, "D")
+        wj.set_medium_label(key)
+        for a in passes:
+            if os.path.isdir(a):
+                wj.remove_aces(a, ts, "A")
+        _GRANTED.discard(key)
+    for d in privs:
+        key = ("private", _norm(d))
+        if key in _GRANTED:
+            continue
+        try:
+            wj.add_ace(d, all_turns, "FA", inherit=os.path.isdir(d), deny=True)
+        except OSError as e:
+            # Windows writes the folder's own list first, then what is inside. The turn token cannot traverse a
+            # folder it is denied, so the folder's own deny closes what is below even where an item kept its list.
+            if not wj.names_sid(d, all_turns):
+                raise PermissionError(f"{d} could not be closed to tasks ({e}); the task was not started.")
+        _GRANTED.add(key)
+    if rec_path:
+        rec[ts] = now
+        tmp = rec_path.with_name(rec_path.name + ".tmp")
+        tmp.write_text(json.dumps(rec), encoding="utf-8")
+        os.replace(tmp, rec_path)
     return ts, all_turns
 
 
@@ -137,7 +260,7 @@ def start(root: Path, state_dir: Path, kit: Path, org_id: str, cmd: list[str], e
     Windows needs). out_fd: where its output goes (default: a pipe, read through Turn.stdout). internet is not
     enforced here (a token cannot close the network): agent() refuses a turn that needs it closed."""
     import winjail as wj
-    ts, ks = grants(wj, org_id, root, kit, folders, home)
+    ts, ks = grants(wj, org_id, root, kit, folders, home, state_dir)
     tmp = agent_home(root) / "tmp"
     jail = wj.TokenJail(f"turn.{org_id}", ts, [ks], str(tmp))
     try:

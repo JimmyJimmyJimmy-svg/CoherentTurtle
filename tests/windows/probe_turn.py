@@ -74,6 +74,14 @@ for pid in spec.get("process_refused", []):
         R["process_refused"][str(pid)] = "OPENED"
     else:
         R["process_refused"][str(pid)] = "refused %d" % ctypes.get_last_error()
+# the person's window station (screen, clipboard, window titles): closed to a turn
+if spec.get("winsta_refused"):
+    u = ctypes.WinDLL("user32", use_last_error=True)
+    u.OpenWindowStationW.restype = wintypes.HANDLE
+    h = u.OpenWindowStationW(spec["winsta_refused"], False, 0x80000000 | 0x200)    # GENERIC_READ | READSCREEN
+    R["winsta"] = "OPENED" if h else "refused %d" % ctypes.get_last_error()
+    if h:
+        u.CloseWindowStation(wintypes.HANDLE(h))
 # programs with windows work on the turn's own desktop (user32 connects to its window station at the first call)
 if spec.get("desktop"):
     u32 = ctypes.WinDLL("user32", use_last_error=True)

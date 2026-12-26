@@ -930,11 +930,10 @@ class Jail:
 # NOT isolated: the network (needs admin); network-locked turns are refused on Windows (core/turtle/winturn.py).
 # `confine` checks keep the AppContainer Jail above (no OpenCode there).
 
-DISABLE_MAX_PRIVILEGE = 0x1
 DACL_INFO, LABEL_INFO, PROTECTED_DACL, UNPROTECTED_DACL = 0x4, 0x10, 0x80000000, 0x20000000
 SE_DACL_PROTECTED = 0x1000
 MODIFY = "0x1301bf"
-ADMINISTRATORS, LOW_IL = "S-1-5-32-544", "S-1-16-4096"
+ADMINISTRATORS, LOCAL_ADMIN, LOW_IL = "S-1-5-32-544", "S-1-5-114", "S-1-16-4096"
 _WINSTA_LOCK = threading.Lock()
 
 CreateWindowStationW = _fn(_u32, "CreateWindowStationW", [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
@@ -985,7 +984,40 @@ def names_sid(path: str | os.PathLike, sid: str) -> bool:
     return f";;;{sid})" in _dacl_sddl(str(path))[0]
 
 
-def add_ace(path: str | os.PathLike, sid: str, rights: str, inherit: bool = True, deny: bool = False) -> bool:
+def remove_aces(path: str | os.PathLike, sid: str, kind: str | None = None, rights: str | None = None) -> bool:
+    """Remove the EXPLICIT entries naming sid (of kind "A"/"D", or both; with these rights, or any) from an item's
+    list; True if any was."""
+    import re
+    p = str(path)
+    sddl, protected = _dacl_sddl(p)
+    head = sddl[:sddl.find("(")] if "(" in sddl else sddl
+    aces = re.findall(r"\([^()]*\)", sddl[len(head):])
+    keep = [a for a in aces if not (a.endswith(f";;;{sid})") and "ID" not in a.split(";")[1]
+                                    and (kind is None or a[1:].split(";")[0] == kind)
+                                    and (rights is None or a.split(";")[2].lower() == rights.lower()))]
+    if len(keep) == len(aces):
+        return False
+    _write_dacl(p, head + "".join(keep), protected)
+    return True
+
+
+def _write_dacl(p: str, sddl: str, protected: bool) -> None:
+    sd = ctypes.c_void_p()
+    if not ConvertSDDL(sddl, 1, ctypes.byref(sd), None):
+        raise _err(f"access list for {p}")
+    try:
+        present, dacl, dflt = wintypes.BOOL(), ctypes.c_void_p(), wintypes.BOOL()
+        GetSecurityDescriptorDacl(sd, ctypes.byref(present), ctypes.byref(dacl), ctypes.byref(dflt))
+        st = SetNamedSecurityInfoW(p, 1, DACL_INFO | (PROTECTED_DACL if protected else UNPROTECTED_DACL), None, None,
+                                   dacl, None)
+        if st:
+            raise OSError(st, f"write access list of {p}", None, st)
+    finally:
+        LocalFree(sd)
+
+
+def add_ace(path: str | os.PathLike, sid: str, rights: str, inherit: bool = True, deny: bool = False,
+            after: str | None = None, first: bool = False) -> bool:
     """Add an allow entry for sid through the security API (icacls cannot name an S-1-9 SID). inherit: folders and
     files below get it too (private items keep their protected lists: they take no inherited entries). The entry goes
     after the explicit deny entries (canonical order) and the list keeps its protected/unprotected state. Returns
@@ -1006,19 +1038,17 @@ def add_ace(path: str | os.PathLike, sid: str, rights: str, inherit: bool = True
     n = 0
     while n < len(aces) and aces[n].startswith("(D;") and "ID" not in aces[n].split(";")[1]:
         n += 1
-    aces.insert(0 if deny else n, f"({'D' if deny else 'A'};{'OICI' if inherit else ''};{rights};;;{sid})")
-    sd = ctypes.c_void_p()
-    if not ConvertSDDL(head + "".join(aces), 1, ctypes.byref(sd), None):
-        raise _err(f"access list for {p}")
-    try:
-        present, dacl, dflt = wintypes.BOOL(), ctypes.c_void_p(), wintypes.BOOL()
-        GetSecurityDescriptorDacl(sd, ctypes.byref(present), ctypes.byref(dacl), ctypes.byref(dflt))
-        st = SetNamedSecurityInfoW(p, 1, DACL_INFO | (PROTECTED_DACL if protected else UNPROTECTED_DACL), None, None,
-                                   dacl, None)
-        if st:
-            raise OSError(st, f"write access list of {p}", None, st)
-    finally:
-        LocalFree(sd)
+    if first:                       # before everything, even explicit denies (a deliberate exception to the order)
+        n = 0
+    elif after:                     # right after this SID's explicit entry (e.g. the turns' write-deny after an
+        for i, a in enumerate(aces):    # organism's own allow: that organism passes, every other turn is stopped)
+            if a.endswith(f";;;{after})") and "ID" not in a.split(";")[1]:
+                n = i + 1
+                break
+    elif deny:
+        n = 0
+    aces.insert(n, f"({'D' if deny else 'A'};{'OICI' if inherit else ''};{rights};;;{sid})")
+    _write_dacl(p, head + "".join(aces), protected)
     return True
 
 
@@ -1052,48 +1082,109 @@ def own_sids() -> list[str]:
         out = [user_sid()]
         for a in arr:
             s = _sid_str(a.Sid)
-            if a.Attributes & 0x4 and not a.Attributes & 0x10 and not s.startswith("S-1-16-"):
+            # enabled, not deny-only, not the integrity label, not the logon SID (it opens the person's own window
+            # station and desktop, WinSta0\Default: review W4c-3 M5)
+            if a.Attributes & 0x4 and not a.Attributes & 0x10 and not s.startswith("S-1-16-") \
+                    and a.Attributes & 0xC0000000 != 0xC0000000:
                 out.append(s)
         return out
     finally:
         winjobs.CloseHandle(tok)
 
 
+def label_of(path: str | os.PathLike) -> str:
+    """The item's own mandatory label entry in SDDL ('' if none)."""
+    psd = ctypes.c_void_p()
+    st = GetNamedSecurityInfoW(str(path), 1, LABEL_INFO, None, None, None, None, ctypes.byref(psd))
+    if st:
+        raise OSError(st, f"read label of {path}", None, st)
+    try:
+        s = wintypes.LPWSTR()
+        if not SDtoSDDL(psd, 1, LABEL_INFO, ctypes.byref(s), None):
+            raise _err("label to text")
+        try:
+            return s.value or ""
+        finally:
+            LocalFree(s)
+    finally:
+        LocalFree(psd)
+
+
+def set_medium_label(path: str | os.PathLike) -> None:
+    """Undo set_low_label: an explicit inheritable Medium label (Windows' default), carried to what is inside."""
+    _set_label(path, "S:(ML;OICI;NW;;;ME)")
+
+
 def set_low_label(path: str | os.PathLike, inherit: bool = True) -> None:
     """Mark a folder (and what it will hold) writable from low integrity: (ML;OICI;NW;;;LW). A low-integrity turn can
     write only where this label is; everything the person has is medium (no write up)."""
+    _set_label(path, f"S:(ML;{'OICI' if inherit else ''};NW;;;LW)")
+
+
+def _set_label(path, sddl: str) -> None:
     sd = ctypes.c_void_p()
-    if not ConvertSDDL(f"S:(ML;{'OICI' if inherit else ''};NW;;;LW)", 1, ctypes.byref(sd), None):
-        raise _err("low label")
+    if not ConvertSDDL(sddl, 1, ctypes.byref(sd), None):
+        raise _err("label")
     try:
         present, sacl, dflt = wintypes.BOOL(), ctypes.c_void_p(), wintypes.BOOL()
         GetSecurityDescriptorSacl(sd, ctypes.byref(present), ctypes.byref(sacl), ctypes.byref(dflt))
         st = SetNamedSecurityInfoW(str(path), 1, LABEL_INFO, None, None, None, sacl)
         if st:
-            raise OSError(st, f"label {path} low", None, st)
+            raise OSError(st, f"label {path}", None, st)
     finally:
         LocalFree(sd)
 
 
+class LUID_AND_ATTRIBUTES(ctypes.Structure):           # 12 bytes, 4-aligned (LUID = two 32-bit halves)
+    _fields_ = [("Low", wintypes.DWORD), ("High", wintypes.LONG), ("Attributes", wintypes.DWORD)]
+
+
+def _privileges(tok) -> list:
+    n = wintypes.DWORD()
+    GetTokenInformation(tok, 3, None, 0, ctypes.byref(n))                         # TokenPrivileges
+    buf = ctypes.create_string_buffer(n.value)
+    if not GetTokenInformation(tok, 3, buf, n, ctypes.byref(n)):
+        raise _err("token privileges")
+    cnt = ctypes.cast(buf, ctypes.POINTER(wintypes.DWORD))[0]
+    arr = ctypes.cast(ctypes.addressof(buf) + 4, ctypes.POINTER(LUID_AND_ATTRIBUTES * cnt)).contents
+    return [LUID_AND_ATTRIBUTES(a.Low, a.High, 0) for a in arr]
+
+
 def restricted_token(turn: str, extra: list[str]) -> int:
-    """The turn token (see above): the person's, every privilege but change-notify removed, restricted to their
-    enabled groups (not the user SID) + Administrators + turn + extra, integrity Low. Its default access list (what
-    the turn creates without an inherited list: processes, files) names the person, SYSTEM and the turn SID."""
+    """The turn token (see above). From the person's token: EVERY privilege deleted (also "bypass traverse checking",
+    so a deny on a PRIVATE folder closes everything below it, whatever the lists inside say: review W4c-3 B2);
+    Administrators and "local account and member of Administrators" made deny-only (an elevated or UAC-off account
+    then behaves like a standard one: review M1); restricted to the person's enabled groups (not the user SID, not the
+    logon SID) + Administrators + turn + extra; owner of what it makes = the person; integrity Low. Its default access
+    list (what the turn creates without an inherited list: processes, files) names the person, SYSTEM and the turn."""
     tok = H()
     if not OpenProcessToken(winjobs.GetCurrentProcess(), 0x1 | 0x2 | 0x8 | 0x80, ctypes.byref(tok)):
         raise _err("open own token")
     me = user_sid()
-    base = [x for x in own_sids() if x != me]
+    base = [x for x in own_sids() if x not in (me, ADMINISTRATORS, LOCAL_ADMIN)]
     ptrs = _sid_ptrs(list(dict.fromkeys([*base, ADMINISTRATORS, turn, *extra])))
+    dis = _sid_ptrs([ADMINISTRATORS, LOCAL_ADMIN])
     try:
         arr = (SID_AND_ATTRIBUTES * len(ptrs))(*[SID_AND_ATTRIBUTES(p.value, 0) for p in ptrs])
+        darr = (SID_AND_ATTRIBUTES * len(dis))(*[SID_AND_ATTRIBUTES(p.value, 0) for p in dis])
+        privs = _privileges(tok)
+        parr = (LUID_AND_ATTRIBUTES * max(1, len(privs)))(*privs)
         new = H()
-        if not CreateRestrictedToken(tok, DISABLE_MAX_PRIVILEGE, 0, None, 0, None, len(ptrs), arr, ctypes.byref(new)):
+        if not CreateRestrictedToken(tok, 0, len(dis), darr, len(privs), parr if privs else None, len(ptrs), arr,
+                                     ctypes.byref(new)):
             raise _err("restricted token")
     finally:
-        for p in ptrs:
+        for p in ptrs + dis:
             LocalFree(p)
         winjobs.CloseHandle(tok)
+    up = _sid_ptrs([me])
+    try:
+        own = ctypes.c_void_p(up[0].value)                                 # TOKEN_OWNER {PSID}
+        if not SetTokenInformation(new, 4, ctypes.byref(own), ctypes.sizeof(own)):   # TokenOwner
+            winjobs.CloseHandle(new)
+            raise _err("token owner")
+    finally:
+        LocalFree(up[0])
     sd = ctypes.c_void_p()
     if not ConvertSDDL(f"D:(A;;GA;;;{me})(A;;GA;;;SY)(A;;GA;;;{turn})", 1, ctypes.byref(sd), None):
         winjobs.CloseHandle(new)

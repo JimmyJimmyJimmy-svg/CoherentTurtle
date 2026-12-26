@@ -83,9 +83,64 @@ class KeysOutOfReach(unittest.TestCase):
         self.docs.mkdir()
         (self.docs / "private-notes.txt").write_text("the person's own file")
 
+        # review W4c-3: a key file inside a PRIVATE folder whose list is protected (no inherited deny reaches it) and
+        # names Administrators, as Python's mkdir(0o700) or a tool's own hardening leaves it
+        import winjail
+        self.wj = winjail
+        self.ssh = self.h / ".ssh"
+        self.ssh.mkdir()
+        self.key = self.ssh / "id_test"
+        self.key.write_text("PRIVATE KEY")
+        winjail._write_dacl(str(self.key), "D:(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;OW)", True)
+        self.proj = self.docs / "proj"                     # a folder the person gives inside Documents
+        self.proj.mkdir()
+        self.other = self.h / "OtherOrganism"              # another organism's folder, opened to ITS turns
+        self.other.mkdir()
+        self.given = self.h / "Given"                      # given, then taken back
+        self.given.mkdir()
+        self.outside = self.h / "outside-target"           # a junction in the organism pointing here (planted before)
+        self.outside.mkdir()
+        r = subprocess.run(["cmd", "/c", "mklink", "/J", str(self.root / "jl"), str(self.outside)],
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
     def tearDown(self):
         self.ws.cred_delete(self.target)
         shutil.rmtree(self.h, ignore_errors=True)
+
+    def probe(self, spec: dict, folders: list[str]) -> dict:
+        import winturn
+        spec.setdefault("cred_targets", [])
+        sp = self.root / "probe-spec.json"
+        sp.write_text(json.dumps(spec))
+        py = str(KIT / ".tools" / "python" / "python.exe")
+        rc, out = winturn.probe_in_turn_jail(self.root, self.state, KIT, self.oid,
+                                             [py, "-I", "-S", str(KIT / "tests" / "windows" / "probe_turn.py"), str(sp)],
+                                             folders, home=self.h)
+        self.assertEqual(rc, 0, out)
+        return json.loads(out.strip().splitlines()[-1])
+
+    def test_review_w4c3_cases(self):
+        import winturn
+        self.oid = "keys-" + os.urandom(3).hex()
+        winturn.grants(self.wj, "other-organism", self.other, KIT, [], home=self.h, state_dir=self.state)
+        res = self.probe({"read_refused": [str(self.key), str(self.docs / "private-notes.txt")],
+                          "write_ok": [str(self.root), str(self.proj), str(self.given)],
+                          "write_refused": [str(self.other), str(self.root / "jl"), str(self.outside), str(self.docs)],
+                          "winsta_refused": self.wj._winsta_name()}, [str(self.proj), str(self.given)])
+        print("\nW4c-3 review cases (given): " + json.dumps(res), file=sys.stderr)
+        for k in ("read_refused", "write_refused"):
+            for p, v in res[k].items():
+                self.assertTrue(v.startswith("refused"), (k, p, v))
+        for p, v in res["write_ok"].items():
+            self.assertEqual(v, "WROTE", (p, v))
+        self.assertTrue(res["winsta"].startswith("refused"), res)
+        self.assertNotIn("LW", self.wj.label_of(self.outside))       # the label did not follow the junction
+        self.assertFalse(self.wj.names_sid(str(self.outside), self.wj.turn_sid(self.oid)))
+        res = self.probe({"write_refused": [str(self.given)], "write_ok": [str(self.root)]}, [str(self.proj)])
+        print("W4c-3 review cases (taken back): " + json.dumps(res), file=sys.stderr)
+        self.assertTrue(res["write_refused"][str(self.given)].startswith("refused"), res)
+        self.assertNotIn("LW", self.wj.label_of(self.given))
 
     def test_turn_jail_cannot_read_keys(self):
         import winturn
