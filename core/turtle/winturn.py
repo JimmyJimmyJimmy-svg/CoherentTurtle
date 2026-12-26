@@ -308,12 +308,20 @@ def agent(cmd: list[str], spec_json: str, out_fd: int) -> Turn:
             elif k not in ("PATH",) and ("\\" in e[k] or "/" in e[k]) and len(e[k]) < 4096:
                 e[k] = drives.text(e[k]) if (e[k].startswith("[") or e[k].startswith("{")) else drives.path(e[k])
         e["PATH"] = os.pathsep.join(drives.path(x) for x in e["PATH"].split(os.pathsep))
+        for k in ("PWD", "OLDPWD", "SHELL"):          # bash's own (MSYS forms like /c/Users/...): never the agent's
+            e.pop(k, None)
+        if os.environ.get("ORGANISM_OPENCODE_DEBUG"):   # diagnosis: what still names another drive
+            import re
+            left = sorted(k for k, v in e.items() if k != "PATH" and re.search(r"(^|[^A-Za-z])[A-Za-z]:[\\/]", v)
+                          and not any(v.upper().startswith(d[:2]) for _p, d in drives.maps))
+            print(f"winturn: agent from {cwd_in}; values naming other drives: {left}", file=sys.stderr, flush=True)
 
+    cwd_in = drives.path(os.getcwd())
     try:
         t = start(root, Path(sp["state_dir"]), KIT, sp["org_id"], [drives.path(argv[0]), *[drives.text(x) for x in
                                                                                            argv[1:]]],
                   env, list(sp.get("folders") or []), [int(x) for x in sp.get("ports") or []], bool(sp.get("internet")),
-                  prepare=prepare, out_fd=out_fd, cwd=drives.path(os.getcwd()))
+                  prepare=prepare, out_fd=out_fd, cwd=cwd_in)
     except BaseException:
         drives.close()
         raise
