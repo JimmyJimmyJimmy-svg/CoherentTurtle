@@ -72,6 +72,32 @@ def main() -> int:
                          {**base, **xdg2}, cwd=f"{letter}:\\")
         finally:
             subprocess.run(["subst", f"{letter}:", "/D"], capture_output=True)
+    # e: is the NUL device closed to an AppContainer? (libuv opens it for every ignored stdio)
+    py = str(KIT / ".tools" / "python" / "python.exe")
+    R["e_nul_in_appcontainer"] = run(root, state, [py, "-I", "-S", "-c",
+                                                   "import os\ntry:\n open(os.devnull,'w').write('x'); print('nul ok')\n"
+                                                   "except OSError as e: print('nul', e)"], base)
+    # d: OpenCode under a restricted token (measure_turn_shell.py) from the subst drive, its folders on it
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import measure_turn_shell as mts
+    letter = next((c for c in "TUVWXYZ" if not os.path.exists(f"{c}:\\")), None)
+    if letter and subprocess.run(["subst", f"{letter}:", str(root)], capture_output=True).returncode == 0:
+        try:
+            turn_sid = "S-1-9-" + "-".join(str(int.from_bytes(os.urandom(4), "little")) for _ in range(4))
+            mts.add_ace(str(root), turn_sid)
+            mts.add_ace(str(KIT), turn_sid, "0x1200a9")
+            dx = f"{letter}:\\.xdg"
+            env = {k: os.environ[k] for k in ("SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "PATHEXT", "LOCALAPPDATA",
+                                              "APPDATA", "PROGRAMDATA") if k in os.environ}
+            env.update(base, HOME=f"{letter}:\\", USERPROFILE=f"{letter}:\\", TEMP=f"{letter}:\\", TMP=f"{letter}:\\",
+                       XDG_DATA_HOME=dx + "\\data", XDG_STATE_HOME=dx + "\\state", XDG_CACHE_HOME=dx + "\\cache",
+                       XDG_CONFIG_HOME=dx + "\\config", PATH=os.environ.get("SYSTEMROOT", "C:\\Windows") + "\\System32")
+            # in_restricted has no cwd: run through cmd /c cd
+            R["d_restricted"] = mts.in_restricted([os.environ.get("COMSPEC", "cmd.exe"), "/c", f"cd /d {letter}:\\ && "
+                                                   f"\"{OC}\" run --print-logs --log-level INFO \"say hi\""],
+                                                  turn_sid, env)[-1500:]
+        finally:
+            subprocess.run(["subst", f"{letter}:", "/D"], capture_output=True)
     shutil.rmtree(h, ignore_errors=True)
     print(json.dumps(R, indent=1))
     return 0
