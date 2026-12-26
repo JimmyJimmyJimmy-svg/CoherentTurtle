@@ -1267,7 +1267,10 @@ def _watch_windows(proc, jail, run_dir: Path, lim: dict) -> tuple[int, str | Non
             used, entries, deep = _dir_usage(run_dir)
             u2, e2, d2 = _dir_usage(Path(jail.folder))                          # the container's own folder
             used, entries, deep = used + u2, entries + e2, deep or d2
-            if used > lim["bytes"] << 20 or free0 - _free_bytes(run_dir) > (lim["bytes"] + 512) << 20:
+            # the job's own write counter is the backstop for bytes the folder walk cannot see (files deleted while
+            # open: attack run 51942415187); it counts rewrites too, so it allows twice the limit plus 64 MB
+            if used > lim["bytes"] << 20 or free0 - _free_bytes(run_dir) > (lim["bytes"] + 512) << 20 or \
+                    jail.job.write_bytes() > ((2 * lim["bytes"]) + 64) << 20:
                 killed = f"wrote more than {lim['bytes']} MB"
             elif entries > lim["files"] + 100:
                 killed = f"made more than {lim['files']} files"

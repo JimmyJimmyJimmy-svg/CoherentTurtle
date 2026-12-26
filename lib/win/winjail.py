@@ -300,6 +300,14 @@ class _Job:
     def active(self) -> int:
         return winjobs.active(self.h)
 
+    def write_bytes(self) -> int:
+        """Bytes every process of the job has written so far (files, pipes, sockets): JobObjectBasicAndIoAccounting
+        Information, IO_COUNTERS.WriteTransferCount. Counts what was written even if it was deleted afterwards."""
+        buf = (ctypes.c_ubyte * 96)()
+        if not winjobs.QueryInformationJobObject(self.h, 8, buf, 96, None):
+            raise _err("job io accounting")
+        return int.from_bytes(bytes(buf[80:88]), "little")
+
     def terminate(self, code: int = 1) -> None:
         winjobs.TerminateJobObject(self.h, code)
 
