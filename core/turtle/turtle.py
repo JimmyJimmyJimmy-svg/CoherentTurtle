@@ -4920,6 +4920,10 @@ def gate(root: Path, a: list[str]) -> int:
     live = sessions.alive(root)
     if others or fr or live:
         print(f"turtle gate: refused, still running: {others or fr or [e['pid'] for e in live]}", file=sys.stderr)
+        for q in (others or fr)[:4]:       # which program, started by whom: a refusal must be explainable
+            av = proc.argv(q) or []
+            print(f"  pid {q}: {os.path.basename(av[0]) if av else '?'} {' '.join(av[1:3])[:120]} "
+                  f"(parent {proc.ppid(q)}); this check's ancestors: {sorted(anc)}", file=sys.stderr)
         return 11
     return 0
 
