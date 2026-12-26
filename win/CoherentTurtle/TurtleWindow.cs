@@ -443,7 +443,7 @@ internal sealed class TurtleWindow : Window
             loops = m.Loops == null ? null : System.Text.Json.JsonSerializer.Serialize(m.Loops), m.LoopsNote,
             busyLoops = string.Join(",", m.LoopsBusy), draft = m.LoopDraft == null ? 0 : m.LoopDraft.GetHashCode(), m.LoopSaving,
             m.Flash, del = string.Join(",", confirmDelete),
-            arts = m.Artifacts == null ? null : string.Join("|", m.Artifacts.Select(x => x.Id + ":" + x.Exists + ":" + x.Title + ":" + x.MadeAt)),
+            arts = m.Artifacts == null ? null : System.Text.Json.JsonSerializer.Serialize(m.Artifacts),
             m.ArtifactsNote, filter = m.ArtifactFilter.ToString(), m.ArtifactsMore, m.ArtifactAdding, m.ArtifactsWanted,
             minute = DateTime.UtcNow.ToString("yyyyMMddHHmm"),       // "12 min ago" moves on (review m14)
         });
@@ -1219,7 +1219,8 @@ internal sealed class TurtleWindow : Window
 
         // the picture: own pictures in Turtle's folder are drawn; everything else shows its kind
         var pic = new Grid { Height = 86, CornerRadius = new CornerRadius(6), Background = Res("SubtleFillColorSecondaryBrush") };
-        if (ArtifactText.Thumbnail(a, m.Config.OrganismPath, System.IO.Path.DirectorySeparatorChar) && !m.Preview && a.Path is string ip)
+        if (ArtifactText.Thumbnail(a, m.Config.OrganismPath, System.IO.Path.DirectorySeparatorChar) && !m.Preview && a.Path is string ip0
+            && SafeOwnFile(ip0) is string ip)
         {
             try
             {
@@ -1235,9 +1236,21 @@ internal sealed class TurtleWindow : Window
             pic.Children.Add(new FontIcon { Glyph = "\uE716", FontSize = 11, Margin = new Thickness(6), HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top, Foreground = Res("AccentTextFillColorPrimaryBrush") });
         AutomationProperties.SetAccessibilityView(pic, AccessibilityView.Raw);
 
-        var words = Stack(3, pic, Text(title, 13, bold: true, maxLines: 2), Text(meta, 11, secondary: true, maxLines: 1));
-        var spoken = new List<string> { title, meta };
-        if (a.IsShared) { words.Children.Add(Text(ArtifactText.SharedByLine(a), 11, secondary: true, maxLines: 1)); spoken.Add(ArtifactText.SharedByLine(a)); }
+        var words = Stack(3, pic);
+        var spoken = new List<string>();
+        if (a.IsShared)
+        {
+            // who shared it comes first and looks different from anything the sender can write (a title cannot pose
+            // as it, review W6b-2a m3); a received title is one line
+            var by = Text(ArtifactText.SharedByLine(a), 11, bold: true, maxLines: 1);
+            by.Foreground = Res("AccentTextFillColorPrimaryBrush");
+            words.Children.Add(by);
+            spoken.Add(ArtifactText.SharedByLine(a));
+        }
+        words.Children.Add(Text(title, 13, bold: true, maxLines: a.IsShared ? 1 : 2));
+        words.Children.Add(Text(meta, 11, secondary: true, maxLines: 1));
+        spoken.Insert(a.IsShared ? 1 : 0, title);
+        spoken.Add(meta);
         foreach (var warn in new[] { ArtifactText.HeldLine(a), ArtifactText.Warning(a) })
             if (warn != null)
             {
@@ -1252,7 +1265,7 @@ internal sealed class TurtleWindow : Window
         {
             Content = words, HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch,
             Padding = new Thickness(0), Background = new SolidColorBrush(Colors.Transparent), BorderThickness = new Thickness(0),
-            IsEnabled = primary != null,
+            IsEnabled = primary != null || (a.KeptApart && a.IsThere),         // a held card still says why when clicked
         };
         AutomationProperties.SetAutomationId(about, "artifact-" + a.Id);
         AutomationProperties.SetName(about, string.Join(". ", spoken));
@@ -1262,7 +1275,12 @@ internal sealed class TurtleWindow : Window
             ArtifactAct.Details => "Details",
             _ => a.IsHeld && a.IsThere ? "Made in safe mode: it opens only after you clear safe mode" : "No longer there",
         });
-        about.Click += (_, _) => { if (primary is ArtifactAct x) RunArtifact(x, a); };
+        about.Click += (_, _) =>
+        {
+            if (primary is ArtifactAct x) RunArtifact(x, a);
+            else if (a.KeptApart && a.IsThere)
+                m.Say(a.IsHeld ? "Made in safe mode: it opens only after you clear safe mode." : "Turtle keeps this item apart: it is not opened here.");
+        };
 
         // Share (visible, never hidden; off with its reason) and More (everything it can do)
         var why = ArtifactText.ShareOffWhy(a);
@@ -1274,6 +1292,7 @@ internal sealed class TurtleWindow : Window
         var menu = new MenuFlyout();
         foreach (var x in acts)
         {
+            if (x == ArtifactAct.Reveal && string.IsNullOrEmpty(a.Path)) continue;     // an app's address has no file to show
             var it = new MenuFlyoutItem { Text = ActLabel(x, a) };
             AutomationProperties.SetAutomationId(it, "act-" + x.ToString().ToLowerInvariant() + "-" + a.Id);
             it.Click += (_, _) => RunArtifact(x, a);
@@ -1300,6 +1319,28 @@ internal sealed class TurtleWindow : Window
         AutomationProperties.SetAutomationId(card, "card-" + a.Id);
         AutomationProperties.SetName(card, title);
         return card;
+    }
+
+    /// The picture file a card may draw: inside Turtle's folder once resolved (no "..", no other drive), on this PC, and
+    /// with no link anywhere from Turtle's folder down (a link could lead to another computer and send the Windows
+    /// login, or outside the folder: review W6b-2a M1). Null = draw the kind instead.
+    string? SafeOwnFile(string path)
+    {
+        try
+        {
+            if (m.Config.OrganismPath is not string own) return null;
+            var root = System.IO.Path.TrimEndingDirectorySeparator(System.IO.Path.GetFullPath(own));
+            var full = System.IO.Path.GetFullPath(path);
+            if (!full.StartsWith(root + System.IO.Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)) return null;
+            if (Opening.NotLocal(full) != null || Opening.NotLocal(root) != null) return null;
+            for (var p = full; p.Length > root.Length; p = System.IO.Path.GetDirectoryName(p) ?? root)
+                if ((File.GetAttributes(p) & FileAttributes.ReparsePoint) != 0) return null;
+            return full;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            return null;
+        }
     }
 
     async void RunArtifact(ArtifactAct x, Artifact a)
@@ -1345,7 +1386,16 @@ internal sealed class TurtleWindow : Window
     {
         if (Content.XamlRoot == null || artifactDialog != null) return;
         var s = Stack(6);
-        if (a.IsShared) s.Children.Add(Text(ArtifactText.SharedByLine(a), 13));
+        if (a.IsShared)
+        {
+            s.Children.Add(Text(ArtifactText.SharedByLine(a), 13));
+            if (ArtifactText.ShortFingerprint(a.SharedByFingerprint) is string fp)
+            {
+                var t = Text("Their key: " + fp, 12, secondary: true, id: "artifact-fingerprint");
+                ToolTipService.SetToolTip(t, ArtifactText.ShownText(a.SharedByFingerprint, 128));
+                s.Children.Add(t);
+            }
+        }
         s.Children.Add(Text(ArtifactText.Meta(a, DateTimeOffset.UtcNow), 13, secondary: true));
         if (ArtifactText.ShownText(a.Note, 500) is string note)
         {
@@ -1362,6 +1412,7 @@ internal sealed class TurtleWindow : Window
             DefaultButton = ContentDialogButton.Close,
         };
         AutomationProperties.SetAutomationId(artifactDialog, "artifact-details-dialog");
+        AutomationProperties.SetName(artifactDialog, "Details: " + ArtifactText.Title(a));
         await artifactDialog.ShowAsync();
         artifactDialog = null;
     }

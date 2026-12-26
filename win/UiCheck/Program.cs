@@ -405,42 +405,66 @@ Rec("Artifacts: Share is on a card, and off with its reason for a safe-mode item
 if (TurtleWindow(app.Id) is { } aw) Shot(aw, "artifacts");
 ById(tw, "artifact-a3")?.Click(true);
 Rec("Artifacts: a program file is shown in File Explorer, never run", WaitRan(4, "(app)", "reveal", @"C:\turtle-sample\out\setup.exe"), "");
-ById(tw, "more-a2")?.Click(true);
-var openApp = Wait(() => desktop.FindFirstDescendant(cf => cf.ByAutomationId("act-open-a2")), 4);
-Thread.Sleep(500);
-openApp?.Click(true);
+
+// a menu item clicked while its menu is still opening takes the hover, not the click: wait, and click again if open
+AutomationElement? MenuPick(string moreId, string itemId)
+{
+    ById(tw, moreId)?.Click(true);
+    var item = Wait(() => desktop.FindFirstDescendant(cf => cf.ByAutomationId(itemId)), 4);
+    if (item == null) return null;
+    Thread.Sleep(500);
+    item.Click(true);
+    Thread.Sleep(700);
+    if (desktop.FindFirstDescendant(cf => cf.ByAutomationId(itemId)) is { IsOffscreen: false } still) still.Click(true);
+    return item;
+}
+AutomationElement? DialogNamed(string name) => tw.FindFirstDescendant(cf => cf.ByName(name).And(cf.ByControlType(ControlType.Window)))
+    ?? tw.FindFirstDescendant(cf => cf.ByName(name));
+AutomationElement? DialogButton(AutomationElement d, string name) => d.FindFirstDescendant(cf => cf.ByName(name).And(cf.ByControlType(ControlType.Button)));
+// a question left open blocks every later click in the window: close it (Escape) so one miss stays one failed step
+void NoDialogLeft(string name)
+{
+    for (int k = 0; k < 3 && DialogNamed(name) != null; k++) { Keyboard.Type(VirtualKeyShort.ESCAPE); Thread.Sleep(600); }
+}
+
+var openApp = MenuPick("more-a2", "act-open-a2");
 Rec("Artifacts: More > Open App on an app starts it at its address", WaitRan(4, "(app)", "app", "http://127.0.0.1:8123/"), $"menu item {openApp != null}");
-a5card?.Click(true);
-var det = Wait(() => desktop.FindFirstDescendant(cf => cf.ByAutomationId("artifact-details-dialog")) ?? tw.FindFirstDescendant(cf => cf.ByName("Holiday photo").And(cf.ByControlType(ControlType.Window))), 5);
-var noteEl = Wait(() => desktop.FindFirstDescendant(cf => cf.ByAutomationId("artifact-note")), 3);
-Rec("Artifacts: a click on a received card shows Details (never opens it); the note is one clean line",
-    det != null && noteEl != null && noteEl.Nm() == "for the album enjoy" && !Commands().Any(c => c.Length > 2 && c[0] == "(app)" && c[2].Contains("photo.png")),
+ById(tw, "artifact-a5")?.Click(true);
+var det = Wait(() => DialogNamed("Details: Holiday photo"), 5);
+var noteEl = det == null ? null : Wait(() => det.FindFirstDescendant(cf => cf.ByAutomationId("artifact-note")), 3);
+Rec("Artifacts: a click on a received card shows Details (never opens it); the note is one clean line; the sender's key is shown",
+    det != null && noteEl != null && noteEl.Nm() == "for the album enjoy" && det.FindFirstDescendant(cf => cf.ByAutomationId("artifact-fingerprint")) != null
+    && !Commands().Any(c => c.Length > 2 && c[0] == "(app)" && c[2].Contains("photo.png")),
     $"dialog {det != null}, note \"{noteEl?.Nm()}\"");
-(det == null ? null : Wait(() => det.FindFirstDescendant(cf => cf.ByName("Close").And(cf.ByControlType(ControlType.Button))), 3))?.Click(true);
-Thread.Sleep(600);
-ById(tw, "more-a5")?.Click(true);
-var del = Wait(() => desktop.FindFirstDescendant(cf => cf.ByAutomationId("act-delete-a5")), 4);
-Thread.Sleep(500);
-del?.Click(true);
-var delQ = Wait(() => desktop.FindFirstDescendant(cf => cf.ByAutomationId("artifact-delete-dialog")), 4);
-(delQ == null ? null : Wait(() => delQ.FindFirstDescendant(cf => cf.ByName("Cancel").And(cf.ByControlType(ControlType.Button))), 3))?.Click(true);
-Thread.Sleep(600);
+if (det != null) { Thread.Sleep(400); Shot(tw, "artifact-details"); DialogButton(det, "Close")?.Click(true); }
+NoDialogLeft("Details: Holiday photo");
+Thread.Sleep(800);
+MenuPick("more-a5", "act-delete-a5");
+var delQ = Wait(() => DialogNamed("Delete Holiday photo?"), 5);
+if (delQ != null) DialogButton(delQ, "Cancel")?.Click(true);
+bool closedQ = WaitTrue(() => DialogNamed("Delete Holiday photo?") == null, 4);
+NoDialogLeft("Delete Holiday photo?");
 bool keptA5 = !Commands().Any(c => c.Length > 2 && c[1] == "received");
-ById(tw, "more-a5")?.Click(true);
-Thread.Sleep(500);
-Wait(() => desktop.FindFirstDescendant(cf => cf.ByAutomationId("act-delete-a5")), 4)?.Click(true);
-Thread.Sleep(500);
-var delQ2 = Wait(() => desktop.FindFirstDescendant(cf => cf.ByAutomationId("artifact-delete-dialog")), 4);
-(delQ2 == null ? null : Wait(() => delQ2.FindFirstDescendant(cf => cf.ByName("Delete").And(cf.ByControlType(ControlType.Button))), 4))?.Click(true);
+Thread.Sleep(1200);                                       // a dialog takes clicks for a moment after Cancel (W6a)
+MenuPick("more-a5", "act-delete-a5");
+var delQ2 = Wait(() => DialogNamed("Delete Holiday photo?"), 5);
+if (delQ2 != null) { Thread.Sleep(400); DialogButton(delQ2, "Delete")?.Click(true); }
+bool deleted = WaitRan(5, "turtle", "received", "delete", "a5", "--json");
+NoDialogLeft("Delete Holiday photo?");
 Rec("Artifacts: Delete on a received item asks first; Cancel keeps it; Delete runs `received delete a5`",
-    delQ != null && keptA5 && WaitRan(5, "turtle", "received", "delete", "a5", "--json") && WaitTrue(() => ById(tw, "artifact-a5") == null, 4),
-    $"question {delQ != null}, cancel kept it {keptA5}");
+    delQ != null && closedQ && keptA5 && delQ2 != null && deleted && WaitTrue(() => ById(tw, "artifact-a5") == null, 4),
+    $"question {delQ != null}, closed {closedQ}, cancel kept it {keptA5}, asked again {delQ2 != null}, deleted {deleted}");
 ById(tw, "more-a4")?.Click(true);
-Thread.Sleep(500);
 var rem = Wait(() => desktop.FindFirstDescendant(cf => cf.ByAutomationId("act-remove-a4")), 4);
+bool noOpen = rem != null && desktop.FindFirstDescendant(cf => cf.ByAutomationId("act-open-a4")) == null
+    && desktop.FindFirstDescendant(cf => cf.ByAutomationId("act-reveal-a4")) == null;
+Thread.Sleep(500);
 rem?.Click(true);
-Rec("Artifacts: a missing item can only be removed (`artifacts demote a4`)",
-    rem != null && desktop.FindFirstDescendant(cf => cf.ByAutomationId("act-open-a4")) == null && WaitRan(5, "turtle", "artifacts", "demote", "a4", "--json"), "");
+Rec("Artifacts: a missing item can only be removed (`artifacts demote a4`)", noOpen && WaitRan(5, "turtle", "artifacts", "demote", "a4", "--json"),
+    $"Remove only {noOpen}");
+ById(tw, "artifact-a6")?.Click(true);
+bool heldSaid = WaitTrue(() => tw.FindFirstDescendant(cf => cf.ByName("Made in safe mode: it opens only after you clear safe mode.")) is { IsOffscreen: false }, 4);
+Rec("Artifacts: a safe-mode card says why it does not open, and opens nothing", heldSaid && !Commands().Any(c => c.Length > 2 && c[0] == "(app)" && c[2].Contains("notes.md")), "");
 ById(tw, "filter-shared")?.Click(true);
 Rec("Artifacts: Shared with me reads `--which shared`", WaitRan(5, "turtle", "artifacts", "--json", "--limit", "21", "--which", "shared")
     && WaitTrue(() => ById(tw, "artifacts-empty") != null, 4), "");

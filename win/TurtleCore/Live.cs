@@ -71,7 +71,7 @@ public sealed class LiveState
     public static LiveState? Parse(string json)
     {
         try { return JsonSerializer.Deserialize<LiveState>(json, Json.Options); }
-        catch (JsonException) { return null; }
+        catch (Exception e) when (e is JsonException or InvalidOperationException) { return null; }
     }
 }
 

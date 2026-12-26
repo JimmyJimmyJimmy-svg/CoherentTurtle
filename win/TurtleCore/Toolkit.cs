@@ -259,7 +259,7 @@ public sealed class Toolkit
                 var v = JsonSerializer.Deserialize<T>(text, Json.Options);
                 if (v != null) return (v, null);
             }
-            catch (JsonException) { }
+            catch (Exception e) when (e is JsonException or InvalidOperationException) { }
         }
         return (null, null);
     }
@@ -271,7 +271,7 @@ public sealed class Toolkit
         var r = await Run(new[] { "turtle", "app-state" }, TimeSpan.FromSeconds(30));
         if (!r.Ok) return (null, "Turtle didn't respond. It will try again in a moment.");
         try { return (TurtleCore.AppState.Decode(r.Out), null); }
-        catch (JsonException) { return (null, "Turtle's status couldn't be read. It will try again in a moment."); }
+        catch (Exception e) when (e is JsonException or InvalidOperationException) { return (null, "Turtle's status couldn't be read. It will try again in a moment."); }
     }
 
     /// The task box: owner input to the organism's root, run next.
@@ -315,7 +315,7 @@ public sealed class Toolkit
     {
         var r = await Run(new[] { "turtle", "match-abandon", text }, TimeSpan.FromSeconds(30));
         if (!r.Ok) return null;
-        try { return JsonSerializer.Deserialize<AbandonMatch>(r.Out, Json.Options); } catch (JsonException) { return null; }
+        try { return JsonSerializer.Deserialize<AbandonMatch>(r.Out, Json.Options); } catch (Exception e) when (e is JsonException or InvalidOperationException) { return null; }
     }
 
     /// Answer a decision; null when its type needs more than a button.

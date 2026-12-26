@@ -263,6 +263,19 @@ Check(m.ArtifactsNote == "That file wasn't added: A program can't be an artifact
 m.AddArtifact(@"C:\Users\a\report.pdf").Wait();
 Check(m.ArtifactsNote == null && m.Artifacts!.Any(x => x.Path == @"C:\Users\a\report.pdf"), "Add a file: `artifacts promote <path> --json`, then on the list");
 
+// 6f. a lone UTF-16 half in any text the toolkit prints never crashes the app (review W6b-2a B1)
+var lone = ArtifactList.Parse("{\"artifacts\": [{\"id\": \"x\", \"title\": \"a\\ud800b\", \"kind\": \"image\"}, {\"id\": \"y\"}]}");
+Check(lone != null && lone.Artifacts.Count == 2 && lone.Artifacts[0].Title == null && lone.Artifacts[0].Kind == "image",
+      "a title with a lone surrogate is unreadable (null), the row and the list are kept");
+Check(LiveState.Parse("{\"running\": true, \"asked\": \"\\udc00\"}") == null, "Watch: an unreadable live answer is 'cannot read', not a crash");
+var badReply = Toolkit.DecodeReply<Toolkit.ArtifactReply>(new CommandResult(0, "{\"ok\": \"\\ud800\"}", "", false));
+Check(badReply.Value == null, "a reply with a lone surrogate decodes to nothing, no exception");
+var odd = Artifact.From(System.Text.Json.Nodes.JsonNode.Parse("{\"id\": \"z\", \"origin\": \"Shared\", \"path\": \"C:/x.png\"}"));
+Check(odd!.KeptApart && ArtifactText.Acts(odd, false).SequenceEqual(new[] { ArtifactAct.Remove }), "an unknown origin is kept apart: Remove only");
+var odd2 = Artifact.From(System.Text.Json.Nodes.JsonNode.Parse("{\"id\": \"z\", \"safe_mode\": \"yes\", \"path\": \"C:/x.png\"}"));
+Check(odd2!.KeptApart, "a safe_mode that is not true/false is kept apart");
+Check(ArtifactText.ShortFingerprint("ab12cd34ef56gh78ij90\u202e") == "ab12cd34...ij90", "a fingerprint is cleaned and shortened like the Mac");
+
 // 6d. Watch reads `turtle live` (sample: the running task; after Stop Task nothing runs)
 m.RefreshLive().Wait();
 Check(Last() == "turtle live" && m.Live?.Running == true && LiveText.Title(m.Live) == "Make a snake game"

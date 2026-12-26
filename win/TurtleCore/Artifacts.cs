@@ -45,7 +45,10 @@ public sealed class Artifact
     public bool IsShared => Origin == "shared";
     /// Made by a task in safe mode and not yet cleared: kept apart like a received item.
     public bool IsHeld => !IsShared && SafeMode == true;
-    public bool KeptApart => IsShared || IsHeld;
+    /// Kept apart: received, made in safe mode, or rows whose origin or safe-mode field is not one the app knows
+    /// (Windows hardening, review W6b-2a m2: a damaged row never offers Open; a candidate for the Mac too).
+    public bool KeptApart => IsShared || IsHeld || Unknown;
+    public bool Unknown { get; set; }
     public static readonly string[] Kinds = { "video", "image", "document", "table", "app", "audio", "other" };
     public string ShownKind => Kind != null && Kinds.Contains(Kind) ? Kind : "other";
     /// An app Turtle runs here, opened at its address (own apps only).
@@ -54,7 +57,13 @@ public sealed class Artifact
     public bool IsThere => Exists != false;
     public bool SeenThere => Exists == true;
 
-    static string? S(JsonObject o, string k) => o[k] is JsonValue v && v.TryGetValue<string>(out var s) ? s : null;
+    /// One text field, or null when it is not text or cannot be read (a lone UTF-16 half, `"\ud800"`, throws
+    /// InvalidOperationException in System.Text.Json: review W6b-2a B1; Swift's per-field try? gives nil).
+    static string? S(JsonObject o, string k)
+    {
+        try { return o[k] is JsonValue v && v.TryGetValue<string>(out var s) ? s : null; }
+        catch (InvalidOperationException) { return null; }
+    }
     static bool? B(JsonObject o, string k) => o[k] is JsonValue v && v.TryGetValue<bool>(out var b) ? b : null;
     static long? L(JsonObject o, string k)
     {
@@ -78,6 +87,8 @@ public sealed class Artifact
             Link = S(o, "link"), OpenedAt = S(o, "opened_at"), SafeMode = B(o, "safe_mode"), SafeModeWhy = S(o, "safe_mode_why"),
         };
         if (o["shared_by"] is JsonObject sb) { a.HasSharedBy = true; a.SharedByName = S(sb, "name"); a.SharedByFingerprint = S(sb, "fingerprint"); }
+        a.Unknown = (o["origin"] is JsonNode on && on.GetValueKind() != JsonValueKind.Null && a.Origin is not ("own" or "shared"))
+                    || (o["safe_mode"] is JsonNode sm && sm.GetValueKind() is not (JsonValueKind.True or JsonValueKind.False or JsonValueKind.Null));
         return a;
     }
 }
@@ -92,10 +103,14 @@ public sealed class ArtifactList
     public static ArtifactList? Parse(string json)
     {
         JsonNode? n;
-        try { n = JsonNode.Parse(json); } catch (JsonException) { return null; }
+        try { n = JsonNode.Parse(json); } catch (Exception e) when (e is JsonException or InvalidOperationException) { return null; }
         if (n is not JsonObject o) return null;
         var l = new ArtifactList();
-        if (o["total"] is JsonValue t && t.TryGetValue<int>(out var ti)) l.Total = ti;
+        if (o["total"] is JsonValue t)
+        {
+            if (t.TryGetValue<int>(out var ti)) l.Total = ti;
+            else if (t.TryGetValue<double>(out var td) && td == Math.Floor(td) && Math.Abs(td) < int.MaxValue) l.Total = (int)td;
+        }
         if (o["more"] is JsonValue mv && mv.TryGetValue<bool>(out var mb)) l.More = mb;
         if (o["artifacts"] is JsonArray arr) l.Artifacts = arr.Select(Artifact.From).Where(x => x != null).Select(x => x!).ToList();
         return l;
@@ -188,6 +203,16 @@ public static class ArtifactText
         return s[..elements[max - 1]] + "…";
     }
 
+    /// A sender's fingerprint to show: only letters, digits, "-" and ":" kept; a long one shortened to first 8 +
+    /// "..." + last 4 (Received.swift shortFingerprint).
+    public static string? ShortFingerprint(string? raw)
+    {
+        if (raw == null) return null;
+        var f = new string(raw.Where(ch => char.IsAsciiLetterOrDigit(ch) || ch == '-' || ch == ':').Take(128).ToArray());
+        if (f.Length == 0) return null;
+        return f.Length > 15 ? f[..8] + "..." + f[^4..] : f;
+    }
+
     public static string SharedByName(Artifact a) => ShownText(a.SharedByName, 40) ?? "another turtle";
     public static string SharedByLine(Artifact a) => "Shared by " + SharedByName(a);
 
@@ -267,6 +292,7 @@ public static class ArtifactText
     public static List<ArtifactAct> Acts(Artifact a, bool window)
     {
         bool hasPath = !string.IsNullOrEmpty(a.Path);
+        if (a.Unknown && !a.IsShared && !a.IsHeld) return new() { ArtifactAct.Remove };
         if (a.IsHeld)
         {
             if (!window || !a.IsThere || !hasPath) return new() { ArtifactAct.Remove };
