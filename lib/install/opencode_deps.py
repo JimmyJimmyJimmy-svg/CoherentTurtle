@@ -49,7 +49,8 @@ PLATFORMS = {"darwin-arm64": ("darwin", "arm64"), "darwin-x64": ("darwin", "x64"
              "darwin-x64-baseline": ("darwin", "x64"), "linux-x64": ("linux", "x64"),
              "linux-x64-baseline": ("linux", "x64"), "linux-x64-musl": ("linux", "x64"),
              "linux-x64-baseline-musl": ("linux", "x64"), "linux-arm64": ("linux", "arm64"),
-             "linux-arm64-musl": ("linux", "arm64")}
+             "linux-arm64-musl": ("linux", "arm64"), "windows-x64": ("win32", "x64"),
+             "windows-x64-baseline": ("win32", "x64")}
 
 
 def _sri(p: Path) -> str:

@@ -6,6 +6,12 @@ library, so any Python can run it once to bootstrap; everything after runs on th
   python tests/windows/fetch_tools.py <kit-dir>          -> prints the path of the pinned python.exe
   python tests/windows/fetch_tools.py <kit-dir> --bash   -> also Git for Windows' PortableGit into <kit>/.tools/git
                                                             (bin/organism.py runs bash scripts with its bash.exe)
+  <pinned python> tests/windows/fetch_tools.py <kit-dir> --opencode
+                                                         -> OpenCode (lib/install/opencode.lock windows-x64, sha512 =
+                                                            npm integrity) into <kit>/.tools/opencode/opencode.exe, the
+                                                            Mac app's layout, with its pinned plugin packages in
+                                                            config-seed/ (lib/install/opencode_deps.py; needs the pinned
+                                                            Python: it loads lib/win)
 """
 from __future__ import annotations
 
@@ -99,8 +105,56 @@ def fetch_bash(kit: Path) -> Path:
     return bash
 
 
+def fetch_opencode(kit: Path, plat: str = "windows-x64") -> Path:
+    """OpenCode's npm package for Windows, refused unless its sha512 matches opencode.lock; only bin/opencode.exe is
+    taken from it. Then its plugin packages (each sha512-checked) so a first session downloads nothing."""
+    import base64
+    lines = (kit / "lib/install/opencode.lock").read_text(encoding="utf-8").splitlines()
+    ver = next(ln.split()[1] for ln in lines if ln.startswith("version "))
+    row = next((ln.split() for ln in lines if ln.split()[:1] == [plat]), None)
+    if not row:
+        raise SystemExit(f"{plat} is not in lib/install/opencode.lock")
+    sri, url = row[1], row[2]
+    od = kit / ".tools" / "opencode"
+    exe = od / "opencode.exe"
+    stamp = od / ".sha512"
+    if not (exe.exists() and stamp.exists() and stamp.read_text().strip() == sri):
+        with tempfile.TemporaryDirectory() as td:
+            tgz = Path(td) / "oc.tgz"
+            with urllib.request.urlopen(url, timeout=300) as r, open(tgz, "wb") as out:
+                shutil.copyfileobj(r, out)
+            h = hashlib.sha512()
+            with open(tgz, "rb") as f:
+                for chunk in iter(lambda: f.read(1 << 20), b""):
+                    h.update(chunk)
+            got = "sha512-" + base64.b64encode(h.digest()).decode()
+            if got != sri:
+                raise SystemExit(f"refused: {got} != {sri} for {url}")
+            with tarfile.open(tgz) as t:
+                m = t.getmember("package/bin/opencode.exe")
+                if not m.isfile():
+                    raise SystemExit("the OpenCode package has no bin/opencode.exe file")
+                t.extract(m, td, filter="data")
+            if od.exists():
+                shutil.rmtree(od)
+            od.mkdir(parents=True)
+            shutil.move(str(Path(td) / "package" / "bin" / "opencode.exe"), str(exe))
+        (od / "VERSION").write_text(ver + "\n")
+        stamp.write_text(sri + "\n")
+    seed = od / "config-seed"
+    if not (seed / "MANIFEST.sha256").is_file():
+        sys.path.insert(0, str(kit / "lib" / "install"))
+        import opencode_deps
+        with tempfile.TemporaryDirectory() as cache:
+            opencode_deps.fetch(plat, seed, Path(cache), kit / "lib" / "install" / "opencode_config")
+    return exe
+
+
 if __name__ == "__main__":
     kit = Path(sys.argv[1]).resolve()
+    if "--opencode" in sys.argv[2:]:
+        print(fetch_opencode(kit))
+        sys.exit(0)
     print(fetch(kit))
     if "--bash" in sys.argv[2:]:
         print(fetch_bash(kit), file=sys.stderr)

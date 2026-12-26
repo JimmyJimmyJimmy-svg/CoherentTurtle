@@ -40,6 +40,29 @@ jobs:
           & $py -V
           "PINNED_PY=$py" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
+      - name: OpenCode for Windows (opencode.lock windows-x64, sha512 checked) and its plugin packages
+        run: |
+          & $env:PINNED_PY -B tests/windows/fetch_tools.py "$PWD" --opencode
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      # W4b: the catalog's small model for the engine gate (2.6 GB), kept between runs; re-hashed after every restore
+      - name: Model cache (W4)
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/w4data/models
+          key: w4-qwen3.5-4b-00fe7986ff5f6b46
+
+      - name: Model for the W4 gates (organism model get qwen3.5-4b; sha256 checked)
+        env:
+          SEEDLING_DATA_HOME: ${{ runner.temp }}/w4data
+        run: |
+          & $env:PINNED_PY -B bin/organism.py model get qwen3.5-4b
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          $want = (Get-Content lib/install/models.json -Raw | ConvertFrom-Json).models | Where-Object { $_.id -eq 'qwen3.5-4b' }
+          $got = (Get-FileHash -Algorithm SHA256 "$env:SEEDLING_DATA_HOME/models/$($want.file)").Hash.ToLower()
+          if ($got -ne $want.sha256) { Write-Host "cached model does not match its sha256: $got"; Remove-Item -Recurse -Force "$env:SEEDLING_DATA_HOME/models"; exit 1 }
+          "W4_DATA=$env:SEEDLING_DATA_HOME" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
       - name: Windows gates (tests/windows/test_*.py must pass)
         env:
           W3_OUT: ${{ runner.temp }}/w3.json

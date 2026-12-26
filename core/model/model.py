@@ -82,6 +82,7 @@ sys.path.insert(0, str(KIT / "lib" / "install"))
 sys.path.insert(0, str(KIT / "core" / "turtle"))
 import organism_common as oc  # noqa: E402
 import organism_proc as proc  # noqa: E402
+import launch  # noqa: E402  (how to start the organism command on this OS)
 import model_probe  # noqa: E402
 import local_model  # noqa: E402
 import machine  # noqa: E402
@@ -121,13 +122,46 @@ def engines_dir() -> Path:
 def plat() -> str:
     if os.environ.get("SEEDLING_ENGINE_PLATFORM"):          # tests
         return os.environ["SEEDLING_ENGINE_PLATFORM"]
-    s = "darwin" if sys.platform == "darwin" else "linux" if sys.platform.startswith("linux") else sys.platform
+    s = ("darwin" if sys.platform == "darwin" else "linux" if sys.platform.startswith("linux")
+         else "windows" if sys.platform == "win32" else sys.platform)
     m = platform.machine().lower()
     if s == "darwin" and m == "x86_64":      # an Intel Python under Rosetta on Apple silicon: the Mac is arm64 (D-M1)
         r = subprocess.run(["sysctl", "-n", "hw.optional.arm64"], capture_output=True, text=True)
         if r.stdout.strip() == "1":
             m = "arm64"
     return f"{s}-{'arm64' if m in ('arm64', 'aarch64') else 'x64' if m in ('x86_64', 'amd64') else m}"
+
+
+WIN = os.name == "nt"
+EXE = ".exe" if WIN else ""
+_BUILD: list = []
+
+
+def llama_build() -> str | None:
+    """Windows only: which llama.cpp build this PC runs (cpu / vulkan / cuda), chosen by the machine check from the
+    graphics card and driver it finds (core/turtle/hwcheck.py, the same answer setup shows). Each build is its own
+    pinned download and its own folder, so a driver installed later never mixes builds. None on macOS / Linux (one
+    build per platform there). SEEDLING_LLAMA_BUILD picks one by hand (tests, a person who knows better)."""
+    if not WIN:
+        return None
+    if not _BUILD:
+        b = os.environ.get("SEEDLING_LLAMA_BUILD", "").strip().lower()
+        if not b:
+            hw = str(KIT / "core" / "turtle")
+            if hw not in sys.path:
+                sys.path.insert(0, hw)
+            import hwcheck
+            b = hwcheck.engine(hwcheck.probe())["build"]
+        if b not in ("cpu", "vulkan", "cuda"):
+            raise SystemExit(f"no llama.cpp build named '{b}' (cpu, vulkan or cuda)")
+        _BUILD.append(b)
+    return _BUILD[0]
+
+
+def engine_plat(engine: str) -> str:
+    """The engines.lock platform of this engine here: plat(), plus the build on Windows (windows-x64-cuda)."""
+    b = llama_build() if engine == "llama.cpp" else None
+    return f"{plat()}-{b}" if b else plat()
 
 
 def lock(name: str) -> tuple[dict, dict]:
@@ -275,10 +309,13 @@ def engine_home(engine: str) -> Path:
     """Where the pinned engine lives: inside the toolkit when it came with it (the Mac app ships llama.cpp in
     <toolkit>/.engines, signed with the app: nothing to download), else under the data folder."""
     vers, _ = lock("engines.lock")
-    b = KIT / ".engines" / engine / vers.get(engine, "unknown")
+    tag = vers.get(engine, "unknown")
+    if engine == "llama.cpp" and llama_build():
+        tag += "-" + llama_build()               # Windows: one folder per build (b13171-cuda)
+    b = KIT / ".engines" / engine / tag
     if (b / ".complete").is_file():
         return b
-    return engines_dir() / engine / vers.get(engine, "unknown")
+    return engines_dir() / engine / tag
 
 
 SD = "stable-diffusion.cpp"        # image models (organism image ...): sd-cli, run once per image
@@ -287,8 +324,8 @@ SD = "stable-diffusion.cpp"        # image models (organism image ...): sd-cli, 
 def engine_bin(engine: str) -> Path:
     h = engine_home(engine)
     if engine == SD:
-        return h / "sd-cli"
-    return h / "llama-server" if engine == "llama.cpp" else h / "python" / "bin" / "python3"
+        return h / ("sd-cli" + EXE)
+    return h / ("llama-server" + EXE) if engine == "llama.cpp" else h / "python" / "bin" / "python3"
 
 
 def engine_ok(engine: str) -> bool:
@@ -397,16 +434,30 @@ def install_engine(engine: str) -> Path:
             if not (stage / "sd-cli").is_file():
                 raise SystemExit("the stable-diffusion.cpp download has no sd-cli; nothing installed")
         elif engine == "llama.cpp":
+            pl = engine_plat(engine)
             if ("llama.cpp", pl) not in rows:
                 raise SystemExit(f"no pinned llama.cpp build for {pl}; see lib/install/engines.lock")
             sha, url = rows[("llama.cpp", pl)]
             print(f"model: installing llama.cpp {vers.get('llama.cpp')} ({pl}) into {home} (sha256 checked)")
-            tgz = tmpd / "engine.tgz"
-            download(url, tgz, sha)
             stage = tmpd / "x"
             stage.mkdir()
-            _untar(tgz, stage)
-            if not (stage / "llama-server").is_file():
+            if url.endswith(".zip"):           # Windows builds: a flat zip of llama-server.exe and its DLLs
+                zp = tmpd / "engine.zip"
+                download(url, zp, sha)
+                _unzip(zp, stage)
+                zp.unlink()
+                if ("llama.cpp-runtime", pl) in rows:     # CUDA: NVIDIA's runtime DLLs, a second pinned zip
+                    rsha, rurl = rows[("llama.cpp-runtime", pl)]
+                    print(f"model: and its CUDA runtime ({pl}, sha256 checked)")
+                    zp = tmpd / "runtime.zip"
+                    download(rurl, zp, rsha)
+                    _unzip(zp, stage)
+                    zp.unlink()
+            else:
+                tgz = tmpd / "engine.tgz"
+                download(url, tgz, sha)
+                _untar(tgz, stage)
+            if not (stage / ("llama-server" + EXE)).is_file():
                 raise SystemExit("the llama.cpp download has no llama-server; nothing installed")
         else:
             tv, trows = lock("tools.lock")
@@ -772,7 +823,8 @@ def _binary_knows(d: Path, words: list[str]) -> bool:
     the engine's own load decides, and the turtle then says which engine could not load it."""
     import mmap
     files, seen = [], set()
-    for f in sorted([*d.glob("libllama*.dylib"), *d.glob("libllama*.so*"), d / "llama-server"]):
+    for f in sorted([*d.glob("libllama*.dylib"), *d.glob("libllama*.so*"), d / "llama-server",
+                     *(d.glob("llama*.dll") if WIN else []), *([d / "llama-server.exe"] if WIN else [])]):
         try:
             rp = os.path.realpath(f)
             if rp in seen or not os.path.isfile(rp):
@@ -1095,7 +1147,8 @@ def owner_only(what: str) -> None:
 # Where Turtle's own engine binaries live: <data>/engines/<engine>/<version>/ (downloaded) or <toolkit>/.engines/...
 # (shipped inside the Mac app). The leading dot matters: the app's engine is in .engines, and a pattern without it
 # took the engine setup had just started for 'another program' on its own port (owner's Mac 2026-12-14, U2 D2).
-LLAMA_EXE_RE = re.compile(r"/\.?engines/llama\.cpp/[^/]+/llama-server$")
+LLAMA_EXE_RE = (re.compile(r"[/\\]\.?engines[/\\]llama\.cpp[/\\][^/\\]+[/\\]llama-server\.exe$", re.I) if WIN
+                else re.compile(r"/\.?engines/llama\.cpp/[^/]+/llama-server$"))
 MLX_EXE_RE = re.compile(r"/\.?engines/mlx-lm/[^/]+/python/bin/python3[.0-9]*$")
 LAMQ_EXE_RE = re.compile(r"/\.?engines/lamq/[^/]+/python/bin/python3[.0-9]*$")
 
@@ -1803,6 +1856,16 @@ def cmd_serve(root: Path) -> int:
     if ch["engine"] in ("mlx-lm", "lamq"):
         env.update(lamq.env())
     sys.stdout.flush()
+    if WIN:
+        # Windows has no exec: os.execve starts a new process and ends this one, so whoever started `model serve` would
+        # see it end at once. The engine runs as this process's child instead, in the same group (start_new_session
+        # made one: lib/win), so stopping the group ends both; engines are found by the program they run, not this pid
+        p = subprocess.Popen(a, env=env, stdin=subprocess.DEVNULL)
+        try:
+            return p.wait()
+        except KeyboardInterrupt:
+            p.kill()
+            return 130
     os.execve(a[0], a, env)       # the turtle's start command becomes the engine itself (same pid: kept warm, stopped)
     return 1
 
@@ -2260,7 +2323,9 @@ def cmd_start(root: Path, timeout: float) -> int:
         print(f"model: {ch['model']} is loading; waiting ...", flush=True)
     else:
         with open_engine_log(root, "organism model start", ch) as lf:
-            sp = subprocess.Popen(["bash", "-c", serve_command(root)], cwd=str(root), stdout=lf,
+            # Windows: the organism command itself (no bash needed to start a Python program; lib/launch.py)
+            sp = subprocess.Popen([*launch.organism(KIT), "model", "serve", "--org", str(root)] if WIN else
+                                  ["bash", "-c", serve_command(root)], cwd=str(root), stdout=lf,
                                   stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
         note_run(root, pid=sp.pid, started_at=oc.utc_now(), by="organism model start", model=ch.get("model"),
                  port=ch.get("port"), log=str(engine_log(root)), stopped_by=None, released_for_memory_at=None,
@@ -2839,7 +2904,7 @@ def cmd_engines(a: list[str]) -> int:
     vers, rows = lock("engines.lock")
     for e in ("llama.cpp", "mlx-lm", "lamq", SD):
         ok = engine_ok(e)
-        avail = e in ("llama.cpp", SD, "lamq") and (e, plat()) in rows or e == "mlx-lm" and plat() == "darwin-arm64"
+        avail = e in ("llama.cpp", SD, "lamq") and (e, engine_plat(e)) in rows or e == "mlx-lm" and plat() == "darwin-arm64"
         print(f"  {e:<10} {vers.get(e, '?'):<8} {'installed at ' + str(engine_home(e)) if ok else 'not installed'}"
               + ("" if ok or avail else f" (none for {plat()})"))
     return 0

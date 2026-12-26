@@ -14,6 +14,11 @@
 #   ~/.cache/lookatmyquant/native from that pinned source. The archive is GitHub's source archive of the commit: if
 #   GitHub ever serves different bytes for it, the sha256 check refuses it (nothing installed) and the pin moves to a
 #   copy the project hosts.
+# Windows (x64, Windows 11): llama.cpp's own release zips, one per build; the machine check picks the build from the
+#   graphics card and driver (core/turtle/hwcheck.py: NVIDIA -> cuda, AMD / Intel -> vulkan, none -> cpu) and each
+#   build has its own folder. The CUDA build needs NVIDIA's runtime DLLs: the llama.cpp-runtime row (same release),
+#   unpacked into the same folder. sha256 = GitHub's asset digests for release b13171 (checked against a download of
+#   the CPU zip 2026-12-26).
 # Columns: engine  platform  sha256  url
 version llama.cpp b13171
 version mlx-lm 0.32.2
@@ -25,3 +30,7 @@ llama.cpp linux-x64 9dfd06783e12d2d03db426fa77497f380acea847b8b3ce1c24b9d6b11b40
 stable-diffusion.cpp darwin-arm64 b7fc35a8f982e9a34b16bc98053c65d44fb197d0ceccdf48c0e893107abfb862 https://github.com/leejet/stable-diffusion.cpp/releases/download/master-1243-999f489/sd-master-999f489-bin-Darwin-macOS-26.7.3-arm64.zip
 stable-diffusion.cpp linux-x64 27d6ff792ad61b13464c14b7a174f0b4b7816c54864856a975f538d1a909c58a https://github.com/leejet/stable-diffusion.cpp/releases/download/master-1243-999f489/sd-master-999f489-bin-Linux-Ubuntu-24.04-x86_64.zip
 lamq darwin-arm64 7ca4c1f395f037107179a779a4aa87fb4fd2f3abe97b185bc9909527d0790465 https://github.com/ShinMegamiBoson/lookatmyquant/archive/1b114adb6c3d6b04d7356fb02a86dea097866f2c.tar.gz
+llama.cpp windows-x64-cpu 5d91f747a77f5418ba825ec7f6b7a51c31fdbada720a51ad6ba3c3982525fbef https://github.com/ggml-org/llama.cpp/releases/download/b13171/llama-b13171-bin-win-cpu-x64.zip
+llama.cpp windows-x64-vulkan 71436f810fce3195ce5f90603184cc14da31f5401c60d1624ef8c723ff74a0cd https://github.com/ggml-org/llama.cpp/releases/download/b13171/llama-b13171-bin-win-vulkan-x64.zip
+llama.cpp windows-x64-cuda eeb76673d161f9711eccc069628d922ed2e21447f9204908a8b51c48bf07207b https://github.com/ggml-org/llama.cpp/releases/download/b13171/llama-b13171-bin-win-cuda-12.4-x64.zip
+llama.cpp-runtime windows-x64-cuda 8c79a9b226de4b3cacfd1f83d24f962d0773be79f1e7b75c6af4ded7e32ae1d6 https://github.com/ggml-org/llama.cpp/releases/download/b13171/cudart-llama-bin-win-cuda-12.4-x64.zip
