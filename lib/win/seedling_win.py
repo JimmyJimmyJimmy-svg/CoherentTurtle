@@ -131,6 +131,7 @@ if not hasattr(os, "O_NOFOLLOW"):
     _FLAG_DELETE_ON_CLOSE, _FLAG_SEQUENTIAL_SCAN, _FLAG_RANDOM_ACCESS = 0x04000000, 0x08000000, 0x10000000
     _ATTR_NORMAL, _ATTR_READONLY, _ATTR_TEMPORARY = 0x80, 0x1, 0x100
     _ATTR_DIRECTORY, _ATTR_REPARSE_POINT = 0x10, 0x400
+    _TAG_SYMLINK = 0xA000000C
     _NAME_SURROGATE = 0x20000000                 # IsReparseTagNameSurrogate: symlink, junction, WSL link
     _FileAttributeTagInfo = 9
     _FILE_TYPE_DISK = 1
@@ -278,7 +279,13 @@ if not hasattr(os, "O_NOFOLLOW"):
                 winat.CloseHandle(h)
                 raise
             try:
-                return _fstat(fd)
+                st = _orig_fstat(fd)
+                info = _ATTR_TAG()
+                if (not follow_symlinks and _GetInfoEx(h, _FileAttributeTagInfo, ctypes.byref(info),
+                                                       ctypes.sizeof(info))
+                        and info.FileAttributes & _ATTR_REPARSE_POINT and info.ReparseTag == _TAG_SYMLINK):
+                    st = _with_mode(st, (st.st_mode & ~stat.S_IFMT(st.st_mode)) | stat.S_IFLNK)   # as os.lstat does
+                return _narrow(st, lambda: winacl.is_private_handle(h))
             finally:
                 os.close(fd)
         st = _orig_stat(path, follow_symlinks=follow_symlinks)

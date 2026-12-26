@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import ctypes
 import os
+import time
 from ctypes import wintypes
 
 import winjobs
@@ -198,11 +199,15 @@ def params(pid: int, env: bool = True) -> dict | None:
         # the block can move while the process changes its environment (a starting Python does; measured: run
         # 51929604444 read it, then failed the next read): re-read the pointer, accept a partial copy that already
         # holds the terminating double NUL
+        # (run 51934725327: a starting Python with the toolkit's layer changes its environment for longer; 4 quick
+        # tries all missed once) up to 12 tries, the later ones spaced by a few milliseconds (~0.1 s at most)
         raw = None
-        for _ in range(4):
+        for i in range(12):
+            if i >= 3:
+                time.sleep(0.002 * (i - 2))
             envp, envn = _ptr(hp, pp + 0x80), _ptr(hp, pp + 0x3F0)     # Environment, EnvironmentSize
             if not (envp and envn):
-                break
+                continue
             raw = _read(hp, envp, min(envn, 1 << 22), partial=True)
             if raw is not None and "\0\0" in raw[: len(raw) - len(raw) % 2].decode("utf-16-le", "replace"):
                 break
