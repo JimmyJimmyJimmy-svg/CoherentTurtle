@@ -66,6 +66,10 @@
    moved is the link itself, never its target). os.rename therefore replaces an existing file like POSIX (Python's
    Windows os.rename refuses with FileExistsError).
 
+11. os.waitpid / os.WNOHANG. POSIX callers pass a process id; Python's Windows waitpid takes a process handle and
+   ignores WNOHANG (it would block, or wait on whatever handle has that number). Here waitpid takes a pid, honours
+   WNOHANG ((0, 0) while it runs), and returns (pid, exit code << 8) like POSIX.
+
 Flags this module does not know are refused (EINVAL) rather than dropped. Every os.open goes through CreateFileW
 here (item 10). Limits: O_TRUNC is a separate step after the checks
 (not atomic with the open). os.chmod with dir_fd and os.rename with only one of src_dir_fd / dst_dir_fd raise
@@ -368,6 +372,30 @@ if not hasattr(os, "O_NOFOLLOW"):
             _CloseHandle(h)
         return None
 
+    _GetExitCodeProcess = _k32.GetExitCodeProcess
+    _GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+    _GetExitCodeProcess.restype = wintypes.BOOL
+
+    def _waitpid(pid, options):
+        """Item 11: POSIX waitpid by process id (Python's Windows waitpid takes a process handle and ignores options,
+        so a POSIX caller's pid could block on, or name, an unrelated handle). Windows keeps no zombies: an exited
+        process is reported while someone still holds it, else ChildProcessError."""
+        if pid <= 0:
+            raise ChildProcessError(errno.ECHILD, "No child processes (process groups are not waited on here)")
+        h = _OpenProcess(_QUERY_LIMITED | _PSYNC, False, pid)
+        if not h:
+            raise ChildProcessError(errno.ECHILD, "No child processes", pid)
+        try:
+            if _WaitForSingleObject(h, 0 if options & os.WNOHANG else 0xFFFFFFFF) == _WAIT_TIMEOUT:
+                return 0, 0
+            code = wintypes.DWORD()
+            _GetExitCodeProcess(h, ctypes.byref(code))
+            return pid, (code.value & 0xFF) << 8
+        finally:
+            _CloseHandle(h)
+
+    os.WNOHANG = 1
+    os.waitpid = _waitpid
     os.O_NOFOLLOW = _NOFOLLOW
     os.O_NONBLOCK = 0
     os.open = _open

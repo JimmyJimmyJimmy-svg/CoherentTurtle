@@ -131,5 +131,34 @@ class WinShare(unittest.TestCase):
         os.unlink(name)
 
 
+@unittest.skipUnless(sys.platform == "win32", "Windows only")
+class WinWaitpid(unittest.TestCase):
+    """seedling_win.py item 11."""
+
+    def test_pid_based_nonblocking(self):
+        p = subprocess.Popen([sys.executable, "-c", "import sys,time; time.sleep(1.5); sys.exit(3)"])
+        try:
+            self.assertEqual(os.waitpid(p.pid, os.WNOHANG), (0, 0))
+            self.assertEqual(os.waitpid(p.pid, 0), (p.pid, 3 << 8))       # blocks until it ends
+            self.assertEqual(os.waitstatus_to_exitcode(3 << 8), 3)
+        finally:
+            p.wait()
+        with self.assertRaises(ChildProcessError):
+            os.waitpid(-1, os.WNOHANG)
+
+    def test_unknown_pid(self):
+        p = subprocess.Popen([sys.executable, "-c", "pass"])
+        p.wait()
+        pid = p.pid
+        del p
+        import gc
+        gc.collect()
+        try:
+            r = os.waitpid(pid, os.WNOHANG)
+        except ChildProcessError:
+            return
+        self.assertEqual(r[0], pid)                                        # still held somewhere: reported exited
+
+
 if __name__ == "__main__":
     unittest.main()
