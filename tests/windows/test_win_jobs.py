@@ -309,6 +309,15 @@ class WinProc(unittest.TestCase):
         p.wait(10)
         self.assertFalse(self.P.alive(p.pid))
 
+    def test_empty_environment(self):
+        """A process started with no environment reads as an empty one (b"\\0"), never as unknown: the read accepts an
+        empty block once two reads agree (review W6b-1 M4: a block being replaced also reads as zeros)."""
+        ping = os.path.join(os.environ.get("SYSTEMROOT", "C:\\Windows"), "System32", "PING.EXE")
+        p = subprocess.Popen([ping, "-n", "30", "127.0.0.1"], env={}, stdout=subprocess.DEVNULL)
+        self.kids.append(p)
+        self.assertTrue(wait_for(lambda: self.P.environ(p.pid) is not None, 5), f"notes {self.P._IMPL.W.FAILS[-2:]}")
+        self.assertNotIn(b"ORGANISM_TURN", self.P.environ(p.pid))
+
     def test_machine(self):
         m = self.P.memory()
         self.assertGreater(m["total_mb"], 1000)

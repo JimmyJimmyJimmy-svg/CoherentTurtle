@@ -213,7 +213,9 @@ public sealed class AppModel
             Fire();
         }
         finally { polling = false; }
-        if (Tab == PanelTab.Loops && LoopDraft == null) await LoadLoops();
+        // the open tab is read again while the window shows it, at most every 30 s (AppModel.swift tabPollSeconds)
+        if (Tab == PanelTab.Loops && LoopDraft == null && WindowShown && DateTime.UtcNow - loopsReadAt >= TimeSpan.FromSeconds(30))
+            await LoadLoops();
     }
 
     async Task Refresh()
@@ -378,19 +380,23 @@ public sealed class AppModel
     bool liveBusy;
     CancellationTokenSource? liveTimer;
 
-    /// Watch is open: read the running task now and every 2 s until StopLive.
+    /// Watch is open: read the running task now and every 2 s until StopLive. Called on the UI thread; the loop stays
+    /// on it (each await comes back to the caller's context, like the Mac's main-actor timer), so Changed is never
+    /// raised from a pool thread (review W6b-1 M1).
     public void StartLive()
     {
         liveTimer?.Cancel();
         var cts = liveTimer = new CancellationTokenSource();
-        _ = System.Threading.Tasks.Task.Run(async () =>
+        _ = LiveLoop(cts.Token);
+    }
+
+    async Task LiveLoop(CancellationToken stop)
+    {
+        while (!stop.IsCancellationRequested)
         {
-            while (!cts.IsCancellationRequested)
-            {
-                await RefreshLive();
-                try { await System.Threading.Tasks.Task.Delay(2000, cts.Token); } catch (TaskCanceledException) { break; }
-            }
-        });
+            await RefreshLive();
+            try { await System.Threading.Tasks.Task.Delay(2000, stop); } catch (TaskCanceledException) { break; }
+        }
     }
 
     public void StopLive() { liveTimer?.Cancel(); liveTimer = null; }
@@ -403,7 +409,13 @@ public sealed class AppModel
         finally { liveBusy = false; }
     }
 
-    public void CancelAbandon() { AbandonAsk = null; Fire(); }
+    /// Cancel: clears the question only if it is still the one that was asked (a newer one from the other window stays).
+    public void CancelAbandon(AbandonAsk? asked = null)
+    {
+        if (asked != null && !ReferenceEquals(asked, AbandonAsk)) return;
+        AbandonAsk = null;
+        Fire();
+    }
 
     public async Task Abandon(AbandonAsk a)
     {
@@ -429,24 +441,37 @@ public sealed class AppModel
 
     // ---- Loops (AppModel.swift loadLoops ... removeLoop)
 
-    bool loopsReading, loopsAgain;
+    bool loopsAgain;
+    Task? loopsReading;
+    DateTime loopsReadAt = DateTime.MinValue;
+    /// The Turtle window is on screen (set by the window): tabs are read again only while it shows.
+    public bool WindowShown { get; set; }
 
-    public async Task LoadLoops()
+    /// Reads the list; a call while a read runs asks for one more read and waits for it (so a caller deciding on the
+    /// list, like Save, never decides on the old one).
+    public Task LoadLoops()
     {
-        if (loopsReading) { loopsAgain = true; return; }       // not dropped: read again when this one ends
-        loopsReading = true;
+        if (loopsReading != null) { loopsAgain = true; return loopsReading; }
+        var t = ReadLoops();
+        if (!t.IsCompleted) loopsReading = t;          // (a read that finished at once has already cleared itself)
+        return t;
+    }
+
+    async Task ReadLoops()
+    {
         try
         {
             do
             {
                 loopsAgain = false;
+                loopsReadAt = DateTime.UtcNow;
                 var (l, e) = await Toolkit.Loops();
                 if (l != null) { Loops = l.Loops ?? new(); LoopsNote = null; }
                 else LoopsNote = e != null ? "Loops couldn't be read: " + e : $"Loops couldn't be read. {TurtleName} will try again in a moment.";
                 Fire();
             } while (loopsAgain);
         }
-        finally { loopsReading = false; }
+        finally { loopsReading = null; }
     }
 
     /// Show a loop change at once, then read the list again (next run times come from the toolkit).
@@ -485,7 +510,8 @@ public sealed class AppModel
         if (LoopDraft is not LoopDraft d || LoopSaving) return;
         var task = d.Task.Trim();
         if (task.Length == 0 || d.Schedule is not LoopSchedule sched) return;
-        if (TooLong(task) is string tl) { LoopsNote = tl; Fire(); return; }
+        bool changed = d.Editing == null || Loops?.FirstOrDefault(x => x.Id == d.Editing)?.Task != task;
+        if (changed && TooLong(task) is string tl) { LoopsNote = tl; Fire(); return; }
         var name = d.Name.Trim();
         LoopSaving = true;
         Fire();

@@ -175,10 +175,10 @@ jobs:
           if-no-files-found: warn
 
   # The shared decisions file (tests/parity/presenter.json) run by the Mac's own tests with Apple's Foundation (the box
-  # runs them only with the Linux toolchain). macOS runners are scarce: this runs only when the head commit message
+  # runs them only with the Linux toolchain). macOS runners are scarce: this runs only when a commit in the push
   # says "[mac-parity]" (every commit changing the Presenter, the parity file or its Swift test carries it).
   mac-parity:
-    if: contains(github.event.head_commit.message, '[mac-parity]')
+    if: contains(join(github.event.commits.*.message, ' '), '[mac-parity]')
     runs-on: macos-15
     timeout-minutes: 30
     steps:

@@ -44,6 +44,15 @@ internal sealed class TurtleWindow : Window
     readonly StackPanel dynamicTop = new() { Spacing = 12 };
     readonly StackPanel nowParts = new() { Spacing = 12 };
     readonly StackPanel placeParts = new() { Spacing = 12 };
+    // what placeParts shows: a part rebuilt on each redraw, and the loop form, which stays in the tree for good (only
+    // shown or hidden): moving a ComboBox/TimePicker to a new parent on every redraw lost the caret and focus (review
+    // W6b-1 M3) and left the window unanswering after a Save (UI check run 51969539961)
+    readonly StackPanel placeDynamic = new() { Spacing = 12 };
+    readonly GroupGrid loopEditorCard = new();
+    readonly TextBlock loopEditorTitle = new() { FontSize = 15, FontWeight = FontWeights.SemiBold };
+    readonly TextBlock loopEditorPrompt = new() { FontSize = 12, TextWrapping = TextWrapping.Wrap };
+    readonly TextBlock loopEditorNote = new() { FontSize = 12, TextWrapping = TextWrapping.Wrap };
+    readonly ProgressRing loopSavingRing = new() { IsActive = true, Width = 14, Height = 14 };
     readonly Grid footer = new() { ColumnSpacing = 14 };
     readonly StackPanel headerText = new() { Spacing = 1, VerticalAlignment = VerticalAlignment.Center };
     readonly StackPanel placesRow = new() { Orientation = Orientation.Horizontal, Spacing = 8, HorizontalAlignment = HorizontalAlignment.Right };
@@ -81,6 +90,12 @@ internal sealed class TurtleWindow : Window
         if (File.Exists(ico)) AppWindow.SetIcon(ico);
         if (AppWindow.Presenter is OverlappedPresenter p) { p.IsMaximizable = false; p.IsResizable = true; }
         AppWindow.Closing += (_, a) => { if (!quitting) { a.Cancel = true; AppWindow.Hide(); } };
+        AppWindow.Changed += (w, a) =>
+        {
+            if (!a.DidVisibilityChange) return;
+            m.WindowShown = AppWindow.IsVisible;
+            if (m.WindowShown && m.Tab == PanelTab.Loops && m.LoopDraft == null) _ = m.LoadLoops();     // read on show, as tabOpened
+        };
         Activated += (_, a) => { if (a.WindowActivationState == WindowActivationState.Deactivated) lastDeactivated = DateTime.UtcNow; };
 
         BuildStatic();
@@ -382,6 +397,8 @@ internal sealed class TurtleWindow : Window
         nowAll = Stack(12, taskPart, nowParts);
         AutomationProperties.SetAutomationId(nowAll, "now-place");
         body.Children.Add(nowAll);
+        placeParts.Children.Add(placeDynamic);
+        placeParts.Children.Add(loopEditorCard);
         body.Children.Add(placeParts);
     }
 
@@ -423,6 +440,10 @@ internal sealed class TurtleWindow : Window
         if (key != lastKey)
         {
             lastKey = key;
+            // the control with the keyboard focus is rebuilt below: give the focus back to its successor (same
+            // AutomationId), so a keyboard or screen-reader user does not lose their place (review W6b-1 M3)
+            var focused = Content?.XamlRoot is XamlRoot xr ? FocusManager.GetFocusedElement(xr) as FrameworkElement : null;
+            var focusId = focused != null ? AutomationProperties.GetAutomationId(focused) : null;
             RenderHeader(name);
             RenderPlaces();
             RenderTabs();
@@ -430,8 +451,30 @@ internal sealed class TurtleWindow : Window
             RenderPlace(name);
             RenderFooter(name);
             if (Shown) FitSize();
+            if (!string.IsNullOrEmpty(focusId) && focused != null)
+                DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+                {
+                    if (focused.XamlRoot != null && IsInTree(focused)) return;          // it was kept: focus is still there
+                    if (FindId(body, focusId) is Control c) c.Focus(FocusState.Keyboard);
+                    else if (FindId(footer, focusId) is Control f) f.Focus(FocusState.Keyboard);
+                });
         }
         MaybeAskAbandon();
+    }
+
+    bool IsInTree(DependencyObject d)
+    {
+        for (var p = d; p != null; p = VisualTreeHelper.GetParent(p)) if (ReferenceEquals(p, Content)) return true;
+        return false;
+    }
+
+    static FrameworkElement? FindId(DependencyObject root, string id)
+    {
+        if (root is FrameworkElement f && AutomationProperties.GetAutomationId(f) == id && f.Visibility == Visibility.Visible) return f;
+        int n = VisualTreeHelper.GetChildrenCount(root);
+        for (int i = 0; i < n; i++)
+            if (FindId(VisualTreeHelper.GetChild(root, i), id) is FrameworkElement x) return x;
+        return null;
     }
 
     void RenderHeader(string name)
@@ -744,7 +787,8 @@ internal sealed class TurtleWindow : Window
     /// Safety, Snapshots, Loops and Artifacts: shown in this same window in place of Now.
     void RenderPlace(string name)
     {
-        placeParts.Children.Clear();
+        placeDynamic.Children.Clear();
+        bool editing = false;
         if (m.SafetyShown)
         {
             var p = Stack(8, Text("Safety", 16, bold: true));
@@ -766,7 +810,7 @@ internal sealed class TurtleWindow : Window
             }
             p.Children.Add(Text("Acting on alerts (put back, pause, dismiss) comes in the next Windows test build.", 12, secondary: true));
             p.Children.Add(Btn($"Back to {name}", "back", m.ToggleSafety));
-            placeParts.Children.Add(p);
+            placeDynamic.Children.Add(p);
         }
         else if (m.SnapshotsShown)
         {
@@ -774,11 +818,12 @@ internal sealed class TurtleWindow : Window
                 Text("Snapshots, the password and moving to another computer come in the next Windows test build.", 13, secondary: true),
                 Btn($"Back to {name}", "back", m.ToggleSnapshots));
             AutomationProperties.SetAutomationId(p, "snapshots-place");
-            placeParts.Children.Add(p);
+            placeDynamic.Children.Add(p);
         }
         else if (m.Tab == PanelTab.Loops)
         {
-            placeParts.Children.Add(m.LoopDraft != null ? LoopEditor(name) : LoopsList(name));
+            if (m.LoopDraft != null) { editing = true; UpdateLoopEditor(name); }
+            else placeDynamic.Children.Add(LoopsList(name));
         }
         else if (m.Tab == PanelTab.Artifacts)
         {
@@ -786,8 +831,10 @@ internal sealed class TurtleWindow : Window
             var p = Stack(8, Text(total == 1 ? "1 artifact so far." : $"{total} artifacts so far.", 13),
                 Text("The artifact cards with Share come in the next Windows test build.", 12, secondary: true));
             AutomationProperties.SetAutomationId(p, "artifacts-place");
-            placeParts.Children.Add(p);
+            placeDynamic.Children.Add(p);
         }
+        loopEditorCard.Visibility = editing ? Visibility.Visible : Visibility.Collapsed;
+        placeDynamic.Visibility = placeDynamic.Children.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
     // ---------- Loops (Tabs.swift LoopsView, LoopRow, LoopEditor)
@@ -841,6 +888,7 @@ internal sealed class TurtleWindow : Window
         var last = LoopText.LoopLast(l, now, m.Clocks);
         var lastLine = Row(4);
         if (bad) lastLine.Children.Add(new FontIcon { Glyph = "\uE814", FontSize = 12, Foreground = Res("SystemFillColorCautionBrush") });
+        if (l.Running) lastLine.Children.Add(new ProgressRing { IsActive = true, Width = 10, Height = 10 });       // working on it (the Mac's small turtle)
         var lt = Text(last, 12, secondary: !bad);
         if (bad) lt.Foreground = Res("SystemFillColorCautionBrush");
         lastLine.Children.Add(lt);
@@ -862,7 +910,7 @@ internal sealed class TurtleWindow : Window
         var box = Stack(6, g);
         // why the last run did not finish; Run Now below is this loop's Try Again
         if (l.LastFailed) box.Children.Add(Failure("loop-" + l.Id, l.LastReason, l.LastDetails, null, null, l.Title));
-        if (l.LastWantedFolder is string folder)
+        if (l.LastWantedFolder is string folder && (l.LastFailed || l.LastResult == "done"))
             box.Children.Add(Text($"It needed the folder {folder}. Letting {name} use more folders comes with Settings in the next Windows test build.", 12, secondary: true));
         if (confirmDelete.Contains(l.Id))
         {
@@ -931,6 +979,23 @@ internal sealed class TurtleWindow : Window
         loopNotify.Checked += (_, _) => { if (!fillingDraft && m.LoopDraft is LoopDraft d) d.Notify = true; };
         loopNotify.Unchecked += (_, _) => { if (!fillingDraft && m.LoopDraft is LoopDraft d) d.Notify = false; };
         loopSave.Click += async (_, _) => await m.SaveLoopDraft();
+        loopEditorPrompt.Foreground = Res("TextFillColorSecondaryBrush");
+        loopEditorNote.Foreground = Res("SystemFillColorCriticalBrush");
+        AutomationProperties.SetAutomationId(loopEditorNote, "loops-note");
+        AutomationProperties.SetLiveSetting(loopEditorNote, AutomationLiveSetting.Assertive);
+        var buttons = Row(8, Btn("Cancel", "loop-cancel", m.CancelLoopDraft), loopSave, loopSavingRing);
+        buttons.HorizontalAlignment = HorizontalAlignment.Right;
+        var form = Stack(8, loopEditorTitle, Stack(4, loopEditorPrompt, loopTask), loopName, Row(10, loopRepeat), loopTime,
+                         loopNotify, loopEditorNote, buttons);
+        loopEditorCard.Padding = new Thickness(12);
+        loopEditorCard.CornerRadius = new CornerRadius(8);
+        loopEditorCard.BorderThickness = new Thickness(1);
+        loopEditorCard.Background = Res("CardBackgroundFillColorDefaultBrush");
+        loopEditorCard.BorderBrush = Res("CardStrokeColorDefaultBrush");
+        loopEditorCard.Children.Add(form);
+        loopEditorCard.Visibility = Visibility.Collapsed;
+        AutomationProperties.SetAutomationId(loopEditorCard, "loop-editor");
+        AutomationProperties.SetName(loopEditorCard, "Loop");
         loopTask.PreviewKeyDown += async (_, e) =>
         {
             if (e.Key != VirtualKey.Enter) return;
@@ -971,31 +1036,21 @@ internal sealed class TurtleWindow : Window
         finally { fillingDraft = false; }
     }
 
-    UIElement LoopEditor(string name)
+    /// The open form's words and state, set in place (the controls never move).
+    void UpdateLoopEditor(string name)
     {
         var d = m.LoopDraft!;
         if (!ReferenceEquals(d, shownDraft)) { shownDraft = d; FillLoopEditor(d, name); }
         var editing = d.Editing != null;
+        loopEditorTitle.Text = editing ? "Edit Loop" : "New Loop";
+        loopEditorPrompt.Text = $"What should {name} do each time?";
         AutomationProperties.SetName(loopTask, $"What should {name} do each time?");
         loopSave.Content = editing ? "Save" : "Make Loop";
         AutomationProperties.SetName(loopSave, editing ? "Save" : "Make Loop");
+        loopEditorNote.Text = m.LoopsNote ?? "";
+        loopEditorNote.Visibility = m.LoopsNote != null ? Visibility.Visible : Visibility.Collapsed;
+        loopSavingRing.Visibility = m.LoopSaving ? Visibility.Visible : Visibility.Collapsed;
         UpdateLoopSave();
-        foreach (var c in new FrameworkElement[] { loopTask, loopName, loopRepeat, loopTime, loopNotify, loopSave })
-            if (c.Parent is Panel old) old.Children.Remove(c);
-        var form = Stack(8, Text(editing ? "Edit Loop" : "New Loop", 15, bold: true),
-            Stack(4, Text($"What should {name} do each time?", 12, secondary: true), loopTask),
-            loopName, Row(10, loopRepeat), loopTime, loopNotify);
-        if (m.LoopsNote is string note)
-        {
-            var t = Text(note, 12, id: "loops-note");
-            t.Foreground = Res("SystemFillColorCriticalBrush");
-            form.Children.Add(t);
-        }
-        var buttons = Row(8, Btn("Cancel", "loop-cancel", m.CancelLoopDraft), loopSave);
-        if (m.LoopSaving) buttons.Children.Add(new ProgressRing { IsActive = true, Width = 14, Height = 14 });
-        buttons.HorizontalAlignment = HorizontalAlignment.Right;
-        form.Children.Add(buttons);
-        return Card(form, id: "loop-editor");
     }
 
     void RenderFooter(string name)
@@ -1091,8 +1146,8 @@ internal sealed class TurtleWindow : Window
         var r = await abandonDialog.ShowAsync();
         abandonDialog = null;
         if (r == ContentDialogResult.Primary) await m.Abandon(a);
-        else if (r == ContentDialogResult.Secondary && a.Typed != null) { m.CancelAbandon(); await m.Submit(a.Typed); }
-        else m.CancelAbandon();
+        else if (r == ContentDialogResult.Secondary && a.Typed != null) { m.CancelAbandon(a); await m.Submit(a.Typed); }
+        else m.CancelAbandon(a);
     }
 
     // ---------- files

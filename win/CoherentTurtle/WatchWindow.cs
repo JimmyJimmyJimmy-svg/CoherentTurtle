@@ -24,8 +24,7 @@ internal sealed class WatchWindow : Window
     readonly ScrollViewer stepsScroll = new() { MaxHeight = 220 };
     readonly CheckBox technical = new() { FontSize = 12 };
     bool showTechnical, quitting;
-    int lastStepCount = -1;
-    string lastKey = "";
+
     ContentDialog? dialog;
 
     public WatchWindow(AppModel model, string assets)
@@ -57,7 +56,6 @@ internal sealed class WatchWindow : Window
             int x = pos.X - AppWindow.Size.Width - 12;
             AppWindow.Move(new PointInt32(x >= 0 ? x : pos.X, Math.Max(0, pos.Y)));
         }
-        lastKey = "";
         Render();
         AppWindow.Show();
         Activate();
@@ -108,151 +106,183 @@ internal sealed class WatchWindow : Window
         return "";
     }
 
+    // ---------- built once; Render sets words and visibility in place (a 2 s read must not move focus or a selection:
+    // review W6b-1 M2); the step list is rebuilt only when the steps change
+
+    readonly TextBlock title = Text("", 16, bold: true, id: "watch-title");
+    readonly TextBlock hint = Text("", 13, secondary: true, id: "watch-hint");
+    readonly StackPanel items = new() { Spacing = 2 };
+    readonly TextBlock meta = Text("", 12, secondary: true, id: "watch-meta");
+    readonly TextBlock context = Text("", 12, secondary: true, id: "watch-context");
+    readonly StackPanel stalledRow = new() { Orientation = Orientation.Horizontal, Spacing = 6 };
+    readonly TextBlock stalled = Text("", 13, id: "watch-stalled");
+    readonly TextBlock activity = Text("", 13, secondary: true, id: "watch-activity");
+    readonly StackPanel image = new() { Spacing = 6 };
+    readonly TextBlock imageLine = Text("", 13);
+    readonly ProgressBar imageBar = new();
+    readonly StackPanel model = new() { Spacing = 6 };
+    readonly StackPanel modelRow = new() { Orientation = Orientation.Horizontal, Spacing = 6 };
+    readonly ProgressRing modelRing = new() { IsActive = true, Width = 14, Height = 14 };
+    readonly TextBlock modelLine = Text("", 13, id: "watch-model");
+    readonly ProgressBar modelBar = new() { Maximum = 1 };
+    readonly TextBlock modelDetail = Text("", 12, secondary: true);
+    readonly TextBlock modelText = new()
+    {
+        FontFamily = new FontFamily("Cascadia Mono, Consolas"), FontSize = 11, TextWrapping = TextWrapping.Wrap,
+    };
+    readonly Border modelTextBox = new() { Padding = new Thickness(8), CornerRadius = new CornerRadius(6) };
+    readonly TextBlock modelSlow = Text("", 12, secondary: true);
+    readonly StackPanel buttons = new() { Orientation = Orientation.Horizontal, Spacing = 8, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 6, 0, 0) };
+    Button? abandonBtn, stopBtn;
+    string stepsKey = "";
+    bool built;
+
+    void Build()
+    {
+        built = true;
+        title.MaxLines = 3;
+        title.TextTrimming = TextTrimming.CharacterEllipsis;
+        stalledRow.Children.Add(new FontIcon { Glyph = "\uE7BA", FontSize = 14, Foreground = Res("SystemFillColorCautionBrush"), VerticalAlignment = VerticalAlignment.Top });
+        stalled.MaxWidth = 420;
+        stalledRow.Children.Add(stalled);
+        image.Children.Add(imageLine);
+        image.Children.Add(imageBar);
+        image.Children.Add(Text("This can take a few minutes.", 12, secondary: true));
+        modelRow.Children.Add(modelRing);
+        modelRow.Children.Add(modelLine);
+        modelText.Foreground = Res("TextFillColorSecondaryBrush");
+        AutomationProperties.SetAutomationId(modelText, "watch-model-text");
+        modelTextBox.Background = Res("SubtleFillColorSecondaryBrush");
+        modelTextBox.Child = modelText;
+        foreach (var e in new UIElement[] { modelRow, modelBar, modelDetail, modelTextBox, modelSlow }) model.Children.Add(e);
+        abandonBtn = Btn("Abandon Task", "watch-abandon", () => { if (m.RunningRequest is { } rq) m.AskAbandon(rq, "watch"); });
+        stopBtn = Btn("Stop Task", "watch-stop", async () => await m.StopTask());
+        buttons.Children.Add(abandonBtn);
+        buttons.Children.Add(stopBtn);
+        AutomationProperties.SetName(technical, "Show Technical Steps");
+        foreach (var e in new UIElement[] { title, hint, items, meta, context, stalledRow, activity, image, model, stepsScroll, technical, buttons })
+            body.Children.Add(e);
+    }
+
+    static void Show(UIElement e, bool on) => e.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
+
     void Render()
     {
+        if (!built) Build();
         var name = m.TurtleName;
         Title = $"Watch {name}";
         var l = m.Live;
-        var key = System.Text.Json.JsonSerializer.Serialize(new
+        bool running = l?.Running == true;
+        foreach (var e in new UIElement[] { items, meta, context, stalledRow, activity, image, model, stepsScroll, technical, buttons }) Show(e, running);
+        Show(hint, !running);
+        if (!running || l == null)
         {
-            live = l == null ? null : System.Text.Json.JsonSerializer.Serialize(l), m.LiveRead, showTechnical, name,
-            rq = m.RunningRequest?.Id, ask = m.AbandonAsk?.From,
-        });
-        if (key != lastKey)
-        {
-            lastKey = key;
-            Draw(l, name);
-        }
-        MaybeAskAbandon();
-    }
-
-    void Draw(LiveState? l, string name)
-    {
-        body.Children.Clear();
-        if (l?.Running != true)
-        {
-            body.Children.Add(Text(m.LiveRead ? "Nothing is running right now." : "Reading...", 16, bold: true, id: "watch-title"));
-            body.Children.Add(Text($"When {name} starts a task, you can watch it here step by step.", 13, secondary: true));
+            // as the Mac: "Nothing is running" also before the first read
+            title.Text = "Nothing is running right now.";
+            ToolTipService.SetToolTip(title, null);
+            hint.Text = $"When {name} starts a task, you can watch it here step by step.";
+            MaybeAskAbandon();
             return;
         }
-        var title = Text(LiveText.Title(l), 16, bold: true, id: "watch-title");
-        title.MaxLines = 3;
-        title.TextTrimming = TextTrimming.CharacterEllipsis;
-        if ((l.Activity?.Task ?? l.Request) is string full) ToolTipService.SetToolTip(title, full);
-        body.Children.Add(title);
-        foreach (var item in (l.Activity?.Items ?? new()).Where(x => !string.IsNullOrEmpty(x)))
-            body.Children.Add(Text("• " + item, 12, secondary: true));
-        body.Children.Add(Text(LiveText.Meta(l), 12, secondary: true, id: "watch-meta"));
-        if (LiveText.ContextLine(l) is string ctx) body.Children.Add(Text(ctx, 12, secondary: true, id: "watch-context"));
-        var act = LiveText.Activity(l, name);
-        if (act.Stalled)
+        title.Text = LiveText.Title(l);
+        ToolTipService.SetToolTip(title, l.Activity?.Task ?? l.Request);
+        var its = (l.Activity?.Items ?? new()).Where(x => !string.IsNullOrEmpty(x)).ToList();
+        if (items.Children.Count != its.Count || items.Children.Cast<TextBlock>().Select(t => t.Text).Where((t, i) => t != "• " + its[i]).Any())
         {
-            var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
-            row.Children.Add(new FontIcon { Glyph = "", FontSize = 14, Foreground = Res("SystemFillColorCautionBrush") });
-            var t = Text(act.Text, 13, id: "watch-stalled");
-            t.MaxWidth = 420;
-            row.Children.Add(t);
-            body.Children.Add(row);
+            items.Children.Clear();
+            foreach (var it in its) items.Children.Add(Text("• " + it, 12, secondary: true));
         }
-        else if (l.LastActivitySec == null) body.Children.Add(Text(act.Text, 13, secondary: true, id: "watch-activity"));
+        Show(items, its.Count > 0);
+        meta.Text = LiveText.Meta(l);
+        var ctx = LiveText.ContextLine(l);
+        context.Text = ctx ?? "";
+        Show(context, ctx != null);
+        var act = LiveText.Activity(l, name);
+        stalled.Text = act.Text;
+        Show(stalledRow, act.Stalled);
+        activity.Text = act.Text;
+        Show(activity, !act.Stalled && l.LastActivitySec == null);
 
-        if (l.Kind == "image")
+        bool isImage = l.Kind == "image";
+        Show(image, isImage);
+        if (isImage)
         {
             if (l.Progress is { Steps: > 0 } p)
             {
-                body.Children.Add(Text("Making the picture...", 13));
-                var bar = new ProgressBar { Maximum = p.Steps, Value = p.Step };
-                AutomationProperties.SetName(bar, "Making the picture");
-                body.Children.Add(bar);
+                imageLine.Text = "Making the picture...";
+                imageBar.Maximum = p.Steps;
+                imageBar.Value = p.Step;
+                AutomationProperties.SetName(imageBar, "Making the picture");
+                Show(imageBar, true);
             }
-            else body.Children.Add(Text("Getting the picture model ready...", 13, secondary: true));
-            body.Children.Add(Text("This can take a few minutes.", 12, secondary: true));
+            else { imageLine.Text = "Getting the picture model ready..."; Show(imageBar, false); }
         }
-        else
-        {
-            if (l.Model is LiveState.ModelActivity a) ModelActivity(a);
-            if (l.Preparing != true) Steps(l, name);
-        }
-
-        var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 6, 0, 0) };
-        if (m.RunningRequest is { } rq)
-            buttons.Children.Add(Btn("Abandon Task", "watch-abandon", () => m.AskAbandon(rq, "watch"),
-                $"Stop this task for good: {name} will not go back to it"));
-        buttons.Children.Add(Btn("Stop Task", "watch-stop", async () => await m.StopTask()));
-        body.Children.Add(buttons);
+        Show(model, !isImage && l.Model != null);
+        if (!isImage && l.Model is LiveState.ModelActivity a) UpdateModel(a);
+        bool steps = !isImage && l.Preparing != true;
+        Show(stepsScroll, steps);
+        Show(technical, false);
+        if (steps) UpdateSteps(l, name);
+        Show(abandonBtn!, m.RunningRequest != null);
+        if (m.RunningRequest != null) ToolTipService.SetToolTip(abandonBtn, $"Stop this task for good: {name} will not go back to it");
+        MaybeAskAbandon();
     }
 
-    void ModelActivity(LiveState.ModelActivity a)
+    void UpdateModel(LiveState.ModelActivity a)
     {
-        if (LiveText.ModelLine(a) is { } line)
+        var line = LiveText.ModelLine(a);
+        Show(modelRow, line != null);
+        modelLine.Text = line?.Text ?? "";
+        modelRing.IsActive = line is { Progress: null };
+        Show(modelRing, line is { Progress: null });
+        Show(modelBar, line is { Progress: not null });
+        if (line is { Progress: double p }) { modelBar.Value = p; AutomationProperties.SetName(modelBar, line.Value.Text); }
+        modelDetail.Text = a.Detail ?? "";
+        Show(modelDetail, a.Detail != null && a.Phase == "loading");
+        bool txt = !string.IsNullOrEmpty(a.Text) && a.Phase is "thinking" or "writing";
+        Show(modelTextBox, txt);
+        if (txt)
         {
-            if (line.Progress is double p)
-            {
-                body.Children.Add(Text(line.Text, 13, id: "watch-model"));
-                var bar = new ProgressBar { Maximum = 1, Value = p };
-                AutomationProperties.SetName(bar, line.Text);
-                body.Children.Add(bar);
-            }
-            else
-            {
-                var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
-                row.Children.Add(new ProgressRing { IsActive = true, Width = 14, Height = 14 });
-                row.Children.Add(Text(line.Text, 13, id: "watch-model"));
-                body.Children.Add(row);
-            }
+            // the newest words stay in sight (the Mac cuts the head): the last six lines of the last 320 characters
+            var lines = LiveText.Tail(a.Text!).Split('\n');
+            modelText.Text = string.Join("\n", lines.Skip(Math.Max(0, lines.Length - 6)));
+            modelText.FontStyle = a.Thinking == true ? Windows.UI.Text.FontStyle.Italic : Windows.UI.Text.FontStyle.Normal;
+            AutomationProperties.SetName(modelText, a.Thinking == true ? "What the model is thinking" : "What the model is writing");
         }
-        if (a.Detail is string d && a.Phase == "loading") body.Children.Add(Text(d, 12, secondary: true));
-        if (!string.IsNullOrEmpty(a.Text) && a.Phase is "thinking" or "writing")
-        {
-            var t = new TextBlock
-            {
-                Text = LiveText.Tail(a.Text), FontFamily = new FontFamily("Cascadia Mono, Consolas"), FontSize = 11,
-                TextWrapping = TextWrapping.Wrap, MaxLines = 6, TextTrimming = TextTrimming.CharacterEllipsis,
-                Foreground = Res("TextFillColorSecondaryBrush"), FontStyle = a.Thinking == true ? Windows.UI.Text.FontStyle.Italic : Windows.UI.Text.FontStyle.Normal,
-            };
-            AutomationProperties.SetName(t, a.Thinking == true ? "What the model is thinking" : "What the model is writing");
-            AutomationProperties.SetAutomationId(t, "watch-model-text");
-            body.Children.Add(new Border { Child = t, Padding = new Thickness(8), CornerRadius = new CornerRadius(6), Background = Res("SubtleFillColorSecondaryBrush") });
-        }
-        if (a.SlowWhy is string w) body.Children.Add(Text(w, 12, secondary: true));
+        modelSlow.Text = a.SlowWhy ?? "";
+        Show(modelSlow, a.SlowWhy != null);
     }
 
-    void Steps(LiveState l, string name)
+    void UpdateSteps(LiveState l, string name)
     {
         var (shown, hidden) = LiveText.Steps(l.Events, showTechnical);
-        var list = new GroupStack { Spacing = 8 };
-        AutomationProperties.SetAutomationId(list, "watch-steps");
-        AutomationProperties.SetName(list, "Steps");
-        if (shown.Count == 0) list.Children.Add(Text($"{name}'s steps appear here as it works.", 13, secondary: true));
-        foreach (var e in shown)
+        var key = System.Text.Json.JsonSerializer.Serialize(shown.Select(e => new[] { e.Kind, e.Text })) + showTechnical + name;
+        if (key != stepsKey)
         {
-            var row = new Grid { ColumnSpacing = 8 };
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(18) });
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            row.Children.Add(new FontIcon { Glyph = Glyph(e), FontSize = 13, Foreground = Res("TextFillColorSecondaryBrush"), VerticalAlignment = VerticalAlignment.Top });
-            var t = new TextBlock { Text = e.Text ?? "", FontSize = 13, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true };
-            if (e.Kind == "command") t.Foreground = Res("TextFillColorSecondaryBrush");
-            Grid.SetColumn(t, 1);
-            row.Children.Add(t);
-            list.Children.Add(row);
-        }
-        if (stepsScroll.Content is UIElement) stepsScroll.Content = null;
-        stepsScroll.Content = list;
-        body.Children.Add(stepsScroll);
-        // the newest step in sight when one arrives (ScrollViewReader on the Mac); reading is not interrupted otherwise
-        if (shown.Count != lastStepCount)
-        {
-            lastStepCount = shown.Count;
+            stepsKey = key;
+            var list = new GroupStack { Spacing = 8 };
+            AutomationProperties.SetAutomationId(list, "watch-steps");
+            AutomationProperties.SetName(list, "Steps");
+            if (shown.Count == 0) list.Children.Add(Text($"{name}'s steps appear here as it works.", 13, secondary: true));
+            foreach (var e in shown)
+            {
+                var row = new Grid { ColumnSpacing = 8 };
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(18) });
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                row.Children.Add(new FontIcon { Glyph = Glyph(e), FontSize = 13, Foreground = Res("TextFillColorSecondaryBrush"), VerticalAlignment = VerticalAlignment.Top });
+                var t = new TextBlock { Text = e.Text ?? "", FontSize = 13, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true };
+                if (e.Kind == "command") t.Foreground = Res("TextFillColorSecondaryBrush");
+                Grid.SetColumn(t, 1);
+                row.Children.Add(t);
+                list.Children.Add(row);
+            }
+            stepsScroll.Content = list;
+            // the newest step in sight when one arrives (ScrollViewReader on the Mac)
             DispatcherQueue.TryEnqueue(() => stepsScroll.ChangeView(null, stepsScroll.ScrollableHeight, null, true));
         }
-        if (hidden > 0)
-        {
-            technical.Content = showTechnical ? "Show Technical Steps" : $"Show Technical Steps ({hidden})";
-            AutomationProperties.SetName(technical, "Show Technical Steps");
-            technical.IsChecked = showTechnical;
-            if (technical.Parent is Panel old) old.Children.Remove(technical);
-            body.Children.Add(technical);
-        }
+        Show(technical, hidden > 0);
+        technical.Content = showTechnical ? "Show Technical Steps" : $"Show Technical Steps ({hidden})";
+        if (technical.IsChecked != showTechnical) technical.IsChecked = showTechnical;
     }
 
     // the Abandon question asked from Watch is asked here (AbandonConfirm(from: "watch"))
@@ -278,6 +308,6 @@ internal sealed class WatchWindow : Window
         var r = await dialog.ShowAsync();
         dialog = null;
         if (r == ContentDialogResult.Primary) await m.Abandon(a);
-        else m.CancelAbandon();
+        else m.CancelAbandon(a);
     }
 }

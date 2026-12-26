@@ -444,7 +444,7 @@ bool saveOn = WaitTrue(() => ById(tw, "loop-save") is { IsEnabled: true }, 3);
 ById(tw, "loop-save")?.Click(true);
 Rec("Loops: New Loop (off while empty) makes one with one `loops add` call",
     saveOffEmpty && saveOn && WaitRan(5, "turtle", "loops", "add", "--every=hourly", "--", "water the plants"),
-    $"off while empty {saveOffEmpty}, on after typing {saveOn}");
+    $"off while empty {saveOffEmpty}, on after typing {saveOn}, form {nt != null}; {Diag(app)}");
 ById(tw, "loop-delete-L2")?.Click(true);
 var q = Wait(() => ById(tw, "loop-delete-yes-L2"), 4);
 ById(tw, "loop-delete-cancel-L2")?.Click(true);
@@ -471,6 +471,8 @@ Rec("Repeat > Every day at... opens the New Loop form with the task and a time; 
 ById(tw, "task-box")?.Click(true);
 Keyboard.TypeSimultaneously(VirtualKeyShort.CONTROL, VirtualKeyShort.KEY_A);
 Keyboard.Type(VirtualKeyShort.DELETE);
+
+Rec("the app still runs and answers after the Loops steps", !app.HasExited && TurtleWindow(app.Id) != null && ById(tw, "more") != null, Diag(app));
 
 // Watch (W6b): its own window with the running task, step by step; Abandon asks inside Watch; Stop Task stops it
 ById(tw, "watch")?.Click(true);

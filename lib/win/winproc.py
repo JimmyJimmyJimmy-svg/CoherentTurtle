@@ -205,8 +205,8 @@ def params(pid: int, env: bool = True) -> dict | None:
         # from PEB.ProcessParameters, and cwd, command line and environment are taken from the same try. A partial
         # copy that already holds the terminating double NUL is accepted. Up to 12 tries, the later ones spaced by a
         # few milliseconds (~0.1 s at most).
-        out, why = None, []
-        for i in range(12):
+        out, why, empty_once = None, [], False
+        for i in range(12 if env else 1):
             if i >= 3:
                 time.sleep(0.002 * (i - 2))
             pp = _ptr(hp, pbi.PebBaseAddress + 0x20)              # PEB.ProcessParameters
@@ -215,9 +215,6 @@ def params(pid: int, env: bool = True) -> dict | None:
                 continue
             cwd = _ustr(hp, pp + 0x38)                             # CurrentDirectory.DosPath
             cmd = _ustr(hp, pp + 0x70)                             # CommandLine
-            if cmd is None:
-                why.append(("cmdline", pp, None, ctypes.get_last_error()))
-                continue
             out = {"cmdline": cmd, "cwd": cwd.rstrip("\\") if cwd and len(cwd) > 3 else cwd, "env": None}
             if not env:
                 return out
@@ -228,8 +225,16 @@ def params(pid: int, env: bool = True) -> dict | None:
             raw = _read(hp, envp, min(envn, 1 << 22), partial=True)
             if raw is not None and "\0\0" in raw[: len(raw) - len(raw) % 2].decode("utf-16-le", "replace"):
                 txt = raw.decode("utf-16-le", "replace").split("\0\0", 1)[0]
+                # an empty block is also what memory being replaced reads as (zeros): accepted only when two reads
+                # in a row agree (review W6b-1 M4), so a starting process is not taken as marker-less
+                if not txt.strip("\0") and not empty_once:
+                    empty_once = True
+                    why.append(("empty", envp, envn, 0))
+                    time.sleep(0.005)                              # the confirming read comes a moment later
+                    continue
                 out["env"] = b"\0".join(v.encode("utf-8", "replace") for v in txt.split("\0") if v) + b"\0"
                 return out
+            empty_once = False
             why.append(("read-none" if raw is None else f"no-end:{len(raw)}", envp, envn, ctypes.get_last_error()))
         _note("params" if out is None else "env", why)
         return out
