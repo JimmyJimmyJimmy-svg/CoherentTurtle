@@ -54,3 +54,52 @@ for label in ("package_sid", "all_restricted_packages", "files_capability_data_w
     except Exception as e:
         out2[label] = f"error {e}"
 print(json.dumps(out2, indent=1))
+
+
+# where LPAC can start a program from: a copy of cmd.exe next to Turtle's Python (D:), a copy of Python under TEMP
+# (inside the user profile), each granted to ALL RESTRICTED APPLICATION PACKAGES; then with traverse (X, this folder
+# only) also granted on every parent folder
+import shutil
+out3 = {}
+ARAP = "S-1-15-2-2"
+cmd = os.path.join(os.environ["SYSTEMROOT"], "System32", "cmd.exe")
+cdir = KIT / ".tools" / "cmdcopy"
+cdir.mkdir(exist_ok=True)
+shutil.copy2(cmd, cdir / "cmd.exe")
+pycopy = Path(tempfile.mkdtemp(prefix="pycopy-")) / "python"
+shutil.copytree(pyroot, pycopy, ignore=shutil.ignore_patterns("Lib", "include", "libs", "tcl", "share"))
+shutil.copytree(pyroot / "Lib", pycopy / "Lib", ignore=shutil.ignore_patterns("site-packages", "test", "idlelib",
+                                                                              "tkinter", "turtledemo"))
+for path in (cdir, pycopy):
+    winjail.grant(path, ARAP, "RX")
+
+
+def parents(p):
+    p = Path(p).resolve()
+    return [q for q in p.parents]
+
+
+def trial(label, argv):
+    try:
+        with winjail.Jail("m3", [kit], lpac=True, desktop=True) as j:
+            log = open(os.path.join(d, "l3.txt"), "w")
+            p = j.spawn(argv, env={}, stdout=log, stderr=log)
+            log.close()
+            c = p.wait(30)
+            out3[label] = f"0x{c:08X} " + open(os.path.join(d, "l3.txt")).read().strip()[:120]
+    except Exception as e:
+        out3[label] = f"error {e}"
+
+
+trial("cmd copy on D: (kit)", [str(cdir / "cmd.exe"), "/c", "echo 1"])
+trial("python copy under TEMP", [str(pycopy / "python.exe"), "-I", "-S", "-c", "print(1)"])
+for path in (cdir, pycopy):
+    for q in parents(path):
+        r = __import__("subprocess").run(["icacls", str(q), "/grant", f"*{ARAP}:(X)", "/Q"], capture_output=True, text=True)
+        out3.setdefault("traverse_grants", []).append(f"{q}: {r.returncode}")
+trial("cmd copy on D: + traverse on parents", [str(cdir / "cmd.exe"), "/c", "echo 1"])
+trial("python copy under TEMP + traverse on parents", [str(pycopy / "python.exe"), "-I", "-S", "-c", "print(1)"])
+trial("kit python + traverse", [sys.executable, "-I", "-S", "-c", "print(1)"])
+winjail.grant(pyroot, ARAP, "RX")
+trial("kit python + traverse + ARAP on its folder", [sys.executable, "-I", "-S", "-c", "print(1)"])
+print(json.dumps(out3, indent=1))
