@@ -177,25 +177,61 @@ def remove_at(root, name, directory: bool) -> None:
         CloseHandle(h)
 
 
+def _rename_handle(h, root, target: str, name_for_errors) -> None:
+    n = len(target) * 2
+
+    class _RENAME(ctypes.Structure):
+        _fields_ = [("Flags", wintypes.ULONG), ("RootDirectory", wintypes.HANDLE),
+                    ("FileNameLength", wintypes.ULONG), ("FileName", ctypes.c_wchar * (len(target) + 1))]
+
+    info = _RENAME(_RENAME_REPLACE | _RENAME_POSIX | _RENAME_IGNORE_RO, root, n, target)
+    st = _set(h, _FileRenameInformationEx, info)
+    if st in (STATUS_INVALID_INFO_CLASS, STATUS_INVALID_PARAMETER, STATUS_NOT_SUPPORTED):
+        info.Flags = 1                                     # ReplaceIfExists (BOOLEAN in the first byte)
+        st = _set(h, _FileRenameInformation, info)
+    if st < 0:
+        raise _error(st, name_for_errors)
+
+
 def rename_at(src_root, src, dst_root, dst) -> None:
     """os.rename / os.replace with both dir fds: replaces an existing dst (POSIX rename); the entry moved is the one
     opened (a link is moved, never followed)."""
     h = open_entry(src_root, src, DELETE | FILE_READ_ATTRIBUTES, follow=False)
     try:
-        rel = check_name(dst)
-        n = len(rel) * 2
+        _rename_handle(h, dst_root, check_name(dst), os.fsdecode(os.fspath(src)))
+    finally:
+        CloseHandle(h)
 
-        class _RENAME(ctypes.Structure):
-            _fields_ = [("Flags", wintypes.ULONG), ("RootDirectory", wintypes.HANDLE),
-                        ("FileNameLength", wintypes.ULONG), ("FileName", ctypes.c_wchar * (len(rel) + 1))]
 
-        info = _RENAME(_RENAME_REPLACE | _RENAME_POSIX | _RENAME_IGNORE_RO, dst_root, n, rel)
-        st = _set(h, _FileRenameInformationEx, info)
-        if st in (STATUS_INVALID_INFO_CLASS, STATUS_INVALID_PARAMETER, STATUS_NOT_SUPPORTED):
-            info.Flags = 1                                 # ReplaceIfExists (BOOLEAN in the first byte)
-            st = _set(h, _FileRenameInformation, info)
-        if st < 0:
-            raise _error(st, os.fsdecode(os.fspath(src)))
+def nt_path(p) -> str:
+    """An absolute NT path (\\??\\C:\\x, \\??\\UNC\\server\\share\\x) for a Win32 path."""
+    a = os.path.abspath(os.fsdecode(os.fspath(p)))
+    if a.startswith("\\\\?\\") or a.startswith("\\\\.\\"):
+        return "\\??\\" + a[4:]
+    if a.startswith("\\\\"):
+        return "\\??\\UNC\\" + a[2:]
+    return "\\??\\" + a
+
+
+_CreateFileW = _k32.CreateFileW
+_CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID, wintypes.DWORD,
+                         wintypes.DWORD, wintypes.HANDLE]
+_CreateFileW.restype = wintypes.HANDLE
+_INVALID = wintypes.HANDLE(-1).value
+
+
+def rename_path(src, dst) -> None:
+    """POSIX rename(2) by path: dst is replaced even while someone has it open (with delete sharing), the entry
+    moved is src itself (a link is moved, not followed). File systems without the POSIX form use the classic
+    replace (an open dst then refuses, as Python's own os.replace does). Raises OSError."""
+    s = os.fsdecode(os.fspath(src))
+    h = _CreateFileW(s, DELETE | SYNCHRONIZE | FILE_READ_ATTRIBUTES, SHARE_ALL, None, 3, 0x02000000 | 0x00200000,
+                     None)
+    if h == _INVALID or h is None:
+        e = ctypes.get_last_error()
+        raise OSError(None, ctypes.FormatError(e).strip(), s, e, os.fsdecode(os.fspath(dst)))
+    try:
+        _rename_handle(h, None, nt_path(dst), s)
     finally:
         CloseHandle(h)
 

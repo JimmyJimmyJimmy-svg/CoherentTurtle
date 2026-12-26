@@ -58,8 +58,16 @@
    unlink/rename use POSIX semantics (the name goes or is replaced even while the file is open elsewhere). Names
    relative to dir_fd may not contain '..' (EINVAL; NT does not interpret it).
 
-Flags this module does not know are refused (EINVAL) on its own paths rather than dropped. Opens with none of
-O_NOFOLLOW / O_APPEND go to Python's own os.open (plus O_BINARY). Limits: O_TRUNC is a separate step after the checks
+10. Delete and rename while open (POSIX). Windows refuses to delete or replace a file another handle has open
+   unless that handle shares delete; Python's open() and os.open never share it, so a log being read, a lock file held
+   (mesh leave, run 51932405075 WinError 32) or a state file a reader has open could not be removed or atomically
+   replaced. Here every os.open (and so open(), io.open, Path.open through an opener) shares read, write and delete,
+   and os.rename / os.replace by path use the POSIX rename (an existing target is replaced, even while open; the entry
+   moved is the link itself, never its target). os.rename therefore replaces an existing file like POSIX (Python's
+   Windows os.rename refuses with FileExistsError).
+
+Flags this module does not know are refused (EINVAL) rather than dropped. Every os.open goes through CreateFileW
+here (item 10). Limits: O_TRUNC is a separate step after the checks
 (not atomic with the open). os.chmod with dir_fd and os.rename with only one of src_dir_fd / dst_dir_fd raise
 NotImplementedError (fail closed).
 """
@@ -188,10 +196,12 @@ if not hasattr(os, "O_NOFOLLOW"):
         h = create(fl)
         fd = None
         try:
-            if _GetFileType(h) != _FILE_TYPE_DISK:
-                raise OSError(errno.ENXIO, "Not a file on disk (device or pipe name)", p)
             info = _ATTR_TAG()
-            if not _GetInfoEx(h, _FileAttributeTagInfo, ctypes.byref(info), ctypes.sizeof(info)):
+            if _GetFileType(h) != _FILE_TYPE_DISK:
+                if nofollow or flags & _DIRECTORY:       # a protected open accepts only files on disk
+                    raise OSError(errno.ENXIO, "Not a file on disk (device or pipe name)", p)
+                t = 0                                    # NUL, CON, pipes: opened as Python's os.open does
+            elif not _GetInfoEx(h, _FileAttributeTagInfo, ctypes.byref(info), ctypes.sizeof(info)):
                 raise _err(p, ctypes.get_last_error())
             if nofollow and info.FileAttributes & _ATTR_REPARSE_POINT:
                 if info.ReparseTag & _NAME_SURROGATE:
@@ -230,14 +240,7 @@ if not hasattr(os, "O_NOFOLLOW"):
         private = bool(flags & os.O_CREAT) and winacl.is_private_mode(mode)
         if dir_fd is not None:
             return _win_open(path, flags, mode, private, winat.handle_of(dir_fd))
-        if not private and not flags & (_NOFOLLOW | _DIRECTORY) and not (flags & os.O_APPEND
-                                                                           and not flags & os.O_TRUNC):
-            try:
-                return _orig_open(path, flags, mode)
-            except PermissionError:
-                if flags & _ACC != os.O_RDONLY or flags & os.O_CREAT or not os.path.isdir(path):
-                    raise
-        return _win_open(path, flags, mode, private)
+        return _win_open(path, flags, mode, private)       # every open shares delete (item 10)
 
     # 8. private files and folders (winacl.py): modes without group/other bits are Windows access lists
     _orig_mkdir, _orig_chmod = os.mkdir, os.chmod
@@ -311,7 +314,9 @@ if not hasattr(os, "O_NOFOLLOW"):
     def _renamer(orig):
         def _rename(src, dst, *, src_dir_fd=None, dst_dir_fd=None):
             if src_dir_fd is None and dst_dir_fd is None:
-                return orig(src, dst)
+                if isinstance(src, int) or isinstance(dst, int):
+                    return orig(src, dst)
+                return winat.rename_path(src, dst)       # item 10: POSIX rename, replaces even an open target
             if src_dir_fd is None or dst_dir_fd is None:
                 raise NotImplementedError("rename here needs both src_dir_fd and dst_dir_fd, or neither")
             return winat.rename_at(winat.handle_of(src_dir_fd), src, winat.handle_of(dst_dir_fd), dst)
@@ -371,6 +376,21 @@ if not hasattr(os, "O_NOFOLLOW"):
     os.unlink = os.remove = _unlink
     os.rmdir, os.listdir = _rmdir, _listdir
     os.rename, os.replace = _renamer(_orig_rename), _renamer(_orig_replace)
+
+    import builtins
+    import io
+    _orig_io_open = io.open
+
+    def _share_opener(p, f):
+        return os.open(p, f, 0o666)
+
+    def _io_open(file, mode="r", buffering=-1, encoding=None, errors=None, newline=None, closefd=True, opener=None):
+        if opener is None and not isinstance(file, int):
+            opener = _share_opener
+        return _orig_io_open(file, mode, buffering, encoding, errors, newline, closefd, opener)
+
+    _io_open.__doc__ = _orig_io_open.__doc__
+    io.open = builtins.open = _io_open
     os.stat, os.lstat, os.fstat = _stat, _lstat, _fstat
     os.kill = _kill
 
@@ -467,6 +487,7 @@ def check() -> None:
                             or os.stat.__module__ != __name__ or os.chmod.__module__ != __name__
                             or os.mkdir.__module__ != __name__ or getattr(os, "O_DIRECTORY", 0) != _DIRECTORY
                             or os.unlink.__module__ != __name__ or os.listdir.__module__ != __name__
+                            or getattr(__import__("builtins").open, "__module__", "") != __name__
                             or getattr(getattr(os, "killpg", None), "__module__", "") != "winjobs"
                             or getattr(__import__("signal"), "SIGKILL", None) != 9
                             or __import__("subprocess").Popen._execute_child.__module__ != __name__):

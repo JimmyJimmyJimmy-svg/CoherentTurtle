@@ -1,0 +1,135 @@
+"""seedling_win.py item 10 on Windows: files can be deleted and replaced while open, os.rename replaces, as on POSIX.
+
+Run with the toolkit's pinned Windows Python (tests/windows/fetch_tools.py); skips on other systems.
+"""
+from __future__ import annotations
+
+import errno
+import io
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+KIT = Path(__file__).resolve().parents[2]
+
+
+@unittest.skipUnless(sys.platform == "win32", "Windows only")
+class WinShare(unittest.TestCase):
+    def setUp(self):
+        self.d = Path(tempfile.mkdtemp())
+
+    def test_layer(self):
+        import builtins
+        self.assertEqual(builtins.open.__module__, "seedling_win")
+        self.assertIs(io.open, builtins.open)
+
+    def test_unlink_while_open_and_held_lock(self):
+        import fcntl
+        p = self.d / ".lock"
+        with open(p, "a") as lk:                          # mesh Store: lock file held, then 'leave' removes it
+            fcntl.flock(lk, fcntl.LOCK_EX)
+            p.unlink()
+            self.assertFalse(p.exists())
+            fcntl.flock(lk, fcntl.LOCK_UN)
+        q = self.d / "log"
+        q.write_text("one\n")
+        with open(q) as r:
+            os.unlink(q)
+            self.assertEqual(r.read(), "one\n")           # the reader keeps its file
+        q.write_text("again")                              # the name is free at once (POSIX delete)
+        self.assertEqual(q.read_text(), "again")
+
+    def test_replace_while_target_open(self):
+        dst = self.d / "state.json"
+        dst.write_text("old")
+        tmp = self.d / "state.json.tmp"
+        tmp.write_text("new")
+        with open(dst) as reader:
+            os.replace(tmp, dst)
+            self.assertEqual(reader.read(), "old")
+        self.assertEqual(dst.read_text(), "new")
+        self.assertFalse(tmp.exists())
+
+    def test_rename_replaces_like_posix(self):
+        a, b = self.d / "a", self.d / "b"
+        a.write_text("A")
+        b.write_text("B")
+        os.rename(a, b)
+        self.assertEqual(b.read_text(), "A")
+        self.assertFalse(a.exists())
+        Path(self.d, "c").write_text("C")
+        Path(self.d, "c").rename(self.d / "b")             # pathlib uses os.rename
+        self.assertEqual(b.read_text(), "C")
+        ro = self.d / "ro"
+        ro.write_text("R")
+        os.chmod(b, 0o444)
+        os.replace(ro, b)                                  # POSIX: the target's own mode does not matter
+        self.assertEqual(b.read_text(), "R")
+
+    def test_rename_folders_and_errors(self):
+        x = self.d / "x"
+        x.mkdir()
+        (x / "f").write_text("f")
+        os.rename(x, self.d / "y")
+        self.assertEqual((self.d / "y" / "f").read_text(), "f")
+        (self.d / "z").mkdir()
+        (self.d / "z" / "g").write_text("g")
+        with self.assertRaises(OSError):
+            os.rename(self.d / "y", self.d / "z")          # a non-empty folder is never replaced
+        with self.assertRaises(FileNotFoundError):
+            os.rename(self.d / "missing", self.d / "w")
+        with self.assertRaises(OSError) as c:
+            os.rename(self.d / "y" / "f", os.path.join(os.environ.get("SystemDrive", "C:") + "\\", "nope", "f"))
+        self.assertIn(c.exception.errno, (errno.ENOENT, errno.EXDEV, errno.EACCES))
+
+    def test_rename_moves_the_link_not_its_target(self):
+        t = self.d / "target"
+        t.write_text("t")
+        try:
+            os.symlink(t, self.d / "lnk")
+        except OSError:
+            self.skipTest("symlinks need developer mode or admin")
+        os.rename(self.d / "lnk", self.d / "lnk2")
+        self.assertTrue(os.path.islink(self.d / "lnk2"))
+        self.assertEqual(t.read_text(), "t")
+
+    def test_open_still_behaves(self):
+        with self.assertRaises(IsADirectoryError):
+            open(self.d)
+        with self.assertRaises(FileNotFoundError):
+            open(self.d / "none")
+        with self.assertRaises(FileExistsError):
+            (self.d / "e").write_text("1")
+            open(self.d / "e", "x")
+        with open(os.devnull, "w") as n:                   # devices open as before
+            n.write("x")
+        r = subprocess.run([sys.executable, "-c", "print(1)"], stdin=subprocess.DEVNULL, capture_output=True,
+                           text=True)
+        self.assertEqual(r.stdout.strip(), "1")
+        p = self.d / "nl"
+        with open(p, "w") as f:
+            f.write("a\nb\n")
+        self.assertEqual(p.read_bytes(), b"a\r\nb\r\n")    # text mode still translates (TextIOWrapper)
+        with open(p, "rb") as f:
+            self.assertEqual(f.read(), b"a\r\nb\r\n")
+        with open(p, "ab") as f:
+            f.write(b"c")
+        self.assertTrue(p.read_bytes().endswith(b"c"))
+        with open(p, "r+b") as f:
+            f.seek(0)
+            f.write(b"Z")
+        self.assertEqual(p.read_bytes()[:1], b"Z")
+        fd, name = tempfile.mkstemp()
+        os.close(fd)
+        with tempfile.NamedTemporaryFile(dir=self.d) as nt:
+            nt.write(b"q")
+            nt.flush()
+            self.assertEqual(Path(nt.name).read_bytes(), b"q")
+        os.unlink(name)
+
+
+if __name__ == "__main__":
+    unittest.main()
