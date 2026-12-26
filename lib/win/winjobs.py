@@ -239,6 +239,12 @@ class _BLI(ctypes.Structure):                           # JOBOBJECT_BASIC_LIMIT_
                 ("Affinity", ctypes.c_size_t), ("PriorityClass", wintypes.DWORD), ("SchedulingClass", wintypes.DWORD)]
 
 
+class _ELI(ctypes.Structure):                           # JOBOBJECT_EXTENDED_LIMIT_INFORMATION (144 bytes on x64)
+    _fields_ = [("Basic", _BLI), ("IoInfo", ctypes.c_uint64 * 6), ("ProcessMemoryLimit", ctypes.c_size_t),
+                ("JobMemoryLimit", ctypes.c_size_t), ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                ("PeakJobMemoryUsed", ctypes.c_size_t)]
+
+
 def breakaway_ok() -> bool:
     """Can a process started from here leave this process's jobs (CREATE_BREAKAWAY_FROM_JOB)? Every seedling group
     allows it (POSIX: setsid leaves the caller's group); a job made by something else (a CI runner, W3 confinement)
@@ -303,8 +309,11 @@ def make_group(hproc, pid: int) -> None:
             if in_job(hproc, job):     # already leads it (setsid twice): POSIX EPERM
                 raise PermissionError(errno.EPERM, "already a process group leader", None)
             raise OSError(errno.EEXIST, f"a process group {pid} already exists", None)
-        lim = _BLI(LimitFlags=LIMIT_BREAKAWAY_OK)           # an aligned struct: a byte array was refused (WinError 87)
-        if not SetInformationJobObject(job, 2, ctypes.byref(lim), ctypes.sizeof(lim)):
+        # BREAKAWAY_OK is an extended limit: the basic class (2) refuses it with WinError 87 (runs 51927234269,
+        # 51928016320); JobObjectExtendedLimitInformation (9) takes it
+        lim = _ELI()
+        lim.Basic.LimitFlags = LIMIT_BREAKAWAY_OK
+        if not SetInformationJobObject(job, 9, ctypes.byref(lim), ctypes.sizeof(lim)):
             raise _err("set up the process group")
         keeper = _start_keeper(pid)                         # before anything joins: never a member of this group
         if not AssignProcessToJobObject(job, hproc):

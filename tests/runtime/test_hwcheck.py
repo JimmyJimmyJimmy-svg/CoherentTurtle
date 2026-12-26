@@ -33,7 +33,9 @@ def machine(gpus, ram_mb=32768, avx2=True, arch="AMD64", vulkan=True):
             "ram_mb": ram_mb, "ram_free_mb": ram_mb // 2, "disk_free_mb": 200000, "gpus": H.parse_display_keys(gpus)}
 
 
-HYPERV = rec("Microsoft Hyper-V Video", "1414", mem=None, ver="10.0.26100.1150")
+# as measured on windows-latest (run 51928016320): no PCI vendor id, no memory size
+HYPERV = {"DriverDesc": "Microsoft Hyper-V Video", "MatchingDeviceId": "VMBUS\\{da0a7802-e377-4aac-8e77-0558eb1073f8}",
+          "DriverVersion": "10.0.26100.1150", "DriverDate": "6-21-2006"}
 BASIC = rec("Microsoft Basic Display Adapter", "1414", ver="10.0.26100.1")
 
 

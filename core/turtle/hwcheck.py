@@ -61,7 +61,13 @@ def parse_display_keys(keys: list[dict]) -> list[dict]:
             mem_mb = None
         if not desc and not dev:
             continue
-        basic = ven in ("microsoft", "vmware", "virtualbox", "virtio") or "basic display" in desc.lower()
+        low = desc.lower()
+        # virtual / fallback adapters compute nothing. Hyper-V video has no PCI vendor (MatchingDeviceId VMBUS\...,
+        # measured on windows-latest run 51928016320), so it is recognised by name too
+        basic = (ven in ("microsoft", "vmware", "virtualbox", "virtio") or dev.upper().startswith("VMBUS")
+                 or any(w in low for w in ("basic display", "basic render", "hyper-v")))
+        if basic and ven == "other":
+            ven = "microsoft" if ("hyper-v" in low or "microsoft" in low) else ven
         out.append({"vendor": ven, "name": desc or dev, "vram_mb": mem_mb,
                     "driver_version": str(k.get("DriverVersion") or "") or None,
                     "driver_date": str(k.get("DriverDate") or "") or None,
