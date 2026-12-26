@@ -171,7 +171,7 @@ class SecretsTest(unittest.TestCase):
         en = r.get("enumerate")
         self.assertTrue(isinstance(en, str) or not en.get("turtle_visible"), r)
         self.assertTrue(str(r.get("dpapi_blob_needing_second_secret", "")).startswith("refused"), r)
-        # measured (run 51944759296): a jailed task OPENS a blob sealed without a second secret; protect() therefore
+        # measured (run 51953089610): a jailed task OPENS a blob sealed without a second secret; protect() therefore
         # refuses to seal without one. If Windows ever refuses it, this records it (the rule stays)
         self.assertIn("dpapi_blob_without_second_secret", r)
 

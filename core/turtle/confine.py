@@ -1273,7 +1273,7 @@ def _watch_windows(proc, jail, run_dir: Path, lim: dict) -> tuple[int, str | Non
             killed = f"started more than {lim['procs']} processes"
         elif jail.job.write_bytes() > ((2 * lim["bytes"]) + 64) << 20:
             # every tick: the job's write counter sees bytes the folder walk cannot (files deleted while open: attack
-            # run 51942415187) and stops a fast writer within ~0.1 GB of the limit; it counts rewrites and stdout
+            # run 51945746979) and stops a fast writer within ~0.1 GB of the limit; it counts rewrites and stdout
             # too, so it allows twice the limit plus 64 MB
             killed = f"wrote more than {lim['bytes']} MB"
         elif el - last_disk > 0.5:

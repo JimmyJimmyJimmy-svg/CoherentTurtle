@@ -116,7 +116,7 @@ def _blob(b: bytes):
 def protect(data: bytes, entropy: bytes | None, description: str = "Coherent Turtle",
             unsafe_no_second_secret: bool = False) -> bytes:
     """Seal data for the signed-in user (DPAPI). entropy: a second secret needed to open it, kept where a task cannot
-    read it (a private file). REQUIRED: measured (run 51944759296, tests/windows/test_win_secrets.py), a task in a jail
+    read it (a private file). REQUIRED: measured (run 51953089610, tests/windows/test_win_secrets.py), a task in a jail
     opens a blob sealed without one, since DPAPI works for every process of the user, sandboxed or not."""
     if not entropy and not unsafe_no_second_secret:
         raise ValueError("DPAPI without a second secret does not keep a blob from Turtle's own tasks")

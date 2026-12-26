@@ -354,7 +354,7 @@ class _PipeServer:
     def __init__(self, name: str, container_sid: str, on_conn, verify=None):
         self.name, self.on_conn, self.verify = name, on_conn, verify
         # the container may read/write data, never make instances (no GENERIC_WRITE: m1). An AppContainer's access
-        # check also needs its user to pass (run 51943178713: without a user entry the container was refused), so the
+        # check also needs its user to pass (run 51949620325: without a user entry the container was refused), so the
         # user's entry stays; other programs of the same user are kept out after connecting instead: the client must
         # be a process of this jail's job (verify), else the instance is dropped (review W3 r1 m2).
         # Low label: the container runs at low integrity
@@ -544,7 +544,7 @@ class Jail:
     lpac: a less privileged AppContainer (opts out of what Windows grants to every app package). Measured on the
     attack run 51941005660: an ordinary AppContainer reads parts of the person's registry (recent documents, the
     environment key), granted to every package; LPAC would be granted only what Turtle grants and what Windows grants
-    to restricted packages. OFF by default: on windows-latest (runs 51941427499..51942216993) Turtle's Python does not
+    to restricted packages. OFF by default: on windows-latest (runs 51941427499..51944828516) Turtle's Python does not
     start under LPAC (0xC0000022 at load) even with its folder granted to the package SID or to ALL RESTRICTED
     APPLICATION PACKAGES and traverse on every parent, while cmd.exe starts; cause not found yet (open W3 item).
     desktop: the jail's processes run on a desktop of their own that is never shown. Measured on the same run: on the

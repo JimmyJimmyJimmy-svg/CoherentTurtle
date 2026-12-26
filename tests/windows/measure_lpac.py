@@ -1,5 +1,5 @@
 """W3d measurement (not a gate): why Turtle's Python does not start under LPAC (a less privileged AppContainer).
-Recorded so far (runs 51941427499..51942216993): plain AppContainer starts Python and cmd.exe; LPAC starts cmd.exe but
+Recorded so far (runs 51941427499..51944828516): plain AppContainer starts Python and cmd.exe; LPAC starts cmd.exe but
 Python exits 0xC0000022 at load, even with its folder granted to the package SID or to ALL RESTRICTED APPLICATION
 PACKAGES and traverse on every parent. This run: programs with their own DLLs from Program Files (git, node), and a
 copy of Turtle's Python placed under Program Files (whose list already grants restricted packages)."""
