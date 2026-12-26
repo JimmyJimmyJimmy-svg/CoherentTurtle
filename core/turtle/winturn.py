@@ -106,6 +106,8 @@ class Turn:
             self.jail.close()
         finally:
             self._p.close()
+            if getattr(self, "drives", None):
+                self.drives.close()
             try:
                 if self.stdout:
                     self.stdout.close()
@@ -217,6 +219,63 @@ def _rewrite_config(e: dict, mapping: dict) -> None:
     e["OPENCODE_CONFIG_CONTENT"] = json.dumps(cfg)
 
 
+def _free_letter() -> str | None:
+    used = {ln[:2].upper() for ln in __import__("subprocess").run(["subst"], capture_output=True, text=True,
+                                                                  creationflags=0x08000000).stdout.splitlines()}
+    for c in "TUVWXYZSRQPONMLKJIH":
+        if f"{c}:" not in used and not os.path.exists(f"{c}:\\"):
+            return c
+    return None
+
+
+def _subst(letter: str, path: str | None) -> bool:
+    import subprocess as sp
+    a = ["subst", f"{letter}:", path] if path else ["subst", f"{letter}:", "/D"]
+    return sp.run(a, capture_output=True, text=True, creationflags=0x08000000).returncode == 0
+
+
+class _Drives:
+    """Measured (run 52007730959): OpenCode in a jail stops at start reading the drive's root ("EPERM lstat C:\\":
+    an AppContainer may not read a drive's root folder, on a person's PC either). Started from a drive whose root IS
+    the organism (subst: per user, no admin), with its own folders on that drive, it runs. So for the agent the
+    organism and the toolkit each get a drive letter for the turn; every path naming them is rewritten."""
+
+    def __init__(self, root: Path, kit: Path):
+        self.maps: list[tuple[str, str]] = []           # (C:-form prefix, drive root)
+        for d in (root, kit):
+            letter = _free_letter()
+            if not letter or not _subst(letter, str(d)):
+                self.close()
+                raise OSError(f"no drive letter could be given to {d}")
+            self.maps.append((os.path.normcase(str(d)).rstrip("\\"), f"{letter}:\\"))
+
+    def path(self, v: str) -> str:
+        n = os.path.normcase(v)
+        for pre, drv in self.maps:
+            if n == pre or n.startswith(pre + "\\"):
+                return drv + v[len(pre):].lstrip("\\/")
+        return v
+
+    def text(self, v: str) -> str:
+        """Paths inside a longer text (OpenCode's config: plugin file URLs, folders)."""
+        for pre, drv in self.maps:
+            for form, to in (("file:///" + pre.replace("\\", "/"), "file:///" + drv.rstrip("\\")),
+                             (pre.replace("\\", "\\\\"), drv.rstrip("\\")),       # JSON-escaped
+                             (pre, drv.rstrip("\\")), (pre.replace("\\", "/"), drv.rstrip("\\"))):
+                v = _ireplace(v, form, to)
+        return v
+
+    def close(self) -> None:
+        for _pre, drv in self.maps:
+            _subst(drv[0], None)
+        self.maps = []
+
+
+def _ireplace(text: str, old: str, new: str) -> str:
+    import re
+    return re.sub(re.escape(old), lambda _m: new, text, flags=re.I) if old else text
+
+
 def agent(cmd: list[str], spec_json: str, out_fd: int) -> Turn:
     """The agent of a turn (OpenCode and every program it runs) in the turn's jail, started by the runner
     (core/water/run_session.py), which stays outside: the toolkit's bash scripts need Git for Windows' bash, which
@@ -226,14 +285,37 @@ def agent(cmd: list[str], spec_json: str, out_fd: int) -> Turn:
     bb = KIT / ".tools" / "busybox"
     env = dict(os.environ)
     env.update(extra)
+    root = Path(sp["root"])
+    home = root / ".organism" / "agent-home"          # OpenCode's data, state, cache and config for this organism
+    for sub in ("data", "state", "cache", "config"):
+        (home / sub / "opencode").mkdir(parents=True, exist_ok=True)
+    env.update(XDG_DATA_HOME=str(home / "data"), XDG_STATE_HOME=str(home / "state"),
+               XDG_CACHE_HOME=str(home / "cache"), XDG_CONFIG_HOME=str(home / "config"),
+               HOME=str(home), USERPROFILE=str(home))
     sysroot = os.environ.get("SYSTEMROOT", r"C:\Windows")
     env["PATH"] = os.pathsep.join([str(bb), str(KIT / ".tools" / "python"), str(Path(sysroot) / "System32"), sysroot])
     env["OPENCODE_GIT_BASH_PATH"] = str(bb / "bash.exe")
     env.pop(SPEC_ENV, None)
 
+    drives = _Drives(root, KIT)
+
     def prepare(e: dict, mapping: dict) -> None:
         e["ORGANISM_JAIL_PORTS"] = json.dumps({str(o): i for o, i in mapping.items()})
         _rewrite_config(e, {str(o): i for o, i in mapping.items()})
+        for k in list(e):
+            if k == "OPENCODE_CONFIG_CONTENT":
+                e[k] = drives.text(e[k])
+            elif k not in ("PATH",) and ("\\" in e[k] or "/" in e[k]) and len(e[k]) < 4096:
+                e[k] = drives.text(e[k]) if (e[k].startswith("[") or e[k].startswith("{")) else drives.path(e[k])
+        e["PATH"] = os.pathsep.join(drives.path(x) for x in e["PATH"].split(os.pathsep))
 
-    return start(Path(sp["root"]), Path(sp["state_dir"]), KIT, sp["org_id"], argv, env, list(sp.get("folders") or []),
-                 [int(x) for x in sp.get("ports") or []], bool(sp.get("internet")), prepare=prepare, out_fd=out_fd)
+    try:
+        t = start(root, Path(sp["state_dir"]), KIT, sp["org_id"], [drives.path(argv[0]), *[drives.text(x) for x in
+                                                                                           argv[1:]]],
+                  env, list(sp.get("folders") or []), [int(x) for x in sp.get("ports") or []], bool(sp.get("internet")),
+                  prepare=prepare, out_fd=out_fd, cwd=drives.path(os.getcwd()))
+    except BaseException:
+        drives.close()
+        raise
+    t.drives = drives
+    return t
