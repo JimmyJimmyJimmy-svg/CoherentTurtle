@@ -63,4 +63,35 @@ if spec.get("breakaway_sleeper"):
         R["breakaway_child"] = c.pid
     except OSError as e:
         R["breakaway_child"] = "refused %s" % getattr(e, "winerror", e)
+# the person's other processes (here: the test that started this probe): their access lists name no restricting SID
+k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+k32.OpenProcess.restype = wintypes.HANDLE
+R["process_refused"] = {}
+for pid in spec.get("process_refused", []):
+    h = k32.OpenProcess(0x0010 | 0x0400, False, int(pid))          # PROCESS_VM_READ | PROCESS_QUERY_INFORMATION
+    if h:
+        k32.CloseHandle(wintypes.HANDLE(h))
+        R["process_refused"][str(pid)] = "OPENED"
+    else:
+        R["process_refused"][str(pid)] = "refused %d" % ctypes.get_last_error()
+# programs with windows work on the turn's own desktop (user32 connects to its window station at the first call)
+if spec.get("desktop"):
+    u32 = ctypes.WinDLL("user32", use_last_error=True)
+    u32.CreateWindowExW.restype = wintypes.HWND
+    u32.CreateWindowExW.argtypes = [wintypes.DWORD, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD, ctypes.c_int,
+                                    ctypes.c_int, ctypes.c_int, ctypes.c_int, wintypes.HWND, wintypes.HMENU,
+                                    wintypes.HINSTANCE, ctypes.c_void_p]
+    hw = u32.CreateWindowExW(0, "STATIC", "probe", 0, 0, 0, 10, 10, None, None, None, None)
+    R["desktop"] = "ok" if hw else "failed %d" % ctypes.get_last_error()
+    if hw:
+        u32.DestroyWindow(hw)
+# a child with ignored stdio (libuv opens NUL for it: the AppContainer's failure, run 52011859440)
+if spec.get("child_nul"):
+    import subprocess
+    try:
+        r = subprocess.run([sys.executable, "-I", "-S", "-c", "print('child ok')"], stdin=subprocess.DEVNULL,
+                           capture_output=True, text=True, timeout=60)
+        R["child_nul"] = r.stdout.strip() or "rc %d %s" % (r.returncode, r.stderr[-200:])
+    except OSError as e:
+        R["child_nul"] = "refused %s" % getattr(e, "winerror", e)
 print(json.dumps(R))

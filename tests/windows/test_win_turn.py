@@ -1,9 +1,10 @@
-"""W4c gate: a real task turn on Windows, inside the jail (core/turtle/winturn.py), on the CPU runner.
+"""W4c gate: a real task turn on Windows, confined (core/turtle/winturn.py: restricted token), on the CPU runner.
 
-  KeysOutOfReach  a jail made exactly as a turn's (winturn.probe_in_turn_jail: same grants, same capabilities)
-                  cannot read Turtle's Credential Manager items, list them, read a private file of the turtle's state
-                  (the second-secret file's kind), read the person's Documents, or write the turtle's state; it can
-                  write the organism's folder and read the toolkit (positive controls: else nothing was proved)
+  KeysOutOfReach  a process confined exactly as a turn's (winturn.probe_in_turn_jail: same token, grants, job,
+                  desktop) cannot read Turtle's Credential Manager items, list them, read a private file of the
+                  turtle's state (the second-secret file's kind), read the person's Documents, write the turtle's
+                  state, or open the person's other processes; it can write the organism's folder, read the toolkit,
+                  make a window on its own desktop and start children with ignored stdio (positive controls)
   RealTurn        the person's request goes in with `organism turtle urgent`, the loop (`organism turtle run`) starts
                   the engine, runs ONE real turn of the catalog 4B model through OpenCode inside the jail, and the work
                   it was asked for is on disk; the turn is recorded as sandboxed
@@ -90,13 +91,15 @@ class KeysOutOfReach(unittest.TestCase):
         import winturn
         spec = {"cred_targets": [self.target], "read_refused": [str(self.second), str(self.docs / "private-notes.txt")],
                 "read_ok": [str(KIT / "bin" / "organism.py")], "write_ok": [str(self.root)],
-                "write_refused": [str(self.state)], "breakaway_sleeper": True}
+                "write_refused": [str(self.state)], "breakaway_sleeper": True,
+                "process_refused": [os.getpid()], "desktop": True, "child_nul": True}
         sp = self.root / "probe-spec.json"
         sp.write_text(json.dumps(spec))
         py = str(KIT / ".tools" / "python" / "python.exe")
-        rc, out = winturn.probe_in_turn_jail(self.root, self.state, KIT, py_in(
+        self.oid = py_in(
             self.env, "import sys; sys.path[:0] = [sys.argv[1] + '/lib', sys.argv[1] + '/core/turtle']; import slot; "
-                      "from pathlib import Path; print(slot.org_id(Path(sys.argv[2])))", str(KIT), str(self.root)),
+                      "from pathlib import Path; print(slot.org_id(Path(sys.argv[2])))", str(KIT), str(self.root))
+        rc, out = winturn.probe_in_turn_jail(self.root, self.state, KIT, self.oid,
             [py, "-I", "-S", str(KIT / "tests" / "windows" / "probe_turn.py"), str(sp)], [])
         self.assertEqual(rc, 0, out)
         res = json.loads(out.strip().splitlines()[-1])
@@ -111,6 +114,14 @@ class KeysOutOfReach(unittest.TestCase):
             self.assertEqual(v, "READ", (p, v))
         for p, v in res["write_ok"].items():
             self.assertEqual(v, "WROTE", (p, v))
+        for pid, v in res["process_refused"].items():
+            self.assertTrue(v.startswith("refused"), f"a turn opened the person's process {pid}: {v}")
+        self.assertEqual(res["desktop"], "ok", res)
+        self.assertEqual(res["child_nul"], "child ok", res)
+        # the grants name the turn's own SIDs (S-1-9, never a person's account) and the person's profile lists none
+        import winjail
+        self.assertTrue(winjail.names_sid(str(self.root), winjail.turn_sid(self.oid)))
+        self.assertFalse(winjail.names_sid(str(self.docs), winjail.turn_sid(self.oid)))
         # a breakaway start succeeds (OpenCode needs it) and its process still ends with the jail
         kid = res.get("breakaway_child")
         self.assertIsInstance(kid, int, res)

@@ -2399,6 +2399,16 @@ class Loop:
             # agent and every program it runs are started by run_session.py inside a jail made from this spec
             # (core/turtle/winturn.py agent(); Git for Windows' bash, which the runner needs, cannot run in a jail)
             import winturn
+            if net_locked:
+                # owner 2026-12-26: a Windows beta turn cannot have its network shut without admin, so a turn that must
+                # be network-locked is refused, said plainly (never run with the network open)
+                stop_tap(tap)
+                cur["water_out"] = [winturn.NET_LOCKED_REFUSAL]
+                try:
+                    self.finish(cur, rc=3, crashed=False, before=before, t_start=t_start)
+                finally:
+                    s.release()
+                return
             fwd = {_own_engine_port(root), self.proxy.port if self.proxy else None}
             for u in ((tap or {}).get("url"), _turn_endpoint_url(root, c["pipe"])):
                 if u and model_probe.is_local(u):

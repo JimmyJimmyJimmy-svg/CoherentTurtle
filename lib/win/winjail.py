@@ -142,6 +142,28 @@ CreateProcessW = _fn(_k32, "CreateProcessW",
                      [wintypes.LPCWSTR, wintypes.LPWSTR, ctypes.c_void_p, ctypes.c_void_p, wintypes.BOOL,
                       wintypes.DWORD, ctypes.c_void_p, wintypes.LPCWSTR, ctypes.c_void_p,
                       ctypes.POINTER(PROCESS_INFORMATION)])
+CreateProcessAsUserW = _fn(_adv, "CreateProcessAsUserW",
+                           [H, wintypes.LPCWSTR, wintypes.LPWSTR, ctypes.c_void_p, ctypes.c_void_p, wintypes.BOOL,
+                            wintypes.DWORD, ctypes.c_void_p, wintypes.LPCWSTR, ctypes.c_void_p,
+                            ctypes.POINTER(PROCESS_INFORMATION)])
+CreateRestrictedToken = _fn(_adv, "CreateRestrictedToken",
+                            [H, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD, ctypes.c_void_p,
+                             wintypes.DWORD, ctypes.c_void_p, ctypes.POINTER(H)])
+SetTokenInformation = _fn(_adv, "SetTokenInformation", [H, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD])
+GetSecurityDescriptorDacl = _fn(_adv, "GetSecurityDescriptorDacl",
+                                [ctypes.c_void_p, ctypes.POINTER(wintypes.BOOL), ctypes.POINTER(ctypes.c_void_p),
+                                 ctypes.POINTER(wintypes.BOOL)])
+GetSecurityDescriptorControl = _fn(_adv, "GetSecurityDescriptorControl",
+                                   [ctypes.c_void_p, ctypes.POINTER(wintypes.WORD), ctypes.POINTER(wintypes.DWORD)])
+GetNamedSecurityInfoW = _fn(_adv, "GetNamedSecurityInfoW",
+                            [wintypes.LPCWSTR, ctypes.c_int, wintypes.DWORD, ctypes.c_void_p, ctypes.c_void_p,
+                             ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)],
+                            wintypes.DWORD)
+SetNamedSecurityInfoW = _fn(_adv, "SetNamedSecurityInfoW",
+                            [wintypes.LPWSTR, ctypes.c_int, wintypes.DWORD, ctypes.c_void_p, ctypes.c_void_p,
+                             ctypes.c_void_p, ctypes.c_void_p], wintypes.DWORD)
+SDtoSDDL = _fn(_adv, "ConvertSecurityDescriptorToStringSecurityDescriptorW",
+               [ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD, ctypes.POINTER(wintypes.LPWSTR), ctypes.c_void_p])
 ResumeThread = _fn(_k32, "ResumeThread", [H], wintypes.DWORD)
 GetExitCodeProcess = _fn(_k32, "GetExitCodeProcess", [H, ctypes.POINTER(wintypes.DWORD)])
 OpenProcessToken = _fn(_adv, "OpenProcessToken", [H, wintypes.DWORD, ctypes.POINTER(H)])
@@ -650,7 +672,8 @@ class Jail:
                                           _winapi.DUPLICATE_SAME_ACCESS)
             handles.append(dup)
         inherit = sorted({h for h in handles if h})
-        n_attr = 2 + bool(inherit) + bool(self.lpac)
+        token = getattr(self, "_token", None)          # TokenJail: a restricted token instead of a container
+        n_attr = (1 if token else 2) + bool(inherit) + bool(self.lpac)
         size = ctypes.c_size_t()
         InitializeProcThreadAttributeList(None, n_attr, 0, ctypes.byref(size))
         alist = ctypes.create_string_buffer(size.value)
@@ -660,12 +683,14 @@ class Jail:
             arr = (SID_AND_ATTRIBUTES * max(1, len(self._capsids)))()
             for i, c in enumerate(self._capsids):
                 arr[i].Sid, arr[i].Attributes = c.value, 0x4                   # SE_GROUP_ENABLED
-            sc = SECURITY_CAPABILITIES(self._psid.value, arr if self._capsids else None, len(self._capsids), 0)
+            sc = None if token else SECURITY_CAPABILITIES(self._psid.value, arr if self._capsids else None,
+                                                           len(self._capsids), 0)
             jobs = (H * 2)(self.job.h, self._inner) if self._inner else (H * 1)(self.job.h)
             hl = (H * max(1, len(inherit)))(*inherit)
             opt_out = wintypes.DWORD(ALL_APP_PACKAGES_OPT_OUT)
-            for attr, val, n in ((ATTR_SECURITY_CAPABILITIES, ctypes.byref(sc), ctypes.sizeof(sc)),
-                                 (ATTR_JOB_LIST, jobs, ctypes.sizeof(jobs))) + \
+            for attr, val, n in ((() if token else ((ATTR_SECURITY_CAPABILITIES, ctypes.byref(sc),
+                                                     ctypes.sizeof(sc)),)) +
+                                 ((ATTR_JOB_LIST, jobs, ctypes.sizeof(jobs)),)) + \
                     (((ATTR_HANDLE_LIST, hl, ctypes.sizeof(H) * len(inherit)),) if inherit else ()) + \
                     (((ATTR_ALL_APP_PACKAGES_POLICY, ctypes.byref(opt_out), 4),) if self.lpac else ()):
                 if not UpdateProcThreadAttribute(alist, 0, attr, ctypes.cast(val, ctypes.c_void_p), n, None, None):
@@ -684,8 +709,13 @@ class Jail:
             envb = _env_block(env if env is not None else {})
             flags = EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | \
                 (DETACHED_PROCESS if detached else CREATE_NO_WINDOW)
-            ok = CreateProcessW(None, ctypes.create_unicode_buffer(subprocess.list2cmdline(argv)), None, None,
-                                bool(inherit), flags, envb, cwd, ctypes.byref(si), ctypes.byref(pi))
+            line = ctypes.create_unicode_buffer(subprocess.list2cmdline(argv))
+            if token:
+                ok = CreateProcessAsUserW(token, None, line, None, None, bool(inherit), flags, envb, cwd,
+                                          ctypes.byref(si), ctypes.byref(pi))
+            else:
+                ok = CreateProcessW(None, line, None, None, bool(inherit), flags, envb, cwd, ctypes.byref(si),
+                                    ctypes.byref(pi))
             if not ok:
                 raise _err("start in jail")
         finally:
@@ -879,3 +909,248 @@ class Jail:
 
     def __exit__(self, *exc):
         self.close()
+
+
+# ---------------------------------------------------------------------------------------------- restricted-token jail
+# W4c-2 (plan section 10, measured runs 52007730959..52011859440): OpenCode cannot run in an AppContainer (libuv opens
+# NUL for every child, and NUL is closed to app containers; a drive's root is closed too), and Git for Windows' bash
+# cannot run in either. A task TURN therefore runs under a RESTRICTED TOKEN (Chromium's method): every access check
+# passes twice, once for the person and once for the restricting SIDs below, so a turn opens only what Windows grants to
+# everyone/Users and what Turtle grants to the turn's own SIDs. Measured equal to the AppContainer for what matters:
+# Credential Manager, Turtle's private files, the person's Documents and Turtle's state are out of reach. The network
+# is NOT isolated (that needs admin): turns that must be network-locked are refused on Windows (core/turtle/winturn.py).
+# `confine` checks keep the AppContainer Jail above (no OpenCode there).
+
+RESTRICTING = ("S-1-1-0", "S-1-5-12", "S-1-5-32-545", "S-1-5-11")    # Everyone, RESTRICTED, Users, Authenticated Users
+DISABLE_MAX_PRIVILEGE = 0x1
+DACL_INFO, PROTECTED_DACL, UNPROTECTED_DACL = 0x4, 0x80000000, 0x20000000
+SE_DACL_PROTECTED = 0x1000
+READ_ATTRIBUTES_ONLY = "0x100080"        # SYNCHRONIZE | FILE_READ_ATTRIBUTES: no listing, no contents
+MODIFY, READ_RUN = "0x1301bf", "0x1200a9"
+_WINSTA_LOCK = threading.Lock()
+
+CreateWindowStationW = _fn(_u32, "CreateWindowStationW", [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
+                                                          ctypes.c_void_p], H)
+SetProcessWindowStation = _fn(_u32, "SetProcessWindowStation", [H])
+CloseWindowStation = _fn(_u32, "CloseWindowStation", [H])
+
+
+def _resource_sid(name: str) -> str:
+    """A SID of Windows' resource-manager authority (S-1-9), the same on every PC for the same name. It names no
+    account: only the access lists Turtle writes mention it, so a token restricted to it opens exactly those."""
+    d = hashlib.sha256(name.encode("utf-8")).digest()
+    return "S-1-9-" + "-".join(str(int.from_bytes(d[i:i + 4], "little")) for i in range(0, 16, 4))
+
+
+def turn_sid(org_id: str) -> str:
+    """The SID an organism's turns carry: its folder and the folders its person added are granted to it (modify)."""
+    return _resource_sid(f"CoherentTurtle.turn.{_short(org_id)}")
+
+
+def turn_kit_sid() -> str:
+    """The SID every turn carries for the toolkit's programs (read + run)."""
+    return _resource_sid("CoherentTurtle.turn.kit")
+
+
+def _dacl_sddl(path: str) -> tuple[str, bool]:
+    psd, pdacl = ctypes.c_void_p(), ctypes.c_void_p()
+    st = GetNamedSecurityInfoW(path, 1, DACL_INFO, None, None, ctypes.byref(pdacl), None, ctypes.byref(psd))
+    if st:
+        raise OSError(st, f"read access list of {path}", None, st)
+    try:
+        ctl, rev = wintypes.WORD(), wintypes.DWORD()
+        GetSecurityDescriptorControl(psd, ctypes.byref(ctl), ctypes.byref(rev))
+        s = wintypes.LPWSTR()
+        if not SDtoSDDL(psd, 1, DACL_INFO, ctypes.byref(s), None):
+            raise _err("access list to text")
+        try:
+            return s.value, bool(ctl.value & SE_DACL_PROTECTED)
+        finally:
+            LocalFree(s)
+    finally:
+        LocalFree(psd)
+
+
+def names_sid(path: str | os.PathLike, sid: str) -> bool:
+    """True if the item's own access list names sid (explicitly or inherited)."""
+    return f";;;{sid})" in _dacl_sddl(str(path))[0]
+
+
+def add_ace(path: str | os.PathLike, sid: str, rights: str, inherit: bool = True) -> bool:
+    """Add an allow entry for sid through the security API (icacls cannot name an S-1-9 SID). inherit: folders and
+    files below get it too (private items keep their protected lists: they take no inherited entries). The entry goes
+    after the explicit deny entries (canonical order) and the list keeps its protected/unprotected state. Returns
+    False if the list already names sid (nothing written)."""
+    import re
+    p = str(path)
+    sddl, protected = _dacl_sddl(p)
+    if f";;;{sid})" in sddl:
+        return False
+    head, sep, _rest = sddl.partition("(")
+    body = sddl[len(head):]
+    aces = re.findall(r"\([^()]*\)", body)
+    if "".join(aces) != body:                       # an entry this simple parser does not know: never rewrite it
+        raise OSError(f"access list of {p} has entries Turtle cannot edit safely")
+    n = 0
+    while n < len(aces) and aces[n].startswith("(D;") and "ID" not in aces[n].split(";")[1]:
+        n += 1
+    aces.insert(n, f"(A;{'OICI' if inherit else ''};{rights};;;{sid})")
+    sd = ctypes.c_void_p()
+    if not ConvertSDDL(head + "".join(aces), 1, ctypes.byref(sd), None):
+        raise _err(f"access list for {p}")
+    try:
+        present, dacl, dflt = wintypes.BOOL(), ctypes.c_void_p(), wintypes.BOOL()
+        GetSecurityDescriptorDacl(sd, ctypes.byref(present), ctypes.byref(dacl), ctypes.byref(dflt))
+        st = SetNamedSecurityInfoW(p, 1, DACL_INFO | (PROTECTED_DACL if protected else UNPROTECTED_DACL), None, None,
+                                   dacl, None)
+        if st:
+            raise OSError(st, f"write access list of {p}", None, st)
+    finally:
+        LocalFree(sd)
+    return True
+
+
+def grant_path_attributes(path: str | os.PathLike, sid: str) -> None:
+    """Let sid read the ATTRIBUTES (never the listing or contents) of every folder above path, below the drive root:
+    a program's realpath (Bun, OpenCode) stats each one (run 52011859440 stopped on the person's AppData folder).
+    Folders the person may not change (system ones such as C:\\Users) already let Users read them: skipped."""
+    p = Path(os.path.abspath(path))
+    for a in list(p.parents)[:-1]:                  # [-1] is the drive root
+        try:
+            add_ace(a, sid, READ_ATTRIBUTES_ONLY, inherit=False)
+        except OSError:
+            pass
+
+
+def _sid_ptrs(sids: list[str]) -> list:
+    out = []
+    for s in sids:
+        p = ctypes.c_void_p()
+        if not ConvertStringSidToSidW(s, ctypes.byref(p)):
+            for q in out:
+                LocalFree(q)
+            raise _err(f"sid {s}")
+        out.append(p)
+    return out
+
+
+def restricted_token(turn: str, extra: list[str]) -> int:
+    """A primary token: the person's, with every privilege but change-notify removed and restricted to RESTRICTING +
+    the turn SID + extra. Its default access list (for what the turn creates: processes, pipes, files without an
+    inherited list) names the person, SYSTEM and the turn SID only, so another organism's turn cannot open them."""
+    tok = H()
+    if not OpenProcessToken(winjobs.GetCurrentProcess(), 0x1 | 0x2 | 0x8 | 0x80, ctypes.byref(tok)):
+        raise _err("open own token")
+    ptrs = _sid_ptrs([*RESTRICTING, turn, *extra])
+    try:
+        arr = (SID_AND_ATTRIBUTES * len(ptrs))(*[SID_AND_ATTRIBUTES(p.value, 0) for p in ptrs])
+        new = H()
+        if not CreateRestrictedToken(tok, DISABLE_MAX_PRIVILEGE, 0, None, 0, None, len(ptrs), arr, ctypes.byref(new)):
+            raise _err("restricted token")
+    finally:
+        for p in ptrs:
+            LocalFree(p)
+        winjobs.CloseHandle(tok)
+    sd = ctypes.c_void_p()
+    if not ConvertSDDL(f"D:(A;;GA;;;{user_sid()})(A;;GA;;;SY)(A;;GA;;;{turn})", 1, ctypes.byref(sd), None):
+        winjobs.CloseHandle(new)
+        raise _err("default access list")
+    try:
+        present, dacl, dflt = wintypes.BOOL(), ctypes.c_void_p(), wintypes.BOOL()
+        GetSecurityDescriptorDacl(sd, ctypes.byref(present), ctypes.byref(dacl), ctypes.byref(dflt))
+        td = ctypes.c_void_p(dacl.value)                                  # TOKEN_DEFAULT_DACL {PACL}
+        if not SetTokenInformation(new, 6, ctypes.byref(td), ctypes.sizeof(td)):
+            winjobs.CloseHandle(new)
+            raise _err("token default access list")
+    finally:
+        LocalFree(sd)
+    return new.value
+
+
+class TokenJail(Jail):
+    """A turn's confinement on Windows: restricted token (above) + the same Job Object as Jail (kill-on-close, no
+    breakaway, UI limits; optional nested breakaway job for libuv) + a window station and desktop of its own (its
+    programs never share the person's desktop, clipboard or atoms; their access lists name only the person, SYSTEM
+    and the turn). No bridge: the turn's loopback is the PC's (servers it needs are reached directly).
+    sid: the turn SID (turn_sid(org)); extra: more restricting SIDs (turn_kit_sid()); temp: its TEMP folder."""
+
+    def __init__(self, tag: str, sid: str, extra: list[str], temp: str, procs: int = 0, mem_mb: int = 0,
+                 job_mem_mb: int = 0, inner_breakaway: bool = True):
+        self.name = f"CoherentTurtle.{_short(tag)}.{secrets.token_hex(6)}"
+        self.closed = False
+        self._psid, self._capsids, self.job, self._desk = None, [], None, None
+        self._servers, self._listeners, self._relay, self._record = [], [], None, None
+        self._inner, self._token, self._winsta = None, None, None
+        self.inner_breakaway = inner_breakaway
+        self._idle = queue.Queue()
+        self.sid, self.caps, self.lpac = sid, list(extra), False
+        self.temp = self.folder = temp
+        self._reverse_pipe = None
+        try:
+            os.makedirs(temp, exist_ok=True)
+            self.job = _Job(procs, mem_mb, job_mem_mb)
+            if inner_breakaway:                        # see Jail._make: libuv's detached spawn
+                self._inner = winjobs.CreateJobObjectW(None, None)
+                if not self._inner:
+                    raise _err("create inner job")
+                eli = winjobs._ELI()
+                eli.Basic.LimitFlags = LIMIT_BREAKAWAY_OK | LIMIT_KILL_ON_JOB_CLOSE
+                if not winjobs.SetInformationJobObject(self._inner, 9, ctypes.byref(eli), ctypes.sizeof(eli)):
+                    raise _err("inner job limits")
+            self._token = restricted_token(sid, list(extra))
+            self._make_desktop()
+        except BaseException:
+            self.close()
+            raise
+
+    def _make_desktop(self) -> None:
+        user = user_sid()
+        wname, dname = f"CoherentTurtle-{secrets.token_hex(6)}", "Turn"
+
+        def sa_for(sddl):
+            sd = ctypes.c_void_p()
+            if not ConvertSDDL(sddl, 1, ctypes.byref(sd), None):
+                raise _err("window station security")
+            return sd, SECURITY_ATTRIBUTES(ctypes.sizeof(SECURITY_ATTRIBUTES), sd, False)
+
+        # the window station is the turn's alone (nothing else runs on it): full access for its SID
+        wsd, wsa = sa_for(f"D:P(A;;GA;;;SY)(A;;GA;;;{user})(A;;GA;;;{self.sid})")
+        dsd, dsa = sa_for(f"D:P(A;;GA;;;SY)(A;;GA;;;{user})(A;;0x{DESKTOP_TASK:x};;;{self.sid})")
+        try:
+            self._winsta = CreateWindowStationW(wname, 0, 0x37F, ctypes.byref(wsa))      # WINSTA_ALL_ACCESS
+            if not self._winsta:
+                raise _err("create window station")
+            with _WINSTA_LOCK:                         # a desktop is made in the process's current window station
+                old = GetProcessWindowStation()
+                if not SetProcessWindowStation(self._winsta):
+                    raise _err("enter window station")
+                try:
+                    self._desk = CreateDesktopW(dname, None, None, 0, 0x10000000, ctypes.byref(dsa))
+                    err = ctypes.get_last_error()
+                finally:
+                    SetProcessWindowStation(old)
+                if not self._desk:
+                    raise OSError(err, f"create desktop: {ctypes.FormatError(err)}", None, err)
+        finally:
+            LocalFree(wsd)
+            LocalFree(dsd)
+        self.desktop = f"{wname}\\{dname}"
+
+    def bridge(self, *a, **k):                        # noqa: D401
+        raise OSError("a token jail shares the PC's loopback: no bridge")
+
+    def expose(self, inside_port: int) -> int:
+        return inside_port
+
+    def close(self) -> None:
+        if self.closed:
+            return
+        try:
+            super().close()
+        finally:
+            if self._token:
+                winjobs.CloseHandle(self._token)
+                self._token = None
+            if self._winsta:
+                CloseWindowStation(self._winsta)
+                self._winsta = None
