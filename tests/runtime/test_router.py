@@ -209,14 +209,17 @@ class R1Files(Base):
 
     def test_links_pipes_and_non_utf8_are_left_out(self):
         (self.proj / "src" / "link.py").symlink_to(self.proj / ".env")
-        os.mkfifo(self.proj / "src" / "pipe")
+        fifo = hasattr(os, "mkfifo")    # Windows: a FIFO cannot exist in a folder (named pipes live only under \\.\pipe\): this attack cannot happen there
+        if fifo:
+            os.mkfifo(self.proj / "src" / "pipe")
         (self.proj / "src" / "latin.txt").write_bytes("caf\xe9\n".encode("latin-1"))
         (self.proj / "lnkdir").symlink_to(self.proj / "src", target_is_directory=True)
         lst = router.build_list(self.proj, ["src", "lnkdir/a.py"])
         self.assertEqual([f["path"] for f in lst["files"]], ["src/a.py", "src/b.py"])
         why = {o["path"]: o["why"] for o in lst["left_out"]}
         self.assertIn("link", why["src/link.py"])
-        self.assertIn("regular", why["src/pipe"])
+        if fifo:
+            self.assertIn("regular", why["src/pipe"])
         self.assertIn("UTF-8", why["src/latin.txt"])
         self.assertIn("link", why["lnkdir/a.py"])
 

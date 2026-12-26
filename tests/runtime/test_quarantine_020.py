@@ -353,9 +353,10 @@ def store() -> None:
     Q.TOTAL_MAX_BYTES = oldT
     # special sources
     fifo = W / "fifo"
-    os.mkfifo(fifo)
-    r8 = Q.receive(sd2, fifo, link="C", name="C", fingerprint=FP, declared="image", title="pipe")
-    check("receive: a pipe is refused without blocking", r8.get("ok") is False and "plain file" in r8["reason"], r8)
+    if hasattr(os, "mkfifo"):        # Windows: a FIFO cannot exist in a folder (named pipes live only under \\.\pipe\): this attack cannot happen there
+        os.mkfifo(fifo)
+        r8 = Q.receive(sd2, fifo, link="C", name="C", fingerprint=FP, declared="image", title="pipe")
+        check("receive: a pipe is refused without blocking", r8.get("ok") is False and "plain file" in r8["reason"], r8)
     lnk = W / "lnk.png"
     lnk.symlink_to(big)
     r9 = Q.receive(sd2, lnk, link="C", name="C", fingerprint=FP, declared="image", title="ln")

@@ -1,0 +1,96 @@
+{
+ "_about": "Tier table for the machine check (hwcheck.py). Rows are matched in order. 'measured' stays null until a real machine of that class has run the Turtle test tasks (organism model bench + oss-release/bench); a null row is reported as 'not yet tested', never as supported. Each measurement records the machine it came from.",
+ "drivers": {
+  "nvidia_cuda_min": "551.61",
+  "nvidia_cuda_min_source": "NVIDIA CUDA 12.4 release notes, minimum Windows driver for CUDA 12.4 GA (the pinned llama.cpp CUDA build is 12.4); to be confirmed on the first real NVIDIA machine"
+ },
+ "fit": {
+  "gpu_min_vram_mb": 7500,
+  "gpu_min_vram_source": "machine.py PROFILES gpu-8 (smallest GPU profile)"
+ },
+ "classes": [
+  {
+   "id": "mac",
+   "label": "a Mac",
+   "match": {
+    "system": "darwin"
+   },
+   "measured": null,
+   "note": "the Mac app has its own fit rules (found.py)"
+  },
+  {
+   "id": "win-arm64",
+   "label": "Windows on ARM (Snapdragon X)",
+   "match": {
+    "system": "windows",
+    "arch": "arm64"
+   },
+   "measured": null,
+   "note": "not planned for 0.2.x (owner decision D4)"
+  },
+  {
+   "id": "gpu-24plus",
+   "label": "a graphics card with 24 GB or more",
+   "match": {
+    "vram_min_mb": 18000
+   },
+   "measured": null
+  },
+  {
+   "id": "gpu-16",
+   "label": "a 16 GB graphics card (the design median: e.g. RTX 4060 Ti 16 GB, 4070 Ti Super, RX 7800 XT)",
+   "match": {
+    "vram_min_mb": 14000,
+    "vram_max_mb": 17999
+   },
+   "measured": null,
+   "note": "first measurement: the owner's tester PC"
+  },
+  {
+   "id": "nvidia-small",
+   "label": "an NVIDIA card with less than 16 GB (e.g. RTX 3060, 4060)",
+   "match": {
+    "vendor": "nvidia",
+    "vram_min_mb": 1
+   },
+   "measured": null
+  },
+  {
+   "id": "amd-other",
+   "label": "an AMD card with less than 16 GB (e.g. RX 7600)",
+   "match": {
+    "vendor": "amd",
+    "vram_min_mb": 1
+   },
+   "measured": null
+  },
+  {
+   "id": "intel-arc",
+   "label": "an Intel Arc graphics card",
+   "match": {
+    "vendor": "intel",
+    "vram_min_mb": 1
+   },
+   "measured": null
+  },
+  {
+   "id": "cpu-16",
+   "label": "a computer without a usable graphics card, 16 GB memory or more",
+   "match": {
+    "build": "cpu",
+    "ram_min_mb": 15000
+   },
+   "measured": null,
+   "note": "first CPU number: GitHub windows-latest (4 vCPU, 16 GB VM); final: a real PC"
+  },
+  {
+   "id": "cpu-low",
+   "label": "a computer without a usable graphics card and under 16 GB memory",
+   "match": {
+    "build": "cpu",
+    "ram_max_mb": 14999
+   },
+   "measured": null
+  }
+ ]
+}

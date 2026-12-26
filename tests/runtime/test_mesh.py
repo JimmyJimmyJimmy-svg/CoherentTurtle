@@ -301,7 +301,8 @@ class Flow(Pair):
         (box / "0000000011.msg").write_bytes(b"x" * (mesh.MAX_MSG + 10))
         (box / "../../../../evil.msg").resolve()
         (box / "notes.txt").write_text("hi")
-        os.mkfifo(box / "0000000012.msg")
+        if hasattr(os, "mkfifo"):    # Windows: a FIFO cannot exist in a folder (named pipes live only under \\.\pipe\): this attack cannot happen there
+            os.mkfifo(box / "0000000012.msg")
         (box / "0000000013.msg").write_bytes(mesh.seal(secret, "b", 13, {"kind": "run", "at": 1, "cmd": "touch /tmp/x"}))
         (box / "0000000014.msg").write_bytes(mesh.seal(secret, "a", 14, {"kind": "ping", "at": 1, "nonce": "d" * 32}))
         before = {p: p.stat().st_mtime_ns for p in self.w.rglob("*") if "share" not in p.parts and p.is_file()

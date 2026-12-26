@@ -39,6 +39,10 @@
    Popen.send_signal(SIGKILL or SIGHUP) ends the child (Popen.kill), as those signals' default action does on POSIX;
    Python's own send_signal raises ValueError for them.
 
+7. os.O_NONBLOCK = 0. The toolkit adds it when opening files a task or peer could have replaced with a FIFO, so the
+   read never blocks. A FIFO cannot exist in a Windows folder (named pipes live only under \\.\pipe\), so the flag
+   has nothing to do there; without the name, router.py fails at import-free call time (AttributeError).
+
 Flags this module does not know are refused (EINVAL) on its own paths rather than dropped. Opens with none of
 O_NOFOLLOW / O_APPEND go to Python's own os.open (plus O_BINARY). Limits: O_TRUNC is a separate step after the checks
 (not atomic with the open); dir_fd with these flags raises NotImplementedError (fails closed).
@@ -231,6 +235,7 @@ if not hasattr(os, "O_NOFOLLOW"):
         return None
 
     os.O_NOFOLLOW = _NOFOLLOW
+    os.O_NONBLOCK = 0
     os.open = _open
     os.kill = _kill
 

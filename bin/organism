@@ -46,6 +46,7 @@ usage: organism <command> [args]   (every command takes --help)
   agents-md [--report]              repair AGENTS.md -> CLAUDE.md mirrors
   wake [--apply]                    wake idle members that have old pending walls (dry run by default)
   turtle on|off|run|status|queue... Coherent Turtle: one session at a time, most valuable work first
+  machine [check|report] [--json]   this computer: graphics card, memory, engine build and an honest verdict (W2)
   model recommend|list|get|import|use|roster|start|stop|status|bench
                                     the turtle's own model engine (llama.cpp / mlx-lm): no model server app needed
   image models|get|ask|jobs|make    pictures from open image models (stable-diffusion.cpp), one step of the work
@@ -140,6 +141,7 @@ case "$cmd" in
   wake)      exec $PY "$KIT/core/wake/wake.py" "$@" ;;
   turtle)    exec $PY "$KIT/core/turtle/turtle.py" "$@" ;;
   model)     exec $PY "$KIT/core/model/model.py" "$@" ;;
+  machine)   exec $PY "$KIT/core/turtle/hwcheck.py" "$@" ;;
   image)     exec $PY "$KIT/core/model/image.py" "$@" ;;
   app)       exec $PY "$KIT/core/runtime/runtime.py" "$@" ;;
   assess)    exec $PY "$KIT/core/runtime/assess.py" "$@" ;;

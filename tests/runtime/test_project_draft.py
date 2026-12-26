@@ -234,7 +234,8 @@ class Flow(Base):
 
 class Hardening(Base):
     def test_hostile_plan_files_refused_not_read(self):
-        for make in ("link", "big", "fifo"):
+        # Windows: a FIFO cannot exist in a folder (named pipes live only under \\.\pipe\): that case cannot happen
+        for make in ("link", "big") + (("fifo",) if hasattr(os, "mkfifo") else ()):
             did = self.new()["id"]
             f = D.out_file(self.root, did)
             if make == "link":
