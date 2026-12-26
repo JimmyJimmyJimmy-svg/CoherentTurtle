@@ -50,6 +50,16 @@ jobs:
           }
           exit $fail
 
+      - name: W3a AppContainer measurement (not a gate)
+        if: success() || failure()
+        continue-on-error: true
+        run: |
+          & $env:PINNED_PY -B tests/windows/measure_appcontainer.py "$env:RUNNER_TEMP/w3a.json"
+          "### W3a AppContainer measurement" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          '```json' | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          Get-Content "$env:RUNNER_TEMP/w3a.json" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          '```' | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+
       - name: W0 baseline (measurement; records failures, does not gate on them)
         if: success() || failure()
         run: |
