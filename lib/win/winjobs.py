@@ -120,11 +120,25 @@ def members(pgid: int) -> list[int]:
         ps = job_pids(h)
     finally:
         CloseHandle(h)
-    return [p for p in ps if not _is_keeper(p)]
+    return [p for p in ps if not _is_plumbing(p)]
 
 
-def _is_keeper(pid: int) -> bool:
+def exists(pgid: int) -> bool:
+    """Does group pgid exist now? (closes what it opens: a handle left open keeps the name alive)"""
+    h = open_job(pgid)
+    if h:
+        CloseHandle(h)
+    return bool(h)
+
+
+def _is_plumbing(pid: int) -> bool:
+    """Keepers (only inside a group where breakaway was refused) and the console host Windows starts for console
+    programs (conhost.exe joins the job; measured run 51928835099): bookkeeping, not work."""
     import winproc
+    exe = (winproc.exe(pid) or "").lower()
+    sysroot = os.environ.get("SystemRoot", r"C:\Windows").lower()
+    if exe == os.path.join(sysroot, "system32", "conhost.exe"):
+        return True
     cl = winproc.cmdline(pid) or ""
     return "jobkeep.py" in cl and " -I -S -B " in cl
 
