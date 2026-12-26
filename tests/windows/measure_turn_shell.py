@@ -237,11 +237,19 @@ def main() -> int:
             subprocess.run([str(sfx), "-y", f"-o{td / 'x'}"], check=True, timeout=600, stdin=subprocess.DEVNULL,
                            stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
             found = next((td / "x").rglob("busybox.exe"))
+            R["i_all_busybox"] = [str(x) for x in (td / "x").rglob("busybox*.exe")][:5]
+            R["i_sh_files"] = [str(x) for x in (td / "x").rglob("sh.exe")][:5]
             shutil.copyfile(found, bb)
             shutil.copyfile(bb, bbdir / "bash.exe")
             R["i_busybox_version"] = subprocess.run([str(bb)], capture_output=True, text=True,
                                                     timeout=30).stdout.splitlines()[:1]
         envi = {"PY": PY, "PATH": str(bbdir) + os.pathsep + os.environ.get("PATH", "")}
+        lst = subprocess.run([str(bb), "--list"], capture_output=True, text=True, timeout=30)
+        R["i_list"] = (lst.stdout.split() or [lst.stderr.strip()[:200]])[:400]
+        R["i_found_at"] = str(bb)
+        R["i_outside_sh"] = subprocess.run([str(bb), "sh", "-c", "echo outside; echo a | cat"], capture_output=True,
+                                           text=True, timeout=30, env=dict(os.environ, **envi))
+        R["i_outside_sh"] = (R["i_outside_sh"].returncode, R["i_outside_sh"].stdout + R["i_outside_sh"].stderr)
         R["i_busybox_sh"] = in_jail([str(bb), "sh", "-c", SCRIPT], [ks], envi)
         R["i_busybox_as_bash"] = in_jail([str(bbdir / "bash.exe"), "-c", SCRIPT + "; [[ -n $x ]] && echo dbl ok; "
                                           "a=(1 2); echo arr ${a[1]}"], [ks], envi)
