@@ -451,15 +451,40 @@ internal sealed class TurtleWindow : Window
             RenderPlace(name);
             RenderFooter(name);
             if (Shown) FitSize();
-            if (!string.IsNullOrEmpty(focusId) && focused != null)
-                DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
-                {
-                    if (focused.XamlRoot != null && IsInTree(focused)) return;          // it was kept: focus is still there
-                    if (FindId(body, focusId) is Control c) c.Focus(FocusState.Keyboard);
-                    else if (FindId(footer, focusId) is Control f) f.Focus(FocusState.Keyboard);
-                });
+            if (!string.IsNullOrEmpty(focusId) && focused != null) RestoreFocus(focused, focusId);
         }
+        else if (pendingFocus != null) RestoreFocus(null, pendingFocus.Value.Id, pendingFocus.Value.State);
         MaybeAskAbandon();
+    }
+
+    (string Id, FocusState State)? pendingFocus;
+    static readonly HashSet<string> FormIds = new() { "loop-task", "loop-name", "loop-repeat", "loop-time", "loop-notify", "loop-save", "loop-cancel" };
+
+    /// Gives the focus back after a redraw (review W6b-1 M3, r2 N1/N2): to the rebuilt control with the same id; to New
+    /// Loop when the form closed; to Cancel when a delete question opened; a control that is off for a moment (Run
+    /// Now while it runs) gets it back when it is on again. The way it had focus (mouse or keyboard) is kept.
+    void RestoreFocus(FrameworkElement? old, string id, FocusState state = FocusState.Programmatic)
+    {
+        if (old is Control oc) state = oc.FocusState == FocusState.Unfocused ? FocusState.Programmatic : oc.FocusState;
+        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+        {
+            if (old != null && old.XamlRoot != null && IsInTree(old) && Visible(old) && old is Control { IsEnabled: true }) { pendingFocus = null; return; }
+            var target = id;
+            if (FormIds.Contains(id) && loopEditorCard.Visibility != Visibility.Visible) target = "new-loop";
+            else if (id.StartsWith("loop-delete-", StringComparison.Ordinal) && !id.StartsWith("loop-delete-cancel-", StringComparison.Ordinal)
+                     && !id.StartsWith("loop-delete-yes-", StringComparison.Ordinal) && FindId(body, "loop-delete-cancel-" + id["loop-delete-".Length..]) != null)
+                target = "loop-delete-cancel-" + id["loop-delete-".Length..];
+            var c = (FindId(body, target) ?? FindId(footer, target)) as Control;
+            if (c is { IsEnabled: true }) { c.Focus(state); pendingFocus = null; }
+            else pendingFocus = c != null ? (target, state) : null;        // off for a moment: try again on the next redraw
+        });
+    }
+
+    bool Visible(FrameworkElement e)
+    {
+        for (DependencyObject? p = e; p != null; p = VisualTreeHelper.GetParent(p))
+            if (p is UIElement u && u.Visibility != Visibility.Visible) return false;
+        return true;
     }
 
     bool IsInTree(DependencyObject d)
@@ -470,7 +495,8 @@ internal sealed class TurtleWindow : Window
 
     static FrameworkElement? FindId(DependencyObject root, string id)
     {
-        if (root is FrameworkElement f && AutomationProperties.GetAutomationId(f) == id && f.Visibility == Visibility.Visible) return f;
+        if (root is UIElement u && u.Visibility != Visibility.Visible) return null;          // hidden parts are not searched
+        if (root is FrameworkElement f && AutomationProperties.GetAutomationId(f) == id) return f;
         int n = VisualTreeHelper.GetChildrenCount(root);
         for (int i = 0; i < n; i++)
             if (FindId(VisualTreeHelper.GetChild(root, i), id) is FrameworkElement x) return x;
@@ -888,7 +914,13 @@ internal sealed class TurtleWindow : Window
         var last = LoopText.LoopLast(l, now, m.Clocks);
         var lastLine = Row(4);
         if (bad) lastLine.Children.Add(new FontIcon { Glyph = "\uE814", FontSize = 12, Foreground = Res("SystemFillColorCautionBrush") });
-        if (l.Running) lastLine.Children.Add(new ProgressRing { IsActive = true, Width = 10, Height = 10 });       // working on it (the Mac's small turtle)
+        if (l.Running)
+        {
+            // working on it (the Mac's small turtle; hidden from screen readers there too: the words say it)
+            var ring = new ProgressRing { IsActive = true, Width = 10, Height = 10 };
+            AutomationProperties.SetAccessibilityView(ring, AccessibilityView.Raw);
+            lastLine.Children.Add(ring);
+        }
         var lt = Text(last, 12, secondary: !bad);
         if (bad) lt.Foreground = Res("SystemFillColorCautionBrush");
         lastLine.Children.Add(lt);

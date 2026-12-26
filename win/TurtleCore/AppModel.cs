@@ -386,6 +386,8 @@ public sealed class AppModel
     public void StartLive()
     {
         liveTimer?.Cancel();
+        Live = null;                           // never the last session's task: "Nothing is running" until read
+        LiveRead = false;
         var cts = liveTimer = new CancellationTokenSource();
         _ = LiveLoop(cts.Token);
     }

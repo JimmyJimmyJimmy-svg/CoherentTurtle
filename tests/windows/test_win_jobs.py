@@ -315,8 +315,10 @@ class WinProc(unittest.TestCase):
         ping = os.path.join(os.environ.get("SYSTEMROOT", "C:\\Windows"), "System32", "PING.EXE")
         p = subprocess.Popen([ping, "-n", "30", "127.0.0.1"], env={}, stdout=subprocess.DEVNULL)
         self.kids.append(p)
-        self.assertTrue(wait_for(lambda: self.P.environ(p.pid) is not None, 5), f"notes {self.P._IMPL.W.FAILS[-2:]}")
-        self.assertNotIn(b"ORGANISM_TURN", self.P.environ(p.pid))
+        got = []
+        self.assertTrue(wait_for(lambda: got.append(self.P.environ(p.pid)) or got[-1] is not None, 5),
+                        f"notes {self.P._IMPL.W.FAILS[-2:]}")
+        self.assertEqual(got[-1], b"\0")
 
     def test_machine(self):
         m = self.P.memory()

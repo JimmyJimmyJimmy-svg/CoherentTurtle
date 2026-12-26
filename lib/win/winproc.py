@@ -205,7 +205,7 @@ def params(pid: int, env: bool = True) -> dict | None:
         # from PEB.ProcessParameters, and cwd, command line and environment are taken from the same try. A partial
         # copy that already holds the terminating double NUL is accepted. Up to 12 tries, the later ones spaced by a
         # few milliseconds (~0.1 s at most).
-        out, why, empty_once = None, [], False
+        out, why, empty_once = None, [], None
         # command line only (argv, the process list): a few quick tries (~6 ms), since a starting process replaces
         # its block then too (run 51970570937: argv() None right after the environment read); unreadable processes
         # are not waited on longer
@@ -226,21 +226,23 @@ def params(pid: int, env: bool = True) -> dict | None:
                 continue
             envp, envn = _ptr(hp, pp + 0x80), _ptr(hp, pp + 0x3F0)     # Environment, EnvironmentSize
             if not (envp and envn):
+                empty_once = None
                 why.append(("env-ptr" if not envp else "env-size-0", envp, envn, ctypes.get_last_error()))
                 continue
             raw = _read(hp, envp, min(envn, 1 << 22), partial=True)
             if raw is not None and "\0\0" in raw[: len(raw) - len(raw) % 2].decode("utf-16-le", "replace"):
                 txt = raw.decode("utf-16-le", "replace").split("\0\0", 1)[0]
-                # an empty block is also what memory being replaced reads as (zeros): accepted only when two reads
-                # in a row agree (review W6b-1 M4), so a starting process is not taken as marker-less
-                if not txt.strip("\0") and not empty_once:
-                    empty_once = True
+                # an empty block is also what memory being replaced reads as (zeros), so an empty read is accepted at
+                # once only when the recorded size says empty (a real empty block is 4 bytes), else only when a second
+                # read 5 ms later of the same block agrees (review W6b-1 M4, r2 N3)
+                if not txt.strip("\0") and envn > 4 and empty_once != (envp, envn):
+                    empty_once = (envp, envn)
                     why.append(("empty", envp, envn, 0))
                     time.sleep(0.005)                              # the confirming read comes a moment later
                     continue
                 out["env"] = b"\0".join(v.encode("utf-8", "replace") for v in txt.split("\0") if v) + b"\0"
                 return out
-            empty_once = False
+            empty_once = None
             why.append(("read-none" if raw is None else f"no-end:{len(raw)}", envp, envn, ctypes.get_last_error()))
         _note("params" if out is None else "env", why)
         return out

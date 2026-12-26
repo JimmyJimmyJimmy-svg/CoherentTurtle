@@ -36,7 +36,14 @@ internal sealed class WatchWindow : Window
         var ico = System.IO.Path.Combine(assets, "turtle.ico");
         if (File.Exists(ico)) AppWindow.SetIcon(ico);
         if (AppWindow.Presenter is OverlappedPresenter p) { p.IsMaximizable = false; p.IsMinimizable = true; }
-        AppWindow.Closing += (_, a) => { if (!quitting) { a.Cancel = true; AppWindow.Hide(); m.StopLive(); } };
+        AppWindow.Closing += (_, a) =>
+        {
+            if (quitting) return;
+            a.Cancel = true;
+            dialog?.Hide();                    // a question asked here does not stay open on a hidden window
+            AppWindow.Hide();
+            m.StopLive();
+        };
         AutomationProperties.SetAutomationId(body, "watch-window");
         AutomationProperties.SetName(body, "Watch");
         AutomationProperties.SetAutomationId(technical, "watch-technical");
