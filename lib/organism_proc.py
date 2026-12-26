@@ -727,7 +727,7 @@ class _Ps(_Darwin):
 # ====================================================================== windows (lib/win/winproc.py)
 class _Windows:
     """Windows: answers from lib/win/winproc.py; uid = the owner's SID string; pgid = Turtle process groups (Job
-    Objects, winjobs.py). The snapshot has no exited-but-held processes, so procs() never shows state "Z"."""
+    Objects, winjobs.py; -1 = in none). The snapshot has no exited-but-held processes, so procs() never shows state "Z"."""
     name = "windows"
 
     def __init__(self):
@@ -744,9 +744,8 @@ class _Windows:
             u = self.W.sid(pid)
             if not all_users and (u is None or u != self.W.ME):
                 continue
-            pr = self.W.params(pid)
-            av = self.W.split_cmdline(pr["cmdline"]) if pr else None
-            out[pid] = {"pid": pid, "ppid": pp, "pgid": groups.get(pid, pid), "uid": u, "state": "R",
+            av = self.W.split_cmdline(self.W.cmdline(pid))
+            out[pid] = {"pid": pid, "ppid": pp, "pgid": groups.get(pid, self.J.NO_GROUP), "uid": u, "state": "R",
                         "argv": av if av else [name]}
         return out
 
@@ -754,8 +753,15 @@ class _Windows:
         return [p for p in self.W.snapshot() if p not in (0, 4)]
 
     def argv(self, pid):
-        pr = self.W.params(pid)
-        return self.W.split_cmdline(pr["cmdline"]) if pr else None
+        return self.W.split_cmdline(self.W.cmdline(pid))
+
+    def group_members(self, pgid_):
+        """Straight from the group's job (no full process scan)."""
+        h = self.J.open_job(pgid_) if pgid_ > 0 else None
+        if h is None:
+            return []
+        self.J.CloseHandle(h)
+        return [p for p in self.J.members(pgid_) if self.W.state(p) == "R"]
 
     def environ(self, pid):
         pr = self.W.params(pid)
@@ -918,6 +924,8 @@ def has_lock_table() -> bool:
 
 def group_members(pgid_: int) -> list[int]:
     """Live (non-zombie) processes in a process group, any user this account can see."""
+    if _IMPL.name == "windows":
+        return _IMPL.group_members(pgid_)
     return [p for p, q in procs(all_users=True).items() if q["pgid"] == pgid_ and q["state"] != "Z"]
 
 

@@ -474,7 +474,7 @@ from pathlib import Path
 fd, kit, root, turn = int(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4]
 if os.name == "nt":                 # Windows passes the pipe's handle, not a descriptor number
     import msvcrt
-    fd = msvcrt.open_osfhandle(fd, os.O_RDONLY)
+    fd = msvcrt.open_osfhandle(fd, os.O_RDONLY | os.O_BINARY)
 sys.path.insert(0, os.path.join(kit, "core", "turtle"))
 import slot                         # now: an app update may replace the bundle before the console dies
 got = b""

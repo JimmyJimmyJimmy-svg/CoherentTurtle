@@ -171,7 +171,13 @@ def _ustr(hp, addr: int) -> str | None:
     return None if data is None else data.decode("utf-16-le", "replace")
 
 
-def params(pid: int) -> dict | None:
+def cmdline(pid: int) -> str | None:
+    """Only the command line (no environment read)."""
+    pr = params(pid, env=False)
+    return pr["cmdline"] if pr else None
+
+
+def params(pid: int, env: bool = True) -> dict | None:
     """{cmdline, cwd, env(bytes)} from the process's parameter block, or None (gone, other user, protected)."""
     hp = _open(pid, QUERY | VM_READ)
     if not hp:
@@ -185,11 +191,13 @@ def params(pid: int) -> dict | None:
             return None
         cwd = _ustr(hp, pp + 0x38)                                 # CurrentDirectory.DosPath
         cmd = _ustr(hp, pp + 0x70)                                 # CommandLine
-        envp, envn = _ptr(hp, pp + 0x80), _ptr(hp, pp + 0x3F0)     # Environment, EnvironmentSize
-        env = _read(hp, envp, min(envn or 0, 1 << 22)) if envp and envn else None
         out = {"cmdline": cmd, "cwd": cwd.rstrip("\\") if cwd and len(cwd) > 3 else cwd, "env": None}
-        if env is not None:
-            txt = env.decode("utf-16-le", "replace").split("\0\0", 1)[0]
+        if not env:
+            return out
+        envp, envn = _ptr(hp, pp + 0x80), _ptr(hp, pp + 0x3F0)     # Environment, EnvironmentSize
+        raw = _read(hp, envp, min(envn or 0, 1 << 22)) if envp and envn else None
+        if raw is not None:
+            txt = raw.decode("utf-16-le", "replace").split("\0\0", 1)[0]
             out["env"] = b"\0".join(v.encode("utf-8", "replace") for v in txt.split("\0") if v) + b"\0"
         return out
     finally:
@@ -260,10 +268,14 @@ def memory() -> dict:
 
 
 def boot_id() -> str:
-    b = (ctypes.c_byte * 48)()
-    if NtQSI(3, b, 48, None) < 0:                              # SystemTimeOfDayInformation: BootTime first
+    """The boot's start in seconds: SystemTimeOfDayInformation BootTime minus BootTimeBias (the kernel moves BootTime
+    when the clock is set; the bias undoes that). Limit: Fast Startup resumes the same boot after every process ended."""
+    b = (ctypes.c_ubyte * 48)()
+    if NtQSI(3, b, 48, None) < 0:                              # BootTime @0, BootTimeBias @32 (ULONGLONG)
         return ""
-    return "win-" + str(int.from_bytes(bytes(x & 0xFF for x in b[0:8]), "little"))
+    raw = bytes(b)
+    t = int.from_bytes(raw[0:8], "little", signed=True) - int.from_bytes(raw[32:40], "little")
+    return "win-" + str(t // 10_000_000)
 
 
 def tcp_listeners() -> list[tuple[int, bool, int]]:

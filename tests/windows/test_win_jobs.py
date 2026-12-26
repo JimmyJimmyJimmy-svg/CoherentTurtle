@@ -2,7 +2,7 @@
 
 What the toolkit relies on, measured, not assumed: a start_new_session child and everything it starts are one group from
 their first instruction; killpg ends all of it; the group outlives its leader while a member runs and disappears with
-its last member (keeper); groups nest; a process in no group is a group of one; organism_proc answers (environment
+its last member (keeper); a new session leaves the caller's group; a process in no group has pgid -1; organism_proc answers (environment
 marker, argv, cwd, parent, start token, zombie state, ports, file holders) and the slot finds and sweeps a marked
 process. Skips on other systems. Run with the toolkit's pinned Windows Python (seedling-win.pth loads lib/win).
 """
@@ -86,6 +86,22 @@ class WinJobs(unittest.TestCase):
         self.assertEqual(os.killpg.__module__, "winjobs")
         self.assertEqual(subprocess.Popen._execute_child.__module__, "seedling_win")
 
+    def test_signal_names(self):
+        self.assertEqual(signal.SIGKILL, 9)
+        self.assertEqual(signal.SIGHUP, signal.SIGBREAK)
+        old = signal.signal(signal.SIGHUP, lambda *a: None)          # a real handler can be installed
+        signal.signal(signal.SIGHUP, old)
+        a = subprocess.Popen([PY, "-c", "import time; time.sleep(60)"])
+        b = subprocess.Popen([PY, "-c", "import time; time.sleep(60)"])
+        c = subprocess.Popen([PY, "-c", "import time; time.sleep(60)"])
+        self.procs += [a, b, c]
+        os.kill(a.pid, signal.SIGKILL)
+        b.send_signal(signal.SIGKILL)
+        c.send_signal(signal.SIGHUP)
+        self.assertEqual(a.wait(10), 9)
+        self.assertIsNotNone(b.wait(10))
+        self.assertIsNotNone(c.wait(10))
+
     def test_group_from_first_instruction(self):
         # the child's very first statement asks for its own group: it must already lead one (created suspended,
         # assigned, then resumed: no window where it runs outside the group)
@@ -94,13 +110,10 @@ class WinJobs(unittest.TestCase):
         self.assertEqual(r.stdout.strip(), "True", r.stderr)
 
     def test_plain_popen_unchanged(self):
-        r = subprocess.run([PY, "-c", "import os; print(os.getpgid(0) == os.getpid())"], capture_output=True,
-                           text=True, timeout=60)
-        self.assertEqual(r.stdout.strip(), "True", r.stderr)       # in no group: a group of one, like before
         p = subprocess.Popen([PY, "-c", "import time; time.sleep(60)"])
         self.procs.append(p)
-        self.assertEqual(os.getpgid(p.pid), p.pid)
-        self.assertIsNone(self.J.open_job(p.pid))                  # but no group was made for it
+        self.assertNotEqual(os.getpgid(p.pid), p.pid)              # leads no group: callers use os.kill on it
+        self.assertIsNone(self.J.open_job(p.pid))                  # no group was made for it
 
     def test_killpg_ends_whole_tree(self):
         p, k = self.tree()
@@ -132,30 +145,92 @@ class WinJobs(unittest.TestCase):
         self.assertIn(p.pid, self.J.groups())                      # found by name even with the leader gone
         self.assertEqual(self.J.table().get(k), p.pid)
 
-    def test_nested_groups(self):
+    def test_measure_environment(self):
+        import ctypes
+        b = ctypes.c_int()
+        ctypes.windll.kernel32.IsProcessInJob(ctypes.c_void_p(-1), None, ctypes.byref(b))
+        print(f"\n[measured] test process in a job: {bool(b.value)}; breakaway allowed: {self.J.breakaway_ok()}")
+
+    def test_new_session_leaves_callers_group(self):
         inner = os.path.join(self.d, "inner")
         extra = ("q=subprocess.Popen([sys.executable,'-c','import time; time.sleep(120)'], start_new_session=True)\n"
                  f"open(r'{inner}','w').write(str(q.pid))")
         p, k = self.tree(extra=extra)
         self.assertTrue(wait_for(lambda: os.path.exists(inner) and Path(inner).read_text()))
         q = int(Path(inner).read_text())
-        self.assertEqual(os.getpgid(q), q)                         # innermost group
-        self.assertIn(q, self.J.members(p.pid))                    # and inside the outer one
-        os.killpg(p.pid, signal.SIGKILL)                           # ending the outer group ends the inner one
-        self.assertTrue(wait_for(lambda: gone(q) and gone(k)))
+        self.addCleanup(lambda: os.killpg(q, signal.SIGKILL) if not gone(q) else None)
+        self.assertEqual(os.getpgid(q), q)                         # leads its own group either way
+        os.killpg(p.pid, signal.SIGKILL)
+        self.assertTrue(wait_for(lambda: gone(k)))
+        if self.J.breakaway_ok():                                  # POSIX: setsid left the caller's group
+            self.assertNotIn(q, self.J.members(p.pid))
+            time.sleep(1)
+            self.assertFalse(gone(q), "a new session died with the group it left")
+        else:                                                      # a foreign job refuses breakaway: nested
+            self.assertTrue(wait_for(lambda: gone(q)))
+
+    def test_group_of_exited_leader_without_members_vanishes(self):
+        # leader starts a new session and exits: its own group must not be kept alive by that session or a keeper
+        inner = os.path.join(self.d, "inner2")
+        code = ("import subprocess,sys\n"
+                "q=subprocess.Popen([sys.executable,'-c','import time; time.sleep(120)'], start_new_session=True)\n"
+                f"open(r'{inner}','w').write(str(q.pid))\n")
+        p = subprocess.Popen([PY, "-c", code], start_new_session=True)
+        self.procs.append(p)
+        p.wait(60)
+        q = int(Path(inner).read_text())
+        self.addCleanup(lambda: os.killpg(q, signal.SIGKILL) if not gone(q) else None)
+        if self.J.breakaway_ok():
+            self.assertTrue(wait_for(lambda: self.J.open_job(p.pid) is None, 15), "group kept after its last member")
+        else:
+            self.assertEqual(self.J.members(p.pid), [q])           # nested; the inner keeper is never listed
+
+    def test_setsid_group_vanishes_after_exit(self):
+        r = subprocess.run([PY, "-c", "import os; os.setsid(); print(os.getpid())"], capture_output=True, text=True,
+                           timeout=60)
+        pid = int(r.stdout.strip())
+        self.assertTrue(wait_for(lambda: self.J.open_job(pid) is None, 15), "setsid group outlived its only process")
+
+    def test_join_before_first_instruction(self):
+        # cmd /c exit lives a few milliseconds: if it ran before joining, the join would find it gone and Popen raise
+        p, k = self.tree()
+        for _ in range(40):
+            subprocess.run(["cmd.exe", "/c", "exit"], process_group=p.pid, timeout=30)
+        h = self.J.open_job(p.pid)
+        buf = (__import__("ctypes").c_ubyte * 48)()
+        self.assertTrue(self.J.QueryInformationJobObject(h, 1, buf, 48, None))
+        self.J.CloseHandle(h)
+        self.assertGreaterEqual(int.from_bytes(bytes(buf[36:40]), "little"), 42)    # TotalProcesses
+
+    def test_failure_after_create_ends_child(self):
+        flag = os.path.join(self.d, "ran")
+        orig = self.J.make_group
+
+        def boom(*a):
+            raise OSError(5, "forced")
+        self.J.make_group = boom
+        try:
+            with self.assertRaises(OSError):
+                subprocess.Popen([PY, "-c", f"open(r'{flag}','w').write('x')"], start_new_session=True)
+        finally:
+            self.J.make_group = orig
+        time.sleep(2)
+        self.assertFalse(os.path.exists(flag), "the child ran although its group could not be made")
 
     def test_ungrouped_and_missing(self):
         self.assertEqual(os.getpgid(0), os.getpgid(os.getpid()))
         p = subprocess.Popen([PY, "-c", "import time; time.sleep(60)"])
         self.procs.append(p)
-        os.killpg(p.pid, 0)                                        # a group of one exists while it runs
-        os.killpg(p.pid, signal.SIGTERM)
-        p.wait(10)
-        dead = p.pid
-        with self.assertRaises(ProcessLookupError):
-            os.killpg(dead, 0)
+        self.assertEqual(os.getpgid(p.pid), self.J.NO_GROUP)
+        with self.assertRaises(ProcessLookupError):                # POSIX: no group with that id -> ESRCH
+            os.killpg(p.pid, signal.SIGTERM)
+        self.assertIsNone(p.poll())                                # and the lone process was not touched
         with self.assertRaises(OSError):
-            os.killpg(-5, signal.SIGTERM)
+            os.killpg(self.J.NO_GROUP, signal.SIGTERM)             # never "the caller's group"
+        p.kill()
+        p.wait(10)
+        with self.assertRaises(ProcessLookupError):
+            os.getpgid(999999999)
 
     def test_setsid_and_process_group(self):
         code = ("import os,subprocess,sys\n"
@@ -235,6 +310,21 @@ class WinProc(unittest.TestCase):
         port = int(p.stdout.readline())
         self.assertIn(port, self.P.listening_ports())
         self.assertEqual(self.P.port_pids(port), [p.pid])
+
+    def test_ports_ipv6(self):
+        code = ("import socket,sys,time\ns=socket.socket(socket.AF_INET6); s.bind(('::1',0)); s.listen()\n"
+                "print(s.getsockname()[1], flush=True); time.sleep(60)\n")
+        p = self.child(code, stdout=subprocess.PIPE, text=True)
+        port = int(p.stdout.readline())
+        self.assertIn(port, self.P.listening_ports())
+        self.assertEqual(self.P.port_pids(port), [p.pid])
+
+    def test_group_members_fast_path(self):
+        p = self.child("import time; time.sleep(60)", start_new_session=True)
+        self.assertEqual(self.P.group_members(p.pid), [p.pid])
+        q = self.child("import time; time.sleep(60)")
+        self.assertEqual(self.P.group_members(q.pid), [])          # leads no group
+        self.assertEqual(self.P.procs()[q.pid]["pgid"], -1)
 
     def test_fd_holders(self):
         f = os.path.join(self.d, "held")

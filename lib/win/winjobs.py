@@ -6,17 +6,21 @@ start_new_session there and has no os.killpg. This module gives the same meaning
 
   group      a Job Object named Local\\seedling-pg-<leader pid>. A process joins it before its first instruction runs
              (it is created suspended, assigned, then resumed), and everything it starts joins too (Windows puts a
-             child in its parent's jobs; no limit allows breaking away). Groups nest: a group started inside another
-             group is also inside the outer one, so ending the outer group ends both.
+             child in its parent's jobs). A new session leaves the caller's groups as on POSIX (the child is created
+             with CREATE_BREAKAWAY_FROM_JOB; every seedling group allows it). Where a job made by something else
+             refuses breakaway (measured once: breakaway_ok), new groups nest inside the caller's: ending the outer
+             group then ends the inner one too (the one difference from POSIX, and only there).
   keeper     a small process (jobkeep.py) holding the job and the leader's process handle until the job's last process
              has exited. As on POSIX, the group outlives its leader while any member runs, and the leader's pid cannot
              be reused while the group exists (Windows never reuses the id of a process someone still holds). The
-             keeper is started by the creator, so it is inside the creator's own groups (never inside the new group);
-             it uses no CPU (it waits on the job's completion port) and exits by itself.
+             keeper starts before anything joins the group and breaks away from the creator's groups where allowed
+             (members() leaves keepers out where not); it uses no CPU (it waits on the job's completion port) and
+             exits by itself.
   killpg     TerminateJobObject (every member, at once). Windows has no SIGTERM a program can catch: every signal but
              0 ends the group immediately, exit code = the signal number (as Python's os.kill does on Windows).
-  getpgid    the innermost group the process is in; a process in no group is a group of one (its own pid), so the
-             callers' rule "leads a group -> killpg, else kill" never reaches beyond the process itself.
+  getpgid    the innermost group the process is in; a process in no group gets -1 (NO_GROUP), so the callers' rule
+             "leads a group -> killpg, else kill" signals it alone, and killpg(-1) is refused. killpg on a pid that
+             leads no group is ESRCH, as on POSIX (never a lone process: its pid may have been reused).
 
 Stdlib + ctypes only. Imported on Windows only (seedling_win, organism_proc).
 """
@@ -107,14 +111,22 @@ def active(h) -> int:
 
 
 def members(pgid: int) -> list[int]:
-    """Live processes of group pgid ([] if the group does not exist)."""
+    """Live processes of group pgid ([] if the group does not exist), keepers left out: where breakaway is refused
+    (a foreign job around us) a keeper stays in its creator's groups, but it is bookkeeping, not work."""
     h = open_job(pgid)
     if not h:
         return []
     try:
-        return job_pids(h)
+        ps = job_pids(h)
     finally:
         CloseHandle(h)
+    return [p for p in ps if not _is_keeper(p)]
+
+
+def _is_keeper(pid: int) -> bool:
+    import winproc
+    cl = winproc.cmdline(pid) or ""
+    return "jobkeep.py" in cl and " -I -S -B " in cl
 
 
 def in_job(hproc, job) -> bool:
@@ -202,53 +214,101 @@ def table(candidates=None) -> dict[int, int]:
     return {p: g for p, (_, g) in best.items()}
 
 
+NO_GROUP = -1
+
+
 def pgid_of(pid: int) -> int:
-    """POSIX getpgid on Windows: the innermost group holding pid, else pid itself (a group of one)."""
+    """POSIX getpgid on Windows: the innermost group holding pid, else NO_GROUP (-1). Callers' rule "leads a group ->
+    killpg, else kill" then signals such a process alone, and killpg(-1) is refused (EINVAL), never the caller's."""
     if pid == 0:
         pid = os.getpid()
-    return table([pid]).get(pid, pid)
+    return table([pid]).get(pid, NO_GROUP)
 
 
 # ---------------------------------------------------------------- making a group
-def _keeper(job, leader_h, leader_pid: int) -> None:
-    """Start jobkeep.py holding duplicates of the job and the leader's handle (the creator closes its own)."""
+CREATE_BREAKAWAY_FROM_JOB = 0x01000000
+LIMIT_BREAKAWAY_OK = 0x800
+SetInformationJobObject = _fn(_k32, "SetInformationJobObject", [H, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD])
+_breakaway: "bool | None" = None
+
+
+def breakaway_ok() -> bool:
+    """Can a process started from here leave this process's jobs (CREATE_BREAKAWAY_FROM_JOB)? Every seedling group
+    allows it (POSIX: setsid leaves the caller's group); a job made by something else (a CI runner, W3 confinement)
+    may not, and then new sessions stay inside it. Measured once per process with a suspended child that is ended
+    at once; setsid() measures again."""
+    global _breakaway
+    if _breakaway is None:
+        import _winapi
+        try:
+            hp, ht, _pid, _tid = _winapi.CreateProcess(sys.executable, None, None, None, False,
+                                                     CREATE_SUSPENDED | CREATE_BREAKAWAY_FROM_JOB | CREATE_NO_WINDOW,
+                                                     None, None, subprocess.STARTUPINFO())
+        except OSError:
+            _breakaway = False
+        else:
+            TerminateProcess(hp, 0)
+            _winapi.CloseHandle(ht)
+            _winapi.CloseHandle(hp)
+            _breakaway = True
+    return _breakaway
+
+
+def detach_flags() -> int:
+    """creationflags for a child that must not stay in this process's groups (new session, keeper)."""
+    return CREATE_BREAKAWAY_FROM_JOB if breakaway_ok() else 0
+
+
+def _start_keeper(leader_pid: int):
+    """jobkeep.py, outside the new group (started before anything joins it) and out of the creator's own groups where
+    breakaway is allowed. It waits for the handles line (_hand_over) before it looks at the job."""
     kp = Path(__file__).with_name("jobkeep.py")
     env = {k: v for k, v in os.environ.items() if k.upper() in ("SYSTEMROOT", "WINDIR", "TEMP", "TMP", "PATH")}
-    p = subprocess.Popen([sys.executable, "-I", "-S", "-B", str(kp), str(leader_pid)], stdin=subprocess.PIPE,
-                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env, close_fds=True,
-                    creationflags=CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP, cwd=os.path.dirname(str(kp)))
-    try:
-        hs = []
-        for src in (job, leader_h):
-            t = H()
-            if not DuplicateHandle(GetCurrentProcess(), src, int(p._handle), ctypes.byref(t), 0, False,
-                                   DUPLICATE_SAME_ACCESS):
-                raise _err("hand the group to its keeper")
-            hs.append(t.value or 0)
-        p.stdin.write(f"{hs[0]} {hs[1]}\n".encode())
-        p.stdin.close()
-    except BaseException:
-        p.kill()
-        raise
+    return subprocess.Popen([sys.executable, "-I", "-S", "-B", str(kp), str(leader_pid)], stdin=subprocess.PIPE,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env, close_fds=True,
+                            creationflags=CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP | detach_flags(),
+                            cwd=os.path.dirname(str(kp)))
+
+
+def _hand_over(p, job, leader_h) -> None:
+    hs = []
+    for src in (job, leader_h):
+        t = H()
+        if not DuplicateHandle(GetCurrentProcess(), src, int(p._handle), ctypes.byref(t), 0, False,
+                               DUPLICATE_SAME_ACCESS):
+            raise _err("hand the group to its keeper")
+        hs.append(t.value or 0)
+    p.stdin.write(f"{hs[0]} {hs[1]}\n".encode())
+    p.stdin.close()
     p.returncode = 0          # never waited for: it ends by itself when the group is empty (no ResourceWarning)
 
 
 def make_group(hproc, pid: int) -> None:
-    """Put a (suspended or own) process in a new group led by pid and start its keeper. Raises OSError; the caller
-    decides what happens to the process (Popen ends it: a process outside its group could not be stopped)."""
+    """Put a (suspended or own) process in a new group led by pid, with its keeper. Raises OSError; the caller decides
+    what happens to the process (Popen ends it: a process outside its group could not be stopped)."""
     ctypes.set_last_error(0)
     job = CreateJobObjectW(None, name(pid))
     if not job:
         raise _err("create the process group")
+    keeper = None
     try:
         if ctypes.get_last_error() == ERROR_ALREADY_EXISTS:
             if in_job(hproc, job):     # already leads it (setsid twice): POSIX EPERM
                 raise PermissionError(errno.EPERM, "already a process group leader", None)
             raise OSError(errno.EEXIST, f"a process group {pid} already exists", None)
+        lim = (ctypes.c_ubyte * 64)()                       # JOBOBJECT_BASIC_LIMIT_INFORMATION, LimitFlags at 16
+        lim[16:20] = list(LIMIT_BREAKAWAY_OK.to_bytes(4, "little"))
+        if not SetInformationJobObject(job, 2, lim, 64):
+            raise _err("set up the process group")
+        keeper = _start_keeper(pid)                         # before anything joins: never a member of this group
         if not AssignProcessToJobObject(job, hproc):
             raise _err("join the process group")
-        _keeper(job, hproc, pid)
+        _hand_over(keeper, job, hproc)
+        keeper = None
     finally:
+        if keeper is not None:
+            keeper.kill()
+            keeper.returncode = 0
         CloseHandle(job)
 
 
@@ -260,34 +320,26 @@ def resume(hproc) -> None:
 
 def setsid() -> int:
     """os.setsid on Windows: this process leads a new group (processes it already started stay where they are)."""
+    global _breakaway
     me = os.getpid()
     make_group(GetCurrentProcess(), me)
+    _breakaway = None                  # now inside one more job: measure again
     return me
 
 
 def killpg(pgid: int, sig: int) -> None:
-    if pgid <= 0:
-        if pgid == 0:
-            pgid = pgid_of(0)
-        else:
-            raise OSError(errno.EINVAL, "Invalid argument", pgid)
+    """os.killpg: only a real group is signalled (POSIX ESRCH otherwise; never a lone pid, which may be reused)."""
+    if pgid == 0:
+        pgid = pgid_of(0)
+        if pgid < 0:
+            raise ProcessLookupError(errno.ESRCH, "this process is in no process group", 0)
+    if pgid < 0:
+        raise OSError(errno.EINVAL, "Invalid argument", pgid)
     h = open_job(pgid, JOB_QUERY | JOB_TERMINATE)
     if not h:
-        e = ctypes.get_last_error()
-        if e == 5:
+        if ctypes.get_last_error() == 5:
             raise PermissionError(errno.EPERM, "Operation not permitted", pgid)
-        # no such group: a live process that leads none is a group of one (pgid_of says so), anything else ESRCH
-        hp = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED | 0x1, False, pgid)    # PROCESS_TERMINATE
-        if not hp:
-            raise ProcessLookupError(errno.ESRCH, "No such process", pgid)
-        try:
-            if WaitForSingleObject(hp, 0) == 0:
-                raise ProcessLookupError(errno.ESRCH, "No such process", pgid)
-            if sig != 0 and not TerminateProcess(hp, sig):
-                raise _err("end the process")
-        finally:
-            CloseHandle(hp)
-        return
+        raise ProcessLookupError(errno.ESRCH, "No such process", pgid)
     try:
         if sig == 0:
             if not active(h):

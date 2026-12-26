@@ -27,9 +27,17 @@
    process_group=0) and ends the whole tree with os.killpg. Windows ignores start_new_session and has no killpg,
    getpgid or setsid. Here such a Popen child is created suspended, put in its own group (winjobs.py: a named Job
    Object that everything it starts joins too), then resumed, so nothing it runs is ever outside the group; if the group
-   cannot be made the child is ended and the Popen raises. process_group=N joins group N. os.killpg ends a group
-   (TerminateJobObject; there is no catchable SIGTERM on Windows), os.getpgid gives the innermost group (a process in
-   none is a group of one), os.setsid makes the calling process lead a new group, os.getpgrp = os.getpgid(0).
+   cannot be made the child is ended and the Popen raises. Like setsid it leaves the caller's groups (where breakaway
+   is allowed, winjobs.breakaway_ok) and gets no share of the caller's console (CREATE_NO_WINDOW: output still goes to
+   any redirected handle; with none, it is not shown). process_group=N joins group N. os.killpg ends a group
+   (TerminateJobObject; there is no catchable SIGTERM on Windows), os.getpgid gives the innermost group (-1 for a process in
+   none; killpg refuses -1 and any pid that leads no group), os.setsid makes the calling process lead a new group, os.getpgrp = os.getpgid(0).
+
+6. Signal names. Windows' signal module has no SIGKILL or SIGHUP; the toolkit names both (21 + 1 sites). SIGKILL is 9
+   (os.kill / os.killpg end the process or group, exit code 9); SIGHUP is SIGBREAK (Ctrl-Break and closing the
+   console arrive as it: the nearest thing to a hangup), so signal.signal(SIGHUP, h) installs a real handler.
+   Popen.send_signal(SIGKILL or SIGHUP) ends the child (Popen.kill), as those signals' default action does on POSIX;
+   Python's own send_signal raises ValueError for them.
 
 Flags this module does not know are refused (EINVAL) on its own paths rather than dropped. Opens with none of
 O_NOFOLLOW / O_APPEND go to Python's own os.open (plus O_BINARY). Limits: O_TRUNC is a separate step after the checks
@@ -251,7 +259,10 @@ if not hasattr(os, "O_NOFOLLOW"):
             join = winjobs.open_job(pg, winjobs.JOB_ASSIGN)
             if not join:
                 raise ProcessLookupError(errno.ESRCH, "No such process group", pg)
-        a[_I_FLAGS] = (a[_I_FLAGS] or 0) | winjobs.CREATE_SUSPENDED | winjobs.CREATE_NEW_PROCESS_GROUP
+        # suspended until it is in its group; out of the caller's groups (POSIX setsid/setpgid leave them); no console
+        # of the caller's (setsid drops the controlling terminal: closing the console window must not end it)
+        a[_I_FLAGS] = ((a[_I_FLAGS] or 0) | winjobs.CREATE_SUSPENDED | winjobs.CREATE_NEW_PROCESS_GROUP
+                       | winjobs.CREATE_NO_WINDOW | winjobs.detach_flags())
         try:
             _orig_exec(self, *a)
             try:
@@ -269,6 +280,9 @@ if not hasattr(os, "O_NOFOLLOW"):
                 winjobs.CloseHandle(join)
 
     def _getpgid(pid):
+        if pid > 0 and (h := winjobs.open_job(pid)):     # leads a group (also after exiting, while still held)
+            winjobs.CloseHandle(h)
+            return pid
         if pid != 0:
             try:
                 _kill(pid, 0)
@@ -279,6 +293,21 @@ if not hasattr(os, "O_NOFOLLOW"):
     def _setsid():
         winjobs.setsid()
 
+
+    import signal as _signal
+    if not hasattr(_signal, "SIGKILL"):
+        _signal.SIGKILL = 9
+    if not hasattr(_signal, "SIGHUP"):
+        _signal.SIGHUP = _signal.SIGBREAK
+    _orig_send = subprocess.Popen.send_signal
+
+    def _send_signal(self, sig):
+        if sig in (_signal.SIGKILL, _signal.SIGHUP):
+            self.kill()
+            return
+        _orig_send(self, sig)
+
+    subprocess.Popen.send_signal = _send_signal
     if _I_FLAGS is not None:
         subprocess.Popen._execute_child = _execute_child
     os.killpg = winjobs.killpg
@@ -292,6 +321,7 @@ def check() -> None:
     if os.name == "nt" and (getattr(os, "O_NOFOLLOW", 0) != _NOFOLLOW or os.open.__module__ != __name__
                             or os.kill.__module__ != __name__ or os.getpgid.__module__ != __name__
                             or getattr(getattr(os, "killpg", None), "__module__", "") != "winjobs"
+                            or getattr(__import__("signal"), "SIGKILL", None) != 9
                             or __import__("subprocess").Popen._execute_child.__module__ != __name__):
         raise SystemExit("the toolkit's Windows layer (lib/win/seedling_win.py) is not loaded: run the toolkit with its "
                          "own Python (.tools/python), which loads it at start")
