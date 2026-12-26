@@ -91,12 +91,12 @@ def list_dir(path: str) -> list[str]:
     return names
 
 
-def make_dir(name: str, sddl: str):
+def make_dir(path: str, sddl: str):
     sd = ctypes.c_void_p()
     if not adv.ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, 1, ctypes.byref(sd), None):
         raise OSError(f"sddl {ctypes.get_last_error()}")
     h = wintypes.HANDLE()
-    u = ustr(f"{BNO}\\{name}")
+    u = ustr(path)
     oa = OBJECT_ATTRIBUTES(ctypes.sizeof(OBJECT_ATTRIBUTES), None, ctypes.addressof(u), 0x40 | 0x80, sd, None)
     st = nt.NtCreateDirectoryObject(ctypes.byref(h), 0xF000F, ctypes.byref(oa))   # OBJ_CASE_INSENSITIVE|OPENIF
     k32.LocalFree(sd)
@@ -150,6 +150,15 @@ SCRIPT = ("echo hi; echo a | cat; x=$(echo sub); echo $x; ls / | head -3; "
           "\"$PY\" -c 'print(\"py ok\")'; echo end")
 
 
+def path_from_error(text: str) -> str | None:
+    import re
+    m = re.search(r"NtCreateDirectoryObject\((\\[^)]+)\)", text)
+    if not m:
+        return None
+    p = m.group(1)
+    return p if p.startswith("\\Sessions\\") else p     # \BaseNamedObjects\... (global) or a session path
+
+
 def main() -> int:
     bash = str(KIT / ".tools" / "git" / "usr" / "bin" / "bash.exe")
     py = str(KIT / ".tools" / "python" / "python.exe")
@@ -160,9 +169,11 @@ def main() -> int:
     R["names"] = names
     env = {"PY": py}
     R["A_plain"] = jailed(bash, [ks], SCRIPT, env)
-    if names:
+    target = path_from_error(R["A_plain"])
+    R["target"] = target
+    if target:
         for tag, sid in (("B_all_app_packages", "S-1-15-2-1"), ("C_kit_capability", ks)):
-            h = make_dir(names[0], f"D:(A;OICI;GA;;;{user})(A;OICI;GA;;;SY)(A;OICI;GA;;;{sid})")
+            h = make_dir(target, f"D:(A;OICI;GA;;;{user})(A;OICI;GA;;;SY)(A;OICI;GA;;;{sid})")
             if isinstance(h, str):
                 R[tag] = h
                 continue
@@ -187,10 +198,11 @@ def main() -> int:
                     except OSError:
                         shutil.copy2(Path(d) / f, dst / rel / f)
         b2 = str(dst / "usr" / "bin" / "bash.exe")
-        n2 = learn_name(b2)
-        R["D_names"] = n2
-        if n2:
-            h = make_dir(n2[0], f"D:(A;OICI;GA;;;{user})(A;OICI;GA;;;SY)(A;OICI;GA;;;S-1-15-2-1)")
+        a2 = jailed(b2, [ks], "echo hi", env)
+        t2 = path_from_error(a2)
+        R["D_target"] = t2
+        if t2:
+            h = make_dir(t2, f"D:(A;OICI;GA;;;{user})(A;OICI;GA;;;SY)(A;OICI;GA;;;S-1-15-2-1)")
             if isinstance(h, str):
                 R["D_copy"] = h
             else:
