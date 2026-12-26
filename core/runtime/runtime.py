@@ -118,7 +118,7 @@ def open_dir(path: Path, create: bool = False) -> int:
     process runs outside a task's sandbox, and a task can swap a folder in the organism tree for a link). Raises
     OSError when any component is a link or missing (and create is False)."""
     path = Path(os.path.abspath(path))
-    fd = os.open("/", DIRFLAGS)
+    fd = os.open(path.anchor or "/", DIRFLAGS)          # "/" on POSIX; the drive (C:\\) on Windows
     try:
         for part in path.parts[1:]:
             try:

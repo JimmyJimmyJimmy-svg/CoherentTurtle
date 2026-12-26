@@ -50,9 +50,18 @@
    for objects only their owner (with SYSTEM and Administrators, POSIX root) can use. Without this, every key and
    state file of the toolkit is readable by whoever the folder lets in, and every privacy check fails.
 
+9. dir_fd (winat.py). Python has no dir_fd on Windows; the toolkit walks trees a task could tamper with one folder at a
+   time (open with O_DIRECTORY | O_NOFOLLOW relative to the folder it holds) and acts on names inside it. Here a folder
+   opens as a descriptor (POSIX open(dir, O_RDONLY)); os.open / mkdir / stat / lstat / unlink / remove / rmdir /
+   rename / replace take dir_fd and resolve the name inside that folder object (NtCreateFile RootDirectory), and
+   os.listdir(fd) reads the held folder. os.O_DIRECTORY is a private bit: opening a file with it is ENOTDIR.
+   unlink/rename use POSIX semantics (the name goes or is replaced even while the file is open elsewhere). Names
+   relative to dir_fd may not contain '..' (EINVAL; NT does not interpret it).
+
 Flags this module does not know are refused (EINVAL) on its own paths rather than dropped. Opens with none of
 O_NOFOLLOW / O_APPEND go to Python's own os.open (plus O_BINARY). Limits: O_TRUNC is a separate step after the checks
-(not atomic with the open); dir_fd with these flags raises NotImplementedError (fails closed).
+(not atomic with the open). os.chmod with dir_fd and os.rename with only one of src_dir_fd / dst_dir_fd raise
+NotImplementedError (fail closed).
 """
 from __future__ import annotations
 
@@ -65,8 +74,10 @@ from ctypes import wintypes
 
 if os.name == "nt":
     import winacl
+    import winat
 
 _NOFOLLOW = 0x10000000          # unused by the C runtime's _O_* flags (highest of those is _O_OBTAIN_DIR 0x2000)
+_DIRECTORY = 0x20000000         # os.O_DIRECTORY here (item 9); also unused by the C runtime
 
 if not hasattr(os, "O_NOFOLLOW"):
     _k32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -117,7 +128,7 @@ if not hasattr(os, "O_NOFOLLOW"):
     _TEXT = getattr(os, "O_TEXT", 0x4000)
     _BINARY = getattr(os, "O_BINARY", 0x8000)
     _ACC = os.O_RDONLY | os.O_WRONLY | os.O_RDWR
-    _KNOWN = (_ACC | os.O_APPEND | os.O_CREAT | os.O_EXCL | os.O_TRUNC | _TEXT | _BINARY | _NOFOLLOW
+    _KNOWN = (_ACC | os.O_APPEND | os.O_CREAT | os.O_EXCL | os.O_TRUNC | _TEXT | _BINARY | _NOFOLLOW | _DIRECTORY
               | getattr(os, "O_NOINHERIT", 0) | getattr(os, "O_TEMPORARY", 0) | getattr(os, "O_SHORT_LIVED", 0)
               | getattr(os, "O_SEQUENTIAL", 0) | getattr(os, "O_RANDOM", 0))
 
@@ -130,7 +141,7 @@ if not hasattr(os, "O_NOFOLLOW"):
             return None
         return i.dwVolumeSerialNumber, i.nFileIndexHigh, i.nFileIndexLow
 
-    def _win_open(path, flags: int, mode: int, private: bool = False) -> int:
+    def _win_open(path, flags: int, mode: int, private: bool = False, root=None) -> int:
         nofollow = bool(flags & _NOFOLLOW)
         if flags & ~_KNOWN:
             raise OSError(errno.EINVAL, f"open flags 0x{flags & ~_KNOWN:x} are not supported here", path)
@@ -162,6 +173,9 @@ if not hasattr(os, "O_NOFOLLOW"):
             p = os.fsdecode(p)
 
         def create(extra: int):
+            if root is not None:                          # item 9: relative to an open folder (openat)
+                return winat.open_win32(root, p, access, disp, attrs, extra,
+                                        winacl.private_sd(False) if private else None, bool(flags & _DIRECTORY))
             sa = ctypes.byref(winacl.private_file_attributes()) if private else None   # list set as it is created
             hh = _CreateFileW(p, access, _SHARE_ALL, sa, disp, attrs | extra, None)
             if hh == _INVALID or hh is None:
@@ -192,9 +206,11 @@ if not hasattr(os, "O_NOFOLLOW"):
                 _CloseHandle(h)
                 h = h2
             if info.FileAttributes & _ATTR_DIRECTORY:
-                if acc != os.O_RDONLY:
+                if acc != os.O_RDONLY or c:
                     raise IsADirectoryError(errno.EISDIR, "Is a directory", p)
-                raise PermissionError(errno.EACCES, "Permission denied", p)   # what os.open does on a folder here
+                # a folder descriptor (POSIX open(dir, O_RDONLY)): usable as dir_fd, by os.listdir and os.fstat
+            elif flags & _DIRECTORY:
+                raise NotADirectoryError(errno.ENOTDIR, "Not a directory", p)
             fd = msvcrt.open_osfhandle(h, flags & (_ACC | os.O_APPEND | _TEXT))
             h = None                                     # owned by fd from here
             msvcrt.setmode(fd, _TEXT if flags & _TEXT else _BINARY)
@@ -212,10 +228,15 @@ if not hasattr(os, "O_NOFOLLOW"):
         if not flags & _TEXT:
             flags |= _BINARY
         private = bool(flags & os.O_CREAT) and winacl.is_private_mode(mode)
-        if not private and not flags & _NOFOLLOW and not (flags & os.O_APPEND and not flags & os.O_TRUNC):
-            return _orig_open(path, flags, mode, dir_fd=dir_fd)
         if dir_fd is not None:
-            raise NotImplementedError("dir_fd unavailable on this platform")
+            return _win_open(path, flags, mode, private, winat.handle_of(dir_fd))
+        if not private and not flags & (_NOFOLLOW | _DIRECTORY) and not (flags & os.O_APPEND
+                                                                           and not flags & os.O_TRUNC):
+            try:
+                return _orig_open(path, flags, mode)
+            except PermissionError:
+                if flags & _ACC != os.O_RDONLY or flags & os.O_CREAT or not os.path.isdir(path):
+                    raise
         return _win_open(path, flags, mode, private)
 
     # 8. private files and folders (winacl.py): modes without group/other bits are Windows access lists
@@ -241,11 +262,21 @@ if not hasattr(os, "O_NOFOLLOW"):
         return _with_mode(st, m & ~0o077) if priv else st
 
     def _stat(path, *, dir_fd=None, follow_symlinks=True):
-        st = _orig_stat(path, dir_fd=dir_fd, follow_symlinks=follow_symlinks)
+        if dir_fd is not None and not isinstance(path, int):
+            h = winat.open_entry(winat.handle_of(dir_fd), path, winat.FILE_READ_ATTRIBUTES | winat.READ_CONTROL,
+                                 follow_symlinks)
+            try:
+                fd = msvcrt.open_osfhandle(h, os.O_RDONLY)
+            except BaseException:
+                winat.CloseHandle(h)
+                raise
+            try:
+                return _fstat(fd)
+            finally:
+                os.close(fd)
+        st = _orig_stat(path, follow_symlinks=follow_symlinks)
         if isinstance(path, int):
             return _narrow(st, lambda: winacl.is_private_handle(msvcrt.get_osfhandle(path)))
-        if dir_fd is not None:
-            return st
         return _narrow(st, lambda: winacl.is_private_path(path))
 
     def _lstat(path, *, dir_fd=None):
@@ -256,9 +287,41 @@ if not hasattr(os, "O_NOFOLLOW"):
         return _narrow(st, lambda: winacl.is_private_handle(msvcrt.get_osfhandle(fd)))
 
     def _mkdir(path, mode=0o777, *, dir_fd=None):
+        if dir_fd is not None:
+            return winat.mkdir_at(winat.handle_of(dir_fd), path,
+                                  winacl.private_sd(True) if winacl.is_private_mode(mode) else None)
         # Python itself makes a 0o700 folder private on Windows (same list as winacl.PRIVATE_DIR); every other mode
         # without group/other bits means the same here
-        return _orig_mkdir(path, 0o700 if winacl.is_private_mode(mode) else mode, dir_fd=dir_fd)
+        return _orig_mkdir(path, 0o700 if winacl.is_private_mode(mode) else mode)
+
+    # 9. names relative to an open folder (winat.py: NtCreateFile with RootDirectory = the folder handle)
+    _orig_unlink, _orig_rmdir = os.unlink, os.rmdir
+    _orig_rename, _orig_replace, _orig_listdir = os.rename, os.replace, os.listdir
+
+    def _unlink(path, *, dir_fd=None):
+        if dir_fd is None:
+            return _orig_unlink(path)
+        return winat.remove_at(winat.handle_of(dir_fd), path, directory=False)
+
+    def _rmdir(path, *, dir_fd=None):
+        if dir_fd is None:
+            return _orig_rmdir(path)
+        return winat.remove_at(winat.handle_of(dir_fd), path, directory=True)
+
+    def _renamer(orig):
+        def _rename(src, dst, *, src_dir_fd=None, dst_dir_fd=None):
+            if src_dir_fd is None and dst_dir_fd is None:
+                return orig(src, dst)
+            if src_dir_fd is None or dst_dir_fd is None:
+                raise NotImplementedError("rename here needs both src_dir_fd and dst_dir_fd, or neither")
+            return winat.rename_at(winat.handle_of(src_dir_fd), src, winat.handle_of(dst_dir_fd), dst)
+        _rename.__name__ = orig.__name__
+        return _rename
+
+    def _listdir(path=None):
+        if isinstance(path, int):
+            return winat.listdir_handle(winat.handle_of(path))
+        return _orig_listdir(path) if path is not None else _orig_listdir()
 
     def _chmod(path, mode, *, dir_fd=None, follow_symlinks=True):
         _orig_chmod(path, mode, dir_fd=dir_fd, follow_symlinks=follow_symlinks)    # the read-only bit
@@ -304,6 +367,10 @@ if not hasattr(os, "O_NOFOLLOW"):
     os.O_NONBLOCK = 0
     os.open = _open
     os.mkdir, os.chmod = _mkdir, _chmod
+    os.O_DIRECTORY = _DIRECTORY
+    os.unlink = os.remove = _unlink
+    os.rmdir, os.listdir = _rmdir, _listdir
+    os.rename, os.replace = _renamer(_orig_rename), _renamer(_orig_replace)
     os.stat, os.lstat, os.fstat = _stat, _lstat, _fstat
     os.kill = _kill
 
@@ -398,7 +465,8 @@ def check() -> None:
     if os.name == "nt" and (getattr(os, "O_NOFOLLOW", 0) != _NOFOLLOW or os.open.__module__ != __name__
                             or os.kill.__module__ != __name__ or os.getpgid.__module__ != __name__
                             or os.stat.__module__ != __name__ or os.chmod.__module__ != __name__
-                            or os.mkdir.__module__ != __name__
+                            or os.mkdir.__module__ != __name__ or getattr(os, "O_DIRECTORY", 0) != _DIRECTORY
+                            or os.unlink.__module__ != __name__ or os.listdir.__module__ != __name__
                             or getattr(getattr(os, "killpg", None), "__module__", "") != "winjobs"
                             or getattr(__import__("signal"), "SIGKILL", None) != 9
                             or __import__("subprocess").Popen._execute_child.__module__ != __name__):

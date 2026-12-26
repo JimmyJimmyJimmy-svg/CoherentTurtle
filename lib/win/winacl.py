@@ -168,6 +168,10 @@ if os.name == "nt":
     _SD_DIR = _sd(PRIVATE_DIR)
     _SA_FILE = SECURITY_ATTRIBUTES(ctypes.sizeof(SECURITY_ATTRIBUTES), _SD_FILE, False)
 
+    def private_sd(is_dir: bool):
+        """The private list as a security descriptor pointer (NtCreateFile's OBJECT_ATTRIBUTES)."""
+        return (_SD_DIR if is_dir else _SD_FILE).value
+
     def private_file_attributes() -> "SECURITY_ATTRIBUTES":
         """For CreateFileW: a new file gets the private list as it is created."""
         return _SA_FILE
