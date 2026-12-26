@@ -78,7 +78,27 @@ def opener(url: str):
     return urllib.request.build_opener(*hs)
 
 
+def inside(url: str) -> str:
+    """The address a server on this machine has from where this process runs. Windows: a task runs in a jail
+    (lib/win/winjail.py) whose loopback cannot reach the PC's; the turtle forwards each server the task needs to a
+    port inside and says which in ORGANISM_JAIL_PORTS ({"<port outside>": <port inside>}). Elsewhere, and for any URL
+    that is not 127.0.0.1/localhost or whose port is not forwarded, the URL is returned as it is."""
+    raw = os.environ.get("ORGANISM_JAIL_PORTS")
+    if not raw or not is_local(url):
+        return url
+    try:
+        u = urllib.parse.urlsplit(url)
+        to = json.loads(raw).get(str(u.port))
+    except (ValueError, AttributeError):
+        return url
+    if not isinstance(to, int) or u.hostname == "::1":
+        return url
+    return urllib.parse.urlunsplit((u.scheme, f"127.0.0.1:{to}", u.path, u.query, u.fragment))
+
+
 def urlopen(req: urllib.request.Request, timeout: float):
+    if os.environ.get("ORGANISM_JAIL_PORTS"):
+        req.full_url = inside(req.full_url)
     return opener(req.full_url).open(req, timeout=timeout)
 _ENV_RE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$")
 

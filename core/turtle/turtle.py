@@ -2279,7 +2279,7 @@ class Loop:
         env.update(s.env())
         env.update({"ORGANISM_ROOT": str(root), "TURTLE_TICKET": ticket, "ORGANISM_VIA": "turtle",
                     "ORGANISM_ACTOR": "turtle", "ORGANISM_TURTLE_LIMITS": f"{limits['minutes']:.0f}m/{limits['steps']}",
-                    "PATH": f"{KIT / 'core' / 'turtle' / 'shims'}:{env.get('PATH', '')}"})
+                    "PATH": f"{KIT / 'core' / 'turtle' / 'shims'}{os.pathsep}{env.get('PATH', '')}"})
         cmd = [*launch.organism(KIT), "water", mid, "--task-file", str(tf), "--wait"]
         move_mesh_home(root)       # 0.1.8-test.6: the mesh keys leave the turtle folder before any task runs there
         # Claude Code signed in with an account keeps that sign-in in the Keychain: only those sessions may reach it
@@ -2357,9 +2357,11 @@ class Loop:
         if tap:         # the live view sees the answer as it is written; the session's requests pass unchanged
             env["ORGANISM_OPEN_TAP"] = tap["url"]
         spfx = scope_prefix(root)
+        # Windows (W4c): the turn runs in a jail of its own (core/turtle/winturn.py), the counterpart of the Mac sandbox
+        jailed = os.name == "nt" and str(cfg.get("sandbox", "on")) != "off"
         t_start = time.time()
         cur.update(status="RUNNING", started_at=oc.utc_now(), started_epoch=time.time(), scope="systemd" if spfx else "unavailable",
-                   sandbox=bool(sbx))
+                   sandbox=bool(sbx) or jailed)
         save_cur(self.root, cur)
         st = self.stats()       # review S13: re-read; ensure_model may have taken minutes since step() read it
         for r in c["refs"]:     # remember what was offered: age counts from here; stuck after max_gives
@@ -2390,8 +2392,20 @@ class Loop:
         except Exception:      # noqa: BLE001
             cur["served_owner"] = True
         immune.turn_started(root, tid, mid)
-        p = subprocess.Popen(spfx + cmd, env=env, pass_fds=s.inherit, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                             stdin=subprocess.DEVNULL, start_new_session=True, cwd=str(root))
+        if jailed:
+            import winturn
+            fwd = {_own_engine_port(root), self.proxy.port if self.proxy else None}
+            for u in ((tap or {}).get("url"), _turn_endpoint_url(root, c["pipe"])):
+                if u and model_probe.is_local(u):
+                    fwd.add(urllib.parse.urlsplit(u).port)
+            p = winturn.start(root, self.s, KIT, slotmod.org_id(root), spfx + cmd, env,
+                              [f["path"] for f in access.folders(self.s)], sorted(x for x in fwd if x),
+                              internet=not net_locked)
+            cur["jail_ports"] = p.ports
+        else:
+            p = subprocess.Popen(spfx + cmd, env=env, pass_fds=s.inherit, stdout=subprocess.PIPE,
+                                 stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True,
+                                 cwd=str(root))
         if self.lineage:
             self.lineage.add_group(p.pid)       # macOS: also what the session starts and leaves at once (D8)
         cur["water_pid"] = p.pid
@@ -2405,6 +2419,8 @@ class Loop:
             rc = self.watch(p, cur, cfg, limits, meter, t_start)
         finally:
             stop_tap(tap)
+            if jailed:             # the turn's job ends with it (its own servers too, like the leftover sweep)
+                p.close()
         th.join(timeout=5)
         cur["water_out"] = out_buf[-6:]
         try:      # review S6: the slot stays held until the turn's leftovers are swept and its scope is stopped
@@ -2546,7 +2562,10 @@ class Loop:
                 kill_after = min(kill_after, time.time() - stopping + 90)
             if stopping and time.time() - stopping > kill_after:
                 try:
-                    os.killpg(p.pid, signal.SIGKILL)
+                    if hasattr(p, "jail"):      # Windows: the turn's whole job (winturn.Turn)
+                        p.kill()
+                    else:
+                        os.killpg(p.pid, signal.SIGKILL)
                 except OSError:
                     pass
                 stop_scope(root)
@@ -2725,7 +2744,7 @@ class Loop:
                "tokens_out": meter.tout if meter else None, "sleep_polls": meter.sleeps if meter else None,
                "leftovers_killed": len(leftovers), "i1_violations": cur.get("i1_violations", []),
                "memory": {**(cur.get("memory") or {}), "loop_rss_mb": machine.self_rss_mb()},
-               "scope": cur.get("scope"), "safe_mode": cur.get("made_safe")}
+               "scope": cur.get("scope"), "safe_mode": cur.get("made_safe"), "sandbox": cur.get("sandbox")}
         tf = self.turn_files(cur, log, prog.get("sample") or [])
         rec.update(main=tf.get("main"), main_kind=tf.get("main_kind"), files=tf.get("files"))
         # the record first (idempotent by turn id), then DONE: a crash in between re-appends on restart (F23)
@@ -3218,6 +3237,16 @@ def swap_used_mb() -> float | None:
     if not m:
         return None
     return float(m.group(1)) * {"K": 1 / 1024, "M": 1, "G": 1024}[m.group(2)]
+
+
+def _turn_endpoint_url(root: Path, pipe: str) -> str:
+    """The model server address this turn's pipe uses ('' when none or unreadable)."""
+    try:
+        e = env_values(root)
+        _n, ep = cost.endpoint(root, pipe, e)
+        return ep.get("base_url") or e.get(ep.get("base_url_env") or "", "") or ""
+    except Exception:      # noqa: BLE001
+        return ""
 
 
 def _own_engine_port(root: Path) -> int | None:

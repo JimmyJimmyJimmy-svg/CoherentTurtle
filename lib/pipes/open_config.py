@@ -46,6 +46,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from open_limits import output_cap  # noqa: E402
 import context_budget  # noqa: E402
+import model_probe  # noqa: E402
+# Windows: inside a task's jail the PC's loopback servers are reached through forwarded ports (model_probe.inside)
+base = model_probe.inside(base)
 # The session's context budget (owner 2026-12-14): the context the engine actually loaded (asked from the engine; the
 # launch setting when it does not say) minus a buffer (ORGANISM_CONTEXT_BUFFER, default 10%). OpenCode is told that
 # budget as the model's context, so prompt, reads, tool output and answers fit inside it in both run modes.

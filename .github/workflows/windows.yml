@@ -18,7 +18,9 @@ concurrency:
 jobs:
   baseline:
     runs-on: windows-latest
-    timeout-minutes: 120
+    timeout-minutes: 240
+    env:
+      PYTHONUTF8: "1"      # the toolkit's Windows layer requires Python's UTF-8 mode (bin/organism.py sets it too)
     defaults:
       run:
         shell: pwsh
@@ -66,6 +68,7 @@ jobs:
       - name: Windows gates (tests/windows/test_*.py must pass)
         env:
           W3_OUT: ${{ runner.temp }}/w3.json
+          W4_OUT: ${{ runner.temp }}/w4
         run: |
           $fail = 0
           foreach ($t in Get-ChildItem tests/windows -Filter 'test_*.py') {
@@ -80,6 +83,14 @@ jobs:
             '```' | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
           }
           exit $fail
+
+      - name: Upload W4 turn record and logs
+        if: success() || failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-w4-turn
+          path: ${{ runner.temp }}/w4
+          if-no-files-found: ignore
 
       - name: W1 environment-read measurement (not a gate; test_win_jobs flake)
         if: success() || failure()
