@@ -1134,6 +1134,10 @@ def turtle_set_start(root: Path, command: str | None) -> None:
 
 
 def serve_command(root: Path) -> str:
+    """The engine's start command the turtle keeps (owner setting model_start). Windows: a command line for cmd.exe
+    (the toolkit's Python running bin/organism.py; Windows has no bash of its own, and `bash` on PATH is WSL's)."""
+    if WIN:
+        return subprocess.list2cmdline([*launch.organism(KIT), "model", "serve", "--org", str(root)])
     return f"exec {shlex.quote(str(KIT / 'bin' / 'organism'))} model serve --org {shlex.quote(str(root))}"
 
 

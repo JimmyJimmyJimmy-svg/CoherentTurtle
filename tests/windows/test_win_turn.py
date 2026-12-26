@@ -172,21 +172,32 @@ class RealTurn(unittest.TestCase):
         self.run_org("turtle", "urgent", ASK)
         (self.root / "logs").mkdir(exist_ok=True)
         t0 = time.time()
-        self.loop = subprocess.Popen([*launch.organism(KIT), "turtle", "run"], env=self.env, cwd=str(self.root),
-                                     stdout=open(self.root / "logs" / "turtle-loop.log", "ab"),
-                                     stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
-        done = None
-        while time.time() - t0 < 100 * 60:
+        with open(self.root / "logs" / "turtle-loop.log", "ab") as lf:
+            self.loop = subprocess.Popen([*launch.organism(KIT), "turtle", "run"], env=self.env, cwd=str(self.root),
+                                         stdout=lf, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+        done, why = None, ""
+        while time.time() - t0 < 70 * 60:       # a turn of the 4B on the 4-CPU runner: minutes to tens of minutes
             ts = self.turns()
             if ts:
                 done = ts[-1]
                 break
             if self.loop.poll() is not None:
+                why = f"the loop ended (exit {self.loop.returncode})"
+                break
+            try:
+                st = json.loads((self.root / ".organism" / "turtle" / "status.json").read_text())
+            except (OSError, ValueError):
+                st = {}
+            if "stopped while starting" in str(st.get("why")) or "not answering" in str(st.get("why")):
+                why = "the engine did not start: " + str(st.get("why"))     # fail now, not at the deadline
                 break
             time.sleep(10)
         took = time.time() - t0
         tail = (self.root / "logs" / "turtle-loop.log").read_text(errors="replace")[-4000:]
-        self.assertIsNotNone(done, f"no turn finished in {took / 60:.0f} min; loop log:\n{tail}")
+        elog = self.root / "logs" / "model-engine.log"
+        etail = elog.read_text(errors="replace")[-2000:] if elog.exists() else ""
+        self.assertIsNotNone(done, f"no turn finished in {took / 60:.0f} min ({why}); loop log:\n{tail}\n"
+                                   f"engine log:\n{etail}")
         print(f"\nW4c real turn: {took / 60:.1f} min; record: " + json.dumps(done)[:1500], file=sys.stderr)
         hits = [p for p in self.root.rglob("hello.txt") if ".organism" not in p.parts]
         self.assertTrue(hits, f"the turn did not write hello.txt; turn record: {json.dumps(done)[:1500]}\n{tail}")

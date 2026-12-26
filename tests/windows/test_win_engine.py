@@ -125,6 +125,7 @@ class EngineAnswers(unittest.TestCase):
         env = {**self.env, "ORGANISM_ROOT": str(self.root)}
         r = org(env, "model", "use", MODEL, "--context", str(CTX), cwd=self.root)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        used = r.stdout
         t0 = time.time()
         r = org(env, "model", "start", cwd=self.root, timeout=1500)
         took = time.time() - t0
@@ -132,8 +133,9 @@ class EngineAnswers(unittest.TestCase):
         tail = log.read_text(errors="replace")[-3000:] if log.exists() else "(no engine log)"
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr + "\n--- engine log ---\n" + tail)
         self.assertIn("a real completion succeeded", r.stdout)
-        self.assertIn("installing llama.cpp b13171 (windows-x64-cpu)", r.stdout)
-        self.assertIn("sha256 checked", r.stdout)
+        # installed from the pinned zip by whichever came first (model use installs a missing engine)
+        self.assertIn("installing llama.cpp b13171 (windows-x64-cpu)", used + r.stdout)
+        self.assertIn("sha256 checked", used + r.stdout)
         print(f"\nW4b: install + load + first completion in {took:.0f} s on this runner", file=sys.stderr)
         # recognised as Turtle's own engine by the program Windows says it runs (not by its command line)
         code = ("import sys, json; sys.path.insert(0, sys.argv[1]); import model as m; "

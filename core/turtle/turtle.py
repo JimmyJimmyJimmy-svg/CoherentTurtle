@@ -1368,7 +1368,9 @@ def ensure_model(root: Path, pipe: str, env: dict, cfg: dict, tick=None) -> str 
         else:
             lf = events.open_append(root / "logs" / f"model-{name}.log")
         with lf:
-            pp = subprocess.Popen(["bash", "-c", start], cwd=str(root), stdout=lf, stderr=subprocess.STDOUT,
+            # Windows: the start command is a cmd.exe command line (model.serve_command; `bash` there is WSL's)
+            pp = subprocess.Popen(start if os.name == "nt" else ["bash", "-c", start], shell=os.name == "nt",
+                                  cwd=str(root), stdout=lf, stderr=subprocess.STDOUT,
                                   stdin=subprocess.DEVNULL, start_new_session=True)
         MODEL_PIDS.add(pp.pid)
         if name == "engine":

@@ -100,6 +100,10 @@ class Turn:
             self.jail.close()
         finally:
             self._p.close()
+            try:
+                self.stdout.close()
+            except OSError:
+                pass
 
 
 def start(root: Path, state_dir: Path, kit: Path, org_id: str, cmd: list[str], env: dict, folders: list[str],
