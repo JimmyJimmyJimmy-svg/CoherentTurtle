@@ -126,6 +126,7 @@ class RealTurn(unittest.TestCase):
         self.h = Path(tempfile.mkdtemp(prefix="w4c-turn-"))
         self.root = self.h / "Turtle"
         self.env = fresh_env(self.h, Path(data))
+        self.env["ORGANISM_OPENCODE_DEBUG"] = "1"      # OpenCode's own log in the session log (read when it fails)
         self.loop = None
 
     def tearDown(self):

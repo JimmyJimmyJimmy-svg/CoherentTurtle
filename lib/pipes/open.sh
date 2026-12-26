@@ -20,5 +20,5 @@ build_cmd_open() {
   local exa=(); [[ "$cfg" == *'"websearch":true'* ]] && exa=(OPENCODE_ENABLE_EXA=1)    # search on (open_config decided, .env included)
   DISPATCH_CMD=(env "OPENCODE_CONFIG_CONTENT=$cfg" ${exa[@]+"${exa[@]}"} OPENCODE_DISABLE_AUTOUPDATE=1 OPENCODE_DISABLE_MODELS_FETCH=1
     OPENCODE_DISABLE_LSP_DOWNLOAD=1 "${OPENCODE_BIN:-opencode}" run --format json --auto --title organism-dispatch
-    -m "$pm" "$prompt")
+    ${ORGANISM_OPENCODE_DEBUG:+--print-logs --log-level DEBUG} -m "$pm" "$prompt")     # debug: tests / diagnosis only
 }
