@@ -114,7 +114,7 @@ class Turn:
 
 
 def start(root: Path, state_dir: Path, kit: Path, org_id: str, cmd: list[str], env: dict, folders: list[str],
-          ports: list[int], internet: bool, prepare=None, out_fd: int | None = None) -> Turn:
+          ports: list[int], internet: bool, prepare=None, out_fd: int | None = None, cwd: str | None = None) -> Turn:
     """Start a command in a new jail made for this organism's turns. ports: loopback ports outside the jail must
     reach (forwarded). prepare(env, mapping): last changes to the environment once the inside ports are known.
     out_fd: where its output goes (default: a pipe, read through Turn.stdout)."""
@@ -140,10 +140,10 @@ def start(root: Path, state_dir: Path, kit: Path, org_id: str, cmd: list[str], e
         if prepare:
             prepare(e, mapping)
         if out_fd is not None:
-            return Turn(jail, jail.spawn(cmd, cwd=str(root), env=e, stdout=out_fd, stderr=out_fd), None, mapping)
+            return Turn(jail, jail.spawn(cmd, cwd=cwd or str(root), env=e, stdout=out_fd, stderr=out_fd), None, mapping)
         rfd, wfd = os.pipe()
         try:
-            p = jail.spawn(cmd, cwd=str(root), env=e, stdout=wfd, stderr=wfd)
+            p = jail.spawn(cmd, cwd=cwd or str(root), env=e, stdout=wfd, stderr=wfd)
         except BaseException:
             os.close(rfd)
             raise
