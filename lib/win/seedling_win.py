@@ -1,15 +1,26 @@
 """Windows stand-ins the toolkit's pinned Python loads at start (seedling-win.pth), so call sites stay the same on every OS.
 
-os.O_NOFOLLOW: Windows has no such flag, and the toolkit opens shared, received and task-written files with it so a
-link planted by a task or a peer is never followed. Without this module `getattr(os, "O_NOFOLLOW", 0)` would be 0 on
-Windows and the protection would silently vanish. Here os.O_NOFOLLOW is a private bit that os.open honours like POSIX:
-the last path component is opened itself (CreateFileW with FILE_FLAG_OPEN_REPARSE_POINT) and, if it is a reparse point
-(symbolic link, junction, mount point, any other), the open fails with ELOOP before anything is truncated. Earlier path components are followed, as with O_NOFOLLOW on POSIX.
+1. Binary descriptors. Python's os.open on Windows returns text-mode descriptors (the C runtime's default): os.write
+   turns "\\n" into "\\r\\n", os.read drops "\\r" and stops at Ctrl-Z. The toolkit is written for POSIX, where descriptors
+   are bytes (measured on windows-latest, run 51915918060). Every os.open adds O_BINARY unless O_TEXT is asked for.
 
-Binary by default: Python's os.open on Windows returns text-mode descriptors (the C runtime's default), so os.write
-turns "\n" into "\r\n" and os.read drops "\r" and stops at Ctrl-Z. The toolkit is written for POSIX, where descriptors
-are bytes; measured on windows-latest (run 51915918060). So every os.open here adds O_BINARY unless O_TEXT is asked for.
-Otherwise opens without O_NOFOLLOW go to Python's own os.open.
+2. os.O_NOFOLLOW. Windows has no such flag; the toolkit opens shared, received and task-written files with it so a
+   link planted by a task or a peer is never followed. Without this module `getattr(os, "O_NOFOLLOW", 0)` is 0 on
+   Windows and the protection silently vanishes. Here it is a private bit that os.open honours like POSIX: the last
+   path component is opened itself (FILE_FLAG_OPEN_REPARSE_POINT); a link (a name-surrogate reparse point: symbolic
+   link, junction, WSL link) fails with ELOOP before anything is truncated. Other reparse points (OneDrive files,
+   deduplicated files) are not links: they are opened again normally and accepted only if the second open is the same
+   file (volume serial + file index), so a link swapped in between is still refused. Only disk files are accepted
+   (a device name such as CON or COM1 fails with ENXIO). Earlier path components are followed, as on POSIX.
+
+3. Atomic append. POSIX O_APPEND writes land at the end atomically across processes; the C runtime only seeks to the
+   end before each write, so two processes appending to one log can overwrite each other. Every os.open with O_APPEND
+   (without O_TRUNC) is opened with append-only data access (FILE_APPEND_DATA without FILE_WRITE_DATA), which Windows
+   makes atomic. FILE_READ_DATA is kept so locks (LockFileEx) still work on such descriptors.
+
+Flags this module does not know are refused (EINVAL) on its own paths rather than dropped. Opens with none of
+O_NOFOLLOW / O_APPEND go to Python's own os.open (plus O_BINARY). Limits: O_TRUNC is a separate step after the checks
+(not atomic with the open); dir_fd with these flags raises NotImplementedError (fails closed).
 """
 from __future__ import annotations
 
@@ -30,83 +41,152 @@ if not hasattr(os, "O_NOFOLLOW"):
     _CreateFileW.restype = wintypes.HANDLE
     _CloseHandle = _k32.CloseHandle
     _CloseHandle.argtypes = [wintypes.HANDLE]
+    _GetFileType = _k32.GetFileType
+    _GetFileType.argtypes = [wintypes.HANDLE]
+    _GetFileType.restype = wintypes.DWORD
 
     class _ATTR_TAG(ctypes.Structure):
         _fields_ = [("FileAttributes", wintypes.DWORD), ("ReparseTag", wintypes.DWORD)]
 
-    _GetInfo = _k32.GetFileInformationByHandleEx
-    _GetInfo.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+    class _BHFI(ctypes.Structure):
+        _fields_ = [("dwFileAttributes", wintypes.DWORD), ("ftCreationTime", wintypes.FILETIME),
+                    ("ftLastAccessTime", wintypes.FILETIME), ("ftLastWriteTime", wintypes.FILETIME),
+                    ("dwVolumeSerialNumber", wintypes.DWORD), ("nFileSizeHigh", wintypes.DWORD),
+                    ("nFileSizeLow", wintypes.DWORD), ("nNumberOfLinks", wintypes.DWORD),
+                    ("nFileIndexHigh", wintypes.DWORD), ("nFileIndexLow", wintypes.DWORD)]
+
+    _GetInfoEx = _k32.GetFileInformationByHandleEx
+    _GetInfoEx.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+    _GetInfoEx.restype = wintypes.BOOL
+    _GetInfo = _k32.GetFileInformationByHandle
+    _GetInfo.argtypes = [wintypes.HANDLE, ctypes.POINTER(_BHFI)]
     _GetInfo.restype = wintypes.BOOL
 
     _GENERIC_READ, _GENERIC_WRITE = 0x80000000, 0x40000000
+    _FILE_READ_DATA, _FILE_APPEND_DATA = 0x1, 0x4
+    _FILE_READ_EA, _FILE_WRITE_EA = 0x8, 0x10
+    _FILE_READ_ATTRIBUTES, _FILE_WRITE_ATTRIBUTES = 0x80, 0x100
+    _READ_CONTROL, _SYNCHRONIZE, _DELETE = 0x20000, 0x100000, 0x10000
     _SHARE_ALL = 0x1 | 0x2 | 0x4
-    _CREATE_NEW, _CREATE_ALWAYS, _OPEN_EXISTING, _OPEN_ALWAYS, _TRUNCATE_EXISTING = 1, 2, 3, 4, 5
-    _FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000
-    _FILE_FLAG_BACKUP_SEMANTICS = 0x02000000      # lets a directory be opened (and then refused below)
-    _FILE_ATTRIBUTE_NORMAL, _FILE_ATTRIBUTE_READONLY = 0x80, 0x1
-    _FILE_ATTRIBUTE_DIRECTORY, _FILE_ATTRIBUTE_REPARSE_POINT = 0x10, 0x400
+    _CREATE_NEW, _OPEN_EXISTING, _OPEN_ALWAYS = 1, 3, 4
+    _FLAG_OPEN_REPARSE_POINT, _FLAG_BACKUP_SEMANTICS = 0x00200000, 0x02000000
+    _FLAG_DELETE_ON_CLOSE, _FLAG_SEQUENTIAL_SCAN, _FLAG_RANDOM_ACCESS = 0x04000000, 0x08000000, 0x10000000
+    _ATTR_NORMAL, _ATTR_READONLY, _ATTR_TEMPORARY = 0x80, 0x1, 0x100
+    _ATTR_DIRECTORY, _ATTR_REPARSE_POINT = 0x10, 0x400
+    _NAME_SURROGATE = 0x20000000                 # IsReparseTagNameSurrogate: symlink, junction, WSL link
     _FileAttributeTagInfo = 9
+    _FILE_TYPE_DISK = 1
     _INVALID = wintypes.HANDLE(-1).value
     _orig_open = os.open
 
     _TEXT = getattr(os, "O_TEXT", 0x4000)
     _BINARY = getattr(os, "O_BINARY", 0x8000)
+    _ACC = os.O_RDONLY | os.O_WRONLY | os.O_RDWR
+    _KNOWN = (_ACC | os.O_APPEND | os.O_CREAT | os.O_EXCL | os.O_TRUNC | _TEXT | _BINARY | _NOFOLLOW
+              | getattr(os, "O_NOINHERIT", 0) | getattr(os, "O_TEMPORARY", 0) | getattr(os, "O_SHORT_LIVED", 0)
+              | getattr(os, "O_SEQUENTIAL", 0) | getattr(os, "O_RANDOM", 0))
+
+    def _err(p: str, e: int) -> OSError:
+        return OSError(None, ctypes.FormatError(e).strip(), p, e)
+
+    def _identity(h):
+        i = _BHFI()
+        if not _GetInfo(h, ctypes.byref(i)):
+            return None
+        return i.dwVolumeSerialNumber, i.nFileIndexHigh, i.nFileIndexLow
+
+    def _win_open(path, flags: int, mode: int) -> int:
+        nofollow = bool(flags & _NOFOLLOW)
+        if flags & ~_KNOWN:
+            raise OSError(errno.EINVAL, f"open flags 0x{flags & ~_KNOWN:x} are not supported here", path)
+        acc = flags & _ACC
+        c, x, t, ap = flags & os.O_CREAT, flags & os.O_EXCL, flags & os.O_TRUNC, flags & os.O_APPEND
+        if ap and not t and acc != os.O_RDONLY:
+            # append-only data access: Windows writes every WriteFile at the end atomically
+            access = (_FILE_APPEND_DATA | _FILE_READ_DATA | _FILE_READ_ATTRIBUTES | _FILE_WRITE_ATTRIBUTES
+                      | _FILE_READ_EA | _FILE_WRITE_EA | _READ_CONTROL | _SYNCHRONIZE)
+        else:
+            access = {os.O_RDONLY: _GENERIC_READ, os.O_WRONLY: _GENERIC_WRITE,
+                      os.O_RDWR: _GENERIC_READ | _GENERIC_WRITE}.get(acc, _GENERIC_READ)
+        disp = _CREATE_NEW if (c and x) else (_OPEN_ALWAYS if c else _OPEN_EXISTING)   # truncate after the checks
+        attrs = _ATTR_READONLY if (c and not (mode & stat.S_IWRITE)) else _ATTR_NORMAL
+        fl = _FLAG_BACKUP_SEMANTICS
+        if nofollow:
+            fl |= _FLAG_OPEN_REPARSE_POINT
+        if flags & getattr(os, "O_TEMPORARY", 0):
+            fl |= _FLAG_DELETE_ON_CLOSE
+            access |= _DELETE
+        if flags & getattr(os, "O_SHORT_LIVED", 0):
+            attrs = (attrs & ~_ATTR_NORMAL) | _ATTR_TEMPORARY
+        if flags & getattr(os, "O_SEQUENTIAL", 0):
+            fl |= _FLAG_SEQUENTIAL_SCAN
+        if flags & getattr(os, "O_RANDOM", 0):
+            fl |= _FLAG_RANDOM_ACCESS
+        p = os.fspath(path)
+        if isinstance(p, bytes):
+            p = os.fsdecode(p)
+
+        def create(extra: int):
+            hh = _CreateFileW(p, access, _SHARE_ALL, None, disp, attrs | extra, None)
+            if hh == _INVALID or hh is None:
+                e = ctypes.get_last_error()
+                if e == 5 and os.path.isdir(p):           # ERROR_ACCESS_DENIED on a folder: POSIX says EISDIR
+                    raise IsADirectoryError(errno.EISDIR, "Is a directory", p)
+                raise _err(p, e)
+            return hh
+
+        h = create(fl)
+        fd = None
+        try:
+            if _GetFileType(h) != _FILE_TYPE_DISK:
+                raise OSError(errno.ENXIO, "Not a file on disk (device or pipe name)", p)
+            info = _ATTR_TAG()
+            if not _GetInfoEx(h, _FileAttributeTagInfo, ctypes.byref(info), ctypes.sizeof(info)):
+                raise _err(p, ctypes.get_last_error())
+            if nofollow and info.FileAttributes & _ATTR_REPARSE_POINT:
+                if info.ReparseTag & _NAME_SURROGATE:
+                    raise OSError(errno.ELOOP, "Too many levels of symbolic links", p)
+                # not a link (OneDrive placeholder, deduplicated file): open it normally, keep it only if it is the
+                # same file the first open saw (a link swapped in between would make it another file)
+                first = _identity(h)
+                h2 = create(fl & ~_FLAG_OPEN_REPARSE_POINT)
+                if first is None or _identity(h2) != first:
+                    _CloseHandle(h2)
+                    raise OSError(errno.ELOOP, "The file changed while it was opened", p)
+                _CloseHandle(h)
+                h = h2
+            if info.FileAttributes & _ATTR_DIRECTORY:
+                if acc != os.O_RDONLY:
+                    raise IsADirectoryError(errno.EISDIR, "Is a directory", p)
+                raise PermissionError(errno.EACCES, "Permission denied", p)   # what os.open does on a folder here
+            fd = msvcrt.open_osfhandle(h, flags & (_ACC | os.O_APPEND | _TEXT))
+            h = None                                     # owned by fd from here
+            msvcrt.setmode(fd, _TEXT if flags & _TEXT else _BINARY)
+            if t and acc != os.O_RDONLY:
+                os.ftruncate(fd, 0)
+            return fd
+        except BaseException:
+            if fd is not None:
+                os.close(fd)
+            elif h is not None:
+                _CloseHandle(h)
+            raise
 
     def _open(path, flags, mode=0o777, *, dir_fd=None):
         if not flags & _TEXT:
             flags |= _BINARY
-        if not flags & _NOFOLLOW:
+        if not flags & _NOFOLLOW and not (flags & os.O_APPEND and not flags & os.O_TRUNC):
             return _orig_open(path, flags, mode, dir_fd=dir_fd)
         if dir_fd is not None:
             raise NotImplementedError("dir_fd unavailable on this platform")
-        flags &= ~_NOFOLLOW
-        acc = flags & (os.O_RDONLY | os.O_WRONLY | os.O_RDWR)
-        access = {os.O_RDONLY: _GENERIC_READ, os.O_WRONLY: _GENERIC_WRITE,
-                  os.O_RDWR: _GENERIC_READ | _GENERIC_WRITE}.get(acc, _GENERIC_READ)
-        c, x, t = flags & os.O_CREAT, flags & os.O_EXCL, flags & os.O_TRUNC
-        if c and x:
-            disp = _CREATE_NEW
-        elif c and t:
-            disp = _OPEN_ALWAYS          # truncated below, only after the reparse check (CREATE_ALWAYS would act first)
-        elif c:
-            disp = _OPEN_ALWAYS
-        elif t:
-            disp = _OPEN_EXISTING        # same: truncate after the check
-        else:
-            disp = _OPEN_EXISTING
-        attrs = _FILE_ATTRIBUTE_NORMAL
-        if c and not (mode & stat.S_IWRITE):
-            attrs = _FILE_ATTRIBUTE_READONLY
-        p = os.fspath(path)
-        if isinstance(p, bytes):
-            p = os.fsdecode(p)
-        h = _CreateFileW(p, access, _SHARE_ALL, None, disp,
-                         attrs | _FILE_FLAG_OPEN_REPARSE_POINT | _FILE_FLAG_BACKUP_SEMANTICS, None)
-        if h == _INVALID or h is None:
-            e = ctypes.get_last_error()
-            if e == 5 and os.path.isdir(p):           # ERROR_ACCESS_DENIED on a folder: POSIX says EISDIR
-                raise IsADirectoryError(errno.EISDIR, "Is a directory", p)
-            raise OSError(None, ctypes.FormatError(e).strip(), p, e)
-        # (a file this call created cannot be a reparse point: OPEN_REPARSE_POINT opens an existing link itself)
-        info = _ATTR_TAG()
-        if not _GetInfo(h, _FileAttributeTagInfo, ctypes.byref(info), ctypes.sizeof(info)):
-            e = ctypes.get_last_error()
-            _CloseHandle(h)
-            raise OSError(None, ctypes.FormatError(e).strip(), p, e)
-        if info.FileAttributes & _FILE_ATTRIBUTE_REPARSE_POINT:
-            _CloseHandle(h)
-            raise OSError(errno.ELOOP, "Too many levels of symbolic links", p)
-        if info.FileAttributes & _FILE_ATTRIBUTE_DIRECTORY:
-            _CloseHandle(h)
-            if acc != os.O_RDONLY:
-                raise IsADirectoryError(errno.EISDIR, "Is a directory", p)
-            raise PermissionError(errno.EACCES, "Permission denied", p)   # what os.open does on a folder here
-        crt = flags & (os.O_RDONLY | os.O_WRONLY | os.O_RDWR | os.O_APPEND | _TEXT)
-        fd = msvcrt.open_osfhandle(h, crt)
-        msvcrt.setmode(fd, _TEXT if flags & _TEXT else _BINARY)
-        if t and acc != os.O_RDONLY:
-            os.ftruncate(fd, 0)
-        return fd
+        return _win_open(path, flags, mode)
 
     os.O_NOFOLLOW = _NOFOLLOW
     os.open = _open
+
+
+def check() -> None:
+    """Toolkit entry gate (SW-11): on Windows the stand-ins must be loaded, or link and byte protections are off."""
+    if os.name == "nt" and (getattr(os, "O_NOFOLLOW", 0) != _NOFOLLOW or os.open.__module__ != __name__):
+        raise SystemExit("the toolkit's Windows layer (lib/win/seedling_win.py) is not loaded: run the toolkit with its "
+                         "own Python (.tools/python), which loads it at start")

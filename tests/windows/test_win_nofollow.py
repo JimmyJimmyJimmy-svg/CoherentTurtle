@@ -93,6 +93,74 @@ class WinNoFollow(unittest.TestCase):
         os.close(fd)
         self.assertEqual(p.read_bytes(), b"x\r\n")
 
+    def test_dangling_link_is_not_created_through(self):
+        dangling = self.d / "dangling.txt"
+        os.symlink(self.d / "would_be_created.txt", dangling)
+        for flags in (os.O_WRONLY | os.O_CREAT, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, os.O_WRONLY | os.O_CREAT | os.O_APPEND):
+            with self.assertRaises(OSError) as cm:
+                os.open(dangling, flags | os.O_NOFOLLOW, 0o600)
+            self.assertEqual(cm.exception.errno, errno.ELOOP)
+        self.assertFalse((self.d / "would_be_created.txt").exists())
+
+    def test_directory_symlink_refused(self):
+        dl = self.d / "dirlink"
+        os.symlink(self.tdir, dl, target_is_directory=True)
+        with self.assertRaises(OSError) as cm:
+            os.open(dl, os.O_RDONLY | os.O_NOFOLLOW)
+        self.assertEqual(cm.exception.errno, errno.ELOOP)
+
+    def test_device_names_refused(self):
+        for name in ("CON", "NUL", "COM1"):
+            with self.assertRaises(OSError) as cm:
+                os.open(self.d / name, os.O_RDONLY | os.O_NOFOLLOW)
+            self.assertIn(cm.exception.errno, (errno.ENXIO, errno.ENOENT), name)   # ENOENT: no such port here
+
+    def test_unknown_flag_refused_not_dropped(self):
+        with self.assertRaises(OSError) as cm:
+            os.open(self.d / "x.txt", os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | 0x20000000, 0o600)
+        self.assertEqual(cm.exception.errno, errno.EINVAL)
+
+    def test_tempfiles_still_deleted_on_close(self):
+        import tempfile as tf
+        with tf.NamedTemporaryFile(dir=self.d, delete=True) as f:
+            name = f.name
+            f.write(b"x")
+        self.assertFalse(os.path.exists(name))
+        fd, name = tf.mkstemp(dir=self.d)
+        os.write(fd, b"a\nb")
+        os.close(fd)
+        self.assertEqual(Path(name).read_bytes(), b"a\nb")
+
+    def test_append_lands_at_end_atomically_across_processes(self):
+        p = self.d / "log.jsonl"
+        code = ("import os,sys\nfd=os.open(sys.argv[1],os.O_WRONLY|os.O_CREAT|os.O_APPEND,0o600)\n"
+                "line=(sys.argv[2]*200+'\\n').encode()\nfor _ in range(1500): os.write(fd,line)\nos.close(fd)\n")
+        ps = [subprocess.Popen([sys.executable, "-c", code, str(p), ch]) for ch in "ABCD"]
+        for q in ps:
+            self.assertEqual(q.wait(timeout=180), 0)
+        lines = p.read_bytes().split(b"\n")
+        self.assertEqual(lines[-1], b"")
+        lines = lines[:-1]
+        self.assertEqual(len(lines), 4 * 1500)
+        for ln in lines:                                  # no write overwrote or split another
+            self.assertEqual(len(ln), 200)
+            self.assertEqual(len(set(ln)), 1)
+
+    def test_lock_works_on_an_append_descriptor(self):
+        import fcntl
+        fd = os.open(self.d / "a.log", os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        finally:
+            os.close(fd)
+
+    def test_entry_gate_passes_and_loads_without_site(self):
+        r = subprocess.run([sys.executable, "-S", "-c", "import sys,os;sys.path.insert(0,sys.argv[1]);"
+                            "import organism_common;print(os.O_NOFOLLOW!=0)", str(KIT / "lib")],
+                           capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.stdout.strip(), "True", r.stderr)
+
     def test_without_the_flag_links_are_followed_as_before(self):
         fd = os.open(self.link, os.O_RDONLY)
         self.assertEqual(os.read(fd, 100), b"keep me\n")

@@ -6,6 +6,13 @@ import json, os, re, sys, time
 from datetime import datetime, timezone
 from pathlib import Path
 
+if os.name == "nt":
+    # Windows port: the toolkit refuses to run without its Windows layer (binary descriptors, O_NOFOLLOW, atomic
+    # append; lib/win/seedling_win.py). The pinned Python loads it at start; any other start loads it here, then checks.
+    sys.path.append(str(Path(__file__).resolve().parent / "win"))
+    import seedling_win  # noqa: E402
+    seedling_win.check()
+
 KIT = Path(__file__).resolve().parents[1]
 RESERVED_IDS = {"root", "owner", "kit", "organism", "walls", "patches", "surprises", "archive", "logs", "stewards",
                 "sub-roots", "templates", "all", "none"}

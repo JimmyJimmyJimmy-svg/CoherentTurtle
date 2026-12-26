@@ -10,7 +10,13 @@ flock semantics kept:
   - per open file: two opens of the same file conflict, also inside one process, like flock(2);
   - LOCK_NB raises BlockingIOError (errno EWOULDBLOCK) when held elsewhere, as fcntl.flock does;
   - changing a held lock (shared <-> exclusive) is unlock then lock, not atomic (flock(2) documents the same);
+    LIMIT: repeating the SAME lock on the same open file is also unlock then lock here (flock(2): a no-op), so with
+    LOCK_NB another process can take it in between and the caller gets BlockingIOError having lost it. A grep found
+    no toolkit call site that repeats a held lock (review 2026-12-26 M7; not proven). A per-handle record was rejected:
+    Windows reuses handle values after close, and a stale record would skip a real lock;
   - closing the file releases the lock.
+Not provided: lockf (POSIX per-process byte ranges differ), F_GETFL/F_SETFL (no meaning for Windows descriptors), so
+code that tests for them takes its non-POSIX path.
 """
 from __future__ import annotations
 
@@ -27,8 +33,6 @@ LOCK_UN = 8
 F_DUPFD = 0
 F_GETFD = 1
 F_SETFD = 2
-F_GETFL = 3
-F_SETFL = 4
 FD_CLOEXEC = 1
 
 _LOCKFILE_FAIL_IMMEDIATELY = 0x1
@@ -92,10 +96,6 @@ def flock(f, operation: int) -> None:
         if e in (_ERROR_LOCK_VIOLATION, _ERROR_IO_PENDING):
             raise BlockingIOError(errno.EWOULDBLOCK, "Resource temporarily unavailable")
         raise ctypes.WinError(e)
-
-
-def lockf(f, cmd: int, len: int = 0, start: int = 0, whence: int = 0) -> None:  # noqa: A002 - fcntl's own names
-    flock(f, cmd)
 
 
 def fcntl(f, cmd: int, arg: int = 0):
