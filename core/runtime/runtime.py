@@ -118,6 +118,9 @@ def open_dir(path: Path, create: bool = False) -> int:
     process runs outside a task's sandbox, and a task can swap a folder in the organism tree for a link). Raises
     OSError when any component is a link or missing (and create is False)."""
     path = Path(os.path.abspath(path))
+    if os.name == "nt":                     # 8.3 short names (C:\\Users\\RUNNER~1 in TEMP) are not followed by the walk
+        import winat
+        path = Path(winat.long_path(str(path)))
     fd = os.open(path.anchor or "/", DIRFLAGS)          # "/" on POSIX; the drive (C:\\) on Windows
     try:
         for part in path.parts[1:]:
@@ -1180,7 +1183,8 @@ def make_handler(rt: Runtime, aid: str):
             import stat
             rel = urllib.parse.unquote(path).lstrip("/")
             parts = [p for p in rel.split("/") if p]
-            if any(p.startswith(".") or p in HIDDEN_BUILD or "\x00" in p or "\\" in p for p in parts):
+            # case-folded: on a case-insensitive volume (Windows, default macOS) NODE_MODULES opens node_modules
+            if any(p.startswith(".") or p.casefold() in HIDDEN_BUILD or "\x00" in p or "\\" in p for p in parts):
                 return self.err(404, "not found")
             try:
                 dfd = open_dir(Path(row["dir"]))

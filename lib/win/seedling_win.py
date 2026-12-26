@@ -56,8 +56,9 @@
    rename / replace take dir_fd and resolve the name inside that folder object (NtCreateFile RootDirectory), and
    os.listdir(fd) reads the held folder. os.O_DIRECTORY is a private bit: opening a file with it is ENOTDIR.
    unlink/rename use POSIX semantics (the name goes or is replaced even while the file is open elsewhere). Names
-   relative to dir_fd may not contain '..' (EINVAL; NT does not interpret it) and match exactly, as on POSIX: another
-   case or an 8.3 short name (NODE_M~1, GIT~1) of an entry is ENOENT, so callers' name filters cannot be bypassed.
+   relative to dir_fd may not contain '..' (EINVAL; NT does not interpret it), and an 8.3 short name (NODE_M~1,
+   GIT~1) never opens the long-named entry (ENOENT), so callers' name filters cannot be bypassed that way; case is
+   ignored, as on default macOS volumes (filters compare case-folded: runtime.py).
    lstat relative to dir_fd reports a junction as a folder, as Python's own os.lstat does.
 
 10. Delete and rename while open (POSIX). Windows refuses to delete or replace a file another handle has open

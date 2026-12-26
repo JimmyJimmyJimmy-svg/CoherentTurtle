@@ -145,9 +145,7 @@ def nt_open(root, name, access: int, disposition: int, attrs: int = 0, options: 
             share: int = SHARE_ALL):
     """A new handle for `name` inside the folder handle `root` (NtCreateFile values). Raises OSError.
 
-    Names match exactly, as on POSIX: Windows would also accept another case or an 8.3 short name for the same entry
-    (NODE_M~1 for node_modules, GIT~1 for .git), which would slip past callers' name filters; the opened entry's real
-    name must equal what was asked for, or the open fails with ENOENT."""
+    An 8.3 short name never stands for a long one (see _same_names): ENOENT."""
     rel = check_name(name)
     buf, nb = _wide(rel)
     us = UNICODE_STRING(nb, nb + 2, ctypes.cast(buf, ctypes.c_void_p))
@@ -159,13 +157,54 @@ def nt_open(root, name, access: int, disposition: int, attrs: int = 0, options: 
                        share, disposition, options | FILE_SYNCHRONOUS_IO_NONALERT, None, 0)
     if st < 0:
         raise _error(st, os.fsdecode(os.fspath(name)))
-    want = rel.split("\\")
-    real = true_name(h.value)
-    if real is None or real.split("\\")[-len(want):] != want:
-        CloseHandle(h.value)
-        raise FileNotFoundError(errno.ENOENT, "No such file or directory (names match exactly)",
-                                os.fsdecode(os.fspath(name)))
+    if not _same_names(h.value, rel):
+        ok = False
+        if not options & FILE_OPEN_REPARSE_POINT:
+            # followed: a link as the last part legitimately ends at a differently named target; the entry itself
+            # must still carry the asked-for name
+            try:
+                e = nt_open(root, name, FILE_READ_ATTRIBUTES, FILE_OPEN, 0,
+                            FILE_OPEN_REPARSE_POINT | FILE_OPEN_FOR_BACKUP_INTENT)
+            except OSError:
+                e = None
+            if e is not None:
+                at = attr_tag(e)
+                CloseHandle(e)
+                ok = bool(at and at[0] & _ATTR_REPARSE_POINT)
+        if not ok:
+            CloseHandle(h.value)
+            raise FileNotFoundError(errno.ENOENT, "No such file or directory (8.3 short names are not used)",
+                                    os.fsdecode(os.fspath(name)))
     return h.value
+
+
+def _same_names(h, rel: str) -> bool:
+    """The opened entry's real path ends with the asked-for parts, compared without case (the volume ignores case,
+    as default macOS volumes do) but never accepting an 8.3 short name for a long one (NODE_M~1 for node_modules,
+    GIT~1 for .git), which would slip past callers' name filters."""
+    want = rel.split("\\")
+    real = true_name(h)
+    return real is not None and [c.casefold() for c in real.split("\\")[-len(want):]] == [c.casefold() for c in want]
+
+
+_GetLongPathNameW = _k32.GetLongPathNameW
+_GetLongPathNameW.argtypes = [wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.DWORD]
+_GetLongPathNameW.restype = wintypes.DWORD
+
+
+def long_path(p: str) -> str:
+    """p with 8.3 short names expanded (the longest existing prefix; the rest unchanged). Links are not resolved."""
+    head, tail = p, []
+    while True:
+        buf = ctypes.create_unicode_buffer(32768)
+        n = _GetLongPathNameW(head, buf, len(buf))
+        if 0 < n < len(buf):
+            return os.path.join(buf.value, *reversed(tail)) if tail else buf.value
+        parent, last = os.path.split(head)
+        if not last or parent == head:
+            return p
+        tail.append(last)
+        head = parent
 
 
 def open_win32(root, name, access: int, win32_disposition: int, attrs: int, win32_flags: int, sd=None,

@@ -200,10 +200,8 @@ class WinDirFd(unittest.TestCase):
         Path(self.d, "a.json").write_text("{}")
         os.mkdir(os.path.join(self.d, "node_modules"))
         Path(self.d, "node_modules", "x.js").write_text("x")
-        for bad in ("A.JSON", "a.JSON", "NODE_MODULES", "Node_Modules/x.js"):
-            with self.subTest(bad=bad):
-                with self.assertRaises(FileNotFoundError):                    # review r1 M4
-                    os.open(bad, os.O_RDONLY, dir_fd=fd)
+        for other_case in ("A.JSON", "Node_Modules/x.js"):             # the volume ignores case (as macOS does)
+            os.close(os.open(other_case, os.O_RDONLY, dir_fd=fd))
         import ctypes
         buf = ctypes.create_unicode_buffer(1024)
         ctypes.windll.kernel32.GetShortPathNameW(os.path.join(self.d, "node_modules"), buf, 1024)

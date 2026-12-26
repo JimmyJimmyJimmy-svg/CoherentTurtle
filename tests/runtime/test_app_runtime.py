@@ -156,6 +156,8 @@ def main() -> int:
           "HttpOnly" in (h.get("set-cookie") or "") and "SameSite=Strict" in (h.get("set-cookie") or ""), h)
     check("page: .DS_Store is not served", req(port, "GET", "/.DS_Store")[0] == 404)
     check("page: node_modules is not served", req(port, "GET", "/node_modules/x.js")[0] == 404)
+    check("page: nor in another case (case-insensitive volumes: Windows, default macOS)",
+          req(port, "GET", "/NODE_MODULES/x.js")[0] == 404 and req(port, "GET", "/Node_Modules/x.js")[0] == 404)
     check("page: no way out of the folder", req(port, "GET", "/../../.env")[0] == 404 and
           req(port, "GET", "/%2e%2e/%2e%2e/.env")[0] == 404)
     check("page: the client script is served", req(port, "GET", "/_turtle/turtle.js")[0] == 200)
