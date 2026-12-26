@@ -1,0 +1,371 @@
+using System.Diagnostics;
+using System.Drawing;
+using System.Text.Json;
+using FlaUI.Core.AutomationElements;
+using FlaUI.Core.Capturing;
+using FlaUI.Core.Definitions;
+using FlaUI.Core.Input;
+using FlaUI.Core.WindowsAPI;
+using FlaUI.UIA3;
+using Microsoft.Win32;
+
+// UI check for Coherent Turtle on Windows (W6). Usage:
+//   UiCheck <CoherentTurtle.exe> <sample_state.json> <out dir>
+// Drives the real app through UI Automation and real mouse/keyboard input; the app runs with --sample (a fixed state,
+// commands recorded to a file instead of run). Writes <out>/ui-check.json and screenshots. Exit 1 if a critical step
+// fails. Mirrors the Mac --ui-check (mac/Sources/CoherentTurtle/Checks.swift): the tray turtle shows THE Turtle window
+// next to it, every opening shows that same window, the controls are there by name and each does what it says.
+
+if (args.Length < 3) { Console.Error.WriteLine("usage: UiCheck <exe> <sample_state.json> <out dir>"); return 2; }
+var exe = Path.GetFullPath(args[0]);
+var sample = Path.GetFullPath(args[1]);
+var outDir = Path.GetFullPath(args[2]);
+Directory.CreateDirectory(outDir);
+var record = Path.Combine(outDir, "commands.jsonl");
+File.Delete(record);
+var steps = new List<Dictionary<string, object>>();
+bool allOk = true;
+
+void Rec(string step, bool ok, string detail, bool critical = true)
+{
+    steps.Add(new() { ["step"] = step, ["ok"] = ok, ["detail"] = detail, ["critical"] = critical });
+    if (critical && !ok) allOk = false;
+    Console.WriteLine($"ui-check: {step}: {(ok ? "ok" : critical ? "FAIL" : "not ok (informational)")} {detail}");
+}
+
+T? Wait<T>(Func<T?> f, double seconds) where T : class
+{
+    var end = DateTime.UtcNow.AddSeconds(seconds);
+    while (true)
+    {
+        T? v = null;
+        try { v = f(); } catch (Exception) { /* the tree changes while it is read */ }
+        if (v != null || DateTime.UtcNow > end) return v;
+        Thread.Sleep(250);
+    }
+}
+
+bool WaitTrue(Func<bool> f, double seconds) => Wait(() => f() ? "yes" : null, seconds) != null;
+
+List<string[]> Commands()
+{
+    if (!File.Exists(record)) return new();
+    var list = new List<string[]>();
+    foreach (var line in File.ReadAllLines(record))
+    {
+        using var d = JsonDocument.Parse(line);
+        list.Add(d.RootElement.GetProperty("args").EnumerateArray().Select(a => a.GetString() ?? "").ToArray());
+    }
+    return list;
+}
+
+bool Ran(params string[] a) => Commands().Any(c => c.SequenceEqual(a));
+bool WaitRan(double seconds, params string[] a) => WaitTrue(() => Ran(a), seconds);
+
+using var automation = new UIA3Automation();
+var desktop = automation.GetDesktop();
+
+Process Start(params string[] extra)
+{
+    var psi = new ProcessStartInfo(exe) { UseShellExecute = false };
+    foreach (var a in new[] { "--sample", sample, "--record", record }.Concat(extra)) psi.ArgumentList.Add(a);
+    return Process.Start(psi)!;
+}
+
+AutomationElement? TurtleWindow(int pid) =>
+    desktop.FindAllChildren(cf => cf.ByProcessId(pid).And(cf.ByControlType(ControlType.Window)))
+        .FirstOrDefault(w => w.Name == "Shelly" && !w.IsOffscreen);
+
+AutomationElement[] TrayButtons()
+{
+    var found = new List<AutomationElement>();
+    foreach (var cls in new[] { "Shell_TrayWnd", "NotifyIconOverflowWindow", "TopLevelWindowForOverflowXamlIsland" })
+        foreach (var w in desktop.FindAllChildren(cf => cf.ByClassName(cls)))
+            found.AddRange(w.FindAllDescendants(cf => cf.ByControlType(ControlType.Button)));
+    return found.ToArray();
+}
+
+AutomationElement? OurTrayButton() => TrayButtons().FirstOrDefault(b => (b.Name ?? "").StartsWith("Shelly:", StringComparison.Ordinal));
+
+/// Windows 11 puts a new tray icon in the overflow (^) menu; a person keeps it on the taskbar with Settings >
+/// Personalization > Taskbar > Other system tray icons. This sets the same switch (IsPromoted) for this program.
+bool Promote()
+{
+    using var root = Registry.CurrentUser.OpenSubKey(@"Control Panel\NotifyIconSettings", writable: true);
+    if (root == null) return false;
+    bool any = false;
+    foreach (var name in root.GetSubKeyNames())
+    {
+        using var k = root.OpenSubKey(name, writable: true);
+        if (k?.GetValue("ExecutablePath") is string p && string.Equals(Path.GetFullPath(p), exe, StringComparison.OrdinalIgnoreCase))
+        {
+            k.SetValue("IsPromoted", 1, RegistryValueKind.DWord);
+            any = true;
+        }
+    }
+    return any;
+}
+
+int Colours(Bitmap bmp)
+{
+    var set = new HashSet<int>();
+    for (int y = 0; y < bmp.Height; y += 6)
+        for (int x = 0; x < bmp.Width; x += 6)
+            set.Add(bmp.GetPixel(x, y).ToArgb() & 0xFFFFFF);
+    return set.Count;
+}
+
+void Shot(AutomationElement el, string name)
+{
+    try
+    {
+        using var img = Capture.Element(el);
+        var path = Path.Combine(outDir, name + ".png");
+        img.ToFile(path);
+        int c = Colours(img.Bitmap);
+        Rec($"screenshot {name}", c > 8, $"{path}: {img.Bitmap.Width}x{img.Bitmap.Height}, {c} colours (a blank capture has 1-2)");
+    }
+    catch (Exception e) { Rec($"screenshot {name}", false, e.Message); }
+}
+
+AutomationElement? ById(AutomationElement root, string id) => root.FindFirstDescendant(cf => cf.ByAutomationId(id));
+
+void Type(string text)
+{
+    Keyboard.Type(text);
+    Thread.Sleep(300);
+}
+
+// ---------------------------------------------------------------- 1. the tray turtle shows THE Turtle window
+var app = Start();
+Rec("app starts and stays running", !app.WaitForExit(4000), $"pid {app.Id}");
+var tray = Wait(OurTrayButton, 6);
+string how = "on the taskbar";
+if (tray == null && Promote())
+{
+    Thread.Sleep(2500);
+    tray = Wait(OurTrayButton, 6);
+    how = "kept on the taskbar with the Other system tray icons switch (as a person would)";
+}
+if (tray == null)
+{
+    var chevron = TrayButtons().FirstOrDefault(b => (b.Name ?? "").Contains("hidden icons", StringComparison.OrdinalIgnoreCase));
+    if (chevron != null)
+    {
+        chevron.Click(true);
+        Thread.Sleep(1500);
+        tray = Wait(OurTrayButton, 6);
+        how = "in the overflow (^) menu";
+    }
+}
+var names = string.Join(" | ", TrayButtons().Select(b => b.Name).Where(n => !string.IsNullOrEmpty(n)).Take(30));
+Rec("tray turtle: found by its name (\"Shelly: <mood>\")", tray != null, tray != null ? $"{how}: \"{tray.Name}\"" : $"tray buttons seen: {names}");
+if (tray != null)
+{
+    Rec("tray turtle: its name says the mood", tray.Name == "Shelly: Needs you", $"\"{tray.Name}\"");
+    var iconRect = tray.BoundingRectangle;
+    tray.Click(true);                                       // a real click
+    var win = Wait(() => TurtleWindow(app.Id), 8);
+    bool next = false;
+    if (win != null)
+    {
+        var w = win.BoundingRectangle;
+        bool overlapX = w.Left <= iconRect.Right && w.Right >= iconRect.Left;
+        bool above = w.Bottom <= iconRect.Top + 1;           // the taskbar is at the bottom on the runner
+        bool below = w.Top >= iconRect.Bottom - 1;
+        next = overlapX && (above || below);
+    }
+    Rec("tray turtle: a click shows the Turtle window next to it", win != null && next,
+        $"window {(win == null ? "none" : win.BoundingRectangle.ToString())}, icon {iconRect}");
+    if (win != null)
+    {
+        var handle = win.Properties.NativeWindowHandle.ValueOrDefault;
+        // a second click while it is in front hides it (informational, as on the Mac: needs the window in front)
+        tray.Click(true);
+        bool hidden = WaitTrue(() => TurtleWindow(app.Id) == null, 4);
+        Rec("tray turtle: a second click hides it", hidden, $"hidden {hidden}", critical: false);
+        // one surface: a second start (--show) shows this same window, and no other
+        var second = Start("--show");
+        bool ended = second.WaitForExit(15000);
+        var again = Wait(() => TurtleWindow(app.Id), 8);
+        var windows = desktop.FindAllChildren(cf => cf.ByControlType(ControlType.Window)).Where(x => x.Name == "Shelly" && !x.IsOffscreen).ToArray();
+        Rec("one surface: a second start shows the same window and ends", ended && again != null
+            && again.Properties.NativeWindowHandle.ValueOrDefault == handle && windows.Length == 1,
+            $"second start ended {ended} (code {(ended ? second.ExitCode : -1)}), same window {again?.Properties.NativeWindowHandle.ValueOrDefault == handle}, windows named Shelly {windows.Length}");
+    }
+}
+else
+{
+    // no tray icon found: show the window the other way so the rest of the check still runs (the tray steps failed)
+    Start("--show").WaitForExit(15000);
+}
+
+// ---------------------------------------------------------------- 2. the controls, by name
+var tw = Wait(() => TurtleWindow(app.Id), 8);
+Rec("Turtle window is on screen", tw != null, tw?.BoundingRectangle.ToString() ?? "none");
+if (tw == null) { Finish(); return allOk ? 0 : 1; }
+try { tw.SetForeground(); } catch (Exception) { }
+Thread.Sleep(800);
+Shot(tw, "window-light");
+
+var expect = new (string id, string? name)[]
+{
+    ("turtle-name", "Shelly"), ("mood", "Needs you"), ("snapshots", "Snapshots"), ("safety", "Safety, 2 alerts"),
+    ("mesh", "Mesh"), ("tabs", "Show"), ("tab-now", "Now"), ("tab-loops", "Loops"), ("tab-artifacts", "Artifacts (2)"),
+    ("task-box", "What should Shelly do?"), ("repeat", "Repeat..."), ("send", "Send"), ("status-card", null),
+    ("headline", "Step 2 of 3: write the scoring"), ("watch", "Watch"), ("stop-task", "Stop Task"),
+    ("abandon-running", "Abandon"), ("decision-card", null), ("choice-green", "Green"), ("choice-blue", "Blue"),
+    ("you-asked", null), ("request-r1", null), ("request-r2", null), ("abandon-r2", "Abandon task: write a haiku about tea"),
+    ("open-t3", "Open summary.md"), ("results", null), ("result-t4", null), ("again-res-t4", "Try Again"),
+    ("pause", "Pause"), ("folder", "Folder"), ("more", "More"),
+};
+foreach (var (id, name) in expect)
+{
+    var el = ById(tw, id);
+    bool ok = el != null && (name == null || el.Name == name) && !el.IsOffscreen;
+    Rec($"control {id}", ok, el == null ? "not found" : $"name \"{el.Name}\", {el.ControlType}, enabled {el.IsEnabled}");
+}
+var snap = ById(tw, "snapshots");
+var safe = ById(tw, "safety");
+if (snap != null && safe != null)
+{
+    var a = snap.BoundingRectangle; var b = safe.BoundingRectangle;
+    var nameRect = ById(tw, "turtle-name")?.BoundingRectangle ?? Rectangle.Empty;
+    Rec("Snapshots and Safety side by side, under the name", Math.Abs((a.Top + a.Bottom) / 2 - (b.Top + b.Bottom) / 2) < 4 && a.Top >= nameRect.Bottom,
+        $"Snapshots {a}, Safety {b}, name {nameRect}");
+}
+var sendBtn = ById(tw, "send");
+Rec("Send is off while the task box is empty", sendBtn != null && !sendBtn.IsEnabled, $"enabled {sendBtn?.IsEnabled}");
+
+// ---------------------------------------------------------------- 3. what the buttons do
+var box = ById(tw, "task-box");
+if (box != null && sendBtn != null)
+{
+    box.Click(true);
+    Type("write a limerick");
+    bool on = WaitTrue(() => ById(tw, "send")?.IsEnabled == true, 3);
+    ById(tw, "send")?.Click(true);
+    bool sent = WaitRan(5, "turtle", "urgent", "write a limerick");
+    var flash = Wait(() => ById(tw, "flash") is { } f && !f.IsOffscreen && f.Name.Length > 0 ? f : null, 3);
+    Rec("Send: types, sends `turtle urgent <words>`, empties the box, says so", on && sent && (ById(tw, "task-box")?.AsTextBox().Text ?? "x") == ""
+        && (flash?.Name ?? "").StartsWith("Added.", StringComparison.Ordinal), $"send on {on}, recorded {sent}, flash \"{flash?.Name}\"");
+    ById(tw, "task-box")?.Click(true);
+    Type("plan a trip");
+    Keyboard.Type(VirtualKeyShort.RETURN);
+    Rec("Enter in the task box sends", WaitRan(5, "turtle", "urgent", "plan a trip"), "recorded `turtle urgent plan a trip`");
+}
+
+var pauseBtn = ById(tw, "pause");
+if (pauseBtn != null)
+{
+    pauseBtn.Click(true);
+    bool p1 = WaitRan(5, "turtle", "pause");
+    bool resume = WaitTrue(() => ById(tw, "pause")?.Name == "Resume", 4);
+    ById(tw, "pause")?.Click(true);
+    bool p2 = WaitRan(5, "turtle", "resume");
+    Rec("Pause runs `turtle pause`, becomes Resume, which runs `turtle resume`", p1 && resume && p2, $"pause {p1}, shows Resume {resume}, resume {p2}");
+}
+
+// Abandon: a question inside this same window; Cancel does nothing, Abandon Task abandons
+var ab = ById(tw, "abandon-r2");
+if (ab != null)
+{
+    ab.Click(true);
+    var dlg = Wait(() => tw.FindFirstDescendant(cf => cf.ByName("Abandon this task?")), 6);
+    var cancel = dlg != null ? Wait(() => tw.FindFirstDescendant(cf => cf.ByName("Cancel").And(cf.ByControlType(ControlType.Button))), 3) : null;
+    Rec("Abandon asks first, inside the Turtle window", dlg != null && cancel != null && TurtleWindow(app.Id) != null, $"question {dlg != null}, Cancel {cancel != null}");
+    cancel?.Click(true);
+    Thread.Sleep(1200);
+    Rec("Abandon > Cancel abandons nothing", !Commands().Any(c => c.Length > 1 && c[1] == "abandon"), "no `turtle abandon` recorded");
+    ById(tw, "abandon-r2")?.Click(true);
+    var go = Wait(() => tw.FindFirstDescendant(cf => cf.ByName("Abandon Task").And(cf.ByControlType(ControlType.Button))), 6);
+    go?.Click(true);
+    bool done = WaitRan(5, "turtle", "abandon", "r2", "--reason=you abandoned it");
+    bool resumeShown = Wait(() => ById(tw, "resume-r2"), 4) != null;
+    Rec("Abandon Task runs `turtle abandon r2 --reason=...`; the row offers Resume", done && resumeShown, $"recorded {done}, Resume {resumeShown}");
+}
+
+var green = ById(tw, "choice-green");
+if (green != null)
+{
+    green.Click(true);
+    Rec("a decision button answers it", WaitRan(5, "decide", "walls/root-to-owner/colour.json", "--option", "green"), "recorded `decide <path> --option green`");
+}
+
+var openT3 = ById(tw, "open-t3");
+if (openT3 != null)
+{
+    openT3.Click(true);
+    Rec("Open on a result opens its file (recorded, never run in the check)",
+        WaitRan(5, "(app)", "open", @"C:\Users\sample\Turtle\notes\summary.md"), "recorded");
+}
+
+// places: Safety and Snapshots open in this same window; Loops and Artifacts tabs
+ById(tw, "safety")?.Click(true);
+bool sp = Wait(() => ById(tw, "safety-place"), 4) != null && Wait(() => ById(tw, "alert-a1"), 2) != null;
+Rec("Safety opens its place in this window, with the alerts", sp && ById(tw, "tabs") is null or { IsOffscreen: true }, $"place {sp}");
+Shot(tw, "safety-light");
+ById(tw, "safety")?.Click(true);
+Rec("Safety again goes back", WaitTrue(() => ById(tw, "safety-place") == null && ById(tw, "tab-now") is { IsOffscreen: false }, 4), "");
+ById(tw, "snapshots")?.Click(true);
+Rec("Snapshots opens its place in this window", Wait(() => ById(tw, "snapshots-place"), 4) != null, "");
+ById(tw, "back")?.Click(true);
+Rec("Back returns to the tabs", WaitTrue(() => ById(tw, "snapshots-place") == null, 4), "");
+ById(tw, "tab-artifacts")?.Click(true);
+bool art = Wait(() => ById(tw, "artifacts-place"), 4) != null;
+bool seen = WaitTrue(() => ById(tw, "tab-artifacts")?.Name == "Artifacts", 3);
+Rec("Artifacts tab: its place; the new count clears once opened", art && seen, $"place {art}, name \"{ById(tw, "tab-artifacts")?.Name}\"");
+ById(tw, "tab-loops")?.Click(true);
+Rec("Loops tab: its place", Wait(() => ById(tw, "loops-place"), 4) != null, "");
+ById(tw, "tab-now")?.Click(true);
+Rec("Now tab: back to the task box", Wait(() => ById(tw, "task-box") is { IsOffscreen: false } b ? b : null, 4) != null, "");
+
+// Repeat: a loop from the task box
+ById(tw, "task-box")?.Click(true);
+Type("check the news");
+ById(tw, "repeat")?.Click(true);
+var every15 = Wait(() => desktop.FindFirstDescendant(cf => cf.ByAutomationId("repeat-every15")), 4);
+every15?.Click(true);
+Rec("Repeat > Every 15 minutes makes a loop", WaitRan(5, "turtle", "loops", "add", "--every=15m", "--", "check the news"), $"menu item {every15 != null}");
+
+// More: Settings, Advanced, Check for Updates, Quit
+ById(tw, "more")?.Click(true);
+var items = new[] { "more-settings", "more-advanced", "more-updates", "more-quit" }
+    .Select(id => (id, el: Wait(() => desktop.FindFirstDescendant(cf => cf.ByAutomationId(id)), 3))).ToArray();
+Rec("More: Settings..., Advanced..., Check for Updates..., Quit", items.All(i => i.el != null),
+    string.Join(", ", items.Select(i => $"{i.id} {(i.el == null ? "missing" : "\"" + i.el.Name + "\"")}")));
+var quit = items.Last().el;
+if (quit != null)
+{
+    quit.Click(true);
+    Rec("More > Quit ends the app", app.WaitForExit(10000), $"exited {app.HasExited}");
+}
+if (!app.HasExited) app.Kill(true);
+
+// ---------------------------------------------------------------- 4. dark theme, and Quit from the tray menu
+var dark = Start("--theme", "dark", "--show");
+var dw = Wait(() => TurtleWindow(dark.Id), 10);
+if (dw != null) { try { dw.SetForeground(); } catch (Exception) { } Thread.Sleep(800); Shot(dw, "window-dark"); }
+else Rec("dark: window shown", false, "none");
+var dtray = Wait(OurTrayButton, 6);
+if (dtray != null)
+{
+    dtray.RightClick(true);
+    var menuQuit = Wait(() => desktop.FindFirstDescendant(cf => cf.ByName("Quit Coherent Turtle").And(cf.ByControlType(ControlType.MenuItem))), 4);
+    var menuOpen = desktop.FindFirstDescendant(cf => cf.ByName("Open Shelly").And(cf.ByControlType(ControlType.MenuItem)));
+    Rec("tray right-click: Open Shelly and Quit", menuQuit != null && menuOpen != null, $"Open {menuOpen != null}, Quit {menuQuit != null}");
+    menuQuit?.Click(true);
+    Rec("tray menu Quit ends the app", dark.WaitForExit(10000), $"exited {dark.HasExited}");
+}
+else Rec("dark: tray turtle found", false, "not found", critical: false);
+if (!dark.HasExited) dark.Kill(true);
+
+Finish();
+return allOk ? 0 : 1;
+
+void Finish()
+{
+    var report = new { ok = allOk, steps, commands = Commands() };
+    File.WriteAllText(Path.Combine(outDir, "ui-check.json"), JsonSerializer.Serialize(report, new JsonSerializerOptions { WriteIndented = true }));
+    Console.WriteLine($"ui-check: {(allOk ? "PASS" : "FAIL")} ({steps.Count(s => (bool)s["ok"])}/{steps.Count} steps ok)");
+}

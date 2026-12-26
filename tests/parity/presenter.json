@@ -1,0 +1,1673 @@
+{
+ "about": "Shared parity cases: mac/Tests/PresenterParityTests.swift and win/TurtleCore.Tests/ParityTests.cs run every case and must give `expect`. machine_word: the Windows app says 'this PC' where the Mac app says 'this Mac'. `now` is fixed so relative times are stable.",
+ "cases": [
+  {
+   "fn": "headline",
+   "in": {
+    "state": null
+   },
+   "expect": "Starting..."
+  },
+  {
+   "fn": "headline",
+   "in": {
+    "state": null,
+    "error": "Turtle didn't respond."
+   },
+   "expect": "Turtle didn't respond."
+  },
+  {
+   "fn": "headline",
+   "in": {
+    "state": {
+     "mode": "turtle",
+     "loop_running": false,
+     "loop_why": "you stopped it"
+    }
+   },
+   "expect": "Turtle isn't running, so new tasks will wait. Why: You stopped it."
+  },
+  {
+   "fn": "headline",
+   "in": {
+    "state": {
+     "mode": "turtle",
+     "loop_running": false
+    }
+   },
+   "expect": "Turtle isn't running, so new tasks will wait."
+  },
+  {
+   "fn": "headline",
+   "in": {
+    "state": {
+     "turtle_name": "Shelly",
+     "now": {
+      "asked": "make a snake game",
+      "activity": {
+       "line": "Step 2 of 3: write the scoring"
+      }
+     }
+    }
+   },
+   "expect": "Step 2 of 3: write the scoring"
+  },
+  {
+   "fn": "headline",
+   "in": {
+    "state": {
+     "turtle_name": "Shelly",
+     "now": {
+      "asked": "make a snake game"
+     }
+    }
+   },
+   "expect": "Working on: make a snake game"
+  },
+  {
+   "fn": "headline",
+   "in": {
+    "state": {
+     "now": {
+      "asked": ""
+     }
+    }
+   },
+   "expect": "Working on: the next step"
+  },
+  {
+   "fn": "headline",
+   "in": {
+    "state": {
+     "turtle_name": "Shelly",
+     "paused": true
+    }
+   },
+   "expect": "Paused. Shelly starts nothing new until you resume."
+  },
+  {
+   "fn": "headline",
+   "in": {
+    "state": {
+     "decisions": [
+      {
+       "path": "walls/x.json",
+       "question": "Which colour\n  should   the site use?"
+      }
+     ]
+    }
+   },
+   "expect": "Waiting for your answer: Which colour should the site use?"
+  },
+  {
+   "fn": "headline",
+   "in": {
+    "state": {
+     "decisions": [
+      {
+       "error": "boom"
+      }
+     ]
+    }
+   },
+   "expect": "Resting. Tell Turtle what to do."
+  },
+  {
+   "fn": "headline",
+   "in": {
+    "state": {
+     "waiting_on": {
+      "kind": "rate_limit",
+      "retry_in_sec": 61
+     }
+    }
+   },
+   "expect": "Your task is waiting: the online AI is busy or at its limit. Turtle checks again in 2 min."
+  },
+  {
+   "fn": "headline",
+   "in": {
+    "state": {
+     "engine_problem": {
+      "line": "unknown model architecture: 'qwen9'"
+     }
+    }
+   },
+   "expect": "Turtle's AI model could not run. The model engine said: unknown model architecture: 'qwen9'"
+  },
+  {
+   "fn": "headline",
+   "in": {
+    "state": {
+     "parked_reason": "nothing to do"
+    }
+   },
+   "expect": "Resting: nothing to do"
+  },
+  {
+   "fn": "headline",
+   "in": {
+    "state": {
+     "waiting": 2
+    }
+   },
+   "expect": "Getting ready for the next step."
+  },
+  {
+   "fn": "headline",
+   "in": {
+    "state": {
+     "turtle_name": "  Shelly \n"
+    }
+   },
+   "expect": "Resting. Tell Turtle what to do.",
+   "note": "a name with a newline is refused: the default name is shown"
+  },
+  {
+   "fn": "headline",
+   "in": {
+    "state": {
+     "turtle_name": "  Big   Shelly "
+    }
+   },
+   "expect": "Resting. Tell Big Shelly what to do."
+  },
+  {
+   "fn": "mood",
+   "in": {
+    "state": null
+   },
+   "expect": "resting"
+  },
+  {
+   "fn": "mood",
+   "in": {
+    "state": null,
+    "error": "x"
+   },
+   "expect": "problem"
+  },
+  {
+   "fn": "mood",
+   "in": {
+    "state": {
+     "mode": "turtle",
+     "loop_running": false
+    }
+   },
+   "expect": "problem"
+  },
+  {
+   "fn": "mood",
+   "in": {
+    "state": {
+     "mode": "turtle",
+     "loop_running": false,
+     "paused": true
+    }
+   },
+   "expect": "resting"
+  },
+  {
+   "fn": "mood",
+   "in": {
+    "state": {
+     "decisions": [
+      {
+       "path": "a"
+      }
+     ],
+     "now": {
+      "asked": "x"
+     }
+    }
+   },
+   "expect": "needsYou"
+  },
+  {
+   "fn": "mood",
+   "in": {
+    "state": {
+     "waiting_on": {
+      "kind": "model_down"
+     }
+    }
+   },
+   "expect": "waiting"
+  },
+  {
+   "fn": "mood",
+   "in": {
+    "state": {
+     "now": {
+      "asked": "x"
+     }
+    }
+   },
+   "expect": "working"
+  },
+  {
+   "fn": "mood",
+   "in": {
+    "state": {}
+   },
+   "expect": "resting"
+  },
+  {
+   "fn": "pill",
+   "in": {
+    "mood": "resting",
+    "paused": false
+   },
+   "expect": "Resting"
+  },
+  {
+   "fn": "pill",
+   "in": {
+    "mood": "resting",
+    "paused": true
+   },
+   "expect": "Paused"
+  },
+  {
+   "fn": "pill",
+   "in": {
+    "mood": "working",
+    "paused": false
+   },
+   "expect": "Working"
+  },
+  {
+   "fn": "pill",
+   "in": {
+    "mood": "waiting",
+    "paused": false
+   },
+   "expect": "Waiting"
+  },
+  {
+   "fn": "pill",
+   "in": {
+    "mood": "needsYou",
+    "paused": false
+   },
+   "expect": "Needs you"
+  },
+  {
+   "fn": "pill",
+   "in": {
+    "mood": "problem",
+    "paused": true
+   },
+   "expect": "Problem"
+  },
+  {
+   "fn": "waitingText",
+   "in": {
+    "waiting_on": {
+     "kind": "model",
+     "line": "out of memory"
+    },
+    "name": "Shelly"
+   },
+   "expect": "Your task is waiting because Shelly's AI model could not run. The model engine said: out of memory"
+  },
+  {
+   "fn": "waitingText",
+   "in": {
+    "waiting_on": {
+     "waiting_on": "model",
+     "reason": "The AI model could not run: bad file",
+     "requests": 3
+    }
+   },
+   "expect": "Your 3 tasks are waiting because Turtle's AI model could not run. The model engine said: bad file"
+  },
+  {
+   "fn": "waitingText",
+   "in": {
+    "waiting_on": {
+     "kind": "model_down",
+     "server": "lmstudio",
+     "retry_in_sec": 30
+    }
+   },
+   "expect": "Your task is waiting for LM Studio, which Turtle uses to think. Open LM Studio, or switch Turtle to a model on this Mac. Turtle checks again in 1 min.",
+   "machine_word": true
+  },
+  {
+   "fn": "waitingText",
+   "in": {
+    "waiting_on": {
+     "kind": "model_down",
+     "server": "mystery-server"
+    }
+   },
+   "expect": "Your task is waiting: the app Turtle uses to think isn't open. Open it, or switch Turtle to a model on this Mac.",
+   "machine_word": true
+  },
+  {
+   "fn": "waitingText",
+   "in": {
+    "waiting_on": {
+     "kind": "model_down",
+     "engine_state": "port_held",
+     "engine_text": "the port is used by another program"
+    }
+   },
+   "expect": "Your task is waiting: Turtle's AI model isn't answering: The port is used by another program."
+  },
+  {
+   "fn": "waitingText",
+   "in": {
+    "waiting_on": {
+     "kind": "model_down"
+    }
+   },
+   "expect": "Your task is waiting: Turtle's AI model isn't answering. Choose a model in Settings."
+  },
+  {
+   "fn": "waitingText",
+   "in": {
+    "waiting_on": {
+     "kind": "not_installed",
+     "requests": 2
+    }
+   },
+   "expect": "Your 2 tasks are waiting: the AI Turtle is set to use isn't on this Mac. Choose a model in Settings.",
+   "machine_word": true
+  },
+  {
+   "fn": "waitingText",
+   "in": {
+    "waiting_on": {
+     "kind": "credit"
+    }
+   },
+   "expect": "Your task is waiting: the online AI needs you to sign in or add credit."
+  },
+  {
+   "fn": "waitingText",
+   "in": {
+    "waiting_on": {
+     "kind": "parked",
+     "retry_in_sec": 600
+    }
+   },
+   "expect": "Your task is waiting: Turtle paused itself after repeated problems. Open Advanced to see why, then resume."
+  },
+  {
+   "fn": "waitingText",
+   "in": {
+    "waiting_on": {
+     "kind": "something_new"
+    }
+   },
+   "expect": "Your task is waiting: Turtle can't start it yet."
+  },
+  {
+   "fn": "requestMeta",
+   "in": {
+    "request": {
+     "id": "r1",
+     "state": "working"
+    },
+    "now": "2026-12-26T12:00:00Z"
+   },
+   "expect": "Working on it"
+  },
+  {
+   "fn": "requestMeta",
+   "in": {
+    "request": {
+     "id": "r1",
+     "state": "working",
+     "detail": "making the picture",
+     "at": "2026-12-26T11:50:00Z"
+    },
+    "now": "2026-12-26T12:00:00Z"
+   },
+   "expect": "Making the picture · 10 min ago"
+  },
+  {
+   "fn": "requestMeta",
+   "in": {
+    "request": {
+     "id": "r1",
+     "state": "done",
+     "at": "2026-12-26T09:00:00Z",
+     "ended_at": "2026-12-26T10:30:00Z"
+    },
+    "now": "2026-12-26T12:00:00Z"
+   },
+   "expect": "1 h ago"
+  },
+  {
+   "fn": "requestMeta",
+   "in": {
+    "request": {
+     "id": "r1",
+     "state": "done"
+    },
+    "now": "2026-12-26T12:00:00Z"
+   },
+   "expect": "Done"
+  },
+  {
+   "fn": "requestMeta",
+   "in": {
+    "request": {
+     "id": "r1",
+     "state": "done",
+     "image": "/x/a.png",
+     "ended_at": "2026-12-25T10:00:00Z"
+    },
+    "now": "2026-12-26T12:00:00Z"
+   },
+   "expect": "Picture ready · yesterday"
+  },
+  {
+   "fn": "requestMeta",
+   "in": {
+    "request": {
+     "id": "r1",
+     "state": "stopped",
+     "ended_at": "2026-12-20T10:00:00Z"
+    },
+    "now": "2026-12-26T12:00:00Z"
+   },
+   "expect": "Stopped · 6 days ago"
+  },
+  {
+   "fn": "requestMeta",
+   "in": {
+    "request": {
+     "id": "r1",
+     "state": "abandoned"
+    },
+    "now": "2026-12-26T12:00:00Z",
+    "name": "Shelly"
+   },
+   "expect": "Abandoned: Shelly will not go back to it"
+  },
+  {
+   "fn": "requestMeta",
+   "in": {
+    "request": {
+     "id": "r1",
+     "state": "failed",
+     "at": "2026-12-26T11:59:30Z"
+    },
+    "now": "2026-12-26T12:00:00Z"
+   },
+   "expect": "Did not finish · just now"
+  },
+  {
+   "fn": "requestMeta",
+   "in": {
+    "request": {
+     "id": "r1",
+     "state": "waiting",
+     "waiting_on": "continue",
+     "continue_kind": "parts",
+     "detail": "Split into 3 steps: 1 done"
+    },
+    "now": "2026-12-26T12:00:00Z"
+   },
+   "expect": "Split into 3 steps: 1 done"
+  },
+  {
+   "fn": "requestMeta",
+   "in": {
+    "request": {
+     "id": "r1",
+     "state": "waiting",
+     "waiting_on": "continue",
+     "continue_kind": "context"
+    },
+    "now": "2026-12-26T12:00:00Z"
+   },
+   "expect": "Continuing: the session used its context budget"
+  },
+  {
+   "fn": "requestMeta",
+   "in": {
+    "request": {
+     "id": "r1",
+     "state": "waiting",
+     "waiting_on": "continue"
+    },
+    "now": "2026-12-26T12:00:00Z"
+   },
+   "expect": "Continuing: the answer reached the model's length limit"
+  },
+  {
+   "fn": "requestMeta",
+   "in": {
+    "request": {
+     "id": "r1",
+     "state": "waiting",
+     "waiting_on": "model"
+    },
+    "now": "2026-12-26T12:00:00Z"
+   },
+   "expect": "Waiting: the AI model could not run"
+  },
+  {
+   "fn": "requestMeta",
+   "in": {
+    "request": {
+     "id": "r1",
+     "state": "waiting"
+    },
+    "waiting_on": {
+     "kind": "model_down"
+    },
+    "now": "2026-12-26T12:00:00Z"
+   },
+   "expect": "Waiting: the AI model isn't answering"
+  },
+  {
+   "fn": "requestMeta",
+   "in": {
+    "request": {
+     "id": "r1",
+     "state": "waiting",
+     "reason_kind": "parked"
+    },
+    "now": "2026-12-26T12:00:00Z",
+    "name": "Shelly"
+   },
+   "expect": "Waiting: Shelly paused itself"
+  },
+  {
+   "fn": "requestMeta",
+   "in": {
+    "request": {
+     "id": "r1",
+     "state": "waiting",
+     "at": "2026-12-26T11:00:00Z"
+    },
+    "now": "2026-12-26T12:00:00Z"
+   },
+   "expect": "Waiting to start · 1 h ago"
+  },
+  {
+   "fn": "requestMeta",
+   "in": {
+    "request": {
+     "id": "r1",
+     "state": "waiting"
+    },
+    "waiting_on": {
+     "kind": "zzz"
+    },
+    "now": "2026-12-26T12:00:00Z"
+   },
+   "expect": "Waiting: Turtle can't start it yet"
+  },
+  {
+   "fn": "activityItems",
+   "in": {
+    "state": {
+     "now": {
+      "activity": {
+       "items": [
+        "reading files",
+        "  ",
+        "running tests"
+       ]
+      }
+     },
+     "decisions": [
+      {
+       "path": "p",
+       "question": "Ok?"
+      }
+     ]
+    }
+   },
+   "expect": [
+    "Waiting for your answer: Ok?",
+    "reading files",
+    "running tests"
+   ]
+  },
+  {
+   "fn": "activityItems",
+   "in": {
+    "state": {
+     "decisions": [
+      {
+       "path": "p",
+       "question": "Ok?"
+      }
+     ]
+    }
+   },
+   "expect": []
+  },
+  {
+   "fn": "cleanName",
+   "in": {
+    "raw": "Shelly"
+   },
+   "expect": "Shelly"
+  },
+  {
+   "fn": "cleanName",
+   "in": {
+    "raw": "  Big   Shelly "
+   },
+   "expect": "Big Shelly"
+  },
+  {
+   "fn": "cleanName",
+   "in": {
+    "raw": ""
+   },
+   "expect": null
+  },
+  {
+   "fn": "cleanName",
+   "in": {
+    "raw": "   "
+   },
+   "expect": null
+  },
+  {
+   "fn": "cleanName",
+   "in": {
+    "raw": "a\nb"
+   },
+   "expect": null
+  },
+  {
+   "fn": "cleanName",
+   "in": {
+    "raw": "x‮y"
+   },
+   "expect": null
+  },
+  {
+   "fn": "cleanName",
+   "in": {
+    "raw": "👨‍👩‍👧 family"
+   },
+   "expect": "👨‍👩‍👧 family"
+  },
+  {
+   "fn": "cleanName",
+   "in": {
+    "raw": "aaaaaaaaaaaaaaaaaaaaaaaa"
+   },
+   "expect": "aaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  {
+   "fn": "cleanName",
+   "in": {
+    "raw": "aaaaaaaaaaaaaaaaaaaaaaaaa"
+   },
+   "expect": null
+  },
+  {
+   "fn": "cleanName",
+   "in": {
+    "raw": "éééééééééééééééééééééééé"
+   },
+   "expect": "éééééééééééééééééééééééé"
+  },
+  {
+   "fn": "cleanName",
+   "in": {
+    "raw": null
+   },
+   "expect": null
+  },
+  {
+   "fn": "oneLine",
+   "in": {
+    "s": "a  b\n c",
+    "max": 10
+   },
+   "expect": "a b c"
+  },
+  {
+   "fn": "oneLine",
+   "in": {
+    "s": "abcdefghijkl",
+    "max": 5
+   },
+   "expect": "abcd…"
+  },
+  {
+   "fn": "duration",
+   "in": {
+    "seconds": null
+   },
+   "expect": ""
+  },
+  {
+   "fn": "duration",
+   "in": {
+    "seconds": -1
+   },
+   "expect": ""
+  },
+  {
+   "fn": "duration",
+   "in": {
+    "seconds": 0
+   },
+   "expect": "under a minute"
+  },
+  {
+   "fn": "duration",
+   "in": {
+    "seconds": 59.9
+   },
+   "expect": "under a minute"
+  },
+  {
+   "fn": "duration",
+   "in": {
+    "seconds": 90
+   },
+   "expect": "2 min"
+  },
+  {
+   "fn": "duration",
+   "in": {
+    "seconds": 150
+   },
+   "expect": "3 min"
+  },
+  {
+   "fn": "duration",
+   "in": {
+    "seconds": 3599
+   },
+   "expect": "1 h"
+  },
+  {
+   "fn": "duration",
+   "in": {
+    "seconds": 3600
+   },
+   "expect": "1 h"
+  },
+  {
+   "fn": "duration",
+   "in": {
+    "seconds": 5400
+   },
+   "expect": "1 h 30 min"
+  },
+  {
+   "fn": "duration",
+   "in": {
+    "seconds": 7200
+   },
+   "expect": "2 h"
+  },
+  {
+   "fn": "outcomeText",
+   "in": {
+    "outcome": "ok"
+   },
+   "expect": "Done"
+  },
+  {
+   "fn": "outcomeText",
+   "in": {
+    "outcome": "stopped"
+   },
+   "expect": "Stopped"
+  },
+  {
+   "fn": "outcomeText",
+   "in": {
+    "outcome": "quota"
+   },
+   "expect": "Stopped at a limit"
+  },
+  {
+   "fn": "outcomeText",
+   "in": {
+    "outcome": "billing"
+   },
+   "expect": "Could not reach the AI"
+  },
+  {
+   "fn": "outcomeText",
+   "in": {
+    "outcome": "crash"
+   },
+   "expect": "Did not finish"
+  },
+  {
+   "fn": "outcomeText",
+   "in": {
+    "outcome": null
+   },
+   "expect": "Finished"
+  },
+  {
+   "fn": "outcomeText",
+   "in": {
+    "outcome": "needs_review"
+   },
+   "expect": "Needs Review"
+  },
+  {
+   "fn": "outcomeText",
+   "in": {
+    "outcome": "TIMED_out"
+   },
+   "expect": "Timed Out"
+  },
+  {
+   "fn": "friendlyName",
+   "in": {
+    "raw": "unsloth/Qwen3-8B-GGUF · Qwen3-8B-Q4_K_M"
+   },
+   "expect": "Qwen3 8B"
+  },
+  {
+   "fn": "friendlyName",
+   "in": {
+    "raw": "mlx-community/Llama-3.2-3B-Instruct-4bit"
+   },
+   "expect": "Llama 3.2 3B"
+  },
+  {
+   "fn": "friendlyName",
+   "in": {
+    "raw": "Qwen-Image 2.1 Turbo (Q4_K_M)"
+   },
+   "expect": "Qwen-Image 2.1 Turbo"
+  },
+  {
+   "fn": "friendlyName",
+   "in": {
+    "raw": "qwen3:8b"
+   },
+   "expect": "Qwen3 8B"
+  },
+  {
+   "fn": "friendlyName",
+   "in": {
+    "raw": "gemma-3-4b-it-UD-Q4_K_XL.gguf"
+   },
+   "expect": "Gemma 3 4B"
+  },
+  {
+   "fn": "friendlyName",
+   "in": {
+    "raw": "llama3.2:latest"
+   },
+   "expect": "Llama3.2"
+  },
+  {
+   "fn": "friendlyName",
+   "in": {
+    "raw": "Qwen3-8B-Qwen3-8B"
+   },
+   "expect": "Qwen3 8B"
+  },
+  {
+   "fn": "friendlyName",
+   "in": {
+    "raw": "gguf"
+   },
+   "expect": "gguf"
+  },
+  {
+   "fn": "ago",
+   "in": {
+    "iso": null,
+    "now": "2026-12-26T12:00:00Z"
+   },
+   "expect": ""
+  },
+  {
+   "fn": "ago",
+   "in": {
+    "iso": "garbage",
+    "now": "2026-12-26T12:00:00Z"
+   },
+   "expect": ""
+  },
+  {
+   "fn": "ago",
+   "in": {
+    "iso": "2026-12-26T11:59:00Z",
+    "now": "2026-12-26T12:00:00Z"
+   },
+   "expect": "just now"
+  },
+  {
+   "fn": "ago",
+   "in": {
+    "iso": "2026-12-26T11:00:00Z",
+    "now": "2026-12-26T12:00:00Z"
+   },
+   "expect": "1 h ago"
+  },
+  {
+   "fn": "ago",
+   "in": {
+    "iso": "2026-12-26T11:30:00Z",
+    "now": "2026-12-26T12:00:00Z"
+   },
+   "expect": "30 min ago"
+  },
+  {
+   "fn": "ago",
+   "in": {
+    "iso": "2026-12-25T11:00:00Z",
+    "now": "2026-12-26T12:00:00Z"
+   },
+   "expect": "yesterday"
+  },
+  {
+   "fn": "ago",
+   "in": {
+    "iso": "2026-12-22T12:00:00Z",
+    "now": "2026-12-26T12:00:00Z"
+   },
+   "expect": "4 days ago"
+  },
+  {
+   "fn": "ago",
+   "in": {
+    "iso": "2026-12-26T13:00:00+02:00",
+    "now": "2026-12-26T12:00:00Z"
+   },
+   "expect": "1 h ago"
+  },
+  {
+   "fn": "ago",
+   "in": {
+    "iso": "2026-12-26T11:00:00.123Z",
+    "now": "2026-12-26T12:00:00Z"
+   },
+   "expect": ""
+  },
+  {
+   "fn": "openLabel",
+   "in": {
+    "result": {
+     "turn_id": "t1"
+    }
+   },
+   "expect": "Open"
+  },
+  {
+   "fn": "openLabel",
+   "in": {
+    "result": {
+     "turn_id": "t1",
+     "open": "http://127.0.0.1:8123/"
+    }
+   },
+   "expect": "Open app"
+  },
+  {
+   "fn": "openLabel",
+   "in": {
+    "result": {
+     "turn_id": "t1",
+     "open": "/u/Turtle/site",
+     "open_kind": "folder"
+    }
+   },
+   "expect": "Open folder"
+  },
+  {
+   "fn": "openLabel",
+   "in": {
+    "result": {
+     "turn_id": "t1",
+     "open": "/u/Turtle/site/index.html",
+     "open_kind": "file"
+    }
+   },
+   "expect": "Open index.html"
+  },
+  {
+   "fn": "openLabel",
+   "in": {
+    "result": {
+     "turn_id": "t1",
+     "open": "/u/Turtle/.DS_Store",
+     "open_kind": "file"
+    }
+   },
+   "expect": "Open file"
+  },
+  {
+   "fn": "openLabel",
+   "in": {
+    "result": {
+     "turn_id": "t1",
+     "open": "/u/Turtle/report.md",
+     "changed": [
+      "report.md"
+     ]
+    }
+   },
+   "expect": "Open report.md"
+  },
+  {
+   "fn": "openLabel",
+   "in": {
+    "result": {
+     "turn_id": "t1",
+     "open": "/u/Turtle/x"
+    }
+   },
+   "expect": "Open folder"
+  },
+  {
+   "fn": "choices",
+   "in": {
+    "decision": {
+     "path": "p",
+     "options": [
+      {
+       "id": "a",
+       "label": "Blue"
+      },
+      {
+       "id": "b",
+       "recommended": true
+      }
+     ]
+    }
+   },
+   "expect": [
+    [
+     "a",
+     "Blue",
+     false
+    ],
+    [
+     "b",
+     "b",
+     true
+    ]
+   ]
+  },
+  {
+   "fn": "choices",
+   "in": {
+    "decision": {
+     "path": "p",
+     "input_type": "yes-no"
+    }
+   },
+   "expect": [
+    [
+     "yes",
+     "Yes",
+     false
+    ],
+    [
+     "no",
+     "No",
+     false
+    ]
+   ]
+  },
+  {
+   "fn": "choices",
+   "in": {
+    "decision": {
+     "path": "p",
+     "input_type": "approve-with-notes"
+    }
+   },
+   "expect": [
+    [
+     "approve",
+     "Approve",
+     false
+    ],
+    [
+     "reject",
+     "Reject",
+     false
+    ]
+   ]
+  },
+  {
+   "fn": "choices",
+   "in": {
+    "decision": {
+     "path": "p",
+     "input_type": "free-text"
+    }
+   },
+   "expect": []
+  },
+  {
+   "fn": "mayBeStop",
+   "in": {
+    "text": "stop the snake game"
+   },
+   "expect": true
+  },
+  {
+   "fn": "mayBeStop",
+   "in": {
+    "text": "Please don't finish the site"
+   },
+   "expect": true
+  },
+  {
+   "fn": "mayBeStop",
+   "in": {
+    "text": "Okay, never mind"
+   },
+   "expect": true
+  },
+  {
+   "fn": "mayBeStop",
+   "in": {
+    "text": "make a snake game"
+   },
+   "expect": false
+  },
+  {
+   "fn": "mayBeStop",
+   "in": {
+    "text": "Don’t do it"
+   },
+   "expect": true
+  },
+  {
+   "fn": "mayBeStop",
+   "in": {
+    "text": "stopwatch app"
+   },
+   "expect": false
+  },
+  {
+   "fn": "canAbandon",
+   "in": {
+    "request": {
+     "id": "r1",
+     "state": "working"
+    }
+   },
+   "expect": true
+  },
+  {
+   "fn": "canAbandon",
+   "in": {
+    "request": {
+     "id": "r1",
+     "state": "waiting"
+    }
+   },
+   "expect": true
+  },
+  {
+   "fn": "canAbandon",
+   "in": {
+    "request": {
+     "id": "r1",
+     "state": "failed"
+    }
+   },
+   "expect": true
+  },
+  {
+   "fn": "canAbandon",
+   "in": {
+    "request": {
+     "id": "r1",
+     "state": "stopped"
+    }
+   },
+   "expect": true
+  },
+  {
+   "fn": "canAbandon",
+   "in": {
+    "request": {
+     "id": "r1",
+     "state": "done"
+    }
+   },
+   "expect": false
+  },
+  {
+   "fn": "canAbandon",
+   "in": {
+    "request": {
+     "id": "r1",
+     "state": "abandoned"
+    }
+   },
+   "expect": false
+  },
+  {
+   "fn": "canAbandon",
+   "in": {
+    "request": {
+     "id": "pending",
+     "state": "waiting"
+    }
+   },
+   "expect": false
+  },
+  {
+   "fn": "sentence",
+   "in": {
+    "s": "the port is used"
+   },
+   "expect": "The port is used."
+  },
+  {
+   "fn": "sentence",
+   "in": {
+    "s": "Done!"
+   },
+   "expect": "Done!"
+  },
+  {
+   "fn": "sentence",
+   "in": {
+    "s": "  hi?  "
+   },
+   "expect": "Hi?"
+  },
+  {
+   "fn": "clock",
+   "in": {
+    "seconds": null
+   },
+   "expect": "0:00"
+  },
+  {
+   "fn": "clock",
+   "in": {
+    "seconds": 41
+   },
+   "expect": "0:41"
+  },
+  {
+   "fn": "clock",
+   "in": {
+    "seconds": 725
+   },
+   "expect": "12:05"
+  },
+  {
+   "fn": "clock",
+   "in": {
+    "seconds": 3730
+   },
+   "expect": "1:02:10"
+  },
+  {
+   "fn": "timeLeft",
+   "in": {
+    "seconds": 30
+   },
+   "expect": "Less than a minute left"
+  },
+  {
+   "fn": "timeLeft",
+   "in": {
+    "seconds": 61
+   },
+   "expect": "About 2 minutes left"
+  },
+  {
+   "fn": "timeLeft",
+   "in": {
+    "seconds": 60
+   },
+   "expect": "About a minute left"
+  },
+  {
+   "fn": "timeLeft",
+   "in": {
+    "seconds": 3600
+   },
+   "expect": "About 1 hour left"
+  },
+  {
+   "fn": "timeLeft",
+   "in": {
+    "seconds": 3660
+   },
+   "expect": "About 1 hour 1 min left"
+  },
+  {
+   "fn": "timeLeft",
+   "in": {
+    "seconds": 7300
+   },
+   "expect": "About 2 hours 2 min left"
+  },
+  {
+   "fn": "spendLine",
+   "in": {
+    "state": {}
+   },
+   "expect": null
+  },
+  {
+   "fn": "spendLine",
+   "in": {
+    "state": {
+     "default_pipe": "claude",
+     "spend": {
+      "spent_usd": 1.5
+     }
+    }
+   },
+   "expect": "Spent 1.50 USD this month"
+  },
+  {
+   "fn": "spendLine",
+   "in": {
+    "state": {
+     "spend": {
+      "spent_usd": 2,
+      "cap_usd": 10,
+      "period": "week"
+     }
+    }
+   },
+   "expect": "Spent 2.00 of 10.00 USD this week"
+  },
+  {
+   "fn": "shownFiles",
+   "in": {
+    "result": {
+     "turn_id": "t1",
+     "files": [
+      "/a/x.txt",
+      "/a/.git/config",
+      "http://127.0.0.1:9/",
+      "/a/x.txt",
+      "",
+      "/a/y.md"
+     ]
+    }
+   },
+   "expect": [
+    "/a/x.txt",
+    "/a/y.md"
+   ]
+  },
+  {
+   "fn": "safetyBadge",
+   "in": {
+    "state": {
+     "safety": {
+      "alerts": []
+     }
+    }
+   },
+   "expect": null
+  },
+  {
+   "fn": "safetyBadge",
+   "in": {
+    "state": {
+     "safety": {
+      "alerts": [
+       {
+        "id": "a",
+        "severity": "elevated"
+       },
+       {
+        "severity": "critical"
+       }
+      ],
+      "open_total": 5
+     }
+    }
+   },
+   "expect": [
+    5,
+    false
+   ]
+  },
+  {
+   "fn": "safetyBadge",
+   "in": {
+    "state": {
+     "safety": {
+      "alerts": [
+       {
+        "id": "a",
+        "severity": "critical"
+       }
+      ]
+     }
+    }
+   },
+   "expect": [
+    1,
+    true
+   ]
+  },
+  {
+   "fn": "loopEvery",
+   "in": {
+    "minutes": 15
+   },
+   "expect": "15m"
+  },
+  {
+   "fn": "loopEvery",
+   "in": {
+    "minutes": 60
+   },
+   "expect": "hourly"
+  },
+  {
+   "fn": "loopEvery",
+   "in": {
+    "minutes": 120
+   },
+   "expect": "2h"
+  },
+  {
+   "fn": "loopEvery",
+   "in": {
+    "minutes": 90
+   },
+   "expect": "90m"
+  },
+  {
+   "fn": "loopWords",
+   "in": {
+    "minutes": 1
+   },
+   "expect": "Every minute"
+  },
+  {
+   "fn": "loopWords",
+   "in": {
+    "minutes": 15
+   },
+   "expect": "Every 15 minutes"
+  },
+  {
+   "fn": "loopWords",
+   "in": {
+    "minutes": 60
+   },
+   "expect": "Every hour"
+  },
+  {
+   "fn": "loopWords",
+   "in": {
+    "minutes": 180
+   },
+   "expect": "Every 3 hours"
+  },
+  {
+   "fn": "loopMade",
+   "in": {
+    "words": "Every 30 minutes",
+    "name": "Shelly"
+   },
+   "expect": "Loop made: Shelly will do this every 30 minutes. See Loops."
+  },
+  {
+   "fn": "loopAddArguments",
+   "in": {
+    "every": "15m",
+    "name": "  ",
+    "task": "check mail"
+   },
+   "expect": [
+    "turtle",
+    "loops",
+    "add",
+    "--every=15m",
+    "--",
+    "check mail"
+   ]
+  },
+  {
+   "fn": "loopAddArguments",
+   "in": {
+    "every": "hourly",
+    "name": " news ",
+    "task": "--on",
+    "notify": false
+   },
+   "expect": [
+    "turtle",
+    "loops",
+    "add",
+    "--every=hourly",
+    "--name=news",
+    "--notify=off",
+    "--",
+    "--on"
+   ]
+  },
+  {
+   "fn": "decideArguments",
+   "in": {
+    "path": "w/a.json",
+    "input_type": null,
+    "option": "b"
+   },
+   "expect": [
+    "decide",
+    "w/a.json",
+    "--option",
+    "b"
+   ]
+  },
+  {
+   "fn": "decideArguments",
+   "in": {
+    "path": "w/a.json",
+    "input_type": "yes-no",
+    "option": "no"
+   },
+   "expect": [
+    "decide",
+    "w/a.json",
+    "--no"
+   ]
+  },
+  {
+   "fn": "decideArguments",
+   "in": {
+    "path": "w/a.json",
+    "input_type": "yes-no",
+    "option": "maybe"
+   },
+   "expect": null
+  },
+  {
+   "fn": "decideArguments",
+   "in": {
+    "path": "w/a.json",
+    "input_type": "approve-with-notes",
+    "option": "approve"
+   },
+   "expect": [
+    "decide",
+    "w/a.json",
+    "--approve"
+   ]
+  },
+  {
+   "fn": "abandonArguments",
+   "in": {
+    "id": "r9",
+    "reason": "  "
+   },
+   "expect": [
+    "turtle",
+    "abandon",
+    "r9"
+   ]
+  },
+  {
+   "fn": "abandonArguments",
+   "in": {
+    "id": "r9",
+    "reason": "you abandoned it"
+   },
+   "expect": [
+    "turtle",
+    "abandon",
+    "r9",
+    "--reason=you abandoned it"
+   ]
+  },
+  {
+   "fn": "jsonCandidates",
+   "in": {
+    "out": "warn\n{\"a\": 1}\ntrailer"
+   },
+   "expect": [
+    "{\"a\": 1}\ntrailer",
+    "{\"a\": 1}",
+    "warn\n{\"a\": 1}\ntrailer"
+   ]
+  },
+  {
+   "fn": "message",
+   "in": {
+    "code": 2,
+    "out": "",
+    "err": "x\n[organism] error: a loop name is 1-60 characters\n"
+   },
+   "expect": "A loop name is 1-60 characters"
+  },
+  {
+   "fn": "message",
+   "in": {
+    "code": 0,
+    "out": "done\n",
+    "err": ""
+   },
+   "expect": "Done"
+  },
+  {
+   "fn": "cleanName",
+   "in": {
+    "raw": "Big\tShelly"
+   },
+   "expect": null,
+   "note": "a tab is a control character: refused"
+  }
+ ]
+}

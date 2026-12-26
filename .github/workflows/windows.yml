@@ -94,3 +94,61 @@ jobs:
           name: windows-w0-baseline
           path: ${{ runner.temp }}/w0
           if-no-files-found: error
+
+  # W6: the Windows app (WinUI 3) and its UI check. TurtleCore's tests (incl. the parity cases shared with the Mac
+  # app) and the app build gate the job; the UI check drives the real app through UI Automation with a sample state.
+  app:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+      DOTNET_NOLOGO: "1"
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.405"
+
+      - name: Machine (screen, theme, taskbar)
+        run: |
+          Get-CimInstance Win32_VideoController | Format-List Name,CurrentHorizontalResolution,CurrentVerticalResolution
+          Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize' -ErrorAction SilentlyContinue | Format-List SystemUsesLightTheme,AppsUseLightTheme
+          [Environment]::UserInteractive
+
+      - name: TurtleCore tests (parity with the Mac app + Windows checks)
+        run: |
+          dotnet run --project win/TurtleCore.Tests -c Release -- "$PWD"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      - name: Build the app (self-contained, unpackaged)
+        run: |
+          python win/tools/make_ico.py win/CoherentTurtle/obj/turtle.ico mac/Resources/AppIcon-16.png mac/Resources/AppIcon-32.png mac/Resources/AppIcon-64.png
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          dotnet publish win/CoherentTurtle -c Release -r win-x64 -p:Platform=x64 -o "$env:RUNNER_TEMP/app"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          Get-ChildItem "$env:RUNNER_TEMP/app" | Measure-Object -Property Length -Sum | Format-List Count,Sum
+          "### W6 app build" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          "$((Get-ChildItem $env:RUNNER_TEMP/app -Recurse | Measure-Object -Property Length -Sum).Sum / 1MB) MB, $((Get-ChildItem $env:RUNNER_TEMP/app -Recurse).Count) files" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+
+      - name: UI check (tray -> the Turtle window; every control by name; what each button does)
+        run: |
+          dotnet run --project win/UiCheck -c Release -- "$env:RUNNER_TEMP/app/CoherentTurtle.exe" win/UiCheck/sample_state.json "$env:RUNNER_TEMP/ui"
+          $code = $LASTEXITCODE
+          if (Test-Path "$env:RUNNER_TEMP/ui/ui-check.json") {
+            "### W6 UI check" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+            $r = Get-Content "$env:RUNNER_TEMP/ui/ui-check.json" | ConvertFrom-Json
+            foreach ($s in $r.steps) { "- $(if ($s.ok) {'ok'} elseif ($s.critical) {'**FAIL**'} else {'not ok (info)'}) $($s.step): $($s.detail)" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8 }
+          }
+          exit $code
+
+      - name: Upload UI check (report + screenshots)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-w6-ui-check
+          path: ${{ runner.temp }}/ui
+          if-no-files-found: warn

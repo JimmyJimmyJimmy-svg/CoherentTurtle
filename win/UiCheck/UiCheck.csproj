@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The Windows app's UI check (W6): drives the real app from outside through UI Automation (FlaUI, MIT), the way a
+       screen reader sees it: finds the tray turtle, clicks it, and asserts every control of the Turtle window by its
+       name and what each button does (the app runs with a sample state and records commands instead of running them).
+       Writes a JSON report and screenshots; exit 1 when a critical step fails. Windows only. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <UseWindowsForms>true</UseWindowsForms>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="FlaUI.UIA3" Version="5.0.0" />
+  </ItemGroup>
+</Project>

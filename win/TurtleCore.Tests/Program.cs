@@ -1,0 +1,157 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using TurtleCore;
+
+// TurtleCore tests: `dotnet run --project win/TurtleCore.Tests -- <repo root>` (exit 0 = all passed).
+var root = args.Length > 0 ? args[0] : FindRoot();
+int pass = 0, fail = 0;
+void Check(bool ok, string what)
+{
+    if (ok) pass++; else { fail++; Console.WriteLine("FAIL " + what); }
+}
+
+// 1. shared parity cases (the Mac app's Swift tests run the same file)
+var doc = JsonNode.Parse(File.ReadAllText(Path.Combine(root, "tests", "parity", "presenter.json")))!;
+var cases = doc["cases"]!.AsArray();
+Check(cases.Count >= 150, $"parity: {cases.Count} cases (at least 150 expected)");
+int n = 0;
+foreach (var c in cases)
+{
+    n++;
+    var fn = c!["fn"]!.GetValue<string>();
+    var inp = c["in"]!.AsObject();
+    var expect = c["expect"]?.DeepClone();
+    if (c["machine_word"]?.GetValue<bool>() == true && expect is JsonValue ev)
+        expect = JsonValue.Create(ev.GetValue<string>().Replace("this Mac", "this PC"));
+    JsonNode? got;
+    try { got = Parity.Run(fn, inp); }
+    catch (Exception e) { got = JsonValue.Create("EXCEPTION " + e.GetType().Name + ": " + e.Message); }
+    var same = JsonNode.DeepEquals(got, expect);
+    Check(same, $"parity #{n} {fn} {inp.ToJsonString()}\n     expect {expect?.ToJsonString() ?? "null"}\n     got    {got?.ToJsonString() ?? "null"}");
+}
+
+// 2. Windows paths (the Mac never sees these): the same decisions on backslash paths
+var winRes = new AppState.TurnResult { TurnId = "t", Open = @"C:\Users\a\Turtle\site\index.html", OpenKind = "file" };
+Check(Presenter.OpenLabel(winRes) == "Open index.html", "OpenLabel on a Windows path");
+Check(Presenter.IsHiddenPath(@"C:\Users\a\Turtle\.git\config"), "IsHiddenPath on a Windows path");
+Check(!Presenter.IsHiddenPath(@"C:\Users\a\Turtle\site\a.txt"), "IsHiddenPath false on a plain Windows path");
+foreach (var ext in new[] { "x.exe", "x.BAT", "x.cmd", "x.ps1", "x.lnk", "x.vbs", "x.msi", "x.hta", "x.js", "x.url", "x.reg", "x.scr" })
+    Check(Presenter.IsLauncher(@"C:\t\" + ext), "IsLauncher " + ext);
+foreach (var ext in new[] { "x.txt", "x.html", "x.png", "x.md", "noext" })
+    Check(!Presenter.IsLauncher(@"C:\t\" + ext), "not IsLauncher " + ext);
+
+// 3. app-state decoding: unknown fields ignored, lossy safety, a wrong type fails loudly (the app says so)
+var st = AppState.Decode("""{"v":1,"turtle_name":"Shelly","new_field":{"x":1},"safety":{"alerts":[{"id":"a","severity":7},{"text":"no id"}],"checks":{"late":"yes"}}}""");
+Check(st.TurtleName == "Shelly" && st.SafetyInfo!.Alerts.Count == 1 && st.SafetyInfo.Alerts[0].Severity == null && st.SafetyInfo.Late == null,
+      "app-state: lossy safety and unknown fields");
+var round = AppState.Decode(JsonSerializer.Serialize(st));
+Check(round.SafetyInfo!.Alerts.Count == 1 && round.SafetyInfo.Alerts[0].Id == "a" && round.TurtleName == "Shelly",
+      "app-state: written and read back (the window's redraw key)");
+bool threw = false;
+try { AppState.Decode("""{"paused":"yes"}"""); } catch (JsonException) { threw = true; }
+Check(threw, "app-state: a wrong type is an error, not a silent default");
+
+// 4. the runner: environment is clean, a missing program is code 127 (never an exception), timeouts kill
+var tk = new Toolkit(Path.Combine(Path.GetTempPath(), "no-such-kit"), organism: Path.GetTempPath());
+System.Environment.SetEnvironmentVariable("TURTLE_TEST_SECRET", "leak");
+var env = tk.Environment();
+Check(!env.ContainsKey("TURTLE_TEST_SECRET"), "environment: the app's own variables do not leak into commands");
+Check(env["TURTLE_KEYS"] == "app" && env["ORGANISM_ROOT"] == Path.GetTempPath() && env["PYTHONDONTWRITEBYTECODE"] == "1", "environment: fixed values");
+var missing = tk.Run(new[] { "turtle", "app-state" }, TimeSpan.FromSeconds(10)).Result;
+Check(missing.Code == 127 && !missing.Ok && missing.Err.Contains("could not start"), $"missing program -> 127 ({missing.Code} {missing.Err.Trim()})");
+var big = tk.Run(new[] { "x" }, input: new byte[Toolkit.InputMax + 1]).Result;
+Check(big.Code == 2 && big.Err == "the input is too long", "input over the limit is refused before starting");
+if (OperatingSystem.IsWindows())
+{
+    var cmd = Path.Combine(System.Environment.GetEnvironmentVariable("SystemRoot") ?? @"C:\Windows", "System32", "cmd.exe");
+    var echo = Toolkit.Exec(cmd, new[] { "/c", "echo", "héllo" }, tk.Environment(), Path.GetTempPath(), TimeSpan.FromSeconds(20));
+    Check(echo.Ok && echo.Out.Contains("llo"), $"Windows: a command runs and its output is read ({echo.Code} {echo.Out.Trim()})");
+    var t0 = DateTime.UtcNow;
+    var slow = Toolkit.Exec(cmd, new[] { "/c", "ping", "-n", "30", "127.0.0.1" }, tk.Environment(), Path.GetTempPath(), TimeSpan.FromSeconds(2));
+    Check(slow.TimedOut && (DateTime.UtcNow - t0).TotalSeconds < 15, $"Windows: a command over its time is stopped ({(DateTime.UtcNow - t0).TotalSeconds:F1} s)");
+    var stdin = Toolkit.Exec(cmd, new[] { "/c", "findstr", "x" }, tk.Environment(), Path.GetTempPath(), TimeSpan.FromSeconds(20), input: "axb\r\n"u8.ToArray());
+    Check(stdin.Ok && stdin.Out.Contains("axb"), $"Windows: input reaches the command on stdin ({stdin.Code} {stdin.Out.Trim()})");
+}
+else
+{
+    var echo = Toolkit.Exec("/bin/sh", new[] { "-c", "cat; echo done" }, tk.Environment(), "/tmp", TimeSpan.FromSeconds(10), input: "key\n"u8.ToArray());
+    Check(echo.Ok && echo.Out == "key\ndone\n", $"POSIX: input on stdin and output read ({echo.Out})");
+    var t0 = DateTime.UtcNow;
+    var slow = Toolkit.Exec("/bin/sh", new[] { "-c", "sleep 30" }, tk.Environment(), "/tmp", TimeSpan.FromSeconds(1));
+    Check(slow.TimedOut && (DateTime.UtcNow - t0).TotalSeconds < 10, "POSIX: a command over its time is stopped");
+}
+
+// 5. sample mode records commands instead of running them (what the UI check asserts on)
+var sample = new Toolkit("kit") { Sample = true };
+var r = sample.Pause().Result;
+Check(r.Ok && sample.Ran.Count == 1 && string.Join(" ", sample.Ran[0].Args) == "turtle pause", "sample mode records the command");
+
+// 6. the window's actions on the sample state (what the UI check drives on Windows, here without a screen)
+var rec = Path.Combine(Path.GetTempPath(), $"turtle-rec-{Guid.NewGuid():N}.jsonl");
+var m = AppModel.Sample(Path.Combine(root, "win", "UiCheck", "sample_state.json"), rec);
+string Last() => string.Join(" ", m.Toolkit.Ran[^1].Args);
+Check(m.TurtleName == "Shelly" && m.Mood == Mood.NeedsYou, $"sample: name and mood ({m.TurtleName} {m.Mood})");
+Check(m.ArtifactsNew == 2, $"sample: 2 new artifacts ({m.ArtifactsNew})");
+Check(Presenter.SafetySpoken(m.State!.SafetyInfo) == "Safety, 2 alerts", "sample: Safety button's spoken name");
+m.TogglePause().Wait();
+Check(Last() == "turtle pause" && m.State.Paused == true, "Pause runs `turtle pause`");
+m.TogglePause().Wait();
+Check(Last() == "turtle resume" && m.State.Paused == false, "Resume runs `turtle resume`");
+m.TaskText = "  write a poem  ";
+m.Send().Wait();
+Check(m.Toolkit.Ran.Any(r => string.Join(" ", r.Args) == "turtle urgent write a poem") && m.TaskText == "", "Send runs `turtle urgent <words>` and empties the box");
+m.TaskText = "stop the snake game";
+m.Send().Wait();
+Check(m.Toolkit.Ran.Any(r => string.Join(" ", r.Args) == "turtle match-abandon stop the snake game") && Last() == "turtle urgent stop the snake game",
+      "a stop-like task is matched first; no match = sent as a task");
+var r2 = m.State.Requests!.First(x => x.Id == "r2");
+bool shown = false;
+m.ShowWindowRequested += () => shown = true;
+m.AskAbandon(r2);
+Check(m.AbandonAsk?.Id == "r2" && shown, "Abandon asks first, in the Turtle window");
+m.CancelAbandon();
+Check(m.AbandonAsk == null && !m.Toolkit.Ran.Any(r => r.Args.Contains("abandon")), "Cancel abandons nothing");
+m.AskAbandon(r2);
+m.Abandon(m.AbandonAsk!).Wait();
+Check(Last() == "turtle abandon r2 --reason=you abandoned it" && r2.State == "abandoned", "Abandon runs `turtle abandon <id> --reason=...`");
+m.TaskText = "check the news";
+m.RepeatTask(RepeatChoice.Every30).Wait();
+Check(Last() == "turtle loops add --every=30m -- check the news" && m.TaskText == "" && m.Flash!.StartsWith("Loop made: Shelly will do this every 30 minutes"),
+      "Repeat every 30 minutes runs `turtle loops add --every=30m -- <task>`");
+string? said = null;
+m.NotYet += s => said = s;
+m.TaskText = "water the plants";
+int before = m.Toolkit.Ran.Count;
+m.RepeatTask(RepeatChoice.Daily).Wait();
+Check(m.Toolkit.Ran.Count == before && m.Tab == PanelTab.Loops && said != null && m.TaskText == "water the plants",
+      "Repeat at a time of day: no command, the Loops tab, said plainly, the task kept");
+m.Decide("walls/root-to-owner/colour.json", "single-select", "green").Wait();
+Check(Last() == "decide walls/root-to-owner/colour.json --option green", "a decision button runs `decide <path> --option <id>`");
+m.SetTab(PanelTab.Artifacts);
+Check(m.ArtifactsNew == null && m.Config.ArtifactsSeen == 3, "opening Artifacts marks them seen");
+var lines = File.ReadAllLines(rec);
+Check(lines.Length == m.Toolkit.Ran.Count && lines[0].Contains("\"turtle\",\"pause\""), $"the record file holds every command ({lines.Length})");
+File.Delete(rec);
+
+// 7. app.json: same keys as the Mac app's, unknown keys kept, written whole
+var cfgPath = Path.Combine(Path.GetTempPath(), $"turtle-cfg-{Guid.NewGuid():N}", "app.json");
+Directory.CreateDirectory(Path.GetDirectoryName(cfgPath)!);
+File.WriteAllText(cfgPath, """{"organismPath":"C:\\Users\\a\\Turtle","firstRunDone":true,"artifactsSeen":4,"futureKey":{"x":1}}""");
+var cfg = AppConfig.Load(cfgPath);
+Check(cfg.OrganismPath == @"C:\Users\a\Turtle" && cfg.FirstRunDone && cfg.ArtifactsSeen == 4, "app.json read");
+cfg.ArtifactsSeen = 5;
+cfg.Save(cfgPath);
+var again2 = File.ReadAllText(cfgPath);
+Check(again2.Contains("futureKey") && again2.Contains("\"artifactsSeen\": 5") && !File.Exists(cfgPath + ".tmp"), "app.json saved whole, unknown keys kept");
+Check(AppConfig.Load(cfgPath + ".missing").OrganismPath == null, "a missing app.json is a fresh one");
+Directory.Delete(Path.GetDirectoryName(cfgPath)!, true);
+
+Console.WriteLine($"TurtleCore tests: {pass} passed, {fail} failed ({n} parity cases)");
+return fail == 0 ? 0 : 1;
+
+static string FindRoot()
+{
+    var d = new DirectoryInfo(AppContext.BaseDirectory);
+    while (d != null && !File.Exists(Path.Combine(d.FullName, "tests", "parity", "presenter.json"))) d = d.Parent;
+    return d?.FullName ?? throw new InvalidOperationException("repository root not found; pass it as the first argument");
+}

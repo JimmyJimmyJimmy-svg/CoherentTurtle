@@ -1,0 +1,309 @@
+using System.Diagnostics;
+using System.Text;
+using System.Text.Json;
+
+namespace TurtleCore;
+
+public sealed record CommandResult(int Code, string Out, string Err, bool TimedOut)
+{
+    public bool Ok => Code == 0 && !TimedOut;
+
+    /// The last line a person can act on, without the toolkit's "[organism] error: " prefix, first letter up.
+    public string Message
+    {
+        get
+        {
+            var pick = Err.Length == 0 ? Out : Err;
+            var last = pick.Replace("\r\n", "\n").Split('\n', StringSplitOptions.RemoveEmptyEntries).LastOrDefault()?.Trim() ?? "";
+            return Plain(last);
+        }
+    }
+
+    public static string Plain(string line)
+    {
+        var s = line;
+        foreach (var p in new[] { "[organism] error: ", "[organism] error:", "[organism] " })
+            if (s.StartsWith(p, StringComparison.Ordinal)) { s = s[p.Length..].Trim(' '); break; }
+        return s.Length == 0 ? s : char.ToUpperInvariant(s[0]) + s[1..];
+    }
+}
+
+/// A command the app ran (recorded in sample mode instead of running it, so the UI check can assert what a button
+/// does without a set-up turtle).
+public sealed record RanCommand(IReadOnlyList<string> Args, DateTimeOffset At);
+
+/// Runs the toolkit's own command with a clean environment: the app never reimplements the turtle (Toolkit.swift).
+/// On Windows the command is the toolkit's pinned Python running bin\organism.py (lib/launch.py): Windows cannot start
+/// the extensionless bash script.
+public sealed class Toolkit
+{
+    public string Kit { get; }
+    public string? Organism { get; set; }
+    public Dictionary<string, string> ExtraEnvironment { get; } = new();
+    /// Sample mode (CI ui-check, previews): commands are recorded, not run, and answer `SampleReply`.
+    public bool Sample { get; set; }
+    public Func<IReadOnlyList<string>, CommandResult>? SampleReply { get; set; }
+    readonly List<RanCommand> ran = new();
+    public IReadOnlyList<RanCommand> Ran { get { lock (ran) return ran.ToList(); } }
+    public event Action<RanCommand>? CommandRan;
+
+    /// The most stdin bytes a command takes (a key handed over on stdin; same limit as the Mac app).
+    public const int InputMax = 8192;
+
+    public Toolkit(string kit, string? organism = null) { Kit = kit; Organism = organism; }
+
+    public static bool IsWindows => OperatingSystem.IsWindows();
+
+    /// The program and the arguments before the command's own (lib/launch.py organism()).
+    public (string Program, List<string> Prefix) Command()
+    {
+        if (IsWindows)
+        {
+            var py = Path.Combine(Kit, ".tools", "python", "python.exe");
+            return (py, new List<string> { "-B", Path.Combine(Kit, "bin", "organism.py") });
+        }
+        return (Path.Combine(Kit, "bin", "organism"), new List<string>());
+    }
+
+    static readonly string[] KeepWindows =
+    {
+        "SystemRoot", "SystemDrive", "windir", "TEMP", "TMP", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "HOMEDRIVE",
+        "HOMEPATH", "USERNAME", "USERDOMAIN", "COMPUTERNAME", "PATHEXT", "ComSpec", "PROCESSOR_ARCHITECTURE",
+        "NUMBER_OF_PROCESSORS", "ProgramData", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432", "PUBLIC", "OS",
+    };
+    static readonly string[] KeepPosix = { "HOME", "USER", "LOGNAME", "TMPDIR", "SHELL", "LANG", "LC_ALL", "LC_CTYPE" };
+
+    /// The variables a command gets: only what it needs, so nothing from the app's own launch leaks in.
+    public Dictionary<string, string> Environment(IReadOnlyDictionary<string, string>? extra = null)
+    {
+        var env = new Dictionary<string, string>(IsWindows ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+        foreach (var k in IsWindows ? KeepWindows : KeepPosix)
+        {
+            var v = System.Environment.GetEnvironmentVariable(k);
+            if (!string.IsNullOrEmpty(v)) env[k] = v;
+        }
+        if (IsWindows)
+        {
+            var root = env.TryGetValue("SystemRoot", out var r) ? r : @"C:\Windows";
+            env["PATH"] = string.Join(";", Path.Combine(Kit, ".tools", "bin"), Path.Combine(Kit, "bin"),
+                Path.Combine(root, "System32"), root, Path.Combine(root, "System32", "WindowsPowerShell", "v1.0"));
+            env["PYTHONUTF8"] = "1";            // stdout is read as UTF-8
+            env["PYTHONIOENCODING"] = "utf-8";
+        }
+        else
+        {
+            if (!env.ContainsKey("HOME")) env["HOME"] = System.Environment.GetFolderPath(System.Environment.SpecialFolder.UserProfile);
+            if (!env.ContainsKey("LANG")) env["LANG"] = "en_US.UTF-8";
+            env["PATH"] = string.Join(":", Path.Combine(Kit, ".tools", "bin"), Path.Combine(Kit, "bin"), "/usr/bin", "/bin", "/usr/sbin", "/sbin");
+        }
+        env["PYTHONDONTWRITEBYTECODE"] = "1";
+        // the frontier keys are the app's own items (Credential Manager), handed to a command on stdin
+        env["TURTLE_KEYS"] = "app";
+        if (Organism != null) env["ORGANISM_ROOT"] = Organism;
+        foreach (var kv in ExtraEnvironment) env[kv.Key] = kv.Value;
+        if (extra != null) foreach (var kv in extra) env[kv.Key] = kv.Value;
+        return env;
+    }
+
+    /// Run `organism <args>`. Never throws: a program that cannot start is code 127 with the reason in Err.
+    public Task<CommandResult> Run(IReadOnlyList<string> args, TimeSpan? timeout = null, byte[]? input = null,
+                                   CancellationToken cancel = default, Action<string>? onLine = null)
+    {
+        if (Sample)
+        {
+            var rc = new RanCommand(args.ToList(), DateTimeOffset.UtcNow);
+            lock (ran) ran.Add(rc);
+            CommandRan?.Invoke(rc);
+            return Task.FromResult(SampleReply?.Invoke(args) ?? new CommandResult(0, "", "", false));
+        }
+        var (prog, prefix) = Command();
+        var cwd = Organism ?? System.Environment.GetFolderPath(System.Environment.SpecialFolder.UserProfile);
+        return Task.Run(() => Exec(prog, prefix.Concat(args).ToList(), Environment(), cwd,
+            timeout ?? TimeSpan.FromSeconds(120), input, cancel, onLine));
+    }
+
+    public static CommandResult Exec(string program, IReadOnlyList<string> args, IReadOnlyDictionary<string, string> env,
+                                     string cwd, TimeSpan timeout, byte[]? input = null,
+                                     CancellationToken cancel = default, Action<string>? onLine = null)
+    {
+        if (input != null && input.Length > InputMax) return new CommandResult(2, "", "the input is too long", false);
+        var psi = new ProcessStartInfo(program)
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,          // never a console window flashing up
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            RedirectStandardInput = true,   // always: an empty stdin, never the app's own
+            WorkingDirectory = Directory.Exists(cwd) ? cwd : System.Environment.CurrentDirectory,
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8,
+        };
+        foreach (var a in args) psi.ArgumentList.Add(a);
+        psi.Environment.Clear();
+        foreach (var kv in env) psi.Environment[kv.Key] = kv.Value;
+        Process p;
+        try
+        {
+            p = Process.Start(psi) ?? throw new InvalidOperationException("no process");
+        }
+        catch (Exception e)
+        {
+            return new CommandResult(127, "", $"{Path.GetFileName(program)} could not start: {e.Message}", false);
+        }
+        using (p)
+        {
+            var outB = new StringBuilder();
+            var errB = new StringBuilder();
+            var outDone = new ManualResetEventSlim();
+            var errDone = new ManualResetEventSlim();
+            p.OutputDataReceived += (_, e) =>
+            {
+                if (e.Data == null) { outDone.Set(); return; }
+                lock (outB) outB.Append(e.Data).Append('\n');
+                onLine?.Invoke(e.Data);
+            };
+            p.ErrorDataReceived += (_, e) =>
+            {
+                if (e.Data == null) { errDone.Set(); return; }
+                lock (errB) errB.Append(e.Data).Append('\n');
+            };
+            p.BeginOutputReadLine();
+            p.BeginErrorReadLine();
+            try
+            {
+                if (input != null) p.StandardInput.BaseStream.Write(input, 0, input.Length);
+                p.StandardInput.Close();
+            }
+            catch (IOException) { /* the command ended before reading: its exit code says why */ }
+            var deadline = DateTime.UtcNow + timeout;
+            bool timedOut = false;
+            while (!p.WaitForExit(100))
+            {
+                if (cancel.IsCancellationRequested || DateTime.UtcNow > deadline)
+                {
+                    timedOut = !cancel.IsCancellationRequested;
+                    try { p.Kill(entireProcessTree: true); } catch (Exception) { /* already gone */ }
+                    p.WaitForExit(5000);
+                    break;
+                }
+            }
+            outDone.Wait(2000);
+            errDone.Wait(2000);
+            int code = p.HasExited ? p.ExitCode : -1;
+            if (cancel.IsCancellationRequested && !timedOut) code = code == 0 ? 143 : code;
+            string o, er;
+            lock (outB) o = outB.ToString();
+            lock (errB) er = errB.ToString();
+            return new CommandResult(code, o, er, timedOut);
+        }
+    }
+
+    /// Where the answer may be in stdout, most likely first (Toolkit.swift jsonCandidates).
+    public static List<string> JsonCandidates(string output)
+    {
+        var c = new List<string>();
+        int start = 0;
+        while (start < output.Length)
+        {
+            int lineEnd = output.IndexOf('\n', start);
+            if (lineEnd < 0) lineEnd = output.Length;
+            if (output[start] == '{')
+            {
+                var rest = output[start..];
+                c.Add(rest);
+                int close = rest.LastIndexOf('}');
+                if (close >= 0) c.Add(rest[..(close + 1)]);
+            }
+            start = lineEnd < output.Length ? lineEnd + 1 : output.Length;
+        }
+        c.Add(output);
+        return c;
+    }
+
+    /// A command that prints one JSON object: the decoded answer, or the sentence to show.
+    public static (T? Value, string? Error) DecodeReply<T>(CommandResult r) where T : class
+    {
+        if (!r.Ok)
+        {
+            if (r.TimedOut) return (null, "Turtle took too long to answer. Try again in a moment.");
+            var m = r.Message;
+            return (null, m.Length == 0 ? "Turtle didn't respond. Try again in a moment." : m);
+        }
+        foreach (var text in JsonCandidates(r.Out))
+        {
+            try
+            {
+                var v = JsonSerializer.Deserialize<T>(text, Json.Options);
+                if (v != null) return (v, null);
+            }
+            catch (JsonException) { }
+        }
+        return (null, null);
+    }
+
+    // ---- the commands the app uses (each one is an existing toolkit command; same arguments as the Mac app)
+
+    public async Task<(AppState? State, string? Error)> AppState()
+    {
+        var r = await Run(new[] { "turtle", "app-state" }, TimeSpan.FromSeconds(30));
+        if (!r.Ok) return (null, "Turtle didn't respond. It will try again in a moment.");
+        try { return (TurtleCore.AppState.Decode(r.Out), null); }
+        catch (JsonException) { return (null, "Turtle's status couldn't be read. It will try again in a moment."); }
+    }
+
+    /// The task box: owner input to the organism's root, run next.
+    public Task<CommandResult> Ask(string text) => Run(new[] { "turtle", "urgent", text }, TimeSpan.FromSeconds(30));
+    public Task<CommandResult> Pause() => Run(new[] { "turtle", "pause" }, TimeSpan.FromSeconds(30));
+    public Task<CommandResult> Resume() => Run(new[] { "turtle", "resume" }, TimeSpan.FromSeconds(30));
+    public Task<CommandResult> StopTurn() => Run(new[] { "turtle", "stop-turn" }, TimeSpan.FromSeconds(30));
+
+    public static List<string> AbandonArguments(string id, string? reason)
+    {
+        var a = new List<string> { "turtle", "abandon", id };
+        var r = reason?.Trim();
+        if (!string.IsNullOrEmpty(r)) a.Add("--reason=" + r);
+        return a;
+    }
+    public Task<CommandResult> Abandon(string id, string? reason = null) => Run(AbandonArguments(id, reason), TimeSpan.FromSeconds(60));
+    public Task<CommandResult> ResumeTask(string id) => Run(new[] { "turtle", "resume-task", id }, TimeSpan.FromSeconds(60));
+
+    public sealed class AbandonMatch
+    {
+        [System.Text.Json.Serialization.JsonPropertyName("phrase")] public bool Phrase { get; set; }
+        [System.Text.Json.Serialization.JsonPropertyName("match")] public AppState.Request? Match { get; set; }
+    }
+    public async Task<AbandonMatch?> MatchAbandon(string text)
+    {
+        var r = await Run(new[] { "turtle", "match-abandon", text }, TimeSpan.FromSeconds(30));
+        if (!r.Ok) return null;
+        try { return JsonSerializer.Deserialize<AbandonMatch>(r.Out, Json.Options); } catch (JsonException) { return null; }
+    }
+
+    /// Answer a decision; null when its type needs more than a button.
+    public static List<string>? DecideArguments(string path, string? inputType, string optionId) => (inputType ?? "single-select") switch
+    {
+        "single-select" => new() { "decide", path, "--option", optionId },
+        "yes-no" => optionId == "yes" ? new() { "decide", path, "--yes" } : optionId == "no" ? new() { "decide", path, "--no" } : null,
+        "approve-with-notes" => optionId == "approve" ? new() { "decide", path, "--approve" }
+            : optionId == "reject" ? new() { "decide", path, "--reject" } : null,
+        _ => null,
+    };
+
+    public Task<CommandResult> Decide(string path, string? inputType, string optionId)
+    {
+        var a = DecideArguments(path, inputType, optionId);
+        if (a == null) return Task.FromResult(new CommandResult(2, "", "this question needs a written answer: open Advanced", false));
+        return Run(a, TimeSpan.FromSeconds(30));
+    }
+
+    public static List<string> LoopAddArguments(string every, string? name, string task, bool notify = true)
+    {
+        var a = new List<string> { "turtle", "loops", "add", "--every=" + every };
+        var n = name?.Trim();
+        if (!string.IsNullOrEmpty(n)) a.Add("--name=" + n);
+        if (!notify) a.Add("--notify=off");
+        a.Add("--");
+        a.Add(task);
+        return a;
+    }
+}

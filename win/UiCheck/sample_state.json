@@ -1,0 +1,112 @@
+{
+ "v": 1,
+ "turtle_name": "Shelly",
+ "mode": "turtle",
+ "loop_running": true,
+ "paused": false,
+ "now": {
+  "member": "root",
+  "asked": "make a snake game",
+  "minutes": 12,
+  "activity": {
+   "kind": "plan_step",
+   "line": "Step 2 of 3: write the scoring",
+   "items": [
+    "running the tests"
+   ]
+  }
+ },
+ "requests": [
+  {
+   "id": "r1",
+   "asked": "make a snake game",
+   "state": "working",
+   "at": "2026-12-26T11:40:00Z"
+  },
+  {
+   "id": "r2",
+   "asked": "write a haiku about tea",
+   "state": "waiting",
+   "at": "2026-12-26T11:45:00Z"
+  },
+  {
+   "id": "r3",
+   "asked": "summarise my notes",
+   "state": "done",
+   "turn_id": "t3",
+   "at": "2026-12-26T09:00:00Z",
+   "ended_at": "2026-12-26T09:20:00Z"
+  }
+ ],
+ "results": [
+  {
+   "turn_id": "t3",
+   "outcome": "ok",
+   "asked": "summarise my notes",
+   "title": "Notes summary",
+   "open": "C:\\Users\\sample\\Turtle\\notes\\summary.md",
+   "open_kind": "file",
+   "files": [
+    "C:\\Users\\sample\\Turtle\\notes\\summary.md"
+   ],
+   "ended_at": "2026-12-26T09:20:00Z"
+  },
+  {
+   "turn_id": "t4",
+   "outcome": "crash",
+   "asked": "tidy the downloads folder",
+   "title": "Tidy downloads",
+   "reason": "Shelly wanted to use Downloads, which it may not use.",
+   "details": [
+    "line 1",
+    "line 2"
+   ],
+   "again": "tidy the downloads folder",
+   "ended_at": "2026-12-26T08:00:00Z"
+  }
+ ],
+ "decisions": [
+  {
+   "path": "walls/root-to-owner/colour.json",
+   "input_type": "single-select",
+   "question": "Which colour should the snake be?",
+   "options": [
+    {
+     "id": "green",
+     "label": "Green",
+     "recommended": true
+    },
+    {
+     "id": "blue",
+     "label": "Blue"
+    }
+   ]
+  }
+ ],
+ "safety": {
+  "checks": {
+   "late": false,
+   "last_at": "2026-12-26T11:58:00Z"
+  },
+  "alerts": [
+   {
+    "id": "a1",
+    "severity": "elevated",
+    "sensor": "unasked",
+    "text": "A helper changed 40 files nobody asked for in the last day."
+   },
+   {
+    "id": "a2",
+    "severity": "info",
+    "sensor": "grant",
+    "text": "Shelly was given the folder Documents\\Taxes."
+   }
+  ],
+  "open_total": 2
+ },
+ "artifacts_total": 3,
+ "model": {
+  "model": "Qwen3-8B-Q4_K_M.gguf",
+  "engine": "llama.cpp"
+ }
+}

@@ -1,0 +1,38 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Coherent Turtle for Windows (W6): WinUI 3 (Windows App SDK, self-contained, unpackaged: no admin, no Store),
+       a tray icon that shows THE one Turtle window. Builds on Windows only (the XAML compiler); windows.yml builds it,
+       runs TurtleCore's tests and the UI check (win/UiCheck). The decisions live in win/TurtleCore. -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
+    <TargetPlatformMinVersion>10.0.19041.0</TargetPlatformMinVersion>
+    <RootNamespace>CoherentTurtle</RootNamespace>
+    <AssemblyName>CoherentTurtle</AssemblyName>
+    <Platforms>x64</Platforms>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <UseWinUI>true</UseWinUI>
+    <WindowsPackageType>None</WindowsPackageType>
+    <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
+    <SelfContained>true</SelfContained>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <Version>0.2.1</Version>
+    <Product>Coherent Turtle</Product>
+    <Company>Metatron</Company>
+  </PropertyGroup>
+  <!-- the icon is made from mac/Resources/AppIcon*.png by win/tools/make_ico.py before the build (no binary copy in git) -->
+  <PropertyGroup Condition="Exists('$(MSBuildProjectDirectory)\obj\turtle.ico')">
+    <ApplicationIcon>obj\turtle.ico</ApplicationIcon>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.WindowsAppSDK" Version="1.8.260921001" />
+    <PackageReference Include="System.Drawing.Common" Version="10.0.16" />
+    <ProjectReference Include="..\TurtleCore\TurtleCore.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <Content Include="..\..\mac\Resources\MenuBar\*.png" LinkBase="Assets\MenuBar" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\..\mac\Resources\Turtle\turtle-2x.png" Link="Assets\turtle.png" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="obj\turtle.ico" Link="Assets\turtle.ico" CopyToOutputDirectory="PreserveNewest" Condition="Exists('$(MSBuildProjectDirectory)\obj\turtle.ico')" />
+  </ItemGroup>
+</Project>

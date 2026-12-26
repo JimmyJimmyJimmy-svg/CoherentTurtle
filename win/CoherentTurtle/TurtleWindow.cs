@@ -1,0 +1,864 @@
+using System.Diagnostics;
+using Microsoft.UI;
+using Microsoft.UI.Input;
+using Microsoft.UI.Text;
+using Microsoft.UI.Windowing;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Automation.Peers;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
+using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Imaging;
+using Microsoft.UI.Xaml.Shapes;
+using TurtleCore;
+using Windows.Graphics;
+using Windows.System;
+using Windows.UI.Core;
+
+namespace CoherentTurtle;
+
+/// THE Turtle window (the Mac 0.2.0 PanelView, one surface): what a click on the tray turtle shows, and what every
+/// other opening shows. Top to bottom: the turtle's name and mood; Snapshots and Safety; the mesh; the Show switch
+/// (Now · Loops · Artifacts); on Now the task box (Repeat, Send), the status card (Watch, Stop Task, Abandon), the
+/// decisions waiting, what you asked and recent results; then Pause, Folder and More. Every control has a name a
+/// screen reader says and an AutomationId the UI check finds it by (win/UiCheck).
+internal sealed class TurtleWindow : Window
+{
+    const double Width = 400;
+    readonly AppModel m;
+    readonly string assets;
+    readonly IntPtr hwnd;
+    readonly StackPanel body = new() { Spacing = 12, Padding = new Thickness(16) };
+    readonly ScrollViewer scroll = new();
+    // kept between redraws (focus and typing survive a poll)
+    readonly TextBox taskBox = new();
+    readonly Button send = new();
+    readonly Button repeat = new();
+    readonly SelectorBar tabs = new();
+    readonly SelectorBarItem tabNow = new() { Text = "Now" };
+    readonly SelectorBarItem tabLoops = new() { Text = "Loops" };
+    readonly SelectorBarItem tabArtifacts = new() { Text = "Artifacts" };
+    readonly InfoBar notYet = new() { Severity = InfoBarSeverity.Informational, IsClosable = true };
+    readonly StackPanel dynamicTop = new() { Spacing = 12 };
+    readonly StackPanel nowParts = new() { Spacing = 12 };
+    readonly StackPanel placeParts = new() { Spacing = 12 };
+    readonly Grid footer = new() { ColumnSpacing = 14 };
+    readonly StackPanel headerText = new() { Spacing = 1, VerticalAlignment = VerticalAlignment.Center };
+    readonly StackPanel placesRow = new() { Orientation = Orientation.Horizontal, Spacing = 8, HorizontalAlignment = HorizontalAlignment.Right };
+    readonly GroupGrid moodPill = new();
+    GroupStack nowAll = new();
+    readonly TextBlock flash = new() { TextWrapping = TextWrapping.Wrap, FontSize = 12 };
+    readonly TextBlock error = new() { TextWrapping = TextWrapping.Wrap, FontSize = 12 };
+    readonly HashSet<string> openDetails = new();
+    bool settingTab;
+    bool quitting;
+    DateTime lastDeactivated = DateTime.MinValue;
+    ContentDialog? abandonDialog;
+    string lastKey = "";
+
+    public Func<Native.RECT?>? TrayRect { get; set; }
+
+    public TurtleWindow(AppModel model, string assets)
+    {
+        m = model;
+        this.assets = assets;
+        hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
+        Title = m.TurtleName;
+        SystemBackdrop = new MicaBackdrop();
+        var ico = System.IO.Path.Combine(assets, "turtle.ico");
+        if (File.Exists(ico)) AppWindow.SetIcon(ico);
+        if (AppWindow.Presenter is OverlappedPresenter p) { p.IsMaximizable = false; p.IsResizable = true; }
+        AppWindow.Closing += (_, a) => { if (!quitting) { a.Cancel = true; AppWindow.Hide(); } };
+        Activated += (_, a) => { if (a.WindowActivationState == WindowActivationState.Deactivated) lastDeactivated = DateTime.UtcNow; };
+
+        BuildStatic();
+        scroll.Content = body;
+        var root = new GroupGrid();
+        AutomationProperties.SetAutomationId(root, "turtle-window");
+        root.Children.Add(scroll);
+        Content = root;
+        m.Changed += () => DispatcherQueue.TryEnqueue(Render);
+        m.NotYet += s => DispatcherQueue.TryEnqueue(() => { notYet.Message = s; notYet.IsOpen = true; FitSize(); });
+        Render();
+    }
+
+    // ---------- showing, hiding, placing
+
+    bool Shown => AppWindow.IsVisible;
+
+    /// A click on the tray turtle: show the window next to it; a second click while it is in front hides it. (The click
+    /// itself makes the taskbar the foreground window, so "in front" = it was the foreground window just before.)
+    public void ToggleFromTray()
+    {
+        bool front = Native.GetForegroundWindow() == hwnd || (DateTime.UtcNow - lastDeactivated).TotalMilliseconds < 600;
+        if (Shown && front) { AppWindow.Hide(); return; }
+        ShowPanel(nearTray: true);
+    }
+
+    public void ShowPanel() => ShowPanel(nearTray: !Shown);
+
+    void ShowPanel(bool nearTray)
+    {
+        Render();
+        FitSize();
+        if (nearTray) PlaceNearTray();
+        AppWindow.Show();
+        Activate();
+        Native.SetForegroundWindow(hwnd);
+        if (m.AbandonAsk != null) MaybeAskAbandon();
+    }
+
+    public void CloseForQuit()
+    {
+        quitting = true;
+        Close();
+    }
+
+    double Scale => (Content as FrameworkElement)?.XamlRoot?.RasterizationScale ?? Native.GetDpiForSystem() / 96.0;
+
+    /// Width fixed, height to the content (as the Mac window sizes to its content), never taller than the screen.
+    void FitSize()
+    {
+        body.Measure(new Windows.Foundation.Size(Width, double.PositiveInfinity));
+        var s = Scale;
+        var work = WorkArea(null);
+        int maxH = work.HasValue ? (int)((work.Value.Bottom - work.Value.Top) * 0.92) : 900;
+        int h = Math.Min(maxH, (int)Math.Ceiling((body.DesiredSize.Height + 40) * s));
+        AppWindow.ResizeClient(new SizeInt32((int)Math.Ceiling(Width * s), Math.Max(200, h)));
+    }
+
+    static Native.RECT? WorkArea(Native.RECT? near)
+    {
+        var pt = near.HasValue ? new Native.POINT { X = (near.Value.Left + near.Value.Right) / 2, Y = (near.Value.Top + near.Value.Bottom) / 2 }
+                               : new Native.POINT();
+        if (!near.HasValue) Native.GetCursorPos(out pt);
+        var mon = Native.MonitorFromPoint(pt, Native.MONITOR_DEFAULTTONEAREST);
+        var mi = new Native.MONITORINFO { cbSize = System.Runtime.InteropServices.Marshal.SizeOf<Native.MONITORINFO>() };
+        return Native.GetMonitorInfo(mon, ref mi) ? mi.rcWork : null;
+    }
+
+    /// Next to the tray turtle: above it when the taskbar is at the bottom (below it at the top, beside it at a side),
+    /// centred on the icon, inside the screen. Without the icon's place (in the overflow) the corner by the clock.
+    void PlaceNearTray()
+    {
+        var icon = TrayRect?.Invoke();
+        var work = WorkArea(icon);
+        if (work is not Native.RECT wa) return;
+        var size = AppWindow.Size;
+        const int gap = 8;
+        int x, y;
+        if (icon is Native.RECT r)
+        {
+            int cx = (r.Left + r.Right) / 2;
+            if (r.Top >= wa.Bottom - 2) { x = cx - size.Width / 2; y = wa.Bottom - size.Height - gap; }
+            else if (r.Bottom <= wa.Top + 2) { x = cx - size.Width / 2; y = wa.Top + gap; }
+            else if (r.Left >= wa.Right - 2) { x = wa.Right - size.Width - gap; y = r.Top; }
+            else { x = wa.Left + gap; y = r.Top; }
+        }
+        else { x = wa.Right - size.Width - gap; y = wa.Bottom - size.Height - gap; }
+        x = Math.Max(wa.Left + gap, Math.Min(x, wa.Right - size.Width - gap));
+        y = Math.Max(wa.Top, Math.Min(y, wa.Bottom - size.Height));
+        AppWindow.Move(new PointInt32(x, y));
+    }
+
+    // ---------- building blocks
+
+    /// A theme brush by its WinUI name; a plain grey if this Windows App SDK lacks it (never a crash).
+    static Brush Res(string key) =>
+        Application.Current.Resources.TryGetValue(key, out var v) && v is Brush b ? b : new SolidColorBrush(Colors.Gray);
+
+    static TextBlock Text(string s, double size = 14, bool secondary = false, bool bold = false, int maxLines = 0, string? id = null)
+    {
+        var t = new TextBlock { Text = s, FontSize = size, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = false };
+        if (secondary) t.Foreground = Res("TextFillColorSecondaryBrush");
+        if (bold) t.FontWeight = FontWeights.SemiBold;
+        if (maxLines > 0) { t.MaxLines = maxLines; t.TextTrimming = TextTrimming.CharacterEllipsis; }
+        if (id != null) AutomationProperties.SetAutomationId(t, id);
+        return t;
+    }
+
+    static TextBlock Caption(string s) => Text(s.ToUpperInvariant(), 11, secondary: true, bold: true);
+
+    static Button Btn(string label, string id, Action onClick, bool accent = false, string? help = null, bool small = true)
+    {
+        var b = new Button { Content = label };
+        if (small) { b.Padding = new Thickness(10, 3, 10, 4); b.FontSize = 12; }
+        if (accent) b.Style = (Style)Application.Current.Resources["AccentButtonStyle"];
+        AutomationProperties.SetAutomationId(b, id);
+        AutomationProperties.SetName(b, label);
+        if (help != null) ToolTipService.SetToolTip(b, help);
+        b.Click += (_, _) => onClick();
+        return b;
+    }
+
+    static Button IconBtn(string glyph, string name, string id, Action onClick, string? help = null)
+    {
+        var b = new Button
+        {
+            Content = new FontIcon { Glyph = glyph, FontSize = 14 },
+            Padding = new Thickness(6, 4, 6, 4),
+            Background = new SolidColorBrush(Colors.Transparent),
+            BorderThickness = new Thickness(0),
+        };
+        AutomationProperties.SetName(b, name);
+        AutomationProperties.SetAutomationId(b, id);
+        ToolTipService.SetToolTip(b, help ?? name);
+        b.Click += (_, _) => onClick();
+        return b;
+    }
+
+    static GroupGrid Card(UIElement content, string? tint = null, string? id = null)
+    {
+        var b = new GroupGrid
+        {
+            Padding = new Thickness(12),
+            CornerRadius = new CornerRadius(8),
+            BorderThickness = new Thickness(1),
+            Background = Res("CardBackgroundFillColorDefaultBrush"),
+            BorderBrush = tint != null ? Res(tint) : Res("CardStrokeColorDefaultBrush"),
+        };
+        b.Children.Add(content);
+        if (id != null) AutomationProperties.SetAutomationId(b, id);
+        return b;
+    }
+
+    static GroupStack Stack(double spacing = 6, params UIElement[] items)
+    {
+        var s = new GroupStack { Spacing = spacing };
+        foreach (var i in items) s.Children.Add(i);
+        return s;
+    }
+
+    static StackPanel Row(double spacing = 8, params UIElement[] items)
+    {
+        var s = new StackPanel { Orientation = Orientation.Horizontal, Spacing = spacing };
+        foreach (var i in items) s.Children.Add(i);
+        return s;
+    }
+
+    // ---------- the parts that stay (built once)
+
+    void BuildStatic()
+    {
+        // header: the turtle, its name, the mood pill
+        var header = new Grid();
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var img = new Image { Width = 30, Height = 30, Margin = new Thickness(0, 0, 10, 0) };
+        var png = System.IO.Path.Combine(assets, "turtle.png");
+        if (File.Exists(png)) img.Source = new BitmapImage(new Uri(png));
+        AutomationProperties.SetAccessibilityView(img, AccessibilityView.Raw);
+        header.Children.Add(img);
+        Grid.SetColumn(headerText, 1);
+        header.Children.Add(headerText);
+        Grid.SetColumn(moodPill, 2);
+        moodPill.VerticalAlignment = VerticalAlignment.Center;
+        header.Children.Add(moodPill);
+        body.Children.Add(header);
+
+        body.Children.Add(placesRow);
+        body.Children.Add(dynamicTop);
+        AutomationProperties.SetAutomationId(notYet, "not-yet");
+        notYet.Closed += (_, _) => FitSize();
+        body.Children.Add(notYet);
+
+        // Now · Loops · Artifacts
+        tabs.Items.Add(tabNow);
+        tabs.Items.Add(tabLoops);
+        tabs.Items.Add(tabArtifacts);
+        AutomationProperties.SetName(tabs, "Show");
+        AutomationProperties.SetAutomationId(tabs, "tabs");
+        AutomationProperties.SetAutomationId(tabNow, "tab-now");
+        AutomationProperties.SetAutomationId(tabLoops, "tab-loops");
+        AutomationProperties.SetAutomationId(tabArtifacts, "tab-artifacts");
+        tabs.SelectionChanged += (_, _) =>
+        {
+            if (settingTab) return;
+            var t = tabs.SelectedItem == tabLoops ? PanelTab.Loops : tabs.SelectedItem == tabArtifacts ? PanelTab.Artifacts : PanelTab.Now;
+            m.SetTab(t);
+        };
+        body.Children.Add(tabs);
+
+        // the task box: Return sends, Shift+Return is a new line
+        taskBox.AcceptsReturn = true;
+        taskBox.TextWrapping = TextWrapping.Wrap;
+        taskBox.MaxHeight = 120;
+        AutomationProperties.SetAutomationId(taskBox, "task-box");
+        taskBox.TextChanged += (_, _) => { m.TaskText = taskBox.Text; UpdateTaskButtons(); };
+        taskBox.PreviewKeyDown += async (_, e) =>
+        {
+            if (e.Key != VirtualKey.Enter) return;
+            var shift = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift).HasFlag(CoreVirtualKeyStates.Down);
+            if (shift) return;
+            e.Handled = true;
+            await m.Send();
+        };
+        var flyout = new MenuFlyout();
+        foreach (var c in LoopWords.All)
+        {
+            var it = new MenuFlyoutItem { Text = LoopWords.Title(c) };
+            AutomationProperties.SetAutomationId(it, "repeat-" + c.ToString().ToLowerInvariant());
+            it.Click += async (_, _) => await m.RepeatTask(c);
+            flyout.Items.Add(it);
+        }
+        repeat.Content = new FontIcon { Glyph = "", FontSize = 16 };
+        repeat.Flyout = flyout;
+        repeat.Padding = new Thickness(8, 6, 8, 6);
+        AutomationProperties.SetName(repeat, "Repeat...");
+        AutomationProperties.SetAutomationId(repeat, "repeat");
+        ToolTipService.SetToolTip(repeat, "Repeat... Do this task again on a schedule");
+        send.Content = new FontIcon { Glyph = "", FontSize = 16 };
+        send.Style = (Style)Application.Current.Resources["AccentButtonStyle"];
+        send.Padding = new Thickness(10, 6, 10, 6);
+        AutomationProperties.SetName(send, "Send");
+        AutomationProperties.SetAutomationId(send, "send");
+        ToolTipService.SetToolTip(send, "Send (Enter)");
+        send.Click += async (_, _) => await m.Send();
+        var boxRow = new Grid { ColumnSpacing = 8 };
+        boxRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        boxRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        boxRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        boxRow.Children.Add(taskBox);
+        Grid.SetColumn(repeat, 1);
+        repeat.VerticalAlignment = VerticalAlignment.Bottom;
+        boxRow.Children.Add(repeat);
+        Grid.SetColumn(send, 2);
+        send.VerticalAlignment = VerticalAlignment.Bottom;
+        boxRow.Children.Add(send);
+        flash.Foreground = Res("TextFillColorSecondaryBrush");
+        error.Foreground = Res("SystemFillColorCriticalBrush");
+        AutomationProperties.SetAutomationId(flash, "flash");
+        AutomationProperties.SetAutomationId(error, "error");
+        var taskPart = Stack(6, boxRow, flash, error);
+        AutomationProperties.SetAutomationId(taskPart, "task-part");
+        nowAll = Stack(12, taskPart, nowParts);
+        AutomationProperties.SetAutomationId(nowAll, "now-place");
+        body.Children.Add(nowAll);
+        body.Children.Add(placeParts);
+        body.Children.Add(new Border { Height = 1, Background = Res("DividerStrokeColorDefaultBrush") });
+        body.Children.Add(footer);
+    }
+
+    void UpdateTaskButtons()
+    {
+        bool can = m.TaskText.Trim().Length > 0 && m.Busy == null;
+        send.IsEnabled = can;
+        repeat.IsEnabled = can;
+    }
+
+    // ---------- drawing the parts that change
+
+    void Render()
+    {
+        var name = m.TurtleName;
+        Title = name;
+        taskBox.PlaceholderText = Presenter.TaskPrompt(name);
+        AutomationProperties.SetName(taskBox, Presenter.TaskPrompt(name));
+        if (taskBox.Text != m.TaskText) taskBox.Text = m.TaskText;
+        UpdateTaskButtons();
+        flash.Text = m.Flash ?? "";
+        flash.Visibility = m.Flash != null ? Visibility.Visible : Visibility.Collapsed;
+        error.Text = m.Error ?? "";
+        error.Visibility = m.Error != null ? Visibility.Visible : Visibility.Collapsed;
+
+        // the rest is redrawn only when something it shows changed (a poll every 5 s must not flicker or lose hover)
+        var key = System.Text.Json.JsonSerializer.Serialize(new
+        {
+            s = m.State == null ? "" : System.Text.Json.JsonSerializer.Serialize(m.State),
+            m.Error, m.Busy, m.SendFailed, m.PendingTask, tab = m.Tab.ToString(), m.SafetyShown, m.SnapshotsShown,
+            open = string.Join(",", openDetails), seen = m.Config.ArtifactsSeen,
+        });
+        if (key != lastKey)
+        {
+            lastKey = key;
+            RenderHeader(name);
+            RenderPlaces();
+            RenderTabs();
+            RenderNow(name);
+            RenderPlace(name);
+            RenderFooter(name);
+            if (Shown) FitSize();
+        }
+        MaybeAskAbandon();
+    }
+
+    void RenderHeader(string name)
+    {
+        headerText.Children.Clear();
+        headerText.Children.Add(Text(name, 15, bold: true, id: "turtle-name"));
+        if (m.State?.Name is string n && n != "Turtle" && n != name) headerText.Children.Add(Text(n, 12, secondary: true));
+        var mood = m.Mood;
+        var paused = m.State?.Paused == true;
+        var word = Presenter.Pill(mood, paused);
+        var dot = new Ellipse
+        {
+            Width = 7, Height = 7, VerticalAlignment = VerticalAlignment.Center,
+            Fill = Res(mood switch
+            {
+                Mood.Working => "SystemFillColorSuccessBrush",
+                Mood.Waiting or Mood.NeedsYou => "SystemFillColorCautionBrush",
+                Mood.Problem => "SystemFillColorCriticalBrush",
+                _ => "TextFillColorTertiaryBrush",
+            }),
+        };
+        moodPill.Children.Clear();
+        moodPill.Children.Add(Row(5, dot, Text(word, 12, secondary: true)));
+        moodPill.Padding = new Thickness(8, 3, 8, 3);
+        moodPill.CornerRadius = new CornerRadius(10);
+        moodPill.Background = Res("SubtleFillColorSecondaryBrush");
+        AutomationProperties.SetName(moodPill, word);
+        AutomationProperties.SetAutomationId(moodPill, "mood");
+    }
+
+    void RenderPlaces()
+    {
+        placesRow.Children.Clear();
+        var name = m.TurtleName;
+        // Snapshots (and the password) and Safety, in words, right under the name (owner 2026-12-25)
+        var snap = new Button { Content = Row(4, new FontIcon { Glyph = "", FontSize = 13 }, Text("Snapshots", 13)), Padding = new Thickness(10, 4, 10, 5) };
+        AutomationProperties.SetName(snap, "Snapshots");
+        AutomationProperties.SetAutomationId(snap, "snapshots");
+        ToolTipService.SetToolTip(snap, m.SnapshotsShown ? $"Back to {name}" : "Snapshots and the password");
+        snap.Click += (_, _) => m.ToggleSnapshots();
+        placesRow.Children.Add(snap);
+
+        var badge = Presenter.SafetyBadge(m.State?.SafetyInfo);
+        var late = m.State?.SafetyInfo?.Late == true;
+        var safetyContent = Row(4, new FontIcon
+        {
+            Glyph = badge != null || late ? "" : "",
+            FontSize = 13,
+            Foreground = badge is { Critical: true } || late ? Res("SystemFillColorCriticalBrush")
+                : badge != null ? Res("SystemFillColorCautionBrush") : Res("SystemFillColorSuccessBrush"),
+        }, Text("Safety", 13));
+        if (badge is { } b)
+        {
+            safetyContent.Children.Add(new Border
+            {
+                Background = Res(b.Critical ? "SystemFillColorCriticalBrush" : "SystemFillColorCautionBrush"),
+                CornerRadius = new CornerRadius(8), Padding = new Thickness(5, 0, 5, 1),
+                Child = new TextBlock { Text = b.Count.ToString(), FontSize = 11, FontWeight = FontWeights.Bold, Foreground = new SolidColorBrush(Colors.White) },
+            });
+        }
+        var safety = new Button { Content = safetyContent, Padding = new Thickness(10, 4, 10, 5) };
+        AutomationProperties.SetName(safety, Presenter.SafetySpoken(m.State?.SafetyInfo));
+        AutomationProperties.SetAutomationId(safety, "safety");
+        ToolTipService.SetToolTip(safety, m.SafetyShown ? $"Back to {name}" : "Safety");
+        safety.Click += (_, _) => m.ToggleSafety();
+        placesRow.Children.Add(safety);
+
+        // the mesh (turtle-net on Windows is stage W7): the control is where the Mac has it, and says so when used
+        var mesh = Btn("Mesh", "mesh", () => m.Say("Turtle mesh on Windows comes in a later test build (stage W7)."),
+                       help: "Turtle mesh");
+        dynamicTop.Children.Clear();
+        dynamicTop.Children.Add(Row(8, mesh));
+        if (late && !m.SafetyShown)
+        {
+            var line = Text("Safety checks stopped", 12);
+            line.Foreground = Res("SystemFillColorCriticalBrush");
+            dynamicTop.Children.Add(line);
+        }
+    }
+
+    void RenderTabs()
+    {
+        bool place = m.SafetyShown || m.SnapshotsShown;
+        tabs.Visibility = place ? Visibility.Collapsed : Visibility.Visible;
+        nowAll.Visibility = !place && m.Tab == PanelTab.Now ? Visibility.Visible : Visibility.Collapsed;
+        var n = m.Tab != PanelTab.Artifacts ? m.ArtifactsNew : null;
+        tabArtifacts.Text = n is int k ? $"Artifacts ({k})" : "Artifacts";
+        AutomationProperties.SetName(tabArtifacts, tabArtifacts.Text);
+        settingTab = true;
+        tabs.SelectedItem = m.Tab switch { PanelTab.Loops => tabLoops, PanelTab.Artifacts => tabArtifacts, _ => tabNow };
+        settingTab = false;
+    }
+
+    void RenderNow(string name)
+    {
+        nowParts.Children.Clear();
+        if (!m.SetUp)
+        {
+            nowParts.Children.Add(Card(Stack(8,
+                Text($"{name} is not set up yet.", 14, bold: true),
+                Text("Setting up Turtle on Windows comes in a later test build.", 12, secondary: true)), id: "not-set-up"));
+            return;
+        }
+        var s = m.State;
+        // the status card
+        if (m.SendFailed)
+        {
+            nowParts.Children.Add(Card(Text("Your task is still in the box. Press Enter to try again.", 13), "SystemFillColorCautionBrush", "status-card"));
+        }
+        else if (!m.OnlyDecision)
+        {
+            var mood = m.Mood;
+            var card = Stack(6, Text(Presenter.Headline(s, null), 13, id: "headline"));
+            foreach (var item in Presenter.ActivityItems(s)) card.Children.Add(Text("· " + item, 12, secondary: true));
+            if (s?.Now is { } now)
+            {
+                var row = new Grid();
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                if (Presenter.Since(now.Minutes) is string since) row.Children.Add(Text(since, 12, secondary: true));
+                var btns = Row(6,
+                    Btn("Watch", "watch", () => m.Say("Watching a task as it happens comes in the next Windows test build."),
+                        help: $"Watch {name} at work"),
+                    Btn("Stop Task", "stop-task", async () => await m.StopTask()));
+                if (m.RunningRequest is { } rq)
+                    btns.Children.Add(Btn("Abandon", "abandon-running", () => m.AskAbandon(rq),
+                        help: $"Stop this task for good: {name} will not go back to it"));
+                Grid.SetColumn(btns, 1);
+                row.Children.Add(btns);
+                card.Children.Add(row);
+            }
+            else if (mood == Mood.Problem && s?.LoopRunning == false)
+            {
+                card.Children.Add(Btn($"Start {name}", "start-turtle", () => m.Say("Starting the turtle from the Windows app comes with setup in a later test build."), accent: true));
+            }
+            else if (Presenter.EngineIssueOf(s) != null || Presenter.NeedsModel(s?.WaitingOnInfo))
+            {
+                card.Children.Add(Btn("Choose a Model...", "choose-model", () => m.Say("Choosing a model on Windows comes with Settings in the next Windows test build."), accent: true));
+            }
+            nowParts.Children.Add(Card(card, mood == Mood.Problem ? "SystemFillColorCriticalBrush" : mood == Mood.Waiting ? "SystemFillColorCautionBrush" : null, "status-card"));
+        }
+        // decisions waiting for the person
+        if (s != null)
+            foreach (var d in Presenter.OpenDecisions(s))
+            {
+                var card = Stack(8, Text($"{name} needs your decision", 12, bold: true), Text(d.Question ?? "", 13));
+                var cs = Presenter.Choices(d);
+                if (cs.Count == 0)
+                    card.Children.Add(Btn("Answer in Advanced...", "answer-advanced", () => m.Say("The advanced console on Windows comes in the next Windows test build.")));
+                foreach (var c in cs)
+                {
+                    var b = Btn(c.Label, "choice-" + c.Id, async () => await m.Decide(d.Path ?? "", d.InputType, c.Id), accent: c.Suggested, small: false);
+                    b.HorizontalAlignment = HorizontalAlignment.Stretch;
+                    b.HorizontalContentAlignment = HorizontalAlignment.Left;
+                    card.Children.Add(b);
+                }
+                nowParts.Children.Add(Card(card, "SystemFillColorCautionBrush", "decision-card"));
+            }
+        // what you asked
+        var feed = m.Feed;
+        if (feed.Count > 0)
+        {
+            var list = Stack(4, Caption("You asked"));
+            AutomationProperties.SetAutomationId(list, "you-asked");
+            foreach (var r in feed) list.Children.Add(RequestRow(r, name));
+            nowParts.Children.Add(list);
+        }
+        // recent results (a result of something in "You asked" is shown there, not twice)
+        var inFeed = feed.Select(r => r.TurnId).Where(t => t != null).ToHashSet();
+        var rs = (s?.Results ?? new()).Where(r => !inFeed.Contains(r.TurnId)).ToList();
+        var results = Stack(4);
+        AutomationProperties.SetAutomationId(results, "results");
+        if (rs.Count == 0)
+        {
+            if (feed.Count == 0)
+            {
+                results.Children.Add(Caption("Recent results"));
+                results.Children.Add(Text("Finished tasks appear here.", 13, secondary: true));
+            }
+        }
+        else
+        {
+            results.Children.Add(Caption("Recent results"));
+            foreach (var r in rs) results.Children.Add(ResultRow(r, name));
+        }
+        nowParts.Children.Add(results);
+    }
+
+    UIElement StateIcon(string glyph, string brush) =>
+        new FontIcon { Glyph = glyph, FontSize = 14, Foreground = Res(brush), Margin = new Thickness(0, 2, 0, 0), VerticalAlignment = VerticalAlignment.Top };
+
+    UIElement RequestRow(AppState.Request r, string name)
+    {
+        var (glyph, brush) = (r.State ?? "") switch
+        {
+            "working" => ("", "SystemFillColorSuccessBrush"),
+            "done" => ("", "SystemFillColorSuccessBrush"),
+            "stopped" => ("", "TextFillColorSecondaryBrush"),
+            "abandoned" => ("", "TextFillColorSecondaryBrush"),
+            "failed" => ("", "SystemFillColorCautionBrush"),
+            _ => ("", m.State?.WaitingOnInfo != null ? "SystemFillColorCautionBrush" : "TextFillColorSecondaryBrush"),
+        };
+        var res = r.TurnId != null ? m.State?.Results?.FirstOrDefault(x => x.TurnId == r.TurnId) : null;
+        var mid = Stack(2, Text(r.Asked ?? "", 13, maxLines: 2), Text(Presenter.RequestMeta(r, m.State?.WaitingOnInfo, DateTimeOffset.UtcNow, name), 12, secondary: true));
+        if (!string.IsNullOrEmpty(r.LoopName)) mid.Children.Add(Text("Loop: " + r.LoopName, 12, secondary: true));
+        if (r.State == "failed")
+            mid.Children.Add(Failure("req-" + r.Id, r.Reason ?? res?.Reason, res?.Details, res?.Log, r.Asked));
+        else if (r.State == "waiting" && r.WaitingOn == "model")
+        {
+            var line = Presenter.EngineLine(r.Reason) ?? Presenter.EngineIssueOf(m.State)?.Line;
+            if ((r.Reason ?? (line != null ? Presenter.EngineReasonPrefix + line : null)) is string why) mid.Children.Add(Text(why, 12));
+        }
+        var right = Row(2);
+        if (r.State == "working")
+            right.Children.Add(IconBtn("", $"Watch {name} at work", "watch-" + r.Id,
+                () => m.Say("Watching a task as it happens comes in the next Windows test build.")));
+        if (Presenter.CanAbandon(r))
+            right.Children.Add(IconBtn("", "Abandon task: " + (r.Asked ?? ""), "abandon-" + r.Id, () => m.AskAbandon(r),
+                $"Abandon: {name} will not go back to this task"));
+        else if (r.State == "abandoned")
+            right.Children.Add(Btn("Resume", "resume-" + r.Id, async () => await m.ResumeTask(r), help: $"Bring this task back: {name} picks it up again"));
+        if (res?.Open is string o)
+            right.Children.Add(IconBtn("", Presenter.OpenLabel(res), "open-" + res.TurnId, () => OpenPath(o)));
+        return RowLayout(StateIcon(glyph, brush), mid, right, "request-" + r.Id);
+    }
+
+    UIElement ResultRow(AppState.TurnResult r, string name)
+    {
+        var good = Presenter.IsGood(r.Outcome);
+        var icon = StateIcon(good ? "" : r.Failed ? "" : "",
+            good ? "SystemFillColorSuccessBrush" : r.Failed ? "SystemFillColorCautionBrush" : "TextFillColorSecondaryBrush");
+        var parts = new List<string>();
+        var word = r.Failed ? "Did not finish" : Presenter.OutcomeText(r.Outcome);
+        if (!good && !(r.Title ?? "").StartsWith(word, StringComparison.Ordinal)) parts.Add(word);
+        var ago = Presenter.Ago(r.EndedAt, DateTimeOffset.UtcNow);
+        if (ago.Length > 0) parts.Add(ago);
+        var mid = Stack(2, Text(r.Title ?? r.Asked ?? "", 13, maxLines: 2), Text(string.Join(" · ", parts), 12, secondary: true));
+        if (r.Failed) mid.Children.Add(Failure("res-" + r.TurnId, r.Reason, r.Details, r.Log, r.Kind == "image" ? r.Asked : r.Again));
+        var right = Row(2);
+        if (r.Open is string o)
+        {
+            right.Children.Add(IconBtn("", Presenter.OpenLabel(r), "open-" + r.TurnId, () => OpenPath(o)));
+            right.Children.Add(IconBtn("", "Show in File Explorer", "reveal-" + r.TurnId, () => Reveal(o)));
+        }
+        return RowLayout(icon, mid, right, "result-" + r.TurnId);
+    }
+
+    static UIElement RowLayout(UIElement icon, UIElement mid, UIElement right, string id)
+    {
+        var g = new GroupGrid { ColumnSpacing = 8, Padding = new Thickness(6, 4, 6, 4) };
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        g.Children.Add(icon);
+        Grid.SetColumn((FrameworkElement)mid, 1);
+        g.Children.Add(mid);
+        Grid.SetColumn((FrameworkElement)right, 2);
+        ((FrameworkElement)right).VerticalAlignment = VerticalAlignment.Top;
+        g.Children.Add(right);
+        AutomationProperties.SetAutomationId(g, id);
+        return g;
+    }
+
+    /// Why a task did not finish, then Show Details (the last log lines), Try Again and the log file.
+    UIElement Failure(string key, string? reason, List<string>? details, string? log, string? again)
+    {
+        var s = Stack(4, Text(reason ?? "It ended without saying why.", 12));
+        var links = Row(10);
+        if (details is { Count: > 0 })
+        {
+            bool open = openDetails.Contains(key);
+            var b = new HyperlinkButton { Content = open ? "Hide Details" : "Show Details", FontSize = 12, Padding = new Thickness(0) };
+            AutomationProperties.SetAutomationId(b, "details-" + key);
+            b.Click += (_, _) => { if (!openDetails.Remove(key)) openDetails.Add(key); Render(); };
+            links.Children.Add(b);
+        }
+        if (!string.IsNullOrEmpty(again))
+        {
+            var b = new HyperlinkButton { Content = "Try Again", FontSize = 12, Padding = new Thickness(0) };
+            AutomationProperties.SetAutomationId(b, "again-" + key);
+            b.Click += async (_, _) => await m.Submit(again);
+            links.Children.Add(b);
+        }
+        if (log != null)
+        {
+            var b = new HyperlinkButton { Content = "Open Log", FontSize = 12, Padding = new Thickness(0) };
+            AutomationProperties.SetAutomationId(b, "log-" + key);
+            b.Click += (_, _) => OpenPath(log);
+            links.Children.Add(b);
+        }
+        if (links.Children.Count > 0) s.Children.Add(links);
+        if (openDetails.Contains(key) && details != null)
+        {
+            var t = new TextBlock
+            {
+                Text = string.Join("\n", details), FontFamily = new FontFamily("Cascadia Mono, Consolas"), FontSize = 11,
+                IsTextSelectionEnabled = true, TextWrapping = TextWrapping.Wrap,
+            };
+            s.Children.Add(new Border { Child = t, Padding = new Thickness(6), CornerRadius = new CornerRadius(5), Background = Res("SubtleFillColorSecondaryBrush"), MaxHeight = 140 });
+        }
+        return s;
+    }
+
+    /// Safety, Snapshots, Loops and Artifacts: shown in this same window in place of Now.
+    void RenderPlace(string name)
+    {
+        placeParts.Children.Clear();
+        if (m.SafetyShown)
+        {
+            var p = Stack(8, Text("Safety", 16, bold: true));
+            AutomationProperties.SetAutomationId(p, "safety-place");
+            var sf = m.State?.SafetyInfo;
+            if (sf == null) p.Children.Add(Text("Safety checks cannot be read.", 13));
+            else
+            {
+                if (sf.Late == true) p.Children.Add(Text("Safety checks stopped.", 13));
+                if (sf.Alerts.Count == 0) p.Children.Add(Text($"No safety alerts. {name}'s checks look after its own files, its helpers and what it shares.", 13, secondary: true));
+                foreach (var a in sf.Alerts)
+                {
+                    var sev = a.Severity == "critical" ? "Critical" : a.Severity == "elevated" ? "Needs a look" : "For your information";
+                    var card = Card(Stack(4, Text(sev, 12, bold: true), Text(a.Text ?? "", 13), Text(Presenter.Ago(a.At, DateTimeOffset.UtcNow), 12, secondary: true)),
+                        a.Severity == "critical" ? "SystemFillColorCriticalBrush" : a.Severity == "elevated" ? "SystemFillColorCautionBrush" : null, "alert-" + a.Id);
+                    p.Children.Add(card);
+                }
+                if (sf.TotalOpen > sf.Alerts.Count) p.Children.Add(Text($"{sf.TotalOpen - sf.Alerts.Count} more not shown.", 12, secondary: true));
+            }
+            p.Children.Add(Text("Acting on alerts (put back, pause, dismiss) comes in the next Windows test build.", 12, secondary: true));
+            p.Children.Add(Btn($"Back to {name}", "back", m.ToggleSafety));
+            placeParts.Children.Add(p);
+        }
+        else if (m.SnapshotsShown)
+        {
+            var p = Stack(8, Text("Snapshots", 16, bold: true),
+                Text("Snapshots, the password and moving to another computer come in the next Windows test build.", 13, secondary: true),
+                Btn($"Back to {name}", "back", m.ToggleSnapshots));
+            AutomationProperties.SetAutomationId(p, "snapshots-place");
+            placeParts.Children.Add(p);
+        }
+        else if (m.Tab == PanelTab.Loops)
+        {
+            var on = m.State?.LoopsOn ?? 0;
+            var p = Stack(8, Text(on == 1 ? "1 loop is on." : $"{on} loops are on.", 13),
+                Text("Making and changing loops in this window comes in the next Windows test build. The Repeat button by the task box makes a loop now.", 12, secondary: true));
+            AutomationProperties.SetAutomationId(p, "loops-place");
+            placeParts.Children.Add(p);
+        }
+        else if (m.Tab == PanelTab.Artifacts)
+        {
+            var total = m.State?.ArtifactsTotal ?? 0;
+            var p = Stack(8, Text(total == 1 ? "1 artifact so far." : $"{total} artifacts so far.", 13),
+                Text("The artifact cards with Share come in the next Windows test build.", 12, secondary: true));
+            AutomationProperties.SetAutomationId(p, "artifacts-place");
+            placeParts.Children.Add(p);
+        }
+    }
+
+    void RenderFooter(string name)
+    {
+        footer.Children.Clear();
+        footer.ColumnDefinitions.Clear();
+        footer.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        footer.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        footer.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        footer.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var paused = m.State?.Paused == true;
+        var word = paused ? "Resume" : "Pause";
+        var pause = new Button
+        {
+            Content = Row(6, new FontIcon { Glyph = paused ? "" : "", FontSize = 13 }, Text(word, 13)),
+            IsEnabled = !(m.State?.LoopRunning == false && !paused),
+            Background = new SolidColorBrush(Colors.Transparent), BorderThickness = new Thickness(0),
+        };
+        AutomationProperties.SetName(pause, word);
+        AutomationProperties.SetAutomationId(pause, "pause");
+        pause.Click += async (_, _) => await m.TogglePause();
+        footer.Children.Add(pause);
+        var folder = new Button
+        {
+            Content = Row(6, new FontIcon { Glyph = "", FontSize = 13 }, Text("Folder", 13)),
+            Background = new SolidColorBrush(Colors.Transparent), BorderThickness = new Thickness(0),
+        };
+        AutomationProperties.SetName(folder, "Folder");
+        AutomationProperties.SetAutomationId(folder, "folder");
+        ToolTipService.SetToolTip(folder, $"Open {name}'s folder");
+        folder.Click += (_, _) => { if (m.Config.OrganismPath is string p) Reveal(p, folderItself: true); };
+        Grid.SetColumn(folder, 1);
+        footer.Children.Add(folder);
+
+        var more = new MenuFlyout();
+        void Item(string text, string id, Action a)
+        {
+            var it = new MenuFlyoutItem { Text = text };
+            AutomationProperties.SetAutomationId(it, id);
+            it.Click += (_, _) => a();
+            more.Items.Add(it);
+        }
+        Item("Settings...", "more-settings", () => m.Say("Settings on Windows come in the next Windows test build."));
+        Item("Advanced...", "more-advanced", () => m.Say("The advanced console on Windows comes in the next Windows test build."));
+        Item("Check for Updates...", "more-updates", () => m.Say("Updates on Windows come with the installer (stage W9)."));
+        more.Items.Add(new MenuFlyoutSeparator());
+        Item("Quit Coherent Turtle", "more-quit", m.Quit);
+        var moreBtn = new Button
+        {
+            Content = new FontIcon { Glyph = "", FontSize = 14 }, Flyout = more,
+            Background = new SolidColorBrush(Colors.Transparent), BorderThickness = new Thickness(0),
+        };
+        AutomationProperties.SetName(moreBtn, "More");
+        AutomationProperties.SetAutomationId(moreBtn, "more");
+        if (m.State is { } s && Presenter.SpendLine(s) is string spend)
+        {
+            var sp = Text(spend, 11, secondary: true);
+            sp.VerticalAlignment = VerticalAlignment.Center;
+            sp.HorizontalAlignment = HorizontalAlignment.Right;
+            Grid.SetColumn(sp, 2);
+            footer.Children.Add(sp);
+        }
+        Grid.SetColumn(moreBtn, 3);
+        footer.Children.Add(moreBtn);
+    }
+
+    // ---------- the Abandon question (a dialog inside this window, like the Mac sheet)
+
+    async void MaybeAskAbandon()
+    {
+        if (m.AbandonAsk is not AbandonAsk a || abandonDialog != null || Content.XamlRoot == null || !Shown) return;
+        var name = m.TurtleName;
+        abandonDialog = new ContentDialog
+        {
+            XamlRoot = Content.XamlRoot,
+            Title = "Abandon this task?",
+            Content = new TextBlock
+            {
+                Text = $"\"{Presenter.OneLine(a.Asked, 120)}\"\n\n{name} stops it now and will not go back to it, even after a restart. You can bring it back with Resume.",
+                TextWrapping = TextWrapping.Wrap,
+            },
+            PrimaryButtonText = "Abandon Task",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Close,
+        };
+        if (a.Typed != null) abandonDialog.SecondaryButtonText = "Send as a New Task";
+        AutomationProperties.SetAutomationId(abandonDialog, "abandon-dialog");
+        AutomationProperties.SetName(abandonDialog, "Abandon this task?");
+        var r = await abandonDialog.ShowAsync();
+        abandonDialog = null;
+        if (r == ContentDialogResult.Primary) await m.Abandon(a);
+        else if (r == ContentDialogResult.Secondary && a.Typed != null) { m.CancelAbandon(); await m.Submit(a.Typed); }
+        else m.CancelAbandon();
+    }
+
+    // ---------- files
+
+    /// Open a result: an app's address in the browser; a file with the program Windows uses for it; a file that would
+    /// run something (a program, a script, a shortcut) is shown in File Explorer instead, never run.
+    void OpenPath(string path)
+    {
+        if (m.Preview) { _ = m.Toolkit.Run(new[] { "(app)", "open", path }); return; }
+        try
+        {
+            if (Presenter.IsAppUrl(path)) { Process.Start(new ProcessStartInfo(path) { UseShellExecute = true }); return; }
+            if (Directory.Exists(path)) { Reveal(path, folderItself: true); return; }
+            if (!File.Exists(path)) { m.Say("That file is no longer there."); return; }
+            if (Presenter.IsLauncher(path)) { Reveal(path); return; }
+            Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
+        }
+        catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException)
+        {
+            m.Say("Windows could not open it: " + e.Message);
+        }
+    }
+
+    void Reveal(string path, bool folderItself = false)
+    {
+        if (m.Preview) { _ = m.Toolkit.Run(new[] { "(app)", folderItself ? "folder" : "reveal", path }); return; }
+        var explorer = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe");
+        var psi = new ProcessStartInfo(explorer) { UseShellExecute = false };
+        if (folderItself) psi.ArgumentList.Add(path); else psi.ArgumentList.Add("/select," + path);
+        try { Process.Start(psi); } catch (System.ComponentModel.Win32Exception e) { m.Say("File Explorer could not open: " + e.Message); }
+    }
+}

@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- TurtleCore for Windows: the app's decisions as pure code (a port of mac/Sources/TurtleCore), no Windows
+       dependency, so it builds and its tests run on any OS (the box and windows-latest). The shared parity cases in
+       tests/parity/ are run by this project's tests and by the Swift tests: the two apps must decide the same. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>TurtleCore</RootNamespace>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <InvariantGlobalization>true</InvariantGlobalization>
+  </PropertyGroup>
+</Project>

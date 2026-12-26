@@ -12,3 +12,5 @@ browser-flow/
 /.tools/
 mac/.build/
 mac/Package.resolved
+win/**/bin/
+win/**/obj/

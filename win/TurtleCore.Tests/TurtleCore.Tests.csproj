@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- TurtleCore's tests as a plain program (no test framework to download): exit 0 = every check passed. Runs the
+       shared parity cases (tests/parity/presenter.json, also run by mac/Tests/PresenterParityTests.swift) and
+       Windows-only checks (paths, the toolkit runner). -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <InvariantGlobalization>true</InvariantGlobalization>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../TurtleCore/TurtleCore.csproj" />
+  </ItemGroup>
+</Project>
