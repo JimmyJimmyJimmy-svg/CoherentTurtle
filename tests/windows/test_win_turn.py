@@ -33,6 +33,14 @@ ASK = ("Create a file named hello.txt in the organism's top folder containing ex
        "Then end the session.")
 
 
+def plain_home(prefix: str) -> Path:
+    """A test home that is an ordinary folder: tempfile.mkdtemp makes a 0o700 folder, which on Windows is Turtle's
+    private list and denies task turns (W4c-3), so nothing inside it would be reachable from a turn."""
+    p = Path(tempfile.gettempdir()) / f"{prefix}{os.urandom(4).hex()}"
+    p.mkdir()
+    return p
+
+
 def org(env: dict, *a, cwd=None, timeout=300) -> subprocess.CompletedProcess:
     return subprocess.run([*launch.organism(KIT), *a], env=env, cwd=str(cwd) if cwd else None, capture_output=True,
                           text=True, timeout=timeout, stdin=subprocess.DEVNULL)
@@ -64,7 +72,7 @@ class KeysOutOfReach(unittest.TestCase):
     def setUp(self):
         import winsecret
         self.ws = winsecret
-        self.h = Path(tempfile.mkdtemp(prefix="w4c-keys-"))
+        self.h = plain_home("w4c-keys-")
         self.root = self.h / "Turtle"
         self.env = fresh_env(self.h)
         r = org(self.env, "init", str(self.root), "--name", "Turtle", "--binder", "Do what the owner asks.")
@@ -199,7 +207,7 @@ class RealTurn(unittest.TestCase):
             self.fail("W4_DATA must name a data folder whose models/ holds qwen3.5-4b (windows.yml fetches it)")
         self.oc = KIT / ".tools" / "opencode" / "opencode.exe"
         self.assertTrue(self.oc.is_file(), "fetch_tools.py --opencode first")
-        self.h = Path(tempfile.mkdtemp(prefix="w4c-turn-"))
+        self.h = plain_home("w4c-turn-")
         self.root = self.h / "Turtle"
         self.env = fresh_env(self.h, Path(data))
         self.env["ORGANISM_OPENCODE_DEBUG"] = "1"      # OpenCode's own log in the session log (read when it fails)
