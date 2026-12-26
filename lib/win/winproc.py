@@ -179,17 +179,29 @@ def cmdline(pid: int) -> str | None:
     return pr["cmdline"] if pr else None
 
 
+FAILS: list = []          # W1-env diagnosis: why params() answered without an environment (last 50; read by tests)
+
+
+def _note(step: str, detail) -> None:
+    FAILS.append((time.monotonic(), step, detail))
+    del FAILS[:-50]
+
+
 def params(pid: int, env: bool = True) -> dict | None:
     """{cmdline, cwd, env(bytes)} from the process's parameter block, or None (gone, other user, protected)."""
     hp = _open(pid, QUERY | VM_READ)
     if not hp:
+        _note("open", ctypes.get_last_error())
         return None
     try:
         pbi = PBI()
-        if NtQIP(hp, 0, ctypes.byref(pbi), ctypes.sizeof(pbi), None) < 0 or not pbi.PebBaseAddress:
+        st = NtQIP(hp, 0, ctypes.byref(pbi), ctypes.sizeof(pbi), None)
+        if st < 0 or not pbi.PebBaseAddress:
+            _note("pbi", st & 0xFFFFFFFF)
             return None
         pp = _ptr(hp, pbi.PebBaseAddress + 0x20)                  # PEB.ProcessParameters
         if not pp:
+            _note("params-ptr", ctypes.get_last_error())
             return None
         cwd = _ustr(hp, pp + 0x38)                                 # CurrentDirectory.DosPath
         cmd = _ustr(hp, pp + 0x70)                                 # CommandLine
@@ -201,17 +213,21 @@ def params(pid: int, env: bool = True) -> dict | None:
         # holds the terminating double NUL
         # (run 51934725327: a starting Python with the toolkit's layer changes its environment for longer; 4 quick
         # tries all missed once) up to 12 tries, the later ones spaced by a few milliseconds (~0.1 s at most)
-        raw = None
+        raw, why = None, []
         for i in range(12):
             if i >= 3:
                 time.sleep(0.002 * (i - 2))
             envp, envn = _ptr(hp, pp + 0x80), _ptr(hp, pp + 0x3F0)     # Environment, EnvironmentSize
             if not (envp and envn):
+                why.append(("env-ptr" if not envp else "env-size-0", envp, envn, ctypes.get_last_error()))
                 continue
             raw = _read(hp, envp, min(envn, 1 << 22), partial=True)
             if raw is not None and "\0\0" in raw[: len(raw) - len(raw) % 2].decode("utf-16-le", "replace"):
                 break
+            why.append(("read-none" if raw is None else f"no-end:{len(raw)}", envp, envn, ctypes.get_last_error()))
             raw = None
+        if raw is None:
+            _note("env", why)
         if raw is not None:
             txt = raw.decode("utf-16-le", "replace").split("\0\0", 1)[0]
             out["env"] = b"\0".join(v.encode("utf-8", "replace") for v in txt.split("\0") if v) + b"\0"

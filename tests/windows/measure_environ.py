@@ -49,6 +49,7 @@ def step(pid: int) -> str:
 def main() -> int:
     counts: collections.Counter[str] = collections.Counter()
     whole_none = 0
+    fails: list = []
     for _ in range(30):
         p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"],
                              env={**os.environ, "ORGANISM_TURN": "wt/abc"})
@@ -56,14 +57,17 @@ def main() -> int:
             t0 = time.time()
             for _ in range(200):
                 counts[step(p.pid)] += 1
+                n0 = len(W.FAILS)
                 pr = W.params(p.pid)
                 if pr is None or pr.get("env") is None:
                     whole_none += 1
+                    fails.append({"pr_none": pr is None, "why": [list(map(str, f[1:])) for f in W.FAILS[n0:]] or
+                                  "no note", "step_after": step(p.pid)})
             counts["_seconds"] += int((time.time() - t0) * 1000)
         finally:
             p.kill()
             p.wait(10)
-    print(json.dumps({"steps": counts, "params_env_none": whole_none, "reads": 30 * 200}, indent=1))
+    print(json.dumps({"steps": counts, "params_env_none": whole_none, "fails": fails[:20], "reads": 30 * 200}, indent=1))
     return 0
 
 
