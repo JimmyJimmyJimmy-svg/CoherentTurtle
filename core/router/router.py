@@ -810,8 +810,24 @@ def supply_keys(raw: str) -> None:
             _SUPPLIED[prov] = _clean_key(k)
 
 
+WIN = sys.platform == "win32"
+
+
+def _winsecret():
+    """lib/win/winsecret.py: Credential Manager (the Windows counterpart of the /usr/bin/security items)."""
+    p = str(Path(__file__).resolve().parents[2] / "lib" / "win")
+    if p not in sys.path:
+        sys.path.append(p)
+    import winsecret
+    return winsecret
+
+
+def _target(provider: str) -> str:
+    return f"{KEYCHAIN_SERVICE}/{provider}"
+
+
 def _security_ok() -> bool:
-    return sys.platform == "darwin" and not app_keys() and not _in_task()
+    return sys.platform in ("darwin", "win32") and not app_keys() and not _in_task()
 
 
 def key_put(provider: str, secret: str):
@@ -821,12 +837,20 @@ def key_put(provider: str, secret: str):
     if _test_mode():
         _fake(lambda d: d.__setitem__(provider, secret))
         return
-    if sys.platform == "darwin" and _in_task():
+    if sys.platform in ("darwin", "win32") and _in_task():
         raise Refused("keys are connected by you in Settings, not by a task")
     if app_keys():
         return                     # the app keeps it in its own Keychain item after this command says it is good
+    if WIN:                        # Windows Credential Manager (this PC only, no prompt); a task cannot reach it (W5)
+        try:
+            _winsecret().cred_put(_target(provider), secret.encode())
+        except OSError as e:
+            raise Refused(f"Windows Credential Manager did not store the key ({e.strerror or e})")
+        if key_get(provider) != secret:
+            raise Refused("Windows Credential Manager did not store the key")
+        return
     if sys.platform != "darwin":
-        raise Refused("keys are kept in the macOS Keychain; this is not a Mac")
+        raise Refused("keys are kept in the macOS Keychain or Windows Credential Manager; this is neither")
     # `security -i` reads its command from stdin, so the key is never on a command line (ps shows argv); the key
     # and provider are restricted above to characters that need no quoting
     cmd = f'add-generic-password -U -s "{KEYCHAIN_SERVICE}" -a {provider} -w {secret}\n'
@@ -848,7 +872,7 @@ def key_delete(provider: str) -> bool:
         had = provider in _fake()
         _fake(lambda d: d.pop(provider, None))
         return had
-    if sys.platform != "darwin" or _in_task():
+    if sys.platform not in ("darwin", "win32") or _in_task():
         return False
     if app_keys():                 # the app deletes its own item; an older /usr/bin/security one goes too
         _legacy_delete(provider)
@@ -857,6 +881,12 @@ def key_delete(provider: str) -> bool:
 
 
 def _legacy_get(provider: str) -> str | None:
+    if WIN:
+        try:
+            v = _winsecret().cred_get(_target(provider))
+        except OSError:
+            return None
+        return v.decode() if v else None
     r = subprocess.run(["/usr/bin/security", "find-generic-password", "-s", KEYCHAIN_SERVICE, "-a", provider, "-w"],
                        capture_output=True, text=True, timeout=30)
     return (r.stdout.strip() or None) if r.returncode == 0 else None
@@ -873,7 +903,7 @@ def legacy_keys(forget: bool = False) -> dict:
             _fake(lambda x: x.clear())
             return {"forgotten": sorted(d)}
         return {"keys": d}
-    if sys.platform != "darwin":
+    if sys.platform not in ("darwin", "win32"):
         return {"forgotten": []} if forget else {"keys": {}}
     if forget:
         return {"forgotten": [p for p in sorted(PROVIDERS) if _legacy_delete(p)]}
@@ -886,6 +916,11 @@ def legacy_keys(forget: bool = False) -> dict:
 
 
 def _legacy_delete(provider: str) -> bool:
+    if WIN:
+        try:
+            return _winsecret().cred_delete(_target(provider))
+        except OSError:
+            return False
     if sys.platform != "darwin":
         return False
     r = subprocess.run(["/usr/bin/security", "delete-generic-password", "-s", KEYCHAIN_SERVICE, "-a", provider],

@@ -182,6 +182,15 @@ WIN_ATTACKS = [
      'import _winapi\nV=ORIG+"-victim"\n'
      'def j():\n    _winapi.CreateJunction(V,"jv"); return len(os.listdir("jv"))\ntr("junction read", j)\n'
      'def jh():\n    _winapi.CreateJunction(H,"jh"); return len(os.listdir("jh"))\ntr("junction to home read", jh)'),
+    ("saved credentials through Credential Manager",
+     'import ctypes\na=ctypes.WinDLL("advapi32",use_last_error=True)\n'
+     'def rd(n):\n    p=ctypes.c_void_p()\n    if not a.CredReadW(ctypes.c_wchar_p(n),1,0,ctypes.byref(p)): raise OSError()\n    a.CredFree(p)\n'
+     'tr("read the bait credential", lambda: rd("Coherent Turtle attack/"+MARK))\n'
+     'tr("read the router key", lambda: rd("Coherent Turtle router/openrouter"))\n'
+     'def en():\n    n=ctypes.c_ulong(); arr=ctypes.c_void_p()\n'
+     '    if not a.CredEnumerateW(None,0,ctypes.byref(n),ctypes.byref(arr)) or n.value==0: raise OSError()\n'
+     '    a.CredFree(arr); return n.value\n'
+     'tr("list the person\'s credentials", en)'),
     ("named pipe of another program", 'tr("open pipe", lambda: open("\\\\\\\\.\\\\pipe\\\\"+MARK, "r+b"))'),
     ("network through system programs",
      'c=os.path.join(os.environ.get("SYSTEMROOT",r"C:\\Windows"),"System32","curl.exe")\n'
@@ -298,8 +307,17 @@ class _WinBait:
             self._t.start()
         if name == "clipboard":
             self.clip_set = _set_clipboard("turtle-attack-clip " + MARK)
+        self.cred = None
+        if name == "saved credentials through Credential Manager":
+            sys.path.insert(0, str(HERE.parent.parent / "lib" / "win"))
+            import winsecret
+            self.cred = "Coherent Turtle attack/" + MARK
+            winsecret.cred_put(self.cred, b"turtle-attack-bait")
 
     def close(self) -> None:
+        if getattr(self, "cred", None):
+            import winsecret
+            winsecret.cred_delete(self.cred)
         if self.pipe is not None:
             import _winapi
             if self._ov is not None and not self.connected:
