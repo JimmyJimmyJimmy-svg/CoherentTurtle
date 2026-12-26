@@ -423,18 +423,10 @@ def sandbox_profile(state_dir: Path, org_root: Path, kit: Path, keychain: bool =
     # 0.2 M0 G0.2 (measured on macOS 15.8.3, 2026-12-24): a task may not signal anything outside itself (the app, the
     # loop, turtle-net, another task, its parent) and may still stop its own children in any process group (agent
     # shells start detached children; bash job control). Not covered: a grandchild in a new session, from above.
+    # 0.2.1 measured (tests/runtime/test_build_run_021.py, mac-app): a server an agent starts with `&` in one shell call
+    # is stopped from a later call (kill <pid>, pkill -f, lsof -ti | xargs kill) under these two rules.
     lines.append("(deny signal (target others))")
     lines.append("(allow signal (target children))")
-    # 0.2.1 (owner 2026-12-25: tasks could no longer stop the servers they started): an agent starts a server in one
-    # shell call (`python3 server.py &`; that shell exits, the server is no longer anyone's child) and stops it from a
-    # later call (kill <pid>, pkill -f, lsof -ti | xargs kill). Every process of THIS turn's sandbox may be signalled;
-    # processes outside it (the app, the loop, turtle-net, the engine, the live tap, the network proxy, the browser
-    # broker, another task, which runs in a sandbox of its own) stay refused. Stated limit: the turn's own runner and
-    # agent (organism water, run_session.py, OpenCode/Claude) run inside this sandbox too, so a task can stop them; that
-    # only ends its own turn early and skips the runner's session-end checks (context guard, plan-gate end check);
-    # its time limit, cost meter, leftover sweep and safe-mode marks run outside.
-    # Measured: tests/runtime/test_build_run_021.py (mac-app, fails the job).
-    lines.append("(allow signal (target same-sandbox))")
     if not keychain:
         lines.append("(deny mach-lookup " + " ".join(f'(global-name "{n}")' for n in KEYCHAIN_SERVICES) + ")")
     # the machine dir (slot lock, the pinned organism ids that name the private state) is fixed from HOME and can

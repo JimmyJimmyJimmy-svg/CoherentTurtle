@@ -566,9 +566,10 @@ first, and the turtle clears such links after every task. Inside a task, the com
   files or the kit's commands. The sandbox limits files and those programs; it is not a full process jail, so a task
   that calls macOS's own system services directly to start a program is not ruled out.
   A task can start, reach (on this Mac's own addresses) and stop the programs it starts itself, for example the
-  Python server of an app it is building, also from a later step (`kill`, `pkill`, `lsof -ti :PORT | xargs kill`).
-  It cannot stop anything outside its own task: the app, the loop, the model engine, another task (0.2.1). It can
-  stop its own task's runner, which only ends that task early. When a task ends, the programs it started end too.
+  Python server of an app it is building, also from a later step (`kill`, `pkill`, `lsof -ti :PORT | xargs kill`;
+  measured in every Mac build). It cannot stop anything outside its own task: the app, the loop, the model engine,
+  another task, a program you started in Terminal. When a task ends, the programs it started end too. A task without
+  internet (safe mode, or one that may use your Chrome) can use 8080 and 8888 for its own server since 0.2.1.
 - **Linux**: there is no task sandbox. A task runs as your user. The refusals above catch a task that simply runs
   the kit's commands, but a task that sets out to get around them (for example by starting a detached process
   without the task's markers, or by writing files in `~/.local/state` directly) is not stopped. If that matters to

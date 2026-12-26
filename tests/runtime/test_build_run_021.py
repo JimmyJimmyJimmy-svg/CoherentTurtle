@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
 """0.2.1: a task builds a small Python web app in its own folder, starts its server, tests it on localhost and stops
-it again, under the real turn sandbox (owner 2026-12-25: after 0.2.0 tasks could not stop the servers they started,
-and their own tests could not reach them).
+it again, under the real turn sandbox (owner 2026-12-25: after 0.2.0 tasks could not run or stop the servers they
+started).
 
 What an agent does, one shell per tool call (OpenCode: each call its own detached shell that exits when the command
 returns, so a server started with `&` is no longer anyone's child):
   1. `nohup python3 server.py PORT &` ; 2. curl http://localhost:PORT ; 3. kill <pid> / pkill -f / lsof -ti | xargs kill.
 Checked for a normal turn and a network-locked one (own browser, safe mode; real netproxy.block_rules), on a random
-port and on 8080 (the usual dev-server port). The escape protections stay: a task still cannot signal a process
-outside it, another task (its own sandbox, same profile text), or its parent, and cannot open or launchctl things.
-The 0.2.0 rules are run too (same profile without the 0.2.1 lines): they must show the owner's failure, so this test
-keeps proving it covers the cause. On Linux the profile is checked as text.
+port and on 8080 (the usual dev-server port). The escape protections stay: a task cannot signal a process outside it,
+another task (its own sandbox, same profile text) or its parent, and cannot open or launchctl things.
+Measured on the Mac (mac-app 51864981570): the signal rules of 0.2.0 already let the later call stop the server; what
+0.2.0 broke was a locked turn's own server on 8080/8888 (kept here as a must-fail run of the 0.2.0 port rules). Other
+agent habits (tmux, broad pkill, a server from an earlier turn, a new-session grandchild) are measured and printed,
+not asserted. On Linux the profile is checked as text.
 """
 import json
 import os
@@ -116,6 +118,56 @@ HARNESS = textwrap.dedent('''\
     print("RESULT " + json.dumps(res))
 ''')
 
+# other agent habits, measured (not asserted): run once as "earlier-turn" (prints the pid of a server it leaves
+# running) and once as "later-turn <pid>" in a NEW sandbox instance (the next turn)
+HABITS = textwrap.dedent('''\
+    import os, shlex, shutil, subprocess, sys, time
+    app, port, py, mode = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4]
+    q = shlex.quote(py)
+    def call(cmd, t=40):
+        r = subprocess.run(["/bin/bash", "-c", cmd], cwd=app, capture_output=True, text=True, timeout=t,
+                           start_new_session=True)
+        return r.returncode, (r.stdout + r.stderr).strip().replace("\\n", " | ")[-150:]
+    def reach(p):
+        for _ in range(30):
+            if "HELLO" in call("curl -sS -m 2 http://127.0.0.1:%d/" % p)[1]:
+                return True
+            time.sleep(0.1)
+        return False
+    def listener(p):
+        rc, out = call("lsof -nP -ti tcp:%d -sTCP:LISTEN" % p)
+        return out.split()[0] if rc == 0 and out.strip() else ""
+    def say(k, v):
+        print("HABIT %s %s" % (k, v), flush=True)
+    if mode == "earlier-turn":
+        # a grandchild in a new session (Python Popen start_new_session from a helper script), stopped by port later
+        call("%s -c %s" % (q, shlex.quote("import subprocess,sys; subprocess.Popen([sys.argv[1], 'server.py', '%d'], "
+             "start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)" % port)) + " " + q)
+        ok = reach(port); p = listener(port)
+        rc, out = call("lsof -nP -ti tcp:%d -sTCP:LISTEN | xargs kill" % port); time.sleep(0.5)
+        say("new_session_grandchild_started_reached_stopped", "%s %s %s rc=%d %s" % (ok, bool(p), not listener(port), rc, out))
+        # tmux, as some agents start long-running servers
+        if shutil.which("tmux"):
+            rc, out = call("tmux -L t021 new-session -d %s" % shlex.quote("%s server.py %d" % (q, port)))
+            say("tmux_start", "rc=%d reached=%s %s" % (rc, reach(port), out)); call("tmux -L t021 kill-server")
+        else:
+            say("tmux_start", "no tmux on this runner")
+        # leave one running for the next turn
+        call("pkill -f 'server.py %d'" % port)
+        call("nohup %s server.py %d >/dev/null 2>&1 &" % (q, port)); reach(port)
+        print(listener(port))
+    else:
+        p = sys.argv[5]
+        rc, out = call("kill %s" % p); time.sleep(0.3)
+        say("next_turn_kills_earlier_server", "rc=%d stopped=%s %s" % (rc, not listener(port), out))
+        say("next_turn_reaches_earlier_server", reach(port))
+        # last (it may stop this harness too): a broad pkill, which also matches Python processes outside the task
+        # (the test runner, Turtle's own); the exit code an agent sees, and whether its own server stopped
+        call("nohup %s server.py %d >/dev/null 2>&1 &" % (q, port + 1)); reach(port + 1)
+        rc, out = call("pkill -f python")
+        time.sleep(0.5); say("broad_pkill_python", "rc=%d own_server_stopped=%s %s" % (rc, not listener(port + 1), out))
+''')
+
 
 def free_port(prefer=None):
     for p in ([prefer] if prefer else []) + [0]:
@@ -159,14 +211,12 @@ class Base(unittest.TestCase):
 
 
 class ProfileText(Base):
-    def test_own_turn_may_be_signalled_and_nothing_wider(self):
+    def test_signal_rules_unchanged_and_escapes_kept(self):
         for tainted in (False, True):
             p = access.sandbox_profile(self.sd, self.a, KIT, tainted=tainted).splitlines()
-            i_others = p.index("(deny signal (target others))")
-            self.assertLess(i_others, p.index("(allow signal (target children))"))
-            self.assertLess(i_others, p.index(SAME))
-            sig = [x for x in p if x.startswith("(allow signal")]
-            self.assertEqual(sorted(sig), sorted(["(allow signal (target children))", SAME]))
+            self.assertLess(p.index("(deny signal (target others))"), p.index("(allow signal (target children))"))
+            self.assertEqual([x for x in p if x.startswith("(allow signal")], ["(allow signal (target children))"])
+            self.assertNotIn(SAME, p)
             for keep in ("(deny lsopen)", "(deny appleevent-send)", "(deny job-creation)"):
                 self.assertIn(keep, p)
             self.assertTrue(any("/bin/launchctl" in x and x.startswith("(deny process-exec") for x in p))
@@ -247,21 +297,47 @@ class RealSandbox(Base):
                             "locked")
         self.assert_builds_and_tests(res, f"network-locked turn (port {port})")
 
-    def test_0_2_0_rules_show_the_owner_failure(self):
-        """The cause, kept measured: without the 0.2.1 line a later shell call cannot stop the server, and a locked
-        turn always shut 8080."""
+    def test_0_2_0_port_rules_show_the_owner_failure(self):
+        """The cause, kept measured: 0.2.0 shut 8080 to every locked turn, so its own server there was unreachable."""
         port = free_port(8080)
-        old = access.sandbox_profile(self.sd, self.a, KIT).replace(SAME + "\n", "")
-        self.assertNotIn(SAME, old)
-        res = self.run_flow(old, free_port(), "rules020")
-        self.assertTrue(res["start_and_reach_localhost"][0], res["start_and_reach_localhost"][1])
-        self.assertFalse(res["kill_pid"][0], "0.2.0 rules: kill from a later call worked (cause not reproduced)")
-        self.assertFalse(res["pkill"][0], "0.2.0 rules: pkill from a later call worked (cause not reproduced)")
-        if port == 8080:
-            legacy = [f'(deny network-outbound (remote ip "localhost:{p}"))' for p in netproxy.PROXY_PORTS]
-            old_locked = access.sandbox_profile(self.sd, self.a, KIT, tainted=True, net_extra=legacy)
-            res = self.run_flow(old_locked.replace(SAME + "\n", ""), port, "rules020locked", reach_only=True)
-            self.assertFalse(res["start_and_reach_localhost"][0], "0.2.0 rules: a locked turn reached 8080")
+        if port != 8080:
+            self.skipTest("8080 is busy on this runner")
+        legacy = [f'(deny network-outbound (remote ip "localhost:{p}"))' for p in netproxy.PROXY_PORTS]
+        old_locked = access.sandbox_profile(self.sd, self.a, KIT, tainted=True, net_extra=legacy)
+        res = self.run_flow(old_locked, port, "rules020locked", reach_only=True)
+        self.assertFalse(res["start_and_reach_localhost"][0], "0.2.0 port rules: a locked turn reached 8080")
+
+    def test_agent_habits_measured(self):
+        """Printed, not asserted: what else an agent does with servers, under the shipped rules and with
+        (allow signal (target same-sandbox)) added, so a later report can be matched to a cause."""
+        h = self.a / "habits.py"
+        h.write_text(HABITS)
+        app = self.a / "apps" / "habits"
+        app.mkdir(parents=True)
+        (app / "server.py").write_text(SERVER)
+        base = access.sandbox_profile(self.sd, self.a, KIT)
+        for name, text in (("shipped", base), ("plus-same-sandbox", base.replace(
+                "(allow signal (target children))\n", "(allow signal (target children))\n" + SAME + "\n"))):
+            prof = self.w / f"habits-{name}.sb"
+            prof.write_text(text)
+            port = free_port()
+
+            def sbx(*a):
+                return subprocess.run(["sandbox-exec", "-f", str(prof), sys.executable, "-B", str(h), str(app),
+                                       str(port), sys.executable, *a], capture_output=True, text=True, timeout=300,
+                                      cwd=str(self.a), start_new_session=True)
+            first = sbx("earlier-turn")              # one turn leaves a server running (the sweep would end it)
+            got = {}
+            for r in (first, sbx("later-turn", first.stdout.strip().split()[-1] if first.stdout.strip() else "0")):
+                for line in r.stdout.splitlines():
+                    if line.startswith("HABIT "):
+                        k, v = line[6:].split(" ", 1)
+                        got[k] = v[:160]
+                if r.returncode:
+                    got.setdefault("harness_exit", []).append([r.returncode, (r.stderr)[-200:]])
+            for pp in (port, port + 1):
+                subprocess.run(["pkill", "-9", "-f", f"server.py {pp}"], capture_output=True)
+            print(f"\n[habits {name}: " + json.dumps(got) + "]", file=sys.stderr)
 
     @unittest.skipUnless(subprocess.run(["sudo", "-n", "true"], capture_output=True).returncode == 0
                          if shutil.which("sudo") else False, "needs passwordless sudo (CI runner)")
