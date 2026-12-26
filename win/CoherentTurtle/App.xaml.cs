@@ -28,8 +28,24 @@ public partial class App : Application
 
     bool Has(string name) => args.Contains(name);
 
+    /// Where a crash is written: next to the --record file in a check, else the app's own folder (never silent).
+    string CrashLog => Arg("--record") is string r ? Path.Combine(Path.GetDirectoryName(r)!, "crash.log")
+        : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Coherent Turtle", "logs", "crash.log");
+
+    void Crash(string where, object? e)
+    {
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(CrashLog)!);
+            File.AppendAllText(CrashLog, $"{DateTime.UtcNow:O} {where}: {e}\n");
+        }
+        catch (IOException) { }
+    }
+
     public App()
     {
+        AppDomain.CurrentDomain.UnhandledException += (_, a) => Crash("unhandled", a.ExceptionObject);
+        UnhandledException += (_, a) => Crash("xaml", a.Exception);
         var theme = Arg("--theme");
         if (theme == "dark") RequestedTheme = ApplicationTheme.Dark;
         else if (theme == "light") RequestedTheme = ApplicationTheme.Light;
@@ -37,6 +53,12 @@ public partial class App : Application
     }
 
     protected override void OnLaunched(LaunchActivatedEventArgs e)
+    {
+        try { Launch(); }
+        catch (Exception x) { Crash("launch", x); throw; }
+    }
+
+    void Launch()
     {
         var sample = Arg("--sample");
         var trayClass = TrayIcon.WindowClass + (sample != null ? "Sample" : "");

@@ -138,7 +138,10 @@ void Type(string text)
 
 // ---------------------------------------------------------------- 1. the tray turtle shows THE Turtle window
 var app = Start();
-Rec("app starts and stays running", !app.WaitForExit(4000), $"pid {app.Id}");
+bool died = app.WaitForExit(4000);
+var crash = Path.Combine(outDir, "crash.log");
+Rec("app starts and stays running", !died, $"pid {app.Id}" + (died ? $", exit code 0x{app.ExitCode:X8}" : "")
+    + (File.Exists(crash) ? ", crash.log: " + File.ReadAllText(crash).Replace("\r", "").Replace("\n", " / ") : ""));
 var tray = Wait(OurTrayButton, 6);
 string how = "on the taskbar";
 if (tray == null && Promote())

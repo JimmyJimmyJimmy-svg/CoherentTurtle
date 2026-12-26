@@ -145,6 +145,17 @@ jobs:
           }
           exit $code
 
+      - name: Application event log (app crashes; read when the UI check fails)
+        if: failure()
+        run: |
+          Get-WinEvent -FilterHashtable @{LogName='Application'; StartTime=(Get-Date).AddMinutes(-30)} -ErrorAction SilentlyContinue |
+            Where-Object { $_.LevelDisplayName -in 'Error','Critical' -or $_.ProviderName -in '.NET Runtime','Application Error' } |
+            Select-Object -First 15 | Format-List TimeCreated,ProviderName,Id,Message
+          & "$env:RUNNER_TEMP/app/CoherentTurtle.exe" --sample win/UiCheck/sample_state.json --record "$env:RUNNER_TEMP/ui/direct.jsonl" --show
+          Start-Sleep 5
+          Get-Process CoherentTurtle -ErrorAction SilentlyContinue | Format-List Id,MainWindowTitle
+          if (Test-Path "$env:RUNNER_TEMP/ui/crash.log") { Get-Content "$env:RUNNER_TEMP/ui/crash.log" }
+
       - name: Upload UI check (report + screenshots)
         if: always()
         uses: actions/upload-artifact@v4
