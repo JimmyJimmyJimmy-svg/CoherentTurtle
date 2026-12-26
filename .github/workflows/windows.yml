@@ -58,6 +58,12 @@ jobs:
           }
           exit $fail
 
+      - name: W1 environment-read measurement (not a gate; test_win_jobs flake)
+        if: success() || failure()
+        continue-on-error: true
+        run: |
+          & $env:PINNED_PY -B tests/windows/measure_environ.py
+
       - name: W3d LPAC / desktop measurement (not a gate)
         if: success() || failure()
         continue-on-error: true
