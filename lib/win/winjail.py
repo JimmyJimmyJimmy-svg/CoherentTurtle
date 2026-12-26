@@ -1135,6 +1135,22 @@ def _set_label(path, sddl: str) -> None:
         LocalFree(sd)
 
 
+def _logon_sids() -> list[str]:
+    tok = H()
+    OpenProcessToken(winjobs.GetCurrentProcess(), 0x8, ctypes.byref(tok))
+    try:
+        n = wintypes.DWORD()
+        GetTokenInformation(tok, 2, None, 0, ctypes.byref(n))
+        buf = ctypes.create_string_buffer(n.value)
+        GetTokenInformation(tok, 2, buf, n, ctypes.byref(n))
+        cnt = ctypes.cast(buf, ctypes.POINTER(wintypes.DWORD))[0]
+        arr = ctypes.cast(ctypes.addressof(buf) + ctypes.sizeof(ctypes.c_void_p),
+                          ctypes.POINTER(SID_AND_ATTRIBUTES * cnt)).contents
+        return [_sid_str(a.Sid) for a in arr if a.Attributes & 0xC0000000 == 0xC0000000]
+    finally:
+        winjobs.CloseHandle(tok)
+
+
 class LUID_AND_ATTRIBUTES(ctypes.Structure):           # 12 bytes, 4-aligned (LUID = two 32-bit halves)
     _fields_ = [("Low", wintypes.DWORD), ("High", wintypes.LONG), ("Attributes", wintypes.DWORD)]
 
@@ -1161,16 +1177,23 @@ def restricted_token(turn: str, extra: list[str]) -> int:
     if not OpenProcessToken(winjobs.GetCurrentProcess(), 0x1 | 0x2 | 0x8 | 0x80, ctypes.byref(tok)):
         raise _err("open own token")
     me = user_sid()
+    # measurement only (tests/windows/measure_turn_token.py): TURTLE_TOKEN_TRY=keep_traverse,logon,admin_enabled
+    tries = set(filter(None, os.environ.get("TURTLE_TOKEN_TRY", "").split(",")))
     base = [x for x in own_sids() if x not in (me, ADMINISTRATORS, LOCAL_ADMIN)]
+    if "logon" in tries:
+        base += [x for x in _logon_sids()]
     ptrs = _sid_ptrs(list(dict.fromkeys([*base, ADMINISTRATORS, turn, *extra])))
-    dis = _sid_ptrs([ADMINISTRATORS, LOCAL_ADMIN])
+    dis = _sid_ptrs([] if "admin_enabled" in tries else [ADMINISTRATORS, LOCAL_ADMIN])
     try:
         arr = (SID_AND_ATTRIBUTES * len(ptrs))(*[SID_AND_ATTRIBUTES(p.value, 0) for p in ptrs])
-        darr = (SID_AND_ATTRIBUTES * len(dis))(*[SID_AND_ATTRIBUTES(p.value, 0) for p in dis])
+        darr = (SID_AND_ATTRIBUTES * max(1, len(dis)))(*[SID_AND_ATTRIBUTES(p.value, 0) for p in dis])
         privs = _privileges(tok)
+        if "keep_traverse" in tries:
+            privs = [x for x in privs if (x.Low, x.High) != (23, 0)]        # SeChangeNotifyPrivilege LUID 23
         parr = (LUID_AND_ATTRIBUTES * max(1, len(privs)))(*privs)
         new = H()
-        if not CreateRestrictedToken(tok, 0, len(dis), darr, len(privs), parr if privs else None, len(ptrs), arr,
+        if not CreateRestrictedToken(tok, 0, len(dis), darr if dis else None, len(privs), parr if privs else None,
+                                     len(ptrs), arr,
                                      ctypes.byref(new)):
             raise _err("restricted token")
     finally:
