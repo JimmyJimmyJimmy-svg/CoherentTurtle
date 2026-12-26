@@ -88,6 +88,7 @@ import errno
 import msvcrt
 import os
 import stat
+import sys
 from ctypes import wintypes
 
 if os.name == "nt":
@@ -588,3 +589,8 @@ def check() -> None:
                             or __import__("subprocess").Popen._execute_child.__module__ != __name__):
         raise SystemExit("the toolkit's Windows layer (lib/win/seedling_win.py) is not loaded: run the toolkit with its "
                          "own Python (.tools/python), which loads it at start")
+    if os.name == "nt" and not sys.flags.utf8_mode:
+        # text in the PC's code page (cp1252) cannot hold every character a charter, a file name or a model's answer
+        # has; writes failed half way (W4b run 51981292864). Started through bin/organism.py or lib/launch.py it is on
+        raise SystemExit("the toolkit needs Python's UTF-8 mode on Windows: start it through bin/organism.py, or set "
+                         "PYTHONUTF8=1 / run python -X utf8")

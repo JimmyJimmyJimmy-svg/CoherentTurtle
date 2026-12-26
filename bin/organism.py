@@ -18,6 +18,11 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 KIT = HERE.parent
+if os.name == "nt":
+    # Python's UTF-8 mode for every Python this command starts (the turtle, a task's tools, the jail's programs):
+    # Windows Pythons otherwise read and write text in the PC's code page (cp1252), and a charter with "λ" or a
+    # model's answer in another script cannot be written (W4b run 51981292864). lib/win checks it at every start.
+    os.environ["PYTHONUTF8"] = "1"
 sys.path.insert(0, str(KIT / "lib"))
 
 # owner commands that take --org DIR or find the one organism with a turtle service (same list as bin/organism)
@@ -119,7 +124,7 @@ def _owner_org(cmd: str, args: list[str]) -> list[str]:
 def _run(runner: str, path: str, argv: list[str]) -> int:
     target = KIT / path
     if runner == "py":
-        cmd = [sys.executable, "-B", str(target), *argv]
+        cmd = [sys.executable, *(["-X", "utf8"] if os.name == "nt" else []), "-B", str(target), *argv]
     else:
         b = _bash()
         if not b:

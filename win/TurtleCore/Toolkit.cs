@@ -97,6 +97,8 @@ public sealed class Toolkit
             env["PATH"] = string.Join(":", Path.Combine(Kit, ".tools", "bin"), Path.Combine(Kit, "bin"), "/usr/bin", "/bin", "/usr/sbin", "/sbin");
         }
         env["PYTHONDONTWRITEBYTECODE"] = "1";
+        // Windows: Python's UTF-8 mode (lib/win refuses to start without it; the PC's code page cannot hold every text)
+        if (IsWindows) env["PYTHONUTF8"] = "1";
         // the frontier keys are the app's own items (Credential Manager), handed to a command on stdin
         env["TURTLE_KEYS"] = "app";
         if (Organism != null) env["ORGANISM_ROOT"] = Organism;

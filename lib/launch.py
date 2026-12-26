@@ -27,8 +27,8 @@ def python(kit: Path | str | None = None) -> str:
 
 def organism(kit: Path | str | None = None) -> list[str]:
     k = Path(kit) if kit else KIT
-    if os.name == "nt":
-        return [python(k), "-B", str(k / "bin" / "organism.py")]
+    if os.name == "nt":       # -X utf8: files, pipes and child output in UTF-8, not the PC's code page (cp1252)
+        return [python(k), "-X", "utf8", "-B", str(k / "bin" / "organism.py")]
     return [str(k / "bin" / "organism")]
 
 
