@@ -79,8 +79,13 @@ def sddl_of(h):
     return "unreadable %d" % st
 turn = sys.argv[1]
 out = {}
-sds = {"null": None, "turn": "D:(A;;GA;;;SY)(A;;GA;;;%s)" % turn, "everyone": "D:(A;;GA;;;WD)"}
-for prefix in ("\\\\?\\pipe\\uv\\", "\\\\.\\pipe\\"):
+if len(sys.argv) > 2:
+    c = k.CreateFileW(sys.argv[2], 0x80000000 | 0x40000000, 0, None, 3, 0, None)
+    out["outside_made_pipe"] = "ok" if c and c != BAD else "client error %d" % ctypes.get_last_error()
+    if c and c != BAD:
+        k.CloseHandle(c)
+sds = {"null": None, "everyone": "D:(A;;GA;;;WD)"}
+for prefix in ("\\\\.\\pipe\\",):
     for sname, sddl in sds.items():
         label = ("q" if "?" in prefix else "dot") + "/" + sname
         sa = None
@@ -143,13 +148,50 @@ def main() -> int:
             R[name] = run_in(t, argv, dict(env, TEMP=str(h / ("tmp-" + name))), str(root))
         except Exception as e:      # noqa: BLE001
             R[name] = f"failed {e!r}"
-    for name, de in (("turn", ()), ("rc", ("S-1-5-12",))):
+    # a pipe made outside (by Turtle's own, unrestricted token) that grants Everyone full access
+    import ctypes
+    from ctypes import wintypes
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateNamedPipeW.restype = ctypes.c_void_p
+    k32.CreateNamedPipeW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.DWORD,
+                                     wintypes.DWORD, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p]
+    sd = ctypes.c_void_p()
+    wj.ConvertSDDL("D:(A;;GA;;;WD)(A;;GA;;;RC)", 1, ctypes.byref(sd), None)
+    sa = wj.SECURITY_ATTRIBUTES(ctypes.sizeof(wj.SECURITY_ATTRIBUTES), sd, False)
+    outside = "\\\\.\\pipe\\turtle-outside-%d" % os.getpid()
+    hout = k32.CreateNamedPipeW(outside, 0x3, 0, 255, 4096, 4096, 0, ctypes.byref(sa))
+    R["outside_pipe_made"] = bool(hout and hout != ctypes.c_void_p(-1).value)
+
+    def custom(restricting, flags):
+        tok = wj.H()
+        wj.OpenProcessToken(wj.winjobs.GetCurrentProcess(), 0x1 | 0x2 | 0x8 | 0x80, ctypes.byref(tok))
+        ptrs = wj._sid_ptrs(restricting)
+        arr = (wj.SID_AND_ATTRIBUTES * max(1, len(ptrs)))(*[wj.SID_AND_ATTRIBUTES(p.value, 0) for p in ptrs])
+        new = wj.H()
+        ok = wj.CreateRestrictedToken(tok, flags, 0, None, 0, None, len(ptrs), arr if ptrs else None,
+                                      ctypes.byref(new))
+        if not ok:
+            raise OSError(f"token {ctypes.get_last_error()}")
+        return new.value
+
+    base = [*wj.RESTRICTING, ts, ks]
+    nr = [x for x in base if x != "S-1-5-12"]
+    variants = {"jail": None, "jail_bare": "bare", "no_RESTRICTED_sid": (nr, 1), "keep_privileges": (base, 0),
+                "write_restricted": (base, 1 | 0x8), "unrestricted_token_in_jail": ([], 1)}
+    py = str(KIT / ".tools" / "python" / "python.exe")
+    for name, v in variants.items():
         try:
-            t = wj.TokenJail("measure.uvpair", ts, [ks], str(h / "tmp-uv"), dacl_extra=de)
-            R["uv_pair_dacl_" + name] = run_in(t, [str(KIT / ".tools" / "python" / "python.exe"), "-I", "-S", "-c",
-                                                  UVPAIR, ts], dict(os.environ, TEMP=str(h / "tmp-uv")), str(root))
+            if v == "bare":
+                t = wj.TokenJail("measure.pipe", ts, [ks], str(h / "tmp-p"), desktop=False, inner_breakaway=False)
+            else:
+                t = wj.TokenJail("measure.pipe", ts, [ks], str(h / "tmp-p"))
+                if v is not None:
+                    wj.winjobs.CloseHandle(t._token)
+                    t._token = custom(*v)
+            R["pipes_" + name] = run_in(t, [py, "-I", "-S", "-c", UVPAIR, ts, outside],
+                                        dict(os.environ, TEMP=str(h / "tmp-p")), str(root))
         except Exception as e:      # noqa: BLE001
-            R["uv_pair_dacl_" + name] = f"failed {e!r}"
+            R["pipes_" + name] = f"failed {e!r}"
     shutil.rmtree(h, ignore_errors=True)
     print(json.dumps(R, indent=1))
     return 0
