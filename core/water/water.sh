@@ -205,8 +205,11 @@ if [[ -n "$alive" ]]; then
 fi
 max="${ORGANISM_MAX_SESSIONS:-4}"; n="$($PY "$SESS" count)"
 if (( n >= max )); then audit refused_capacity; die "$n live sessions (max $max, ORGANISM_MAX_SESSIONS); try again later" 4; fi
-if [[ -r /proc/meminfo ]]; then free_mb=$(awk '/MemAvailable/ {print int($2/1024)}' /proc/meminfo 2>/dev/null || echo 999999)
-else free_mb="$($PY "$KIT/lib/organism_proc.py" mem 2>/dev/null)"; [[ "$free_mb" =~ ^[0-9]+$ ]] || free_mb=999999; fi
+free_mb=""
+[[ -r /proc/meminfo ]] && free_mb=$(awk '/MemAvailable/ {print int($2/1024)}' /proc/meminfo 2>/dev/null)
+# no MemAvailable (macOS has no /proc; Git for Windows' /proc/meminfo has no such line): the toolkit's own reader
+[[ "$free_mb" =~ ^[0-9]+$ ]] || free_mb="$($PY "$KIT/lib/organism_proc.py" mem 2>/dev/null)"
+[[ "$free_mb" =~ ^[0-9]+$ ]] || free_mb=999999
 if (( free_mb < ${ORGANISM_MIN_FREE_MB:-500} )); then
   audit refused_memory; die "only ${free_mb} MB free memory (< ORGANISM_MIN_FREE_MB=${ORGANISM_MIN_FREE_MB:-500})" 3
 fi
