@@ -82,6 +82,9 @@ internal sealed class TurtleWindow : Window
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         root.Children.Add(scroll);
         var bottom = new StackPanel { Padding = new Thickness(16, 0, 16, 10), Spacing = 8 };
+        // notices (a refusal, a place not on Windows yet) show here, by the footer: always in sight, whatever part of
+        // the window was scrolled to, and nothing above the person's next click moves (UI check run 51962160361)
+        bottom.Children.Add(notYet);
         bottom.Children.Add(new Border { Height = 1, Background = Res("DividerStrokeColorDefaultBrush") });
         bottom.Children.Add(footer);
         Grid.SetRow(bottom, 1);
@@ -283,7 +286,6 @@ internal sealed class TurtleWindow : Window
         AutomationProperties.SetAutomationId(notYet, "not-yet");
         notYet.Visibility = Visibility.Collapsed;          // takes no room until it has something to say
         notYet.Closed += (_, _) => { notYet.Visibility = Visibility.Collapsed; FitSize(); };
-        body.Children.Add(notYet);
 
         // Now · Loops · Artifacts
         tabs.Items.Add(tabNow);
