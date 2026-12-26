@@ -93,9 +93,8 @@ def main() -> int:
                        XDG_DATA_HOME=dx + "\\data", XDG_STATE_HOME=dx + "\\state", XDG_CACHE_HOME=dx + "\\cache",
                        XDG_CONFIG_HOME=dx + "\\config", PATH=os.environ.get("SYSTEMROOT", "C:\\Windows") + "\\System32")
             # in_restricted has no cwd: run through cmd /c cd
-            R["d_restricted"] = mts.in_restricted([os.environ.get("COMSPEC", "cmd.exe"), "/c", f"cd /d {letter}:\\ && "
-                                                   f"\"{OC}\" run --print-logs --log-level INFO \"say hi\""],
-                                                  turn_sid, env)[-1500:]
+            R["d_restricted"] = mts.in_restricted([OC, "run", "--print-logs", "--log-level", "INFO", "say hi"],
+                                                  turn_sid, env, cwd=f"{letter}:\\")[-1500:]
         finally:
             subprocess.run(["subst", f"{letter}:", "/D"], capture_output=True)
     shutil.rmtree(h, ignore_errors=True)

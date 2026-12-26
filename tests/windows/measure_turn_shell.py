@@ -180,7 +180,7 @@ def env_block(env: dict):
     return ctypes.create_unicode_buffer(s, len(s))
 
 
-def in_restricted(argv: list[str], turn_sid: str, env: dict, job=None) -> str:
+def in_restricted(argv: list[str], turn_sid: str, env: dict, job=None, cwd: str | None = None) -> str:
     tok = restricted_token(turn_sid)
     r, w = os.pipe()
     import msvcrt
@@ -193,7 +193,7 @@ def in_restricted(argv: list[str], turn_sid: str, env: dict, job=None) -> str:
     si.hStdInput, si.hStdOutput, si.hStdError = None, hw, hw
     pi = PROCESS_INFORMATION()
     ok = adv.CreateProcessAsUserW(tok, None, ctypes.create_unicode_buffer(subprocess.list2cmdline(argv)), None, None,
-                                  True, 0x400 | 0x08000000, env_block(env), None, ctypes.byref(si), ctypes.byref(pi))
+                                  True, 0x400 | 0x08000000, env_block(env), cwd, ctypes.byref(si), ctypes.byref(pi))
     err = ctypes.get_last_error()
     _winapi.CloseHandle(hw)
     os.close(w)
