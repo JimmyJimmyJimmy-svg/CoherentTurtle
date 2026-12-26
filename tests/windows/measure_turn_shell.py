@@ -240,17 +240,18 @@ def main() -> int:
             R["i_all_busybox"] = [str(x) for x in (td / "x").rglob("busybox*.exe")][:5]
             R["i_sh_files"] = [str(x) for x in (td / "x").rglob("sh.exe")][:5]
             shutil.copyfile(found, bb)
-            shutil.copyfile(bb, bbdir / "bash.exe")
+            shutil.copyfile(found.parent / "sh.exe", bbdir / "sh.exe")       # w64devkit's shell is its own program
+            shutil.copyfile(found.parent / "sh.exe", bbdir / "bash.exe")
             R["i_busybox_version"] = subprocess.run([str(bb)], capture_output=True, text=True,
                                                     timeout=30).stdout.splitlines()[:1]
         envi = {"PY": PY, "PATH": str(bbdir) + os.pathsep + os.environ.get("PATH", "")}
         lst = subprocess.run([str(bb), "--list"], capture_output=True, text=True, timeout=30)
-        R["i_list"] = (lst.stdout.split() or [lst.stderr.strip()[:200]])[:400]
+        R["i_list_n"] = len(lst.stdout.split())
         R["i_found_at"] = str(bb)
-        R["i_outside_sh"] = subprocess.run([str(bb), "sh", "-c", "echo outside; echo a | cat"], capture_output=True,
+        R["i_outside_sh"] = subprocess.run([str(bbdir / "sh.exe"), "-c", "echo outside; echo a | cat"], capture_output=True,
                                            text=True, timeout=30, env=dict(os.environ, **envi))
         R["i_outside_sh"] = (R["i_outside_sh"].returncode, R["i_outside_sh"].stdout + R["i_outside_sh"].stderr)
-        R["i_busybox_sh"] = in_jail([str(bb), "sh", "-c", SCRIPT], [ks], envi)
+        R["i_busybox_sh"] = in_jail([str(bbdir / "sh.exe"), "-c", SCRIPT], [ks], envi)
         R["i_busybox_as_bash"] = in_jail([str(bbdir / "bash.exe"), "-c", SCRIPT + "; [[ -n $x ]] && echo dbl ok; "
                                           "a=(1 2); echo arr ${a[1]}"], [ks], envi)
     except Exception as e:      # noqa: BLE001
