@@ -145,6 +145,8 @@ class WinWaitpid(unittest.TestCase):
             p.wait()
         with self.assertRaises(ChildProcessError):
             os.waitpid(-1, os.WNOHANG)
+        with self.assertRaises(ChildProcessError):
+            os.waitpid(os.getppid(), os.WNOHANG)                            # alive, but not our child
 
     def test_unknown_pid(self):
         p = subprocess.Popen([sys.executable, "-c", "pass"])

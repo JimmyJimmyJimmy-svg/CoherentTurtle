@@ -50,6 +50,10 @@ _NtQueryDirectoryFile.argtypes = [wintypes.HANDLE, wintypes.HANDLE, ctypes.c_voi
                                   ctypes.POINTER(IO_STATUS_BLOCK), ctypes.c_void_p, wintypes.ULONG, ctypes.c_int,
                                   wintypes.BOOLEAN, ctypes.POINTER(UNICODE_STRING), wintypes.BOOLEAN]
 _NtQueryDirectoryFile.restype = ctypes.c_long
+_NtQueryInformationFile = _nt.NtQueryInformationFile
+_NtQueryInformationFile.argtypes = [wintypes.HANDLE, ctypes.POINTER(IO_STATUS_BLOCK), ctypes.c_void_p, wintypes.ULONG,
+                                    ctypes.c_int]
+_NtQueryInformationFile.restype = ctypes.c_long
 _RtlNtStatusToDosError = _nt.RtlNtStatusToDosError
 _RtlNtStatusToDosError.argtypes = [ctypes.c_long]
 _RtlNtStatusToDosError.restype = wintypes.ULONG
@@ -70,6 +74,10 @@ STATUS_BUFFER_OVERFLOW = 0x80000005 - (1 << 32)
 STATUS_INVALID_INFO_CLASS = 0xC0000003 - (1 << 32)
 STATUS_INVALID_PARAMETER = 0xC000000D - (1 << 32)
 STATUS_NOT_SUPPORTED = 0xC00000BB - (1 << 32)
+STATUS_NO_SUCH_FILE = 0xC000000F - (1 << 32)
+STATUS_DELETE_PENDING = 0xC0000056 - (1 << 32)
+_FileNameInformation, _FileNormalizedNameInformation, _FileAttributeTagInformation = 9, 48, 35
+_ATTR_DIRECTORY, _ATTR_REPARSE_POINT, _NAME_SURROGATE = 0x10, 0x400, 0x20000000
 _FileRenameInformation, _FileRenameInformationEx = 10, 65
 _FileDispositionInformation, _FileDispositionInformationEx = 13, 64
 _FileNamesInformation = 12
@@ -104,12 +112,45 @@ def handle_of(fd: int):
     return msvcrt.get_osfhandle(fd)
 
 
+def _wide(s: str):
+    """(buffer, byte length) of s in UTF-16 (a character outside the basic plane takes two units)."""
+    b = s.encode("utf-16-le", "surrogatepass")
+    return ctypes.create_string_buffer(b + b"\0\0", len(b) + 2), len(b)
+
+
+def true_name(h) -> str | None:
+    """The opened entry's path on its volume with its real case and long names (8.3 short names expanded)."""
+    buf = ctypes.create_string_buffer(64 * 1024)
+    for cls in (_FileNormalizedNameInformation, _FileNameInformation):
+        iosb = IO_STATUS_BLOCK()
+        if _NtQueryInformationFile(h, ctypes.byref(iosb), buf, len(buf), cls) >= 0:
+            n = ctypes.c_ulong.from_buffer(buf, 0).value
+            return buf.raw[4:4 + n].decode("utf-16-le", "surrogatepass")
+    return None
+
+
+def attr_tag(h) -> tuple[int, int] | None:
+    """(file attributes, reparse tag) of a handle."""
+    class _T(ctypes.Structure):
+        _fields_ = [("FileAttributes", wintypes.ULONG), ("ReparseTag", wintypes.ULONG)]
+    t = _T()
+    iosb = IO_STATUS_BLOCK()
+    if _NtQueryInformationFile(h, ctypes.byref(iosb), ctypes.byref(t), ctypes.sizeof(t),
+                               _FileAttributeTagInformation) < 0:
+        return None
+    return t.FileAttributes, t.ReparseTag
+
+
 def nt_open(root, name, access: int, disposition: int, attrs: int = 0, options: int = 0, sd=None,
             share: int = SHARE_ALL):
-    """A new handle for `name` inside the folder handle `root` (NtCreateFile values). Raises OSError."""
+    """A new handle for `name` inside the folder handle `root` (NtCreateFile values). Raises OSError.
+
+    Names match exactly, as on POSIX: Windows would also accept another case or an 8.3 short name for the same entry
+    (NODE_M~1 for node_modules, GIT~1 for .git), which would slip past callers' name filters; the opened entry's real
+    name must equal what was asked for, or the open fails with ENOENT."""
     rel = check_name(name)
-    buf = ctypes.create_unicode_buffer(rel)
-    us = UNICODE_STRING(len(rel) * 2, len(rel) * 2 + 2, ctypes.cast(buf, ctypes.c_void_p))
+    buf, nb = _wide(rel)
+    us = UNICODE_STRING(nb, nb + 2, ctypes.cast(buf, ctypes.c_void_p))
     oa = OBJECT_ATTRIBUTES(ctypes.sizeof(OBJECT_ATTRIBUTES), root, ctypes.pointer(us), OBJ_CASE_INSENSITIVE,
                            sd, None)
     iosb = IO_STATUS_BLOCK()
@@ -118,6 +159,12 @@ def nt_open(root, name, access: int, disposition: int, attrs: int = 0, options: 
                        share, disposition, options | FILE_SYNCHRONOUS_IO_NONALERT, None, 0)
     if st < 0:
         raise _error(st, os.fsdecode(os.fspath(name)))
+    want = rel.split("\\")
+    real = true_name(h.value)
+    if real is None or real.split("\\")[-len(want):] != want:
+        CloseHandle(h.value)
+        raise FileNotFoundError(errno.ENOENT, "No such file or directory (names match exactly)",
+                                os.fsdecode(os.fspath(name)))
     return h.value
 
 
@@ -157,19 +204,17 @@ def _set(h, cls: int, buf) -> int:
 
 
 def remove_at(root, name, directory: bool) -> None:
-    """unlink / rmdir: POSIX semantics (the name goes now even if someone has the file open; read-only ignored)."""
+    """unlink / rmdir: POSIX semantics (the name goes now even if someone has the file open; read-only ignored).
+    unlink removes a link of any kind (also one to a folder, or a junction), never a real folder (EISDIR)."""
+    h = open_entry(root, name, DELETE | FILE_READ_ATTRIBUTES, follow=False, kind="dir" if directory else None)
     try:
-        h = open_entry(root, name, DELETE | FILE_READ_ATTRIBUTES, follow=False, kind="dir" if directory else "file")
-    except OSError as e:
-        if not directory and getattr(e, "winerror", None) == 5:
-            # NtCreateFile refuses a folder opened as a file with access denied; POSIX unlink says EISDIR / EPERM
-            try:
-                CloseHandle(open_entry(root, name, FILE_READ_ATTRIBUTES, follow=False, kind="dir"))
-            except OSError:
-                raise e from None
-            raise IsADirectoryError(errno.EISDIR, "Is a directory", os.fsdecode(os.fspath(name))) from None
-        raise
-    try:
+        if not directory:
+            at = attr_tag(h)
+            if at is None:
+                raise OSError(errno.EIO, "could not read what the entry is", os.fsdecode(os.fspath(name)))
+            link = at[0] & _ATTR_REPARSE_POINT and at[1] & _NAME_SURROGATE
+            if at[0] & _ATTR_DIRECTORY and not link:
+                raise IsADirectoryError(errno.EISDIR, "Is a directory", os.fsdecode(os.fspath(name)))
         st = _set(h, _FileDispositionInformationEx, wintypes.ULONG(_DISP_DELETE | _DISP_POSIX | _DISP_IGNORE_RO))
         if st in (STATUS_INVALID_INFO_CLASS, STATUS_INVALID_PARAMETER, STATUS_NOT_SUPPORTED):
             st = _set(h, _FileDispositionInformation, wintypes.BOOLEAN(True))       # FAT, older systems
@@ -180,13 +225,13 @@ def remove_at(root, name, directory: bool) -> None:
 
 
 def _rename_handle(h, root, target: str, name_for_errors) -> None:
-    n = len(target) * 2
+    b = target.encode("utf-16-le", "surrogatepass")          # length in UTF-16 units, not characters
 
     class _RENAME(ctypes.Structure):
         _fields_ = [("Flags", wintypes.ULONG), ("RootDirectory", wintypes.HANDLE),
-                    ("FileNameLength", wintypes.ULONG), ("FileName", ctypes.c_wchar * (len(target) + 1))]
+                    ("FileNameLength", wintypes.ULONG), ("FileName", ctypes.c_char * (len(b) + 2))]
 
-    info = _RENAME(_RENAME_REPLACE | _RENAME_POSIX | _RENAME_IGNORE_RO, root, n, target)
+    info = _RENAME(_RENAME_REPLACE | _RENAME_POSIX | _RENAME_IGNORE_RO, root, len(b), b)
     st = _set(h, _FileRenameInformationEx, info)
     if st in (STATUS_INVALID_INFO_CLASS, STATUS_INVALID_PARAMETER, STATUS_NOT_SUPPORTED):
         info.Flags = 1                                     # ReplaceIfExists (BOOLEAN in the first byte)
@@ -238,6 +283,17 @@ def rename_path(src, dst) -> None:
         CloseHandle(h)
 
 
+_GetFinalPathNameByHandleW = _k32.GetFinalPathNameByHandleW
+_GetFinalPathNameByHandleW.argtypes = [wintypes.HANDLE, wintypes.LPWSTR, wintypes.DWORD, wintypes.DWORD]
+_GetFinalPathNameByHandleW.restype = wintypes.DWORD
+
+
+def final_path(h) -> str | None:
+    buf = ctypes.create_unicode_buffer(32768)
+    n = _GetFinalPathNameByHandleW(h, buf, len(buf), 0)
+    return buf.value if 0 < n < len(buf) else None
+
+
 def listdir_handle(h) -> list[str]:
     """Names in the folder handle (not '.' or '..'), read from the handle itself, never through its path."""
     out: list[str] = []
@@ -247,9 +303,9 @@ def listdir_handle(h) -> list[str]:
         iosb = IO_STATUS_BLOCK()
         st = _NtQueryDirectoryFile(h, None, None, None, ctypes.byref(iosb), buf, len(buf), _FileNamesInformation,
                                    False, None, restart)
-        restart = False
-        if st == STATUS_NO_MORE_FILES:
-            return out
+        first, restart = restart, False
+        if st == STATUS_NO_MORE_FILES or (first and st in (STATUS_NO_SUCH_FILE, STATUS_DELETE_PENDING)):
+            return out                                     # empty root of a FAT volume, or a folder deleted while held
         if st < 0:
             raise _error(st, None)
         off = 0

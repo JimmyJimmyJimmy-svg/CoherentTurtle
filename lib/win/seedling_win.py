@@ -56,7 +56,9 @@
    rename / replace take dir_fd and resolve the name inside that folder object (NtCreateFile RootDirectory), and
    os.listdir(fd) reads the held folder. os.O_DIRECTORY is a private bit: opening a file with it is ENOTDIR.
    unlink/rename use POSIX semantics (the name goes or is replaced even while the file is open elsewhere). Names
-   relative to dir_fd may not contain '..' (EINVAL; NT does not interpret it).
+   relative to dir_fd may not contain '..' (EINVAL; NT does not interpret it) and match exactly, as on POSIX: another
+   case or an 8.3 short name (NODE_M~1, GIT~1) of an entry is ENOENT, so callers' name filters cannot be bypassed.
+   lstat relative to dir_fd reports a junction as a folder, as Python's own os.lstat does.
 
 10. Delete and rename while open (POSIX). Windows refuses to delete or replace a file another handle has open
    unless that handle shares delete; Python's open() and os.open never share it, so a log being read, a lock file held
@@ -68,7 +70,8 @@
 
 11. os.waitpid / os.WNOHANG. POSIX callers pass a process id; Python's Windows waitpid takes a process handle and
    ignores WNOHANG (it would block, or wait on whatever handle has that number). Here waitpid takes a pid, honours
-   WNOHANG ((0, 0) while it runs), and returns (pid, exit code << 8) like POSIX.
+   WNOHANG ((0, 0) while it runs), answers only for children of this process (ECHILD otherwise: a reused pid
+   belongs to someone else) and returns (pid, exit code << 8) as Python's Windows waitpid does.
 
 Flags this module does not know are refused (EINVAL) rather than dropped. Every os.open goes through CreateFileW
 here (item 10). Limits: O_TRUNC is a separate step after the checks
@@ -271,8 +274,11 @@ if not hasattr(os, "O_NOFOLLOW"):
 
     def _stat(path, *, dir_fd=None, follow_symlinks=True):
         if dir_fd is not None and not isinstance(path, int):
-            h = winat.open_entry(winat.handle_of(dir_fd), path, winat.FILE_READ_ATTRIBUTES | winat.READ_CONTROL,
-                                 follow_symlinks)
+            root = winat.handle_of(dir_fd)
+            try:
+                h = winat.open_entry(root, path, winat.FILE_READ_ATTRIBUTES | winat.READ_CONTROL, follow_symlinks)
+            except PermissionError:                      # may read attributes but not the list: mode unnarrowed
+                h = winat.open_entry(root, path, winat.FILE_READ_ATTRIBUTES, follow_symlinks)
             try:
                 fd = msvcrt.open_osfhandle(h, os.O_RDONLY)
             except BaseException:
@@ -291,7 +297,7 @@ if not hasattr(os, "O_NOFOLLOW"):
         st = _orig_stat(path, follow_symlinks=follow_symlinks)
         if isinstance(path, int):
             return _narrow(st, lambda: winacl.is_private_handle(msvcrt.get_osfhandle(path)))
-        return _narrow(st, lambda: winacl.is_private_path(path))
+        return _narrow(st, lambda: winacl.is_private_path(path, follow_symlinks))
 
     def _lstat(path, *, dir_fd=None):
         return _stat(path, dir_fd=dir_fd, follow_symlinks=False)
@@ -327,10 +333,18 @@ if not hasattr(os, "O_NOFOLLOW"):
             if src_dir_fd is None and dst_dir_fd is None:
                 if isinstance(src, int) or isinstance(dst, int):
                     return orig(src, dst)
-                return winat.rename_path(src, dst)       # item 10: POSIX rename, replaces even an open target
+                winat.rename_path(src, dst)              # item 10: POSIX rename, replaces even an open target
+                if os.path.dirname(os.path.abspath(src)) != os.path.dirname(os.path.abspath(dst)):
+                    winacl.after_move(dst)               # into a private folder: takes its list (item 8)
+                return None
             if src_dir_fd is None or dst_dir_fd is None:
                 raise NotImplementedError("rename here needs both src_dir_fd and dst_dir_fd, or neither")
-            return winat.rename_at(winat.handle_of(src_dir_fd), src, winat.handle_of(dst_dir_fd), dst)
+            winat.rename_at(winat.handle_of(src_dir_fd), src, winat.handle_of(dst_dir_fd), dst)
+            if src_dir_fd != dst_dir_fd:
+                folder = winat.final_path(winat.handle_of(dst_dir_fd))
+                if folder:
+                    winacl.after_move(os.path.join(folder, os.fsdecode(dst)))
+            return None
         _rename.__name__ = orig.__name__
         return _rename
 
@@ -393,11 +407,20 @@ if not hasattr(os, "O_NOFOLLOW"):
         if not h:
             raise ChildProcessError(errno.ECHILD, "No child processes", pid)
         try:
-            if _WaitForSingleObject(h, 0 if options & os.WNOHANG else 0xFFFFFFFF) == _WAIT_TIMEOUT:
+            import winproc                               # only a child of ours (a reused pid has another parent)
+            pbi = winproc.PBI()
+            if (winproc.NtQIP(h, 0, ctypes.byref(pbi), ctypes.sizeof(pbi), None) < 0
+                    or pbi.InheritedFromUniqueProcessId != os.getpid()):
+                raise ChildProcessError(errno.ECHILD, "No child processes (not a child of this process)", pid)
+            w = _WaitForSingleObject(h, 0 if options & os.WNOHANG else 0xFFFFFFFF)
+            if w == _WAIT_TIMEOUT:
                 return 0, 0
+            if w != 0:
+                raise ctypes.WinError(ctypes.get_last_error())
             code = wintypes.DWORD()
-            _GetExitCodeProcess(h, ctypes.byref(code))
-            return pid, (code.value & 0xFF) << 8
+            if not _GetExitCodeProcess(h, ctypes.byref(code)):
+                raise ctypes.WinError(ctypes.get_last_error())
+            return pid, code.value << 8                  # Python's Windows convention: the whole exit code
         finally:
             _CloseHandle(h)
 

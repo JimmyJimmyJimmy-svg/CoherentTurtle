@@ -175,6 +175,59 @@ class WinDirFd(unittest.TestCase):
         with self.assertRaises(NotImplementedError):
             os.rename("u2", "u3", src_dir_fd=a)
 
+    def test_names_outside_the_basic_plane(self):
+        fd = self.dfd(self.d)
+        for name in ("a😀.json", "𠀀𠀁", "x😀y😀z"):                       # review r1 M1: UTF-16 lengths
+            with self.subTest(name=name):
+                f = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=fd)
+                os.close(f)
+                self.assertIn(name, os.listdir(self.d))
+                self.assertIn(name, os.listdir(fd))
+                os.rename(name, name + ".2", src_dir_fd=fd, dst_dir_fd=fd)
+                self.assertIn(name + ".2", os.listdir(self.d))
+                os.unlink(name + ".2", dir_fd=fd)
+                self.assertNotIn(name + ".2", os.listdir(self.d))
+        Path(self.d, "a😀.jso").write_text("decoy")
+        with self.assertRaises(FileNotFoundError):
+            os.open("a😀.json", os.O_RDONLY, dir_fd=fd)
+        p = Path(self.d, "😀 é")
+        p.write_text("1")
+        os.replace(p, Path(self.d, "😀 é 2"))
+        self.assertEqual(Path(self.d, "😀 é 2").read_text(), "1")
+
+    def test_names_match_exactly(self):
+        fd = self.dfd(self.d)
+        Path(self.d, "a.json").write_text("{}")
+        os.mkdir(os.path.join(self.d, "node_modules"))
+        Path(self.d, "node_modules", "x.js").write_text("x")
+        for bad in ("A.JSON", "a.JSON", "NODE_MODULES", "Node_Modules/x.js"):
+            with self.subTest(bad=bad):
+                with self.assertRaises(FileNotFoundError):                    # review r1 M4
+                    os.open(bad, os.O_RDONLY, dir_fd=fd)
+        import ctypes
+        buf = ctypes.create_unicode_buffer(1024)
+        ctypes.windll.kernel32.GetShortPathNameW(os.path.join(self.d, "node_modules"), buf, 1024)
+        short = os.path.basename(buf.value)
+        if short and short != "node_modules":                                # 8.3 names exist on this volume
+            with self.assertRaises(FileNotFoundError):
+                os.open(short, self.DIR, dir_fd=fd)
+            with self.assertRaises(FileNotFoundError):
+                os.open(short + "/x.js", os.O_RDONLY, dir_fd=fd)
+        with self.assertRaises(FileExistsError):
+            os.open("a.json", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=fd)
+        f = os.open("a.json", os.O_RDONLY, dir_fd=fd)
+        os.close(f)
+
+    def test_unlink_removes_links_not_folders(self):
+        fd = self.dfd(self.d)
+        os.mkdir(os.path.join(self.d, "real"))
+        junction(os.path.join(self.d, "jl"), tempfile.mkdtemp())
+        os.unlink("jl", dir_fd=fd)                                           # review r1 minor 7: POSIX unlink of a link
+        self.assertFalse(os.path.lexists(os.path.join(self.d, "jl")))
+        with self.assertRaises(IsADirectoryError):
+            os.unlink("real", dir_fd=fd)
+        self.assertTrue(os.path.isdir(os.path.join(self.d, "real")))
+
     def test_dotdot_and_absolute_refused(self):
         fd = self.dfd(self.d)
         for bad in ("..", "../x", "a/../b", ".", "C:\\Windows", "/x", "f:stream"):

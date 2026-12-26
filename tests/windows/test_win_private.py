@@ -44,10 +44,12 @@ class WinaclParse(unittest.TestCase):
         self.assertFalse(winacl.private_sddl(f"O:{ME}D:(XA;;FA;;;WD;(Member_of {{SID(BA)}}))(A;;FA;;;OW)", ME))
         self.assertFalse(winacl.private_sddl(f"O:{ME}D:(A;;FA)", ME))
 
-    def test_owner_is_the_files_owner_not_only_me(self):
+    def test_an_object_another_account_owns_is_not_private_to_us(self):
         other = "S-1-5-21-11-22-33-1009"
-        self.assertTrue(winacl.private_sddl(f"O:{other}D:(A;;FA;;;{other})", ME))
-        self.assertFalse(winacl.private_sddl(f"O:{other}D:(A;;FA;;;{other})(A;;FR;;;S-1-5-21-11-22-33-1010)", ME))
+        self.assertFalse(winacl.private_sddl(f"O:{other}D:P(A;;FA;;;SY)(A;;FA;;;{other})", ME))      # review r1 M3
+        self.assertFalse(winacl.private_sddl(f"O:{other}" + winacl.PRIVATE_FILE, ME))                # OWNER RIGHTS = them
+        self.assertTrue(winacl.private_sddl("O:SY" + winacl.PRIVATE_FILE, ME))
+        self.assertTrue(winacl.private_sddl(f"O:{ME}D:(A;;FA;;;{ME})", ME))
 
     def test_empty_list_is_private(self):
         self.assertTrue(winacl.private_sddl(f"O:{ME}D:P", ME))
@@ -160,6 +162,22 @@ class WinPrivate(unittest.TestCase):
         self.assertEqual(self.mode(os.path.join(d, "new")), 0o600)
         Path(p).chmod(0o644)
         self.assertEqual(self.mode(p), 0o666)
+
+    def test_chmod_folder_reaches_what_is_inside_and_moves_in(self):
+        d = os.path.join(self.pub, "box")
+        os.makedirs(os.path.join(d, "sub"))
+        Path(d, "sub", "old").write_text("x")                 # inherits Users from the public folder
+        self.assertEqual(self.mode(os.path.join(d, "sub", "old")), 0o666)
+        os.chmod(d, 0o700)
+        self.assertEqual(self.mode(os.path.join(d, "sub", "old")), 0o600)   # review r1 M2: not reachable by path
+        self.assertEqual(self.mode(os.path.join(d, "sub")), 0o700)
+        moved = os.path.join(self.pub, "outside")
+        Path(moved).write_text("y")
+        os.replace(moved, os.path.join(d, "in"))
+        self.assertEqual(self.mode(os.path.join(d, "in")), 0o600)           # took the private folder's list
+        back = os.path.join(self.pub, "back")
+        os.rename(os.path.join(d, "in"), back)                               # leaving keeps it private (POSIX too)
+        self.assertEqual(self.mode(back), 0o600)
 
     def test_pathlib_and_tempfile(self):
         p = Path(self.pub, "t")

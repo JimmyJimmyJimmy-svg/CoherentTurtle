@@ -19,8 +19,9 @@ Here (wired in by seedling_win.py):
   in but SYSTEM, Administrators, its owner and the current user. Otherwise the mode is Python's. If the list cannot be
   read, the mode stays Python's (a privacy check then says "readable by others": fails closed).
 
-What counts as "no one else": every allow entry that applies to the object itself names SYSTEM, Administrators, OWNER
-RIGHTS, the owner or the current user. Administrators are POSIX root here (an elevated administrator can take any file
+What counts as "no one else": every allow entry that applies to the object itself names SYSTEM, Administrators or the
+current user, or the owner / OWNER RIGHTS when the owner is one of those (an object another account owns is never
+private to us). Administrators are POSIX root here (an elevated administrator can take any file
 anyway). An AppContainer (W3 task confinement) is let in only by an entry naming it or ALL APPLICATION PACKAGES, which
 a private list never has: private files are out of a confined task's reach. Conditional entries count as "someone else".
 The parsing below is plain Python (tested on every OS); the Windows calls are made only on Windows.
@@ -32,7 +33,8 @@ import re
 
 # SDDL entry for an object's own use: (type;flags;rights;object;inherit object;account[;attribute])
 _ACE = re.compile(r"\(([^()]*)\)")
-_SELF_ALIASES = {"SY", "BA", "OW", "S-1-5-18", "S-1-5-32-544", "S-1-3-4"}
+_ROOT = {"SY", "BA", "S-1-5-18", "S-1-5-32-544"}          # SYSTEM, Administrators: POSIX root
+_OWNER_RIGHTS = {"OW", "S-1-3-4"}
 _ALLOW = {"A", "OA"}
 _OTHER_ALLOW = {"XA", "ZA"}                       # conditional / callback allow: cannot be judged here -> someone else
 
@@ -73,11 +75,13 @@ def private_sddl(sddl: str, me: str | None = None) -> bool:
     if dacl is None or "NO_ACCESS_CONTROL" in dacl:
         return False                                   # no list = everyone
     owner = parts.get("O", "").strip()
-    selves = set(_SELF_ALIASES)
-    if owner:
-        selves.add(owner)
+    selves = set(_ROOT)
     if me:
         selves.add(me)
+    if owner in selves:
+        # the owner (and OWNER RIGHTS, which names it) is "self" only when it is this account or root: an object
+        # another account owns and can use is not private to us, whatever its list says (review r1 M3)
+        selves |= _OWNER_RIGHTS | {owner}
     flags_end = dacl.find("(")
     body = dacl if flags_end < 0 else dacl[flags_end:]
     if any(f"({t};" in body for t in _OTHER_ALLOW):
@@ -230,29 +234,65 @@ if os.name == "nt":
         finally:
             _LocalFree(psd)
 
-    def is_private_path(path) -> bool:
-        s = sddl_of_path(path)
-        return bool(s) and private_sddl(s, ME)
+    _CreateFileW = _k32.CreateFileW
+    _CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID, wintypes.DWORD,
+                             wintypes.DWORD, wintypes.HANDLE]
+    _CreateFileW.restype = wintypes.HANDLE
+    _INVALID = wintypes.HANDLE(-1).value
+
+    def is_private_path(path, follow: bool = True) -> bool:
+        """Privacy of the object at path (the link itself when not follow); False if its list cannot be read."""
+        p = os.fsdecode(os.fspath(path))
+        h = _CreateFileW(p, 0x20000 | 0x80, 0x7, None, 3, 0x02000000 | (0 if follow else 0x00200000), None)
+        if h == _INVALID or h is None:
+            return False
+        try:
+            return is_private_handle(h)
+        finally:
+            _CloseHandle(h)
 
     def is_private_handle(h) -> bool:
         s = sddl_of_handle(h)
         return bool(s) and private_sddl(s, ME)
 
+    def _dacl_of(sd):
+        present, defaulted = wintypes.BOOL(), wintypes.BOOL()
+        acl = ctypes.c_void_p()
+        if not _GetSDDacl(sd, ctypes.byref(present), ctypes.byref(acl), ctypes.byref(defaulted)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        return acl
+
     def make_private(path, is_dir: bool) -> None:
+        """Protected owner-only list. On a folder it also reaches what is already inside (entries those inherit are
+        recomputed, review r1 M2): Windows lets anyone open a file by its full path past folders they cannot list
+        ("bypass traverse checking"), so unlike POSIX a private folder does not by itself hide its contents. Entries
+        inside with their own protected list keep it."""
         p = os.fsdecode(os.fspath(path))
-        if not _SetFileSecurityW(p, _DACL | _PROTECTED, _SD_DIR if is_dir else _SD_FILE):
-            e = ctypes.get_last_error()
+        if not is_dir:
+            if not _SetFileSecurityW(p, _DACL | _PROTECTED, _SD_FILE):
+                e = ctypes.get_last_error()
+                raise OSError(None, ctypes.FormatError(e).strip(), p, e)
+            return
+        e = _SetNamedSecurityInfoW(p, _SE_FILE_OBJECT, _DACL | _PROTECTED, None, None, _dacl_of(_SD_DIR), None)
+        if e:
             raise OSError(None, ctypes.FormatError(e).strip(), p, e)
+
+    def after_move(dst) -> None:
+        """A file or folder moved into a private folder takes that folder's list (a move keeps the old list on
+        Windows; on POSIX the private folder alone protects it). Only when the new folder is private and the moved
+        object is not; errors are left to the caller's next privacy check."""
+        try:
+            parent = os.path.dirname(os.path.abspath(os.fsdecode(os.fspath(dst))))
+            if is_private_path(parent) and not is_private_path(dst, follow=False):
+                make_inherited(dst)
+        except OSError:
+            pass
 
     _EMPTY = _sd("D:")
 
     def make_inherited(path) -> None:
         """Protection off, own entries dropped: the object gets what its folder passes down."""
         p = os.fsdecode(os.fspath(path))
-        present, defaulted = wintypes.BOOL(), wintypes.BOOL()
-        acl = ctypes.c_void_p()
-        if not _GetSDDacl(_EMPTY, ctypes.byref(present), ctypes.byref(acl), ctypes.byref(defaulted)):
-            raise ctypes.WinError(ctypes.get_last_error())
-        e = _SetNamedSecurityInfoW(p, _SE_FILE_OBJECT, _DACL | _UNPROTECTED, None, None, acl, None)
+        e = _SetNamedSecurityInfoW(p, _SE_FILE_OBJECT, _DACL | _UNPROTECTED, None, None, _dacl_of(_EMPTY), None)
         if e:
             raise OSError(None, ctypes.FormatError(e).strip(), p, e)
