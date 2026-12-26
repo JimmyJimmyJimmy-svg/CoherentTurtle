@@ -135,13 +135,15 @@ def _is_plumbing(pid: int, group: list[int] | None = None) -> bool:
     """Keepers (only inside a group where breakaway was refused) and the console host Windows starts for a console
     program (conhost.exe joins the job; measured run 51928835099): bookkeeping, not work. Strict, so a task cannot hide
     a process from group_members by naming it (review r2 M2): a keeper is exactly this kit's Python running
-    [-I -S -B <kit>/lib/win/jobkeep.py <pid>]; conhost counts only when its parent is another member of the group."""
+    [-I -S -B <kit>/lib/win/jobkeep.py <pid>]; conhost only as the system's own System32 image."""
     import winproc
     exe = os.path.normcase(winproc.exe(pid) or "")
     sysroot = os.environ.get("SystemRoot", r"C:\Windows")
     if exe == os.path.normcase(os.path.join(sysroot, "System32", "conhost.exe")):
-        snap = winproc.snapshot()
-        return group is not None and (snap.get(pid) or (None,))[0] in set(group) - {pid}
+        # the system's own console host (image path, not a name a task picks) runs no task code: it only hosts the
+        # consoles of its clients, which are members themselves. Its parent may already be gone (the leader exited:
+        # run 51931516968), so the image path is the whole test.
+        return True
     if exe != os.path.normcase(os.path.realpath(sys.executable)):
         return False
     av = winproc.split_cmdline(winproc.cmdline(pid)) or []
