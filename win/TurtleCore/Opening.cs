@@ -62,10 +62,58 @@ public static class Opening
 
     /// The decision for a path on this PC now: by name, then on what is really there (a link is followed to its final
     /// target, which must pass the same rules; a folder is shown; a missing file is said).
+    static readonly System.Text.RegularExpressions.Regex LocalTarget =
+        new(@"^(\\\?\?\\|\\\\\?\\)?[A-Za-z]:\\", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+    /// Is every part of this local path on this PC? Checked from the drive down WITHOUT following anything: a network
+    /// drive, or a link/junction anywhere on the way whose target is another computer, is refused before any call
+    /// that would open it (opening it sends the Windows login there; review W6a r2 R1). Reading a part's attributes
+    /// and link text does not follow the link.
+    public static string? NotLocal(string full)
+    {
+        var root = Path.GetPathRoot(full);
+        if (string.IsNullOrEmpty(root)) return "That is not a file on this PC.";
+        try
+        {
+            if (new DriveInfo(root).DriveType == DriveType.Network)
+                return "That file is on another computer; Turtle only opens files on this PC.";
+        }
+        catch (ArgumentException) { return "That is not a file on this PC."; }
+        var parts = full[root.Length..].Split('\\', StringSplitOptions.RemoveEmptyEntries);
+        var cur = root;
+        foreach (var part in parts)
+        {
+            cur = Path.Combine(cur, part);
+            FileAttributes a;
+            try { a = File.GetAttributes(cur); }
+            catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException) { return null; }   // nothing further exists
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return "Turtle cannot look at that file."; }
+            if ((a & FileAttributes.ReparsePoint) == 0) continue;
+            string? target;
+            try
+            {
+                target = (a & FileAttributes.Directory) != 0 ? new DirectoryInfo(cur).LinkTarget : new FileInfo(cur).LinkTarget;
+            }
+            catch (IOException) { return "Turtle cannot tell where that link leads."; }
+            // a reparse point that is not a link (a OneDrive file, a deduplicated file) has no link text: it stays here
+            if (target != null && !LocalTarget.IsMatch(target) && !(target.Length > 0 && target[0] != '\\' && target[0] != '/' && !target.Contains(':')))
+                return "That file is reached through a link to another computer; Turtle only opens files on this PC.";
+        }
+        return null;
+    }
+
     public static OpenDecision Decide(string raw)
     {
         var d = ByName(raw);
         if (d.Action is OpenAction.App or OpenAction.Refuse) return d;
+        try
+        {
+            if (NotLocal(Path.GetFullPath(d.Path)) is string why) return new(OpenAction.Refuse, raw, why);
+        }
+        catch (Exception e) when (e is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return new(OpenAction.Refuse, raw, "That is not a file name Windows allows.");
+        }
         string full;
         try { full = Path.GetFullPath(d.Path); }
         catch (Exception e) when (e is ArgumentException or NotSupportedException or PathTooLongException)

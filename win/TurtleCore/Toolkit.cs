@@ -130,7 +130,7 @@ public sealed class Toolkit
         // Windows takes at most 32,767 characters on a command line; past that Process.Start fails with a message
         // that would say the program "could not start" (review W6a r1 M7): said plainly instead
         if (OperatingSystem.IsWindows() && CommandLineLength(program, args) > CommandLineMax)
-            return new CommandResult(2, "", "the text is too long for a Windows command line", false);
+            return new CommandResult(2, "", "the text is too long for a Windows command line.", false);
         var psi = new ProcessStartInfo(program)
         {
             UseShellExecute = false,
@@ -215,7 +215,11 @@ public sealed class Toolkit
 
     /// The length of the command line Windows builds from these arguments (quoting as .NET does, upper bound).
     public static int CommandLineLength(string program, IReadOnlyList<string> args) =>
-        program.Length + 3 + args.Sum(a => a.Length * 2 + 3);
+        Quoted(program) + args.Sum(a => 1 + Quoted(a));
+
+    /// A bound on one argument's length as .NET writes it: surrounding quotes, one escape per quote and per backslash
+    /// (review W6a r2 R2: the earlier estimate doubled every argument and refused 16,000-character tasks).
+    static int Quoted(string a) => a.Length + 2 + a.Count(c => c == '"' || c == '\\');
 
     /// Where the answer may be in stdout, most likely first (Toolkit.swift jsonCandidates).
     public static List<string> JsonCandidates(string output)

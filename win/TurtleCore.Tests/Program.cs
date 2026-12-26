@@ -75,7 +75,25 @@ if (OperatingSystem.IsWindows())
         Check(Opening.Decide(Path.Combine(dir.FullName, "c.md")).Action == OpenAction.Reveal, "Decide: a .md link to a program is only shown");
     }
     catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Console.WriteLine("note: symbolic links not allowed here: " + e.Message); }
+    // a folder link to another computer anywhere on the path is refused before anything is opened (review W6a r2 R1)
+    try
+    {
+        Directory.CreateSymbolicLink(Path.Combine(dir.FullName, "remote"), @"\\localhost\c$\Windows");
+        var rr = Opening.Decide(Path.Combine(dir.FullName, "remote", "x.pdf"));
+        Check(rr.Action == OpenAction.Refuse && rr.Why!.Contains("link to another computer"), $"Decide: a path through a link to \\\\host is refused ({rr.Action}: {rr.Why})");
+        var rr2 = Opening.Decide(Path.Combine(dir.FullName, "remote"));
+        Check(rr2.Action == OpenAction.Refuse, $"Decide: the link itself is refused ({rr2.Action})");
+        Directory.CreateDirectory(Path.Combine(dir.FullName, "real"));
+        File.WriteAllText(Path.Combine(dir.FullName, "real", "d.md"), "x");
+        Directory.CreateSymbolicLink(Path.Combine(dir.FullName, "near"), Path.Combine(dir.FullName, "real"));
+        Check(Opening.Decide(Path.Combine(dir.FullName, "near", "d.md")).Action == OpenAction.Open, "Decide: a link to a folder on this PC is fine");
+    }
+    catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Console.WriteLine("note: symbolic links not allowed here: " + e.Message); }
     dir.Delete(true);
+    // the task limit really fits a Windows command line (review W6a r2 R2)
+    var ps = Path.Combine(System.Environment.GetEnvironmentVariable("SystemRoot") ?? @"C:\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+    var atMax = Toolkit.Exec(ps, new[] { "-NoProfile", "-Command", "exit 0", "#" + new string('x', AppModel.TaskMax) }, new Toolkit("k").Environment(), Path.GetTempPath(), TimeSpan.FromSeconds(60));
+    Check(atMax.Ok, $"Windows: a {AppModel.TaskMax:N0}-character argument runs ({atMax.Code} {atMax.Err.Trim()})");
 }
 
 // 2c. long tasks and stdin that is never read

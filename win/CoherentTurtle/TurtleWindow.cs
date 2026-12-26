@@ -912,6 +912,10 @@ internal sealed class TurtleWindow : Window
         if (m.Preview) _ = m.Toolkit.Run(new[] { "(app)", no ? "refuse" : folderItself ? "folder" : "reveal", path });
         if (no) { m.Say(d.Why ?? "There is no file to show."); return; }
         if (m.Preview) return;
+        // the shell touches the path: only once every part of it is on this PC (review W6a r2 R1)
+        string full;
+        try { full = System.IO.Path.GetFullPath(d.Path); } catch (Exception) { m.Say("That is not a file name Windows allows."); return; }
+        if (Opening.NotLocal(full) is string why) { m.Say(why); return; }
         ShowInExplorer(d.Path, select: !folderItself);
     }
 
