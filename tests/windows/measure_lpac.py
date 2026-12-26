@@ -125,3 +125,11 @@ for label, line in (("dir", f'dir "{pyroot}" /b'),
     except Exception as e:
         out4[label] = f"error {e}"
 print(json.dumps(out4, indent=1))
+
+
+import subprocess as _sp
+for q in (pyroot, pyroot / "python.exe", cdir, cdir / "cmd.exe", KIT / ".tools"):
+    r = _sp.run(["icacls", str(q)], capture_output=True, text=True)
+    print("ICACLS", r.stdout.strip())
+    r = _sp.run(["powershell", "-NoProfile", "-Command", f"(Get-Acl -LiteralPath '{q}').Sddl"], capture_output=True, text=True)
+    print("SDDL", q, r.stdout.strip())
