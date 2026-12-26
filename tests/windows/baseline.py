@@ -110,12 +110,27 @@ def _free(path: str) -> int:
         return 1 << 62
 
 
+def _allocated(path: str) -> int:
+    """Bytes the file really takes on disk (sparse ranges not counted): GetCompressedFileSizeW on Windows,
+    st_blocks elsewhere; apparent size if neither is available."""
+    if sys.platform == "win32":
+        k = ctypes.WinDLL("kernel32", use_last_error=True)
+        k.GetCompressedFileSizeW.argtypes = [ctypes.c_wchar_p, ctypes.POINTER(ctypes.c_ulong)]
+        k.GetCompressedFileSizeW.restype = ctypes.c_ulong
+        hi = ctypes.c_ulong(0)
+        lo = k.GetCompressedFileSizeW(path, ctypes.byref(hi))
+        if lo != 0xFFFFFFFF or ctypes.get_last_error() == 0:
+            return (hi.value << 32) + lo
+    st = os.lstat(path)
+    return st.st_blocks * 512 if hasattr(st, "st_blocks") else st.st_size
+
+
 def _tree_size(p: Path) -> int:
     n = 0
     for root, _dirs, files in os.walk(p):
         for f in files:
             try:
-                n += os.lstat(os.path.join(root, f)).st_size
+                n += _allocated(os.path.join(root, f))
             except OSError:
                 pass
     return n
@@ -143,13 +158,19 @@ def run_test(kit: Path, py: str, t: Path, scratch: Path) -> dict:
     rc: object = None
     stopped = ""
     with open(tmp.parent / (t.stem + ".out"), "w+", encoding="utf-8", errors="replace") as out_f:
-        proc = subprocess.Popen([py, "-B", str(t)], stdout=out_f, stderr=subprocess.STDOUT, cwd=str(kit), env=env)
+        # own hidden console + process group: a test's Ctrl-C (or a toolkit bug sending one) cannot reach this runner
+        flags = (subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP) if sys.platform == "win32" else 0
+        proc = subprocess.Popen([py, "-B", str(t)], stdout=out_f, stderr=subprocess.STDOUT, cwd=str(kit), env=env,
+                                creationflags=flags)
+        peak, next_sample = 0, time.time() + 5
         while True:
             try:
                 rc = proc.wait(timeout=1)
                 break
             except subprocess.TimeoutExpired:
                 pass
+            if time.time() >= next_sample:
+                peak, next_sample = max(peak, _tree_size(tmp)), time.time() + 5
             if time.time() - t0 > lim:
                 stopped = "timeout"
             else:
@@ -163,7 +184,7 @@ def run_test(kit: Path, py: str, t: Path, scratch: Path) -> dict:
                 break
         out_f.seek(0)
         out = out_f.read()
-    size = _tree_size(tmp)
+    size = max(peak, _tree_size(tmp))
     free_after = {w: _free(w) for w in watch}
     shutil.rmtree(tmp, ignore_errors=True)
     ran = re.search(r"Ran (\d+) tests?", out)
@@ -197,6 +218,9 @@ def main() -> int:
     ap.add_argument("--jobs", type=int, default=4)
     ap.add_argument("--only", default="")
     a = ap.parse_args()
+    if sys.platform == "win32":
+        import signal
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
     kit, out = Path(a.kit).resolve(), Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     res: dict = {"machine": machine(), "python": a.python}
@@ -223,7 +247,7 @@ def main() -> int:
           "## Test failures by cause", ""]
     for c, names in sorted(by_cause.items(), key=lambda kv: -len(kv[1])):
         md.append(f"- **{c}** ({len(names)}): " + ", ".join(sorted(names)))
-    md += ["", "## Disk per test (temp folder size at the end; free-space drop per watched drive)", ""]
+    md += ["", "## Disk per test (peak bytes really allocated in its temp folder, sampled every 5 s; free-space drop per drive, shared by parallel tests)", ""]
     for r in sorted(res["tests"], key=lambda r: -max(list(r["free_drop_mb"].values()) + [r["temp_mb"]]))[:15]:
         md.append(f"- `{Path(r['test']).name}`: temp {r['temp_mb']} MB, drop {r['free_drop_mb']}")
     md += ["", "## First error per failing test", ""]

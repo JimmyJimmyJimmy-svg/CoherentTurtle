@@ -161,6 +161,24 @@ class WinNoFollow(unittest.TestCase):
                            capture_output=True, text=True, timeout=60)
         self.assertEqual(r.stdout.strip(), "True", r.stderr)
 
+    def test_kill_zero_is_an_existence_check_not_ctrl_c(self):
+        code = ("import os,sys,time,signal\nhit=[]\nsignal.signal(signal.SIGINT, lambda *a: hit.append(1))\n"
+                "os.kill(os.getpid(), 0)\ntime.sleep(0.5)\nprint('HIT' if hit else 'QUIET')\n")
+        # own console (a regression's Ctrl-C stays there), Ctrl-C still enabled in it so the handler would see one
+        r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60,
+                           creationflags=subprocess.CREATE_NO_WINDOW)
+        self.assertEqual(r.stdout.strip(), "QUIET", r.stderr)
+        p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+        try:
+            os.kill(p.pid, 0)                              # alive: no error
+        finally:
+            p.kill()
+            p.wait(timeout=60)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(p.pid, 0)                              # gone (Popen still holds its handle)
+        with self.assertRaises(OSError):
+            os.kill(0, 0)
+
     def test_without_the_flag_links_are_followed_as_before(self):
         fd = os.open(self.link, os.O_RDONLY)
         self.assertEqual(os.read(fd, 100), b"keep me\n")

@@ -18,6 +18,11 @@
    (without O_TRUNC) is opened with append-only data access (FILE_APPEND_DATA without FILE_WRITE_DATA), which Windows
    makes atomic. FILE_READ_DATA is kept so locks (LockFileEx) still work on such descriptors.
 
+4. os.kill(pid, 0). POSIX code probes "is this process alive" with signal 0. On Windows signal 0 is CTRL_C_EVENT, so
+   Python sends a real Ctrl-C to the console group (measured: run 51920646421, the test runner itself was interrupted).
+   Here signal 0 is the existence check POSIX means: ProcessLookupError if there is no such live process,
+   PermissionError if it exists but may not be queried, else nothing. Every other signal keeps Python's behaviour.
+
 Flags this module does not know are refused (EINVAL) on its own paths rather than dropped. Opens with none of
 O_NOFOLLOW / O_APPEND go to Python's own os.open (plus O_BINARY). Limits: O_TRUNC is a separate step after the checks
 (not atomic with the open); dir_fd with these flags raises NotImplementedError (fails closed).
@@ -181,12 +186,42 @@ if not hasattr(os, "O_NOFOLLOW"):
             raise NotImplementedError("dir_fd unavailable on this platform")
         return _win_open(path, flags, mode)
 
+    _OpenProcess = _k32.OpenProcess
+    _OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    _OpenProcess.restype = wintypes.HANDLE
+    _WaitForSingleObject = _k32.WaitForSingleObject
+    _WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    _WaitForSingleObject.restype = wintypes.DWORD
+    _QUERY_LIMITED, _PSYNC = 0x1000, 0x00100000
+    _WAIT_TIMEOUT = 0x102
+    _orig_kill = os.kill
+
+    def _kill(pid, sig):
+        if sig != 0:
+            return _orig_kill(pid, sig)
+        if pid <= 0:
+            raise OSError(errno.EINVAL, "process groups are not signalled on Windows", pid)
+        h = _OpenProcess(_QUERY_LIMITED | _PSYNC, False, pid)
+        if not h:
+            e = ctypes.get_last_error()
+            if e == 5:                                   # exists, but not ours to query
+                raise PermissionError(errno.EPERM, "Operation not permitted", pid)
+            raise ProcessLookupError(errno.ESRCH, "No such process", pid)
+        try:
+            if _WaitForSingleObject(h, 0) != _WAIT_TIMEOUT:   # signalled = exited (handle kept by someone)
+                raise ProcessLookupError(errno.ESRCH, "No such process", pid)
+        finally:
+            _CloseHandle(h)
+        return None
+
     os.O_NOFOLLOW = _NOFOLLOW
     os.open = _open
+    os.kill = _kill
 
 
 def check() -> None:
     """Toolkit entry gate (SW-11): on Windows the stand-ins must be loaded, or link and byte protections are off."""
-    if os.name == "nt" and (getattr(os, "O_NOFOLLOW", 0) != _NOFOLLOW or os.open.__module__ != __name__):
+    if os.name == "nt" and (getattr(os, "O_NOFOLLOW", 0) != _NOFOLLOW or os.open.__module__ != __name__
+                            or os.kill.__module__ != __name__):
         raise SystemExit("the toolkit's Windows layer (lib/win/seedling_win.py) is not loaded: run the toolkit with its "
                          "own Python (.tools/python), which loads it at start")
