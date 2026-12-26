@@ -267,12 +267,19 @@ foreach (var (id, name) in expect)
     bool ok = el != null && (name == null || el.Nm() == name) && !el.IsOffscreen;
     Rec($"control {id}", ok, el == null ? "not found" : $"name \"{el.Nm()}\", {el.ControlType}, enabled {el.IsEnabled}");
 }
-var snap = ById(tw, "snapshots");
-var safe = ById(tw, "safety");
+// back to the top (the loop above scrolled down to reach the results), then measure the header row
+{
+    var wr = tw.BoundingRectangle;
+    Mouse.MoveTo(new Point(wr.Left + wr.Width / 2, wr.Top + wr.Height / 3));
+    for (int i = 0; i < 6; i++) { Mouse.Scroll(5); Thread.Sleep(100); }
+    Thread.Sleep(400);
+}
+var snap = Find(tw, "snapshots");
+var safe = Find(tw, "safety");
 if (snap != null && safe != null)
 {
     var a = snap.BoundingRectangle; var b = safe.BoundingRectangle;
-    var nameRect = ById(tw, "turtle-name")?.BoundingRectangle ?? Rectangle.Empty;
+    var nameRect = Find(tw, "turtle-name")?.BoundingRectangle ?? Rectangle.Empty;
     Rec("Snapshots and Safety side by side, under the name", Math.Abs((a.Top + a.Bottom) / 2 - (b.Top + b.Bottom) / 2) < 4 && a.Top >= nameRect.Bottom,
         $"Snapshots {a}, Safety {b}, name {nameRect}");
 }
@@ -313,18 +320,26 @@ var ab = ById(tw, "abandon-r2");
 if (ab != null)
 {
     ab.Click(true);
-    var dlg = Wait(() => tw.FindFirstDescendant(cf => cf.ByName("Abandon this task?")), 6);
-    var cancel = dlg != null ? Wait(() => tw.FindFirstDescendant(cf => cf.ByName("Cancel").And(cf.ByControlType(ControlType.Button))), 3) : null;
+    AutomationElement? Question() => tw.FindFirstDescendant(cf => cf.ByName("Abandon this task?"));
+    AutomationElement? DlgButton(string name) => tw.FindFirstDescendant(cf => cf.ByName(name).And(cf.ByControlType(ControlType.Button)));
+    var dlg = Wait(Question, 6);
+    var cancel = dlg != null ? Wait(() => DlgButton("Cancel"), 3) : null;
     Rec("Abandon asks first, inside the Turtle window", dlg != null && cancel != null && TurtleWindow(app.Id) != null, $"question {dlg != null}, Cancel {cancel != null}");
+    if (dlg != null) { Thread.Sleep(600); Shot(tw, "abandon-question"); }
     cancel?.Click(true);
-    Thread.Sleep(1200);
-    Rec("Abandon > Cancel abandons nothing", !Commands().Any(c => c.Length > 1 && c[1] == "abandon"), "no `turtle abandon` recorded");
+    bool closed = WaitTrue(() => Question() == null, 4);
+    Rec("Abandon > Cancel closes the question and abandons nothing", closed && !Commands().Any(c => c.Length > 1 && c[1] == "abandon"),
+        $"question closed {closed}, no `turtle abandon` recorded {!Commands().Any(c => c.Length > 1 && c[1] == "abandon")}");
+    Thread.Sleep(800);
     ById(tw, "abandon-r2")?.Click(true);
-    var go = Wait(() => tw.FindFirstDescendant(cf => cf.ByName("Abandon Task").And(cf.ByControlType(ControlType.Button))), 6);
+    var again = Wait(Question, 6);
+    var go = again != null ? Wait(() => DlgButton("Abandon Task"), 3) : null;
+    Thread.Sleep(600);                                  // the question fades in; a click during that is lost
     go?.Click(true);
     bool done = WaitRan(5, "turtle", "abandon", "r2", "--reason=you abandoned it");
     bool resumeShown = Wait(() => ById(tw, "resume-r2"), 4) != null;
-    Rec("Abandon Task runs `turtle abandon r2 --reason=...`; the row offers Resume", done && resumeShown, $"recorded {done}, Resume {resumeShown}");
+    Rec("Abandon Task runs `turtle abandon r2 --reason=...`; the row offers Resume", done && resumeShown,
+        $"question again {again != null}, Abandon Task {(go == null ? "missing" : go.BoundingRectangle.ToString())}, recorded {done}, Resume {resumeShown}, question still open {Question() != null}");
 }
 
 var green = ById(tw, "choice-green");
