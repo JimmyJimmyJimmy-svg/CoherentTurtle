@@ -155,7 +155,7 @@ HABITS = textwrap.dedent('''\
         # leave one running for the next turn
         call("pkill -f 'server.py %d'" % port)
         call("nohup %s server.py %d >/dev/null 2>&1 &" % (q, port)); reach(port)
-        print(listener(port))
+        print("LEFT %s" % listener(port))
     else:
         p = sys.argv[5]
         rc, out = call("kill %s" % p); time.sleep(0.3)
@@ -163,9 +163,10 @@ HABITS = textwrap.dedent('''\
         say("next_turn_reaches_earlier_server", reach(port))
         # last (it may stop this harness too): a broad pkill, which also matches Python processes outside the task
         # (the test runner, Turtle's own); the exit code an agent sees, and whether its own server stopped
-        call("nohup %s server.py %d >/dev/null 2>&1 &" % (q, port + 1)); reach(port + 1)
+        p2 = int(sys.argv[6])
+        call("nohup %s server.py %d >/dev/null 2>&1 &" % (q, p2)); reach(p2)
         rc, out = call("pkill -f python")
-        time.sleep(0.5); say("broad_pkill_python", "rc=%d own_server_stopped=%s %s" % (rc, not listener(port + 1), out))
+        time.sleep(0.5); say("broad_pkill_python", "rc=%d own_server_stopped=%s %s" % (rc, not listener(p2), out))
 ''')
 
 
@@ -320,23 +321,35 @@ class RealSandbox(Base):
                 "(allow signal (target children))\n", "(allow signal (target children))\n" + SAME + "\n"))):
             prof = self.w / f"habits-{name}.sb"
             prof.write_text(text)
-            port = free_port()
+            port, port2 = free_port(), free_port()
+            for pp in (port, port2):
+                self.addCleanup(subprocess.run, ["pkill", "-9", "-f", f"server.py {pp}"], capture_output=True)
+            if shutil.which("tmux"):
+                self.addCleanup(subprocess.run, ["tmux", "-L", "t021", "kill-server"], capture_output=True)
 
             def sbx(*a):
-                return subprocess.run(["sandbox-exec", "-f", str(prof), sys.executable, "-B", str(h), str(app),
-                                       str(port), sys.executable, *a], capture_output=True, text=True, timeout=300,
-                                      cwd=str(self.a), start_new_session=True)
-            first = sbx("earlier-turn")              # one turn leaves a server running (the sweep would end it)
+                try:
+                    return subprocess.run(["sandbox-exec", "-f", str(prof), sys.executable, "-B", str(h), str(app),
+                                           str(port), sys.executable, *a], capture_output=True, text=True,
+                                          timeout=120, cwd=str(self.a), start_new_session=True)
+                except subprocess.TimeoutExpired as e:      # measured, never fails the step
+                    return subprocess.CompletedProcess(e.cmd, -999, (e.stdout or b"").decode(errors="replace")
+                                                       if isinstance(e.stdout, bytes) else (e.stdout or ""), "timeout")
             got = {}
-            for r in (first, sbx("later-turn", first.stdout.strip().split()[-1] if first.stdout.strip() else "0")):
+            first = sbx("earlier-turn")              # one turn leaves a server running (the sweep would end it)
+            left = [x[5:].strip() for x in first.stdout.splitlines() if x.startswith("LEFT ")]
+            runs = [first]
+            if left and left[0].isdigit():
+                runs.append(sbx("later-turn", left[0], str(port2)))
+            else:
+                got["earlier_turn_left_no_server"] = True
+            for r in runs:
                 for line in r.stdout.splitlines():
                     if line.startswith("HABIT "):
-                        k, v = line[6:].split(" ", 1)
+                        k, v = (line[6:].split(" ", 1) + [""])[:2]
                         got[k] = v[:160]
                 if r.returncode:
-                    got.setdefault("harness_exit", []).append([r.returncode, (r.stderr)[-200:]])
-            for pp in (port, port + 1):
-                subprocess.run(["pkill", "-9", "-f", f"server.py {pp}"], capture_output=True)
+                    got.setdefault("harness_exit", []).append([r.returncode, (r.stderr or "")[-200:]])
             print(f"\n[habits {name}: " + json.dumps(got) + "]", file=sys.stderr)
 
     @unittest.skipUnless(subprocess.run(["sudo", "-n", "true"], capture_output=True).returncode == 0

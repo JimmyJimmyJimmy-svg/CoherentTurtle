@@ -568,7 +568,8 @@ first, and the turtle clears such links after every task. Inside a task, the com
   A task can start, reach (on this Mac's own addresses) and stop the programs it starts itself, for example the
   Python server of an app it is building, also from a later step (`kill`, `pkill`, `lsof -ti :PORT | xargs kill`;
   measured in every Mac build). It cannot stop anything outside its own task: the app, the loop, the model engine,
-  another task, a program you started in Terminal. When a task ends, the programs it started end too. A task without
+  another task, a program you started in Terminal. When a task ends, the programs it started end too (except one it
+  detached into a session of its own, which can outlive it). A task without
   internet (safe mode, or one that may use your Chrome) can use 8080 and 8888 for its own server since 0.2.1.
 - **Linux**: there is no task sandbox. A task runs as your user. The refusals above catch a task that simply runs
   the kit's commands, but a task that sets out to get around them (for example by starting a detached process
