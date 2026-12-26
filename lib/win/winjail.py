@@ -151,6 +151,7 @@ _u32 = ctypes.WinDLL("user32", use_last_error=True)
 CreateDesktopW = _fn(_u32, "CreateDesktopW", [wintypes.LPCWSTR, wintypes.LPCWSTR, ctypes.c_void_p, wintypes.DWORD,
                                               wintypes.DWORD, ctypes.c_void_p], H)
 CloseDesktop = _fn(_u32, "CloseDesktop", [H])
+GetNamedPipeClientProcessId = _fn(_k32, "GetNamedPipeClientProcessId", [H, ctypes.POINTER(wintypes.ULONG)])
 GetProcessWindowStation = _fn(_u32, "GetProcessWindowStation", [], H)
 GetUserObjectInformationW = _fn(_u32, "GetUserObjectInformationW",
                                 [H, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)])
@@ -350,12 +351,14 @@ class Proc:
 class _PipeServer:
     """Serves one pipe name: always one instance waiting; each connection goes to on_conn(PipeEnd) in a thread."""
 
-    def __init__(self, name: str, container_sid: str, on_conn):
-        self.name, self.on_conn = name, on_conn
-        # only the container may open the pipe (read/write data); Turtle's own user may only make more instances of
-        # it (FILE_CREATE_PIPE_INSTANCE + read control), so no other program of the person's account can connect as a
-        # client and take the traffic (review W3 r1 m2). Low label: the container runs at low integrity
-        sddl = (f"D:P(A;;0x120004;;;{user_sid()})(A;;0x{jailrelay.PIPE_CLIENT_ACCESS:x};;;{container_sid})"
+    def __init__(self, name: str, container_sid: str, on_conn, verify=None):
+        self.name, self.on_conn, self.verify = name, on_conn, verify
+        # the container may read/write data, never make instances (no GENERIC_WRITE: m1). An AppContainer's access
+        # check also needs its user to pass (run 51943178713: without a user entry the container was refused), so the
+        # user's entry stays; other programs of the same user are kept out after connecting instead: the client must
+        # be a process of this jail's job (verify), else the instance is dropped (review W3 r1 m2).
+        # Low label: the container runs at low integrity
+        sddl = (f"D:P(A;;0x120087;;;{user_sid()})(A;;0x{jailrelay.PIPE_CLIENT_ACCESS:x};;;{container_sid})"
                 "S:(ML;;NW;;;LW)")
         self._sd = ctypes.c_void_p()
         if not ConvertSDDL(sddl, 1, ctypes.byref(self._sd), None):
@@ -394,7 +397,7 @@ class _PipeServer:
                 except OSError:
                     err = -1
             self._ov = None
-            if self._stop.is_set() or err:
+            if self._stop.is_set() or err or (self.verify is not None and not self.verify(h)):
                 _winapi.CloseHandle(h)
             else:
                 threading.Thread(target=self.on_conn, args=(jailrelay.PipeEnd(h),), daemon=True).start()
@@ -700,6 +703,20 @@ class Jail:
         self.job.terminate(code)
 
     # ------------------------------------------------------------------ bridge
+    def _client_in_jail(self, h: int) -> bool:
+        """The process at the other end of a pipe instance is one of this jail's (its job holds it)."""
+        pid = wintypes.ULONG()
+        if not GetNamedPipeClientProcessId(h, ctypes.byref(pid)):
+            return False
+        hp = winjobs.OpenProcess(0x1000, False, pid.value)                  # QUERY_LIMITED
+        if not hp:
+            return False
+        try:
+            inside = wintypes.BOOL()
+            return bool(winjobs.IsProcessInJob(hp, self.job.h, ctypes.byref(inside)) and inside.value)
+        finally:
+            winjobs.CloseHandle(hp)
+
     def _pipe_name(self, kind: str) -> str:
         return rf"\\.\pipe\coherent-turtle-{secrets.token_hex(12)}-{kind}"
 
@@ -711,13 +728,14 @@ class Jail:
         mapping = {}
         for out_port, in_port in (forwards or {}).items():
             name = self._pipe_name("f")
-            self._servers.append(_PipeServer(name, self.sid, lambda p, o=out_port: self._to_outside(p, o)))
+            self._servers.append(_PipeServer(name, self.sid, lambda p, o=out_port: self._to_outside(p, o),
+                                             self._client_in_jail))
             in_port = in_port or free_port()
             spec["forward"].append({"port": in_port, "pipe": name})
             mapping[out_port] = in_port
         if reverse:
             self._reverse_pipe = self._pipe_name("r")
-            self._servers.append(_PipeServer(self._reverse_pipe, self.sid, self._idle.put))
+            self._servers.append(_PipeServer(self._reverse_pipe, self.sid, self._idle.put, self._client_in_jail))
             spec["reverse"] = {"pipe": self._reverse_pipe, "pool": pool}
         spec_path = os.path.join(self.temp, f"relay-{secrets.token_hex(4)}.spec.json")
         with open(spec_path, "w", encoding="utf-8") as f:

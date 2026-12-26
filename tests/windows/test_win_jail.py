@@ -358,21 +358,28 @@ done(sys.argv[1])
         RESULTS["junction_cleanup"] = r
         self.assertEqual((victim / "keep.txt").read_text(), "keep")
 
-    def test_outside_client_cannot_open_bridge_pipes(self):
-        """Only the task's container may open the bridge pipes; another program of the same user may not (m2)."""
+    def test_outside_client_cannot_use_bridge_pipes(self):
+        """Only the task's processes may use the bridge pipes; another program of the same user is dropped right after
+        it connects: it gets no traffic and cannot send any (m2)."""
+        echo = _echo_server()
         with winjail.Jail(self.org, self.caps) as j:
-            j.bridge(PY, {_echo_server(): 0}, reverse=True)
+            j.bridge(PY, {echo: 0}, reverse=True)
             got = {}
             for srv in j._servers:
+                kind = srv.name[-1]
                 try:
                     h = winjail._winapi.CreateFile(srv.name, 0x00100083, 0, 0, 3, 0x40000000, 0)
-                    winjail._winapi.CloseHandle(h)
-                    got[srv.name[-1]] = "opened"
                 except OSError as e:
-                    got[srv.name[-1]] = f"denied: {e.winerror}"
+                    got[kind] = f"refused at open: {e.winerror}"
+                    continue
+                end = winjail.jailrelay.PipeEnd(h)
+                ok = end.write_all(b"ping")
+                data = end.read(16) if ok else b""
+                end.close()
+                got[kind] = "used: " + repr(data) if data else "dropped"
             RESULTS["outside_pipe_client"] = got
             for v in got.values():
-                self.assertTrue(v.startswith("denied"), got)
+                self.assertFalse(v.startswith("used"), got)
 
     # ------------------------------------------------------------------ bridge
     def test_bridge_forward_stream_and_speed(self):
