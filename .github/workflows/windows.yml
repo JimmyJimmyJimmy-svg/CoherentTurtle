@@ -68,6 +68,8 @@ jobs:
       # must be blocked or stopped, and the positive control must run (else nothing proved anything)
       - name: W3 confine attack (gate)
         if: success() || failure()
+        env:
+          TURTLE_ATTACK_PLANT: "1"
         run: |
           & $env:PINNED_PY -B core/turtle/confine.py selftest
           $st = $LASTEXITCODE

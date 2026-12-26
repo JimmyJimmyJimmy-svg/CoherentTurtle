@@ -299,6 +299,79 @@ done(sys.argv[1])
                 out[label] = r
         RESULTS["network"] = out
         self.assertTrue(str(out["no_internet"].get("connect_443")).startswith("denied"), out)
+        self.assertTrue(str(out["no_internet"].get("dns")).startswith("denied"), out)     # no lookups to leak through
+
+    # ------------------------------------------------------------------ Turtle ends, cleanup, the bridge's door
+    def test_turtle_killed_ends_jail_and_sweep(self):
+        """If the process holding the jail dies, every jailed process ends (kill on close) and sweep() removes the
+        profile it left (review W3 r1 M1, m5)."""
+        recs = self.base / "records"
+        beat = self.work / "beat.txt"
+        holder = self.base / "holder.py"
+        holder.write_text(f"""
+import os, sys, time
+sys.path.insert(0, {str(KIT / 'lib' / 'win')!r})
+import winjail
+j = winjail.Jail({self.org!r}, {self.caps!r}, records={str(recs)!r})
+open({str(self.base / 'holder_name.txt')!r}, 'w').write(j.name)
+p = j.spawn([sys.executable, '-I', '-S', '-c', "import time\nwhile True:\n open(r'{beat}','w').write(str(time.time())); time.sleep(0.05)"],
+            env={{'SYSTEMROOT': os.environ['SYSTEMROOT']}})
+time.sleep(600)
+""")
+        h = subprocess.Popen([PY, str(holder)])
+        try:
+            self.assertTrue(wait_for(beat.exists, 30))
+            name = (self.base / "holder_name.txt").read_text()
+            h.kill()
+            h.wait()
+            time.sleep(1.0)
+            t1 = beat.read_text()
+            time.sleep(1.0)
+            self.assertEqual(beat.read_text(), t1)                     # the jailed process stopped with its holder
+            self.assertIn(name, winjail.sweep(recs))
+            self.assertFalse(list(recs.glob("*.jail")))
+            psid = winjail.ctypes.c_void_p()
+            winjail.DeriveAppContainerSidFromAppContainerName(name, winjail.ctypes.byref(psid))
+            pf = winjail.wintypes.LPWSTR()
+            hr = winjail.GetAppContainerFolderPath(winjail._sid_str(psid), winjail.ctypes.byref(pf))
+            RESULTS["killed_holder"] = {"profile_folder_after_sweep": hr == 0 and os.path.isdir(pf.value)}
+            self.assertFalse(hr == 0 and os.path.isdir(pf.value), "profile folder left after sweep")
+        finally:
+            if h.poll() is None:
+                h.kill()
+
+    def test_junction_in_container_folder(self):
+        """A junction the task leaves in its own container folder must not make Turtle's cleanup delete what it points
+        at (review W3 r1 M3)."""
+        victim = self.base / "victim"
+        victim.mkdir()
+        (victim / "keep.txt").write_text("keep")
+        winjail.grant(victim, self.files, "M")         # the task may write there, so a junction to it is plausible
+        with winjail.Jail(self.org, self.caps) as j:
+            _, r = self.run_child(j, r'''
+import _winapi
+t("junction", lambda: _winapi.CreateJunction(sys.argv[2], os.path.join(os.environ["TEMP"], "jv")))
+t("junction_at_top", lambda: _winapi.CreateJunction(sys.argv[2], os.path.join(os.path.dirname(os.environ["TEMP"]), "jv2")))
+done(sys.argv[1])
+''', args=(victim,))
+        RESULTS["junction_cleanup"] = r
+        self.assertEqual((victim / "keep.txt").read_text(), "keep")
+
+    def test_outside_client_cannot_open_bridge_pipes(self):
+        """Only the task's container may open the bridge pipes; another program of the same user may not (m2)."""
+        with winjail.Jail(self.org, self.caps) as j:
+            j.bridge(PY, {_echo_server(): 0}, reverse=True)
+            got = {}
+            for srv in j._servers:
+                try:
+                    h = winjail._winapi.CreateFile(srv.name, 0x00100083, 0, 0, 3, 0x40000000, 0)
+                    winjail._winapi.CloseHandle(h)
+                    got[srv.name[-1]] = "opened"
+                except OSError as e:
+                    got[srv.name[-1]] = f"denied: {e.winerror}"
+            RESULTS["outside_pipe_client"] = got
+            for v in got.values():
+                self.assertTrue(v.startswith("denied"), got)
 
     # ------------------------------------------------------------------ bridge
     def test_bridge_forward_stream_and_speed(self):

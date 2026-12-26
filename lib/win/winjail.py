@@ -33,6 +33,7 @@ import msvcrt
 import os
 import queue
 import secrets
+import shutil
 import socket
 import subprocess
 import sys
@@ -65,6 +66,8 @@ DESKTOP_TASK = 0x1 | 0x2 | 0x4 | 0x40 | 0x80 | 0x20000
 STARTF_USESTDHANDLES = 0x100
 LIMIT_ACTIVE_PROCESS, LIMIT_PROCESS_MEMORY, LIMIT_JOB_MEMORY = 0x8, 0x100, 0x200
 LIMIT_DIE_ON_UNHANDLED_EXCEPTION, LIMIT_BREAKAWAY_OK, LIMIT_SILENT_BREAKAWAY_OK = 0x400, 0x800, 0x1000
+LIMIT_KILL_ON_JOB_CLOSE = 0x2000
+DETACHED_PROCESS = 0x8
 # clipboard read/write, system parameters, display settings, desktops, log-off (not HANDLES / GLOBALATOMS: those break
 # ordinary programs and browsers; no person's data behind them)
 UI_LIMITS = 0x2 | 0x4 | 0x8 | 0x10 | 0x40 | 0x80
@@ -271,7 +274,9 @@ class _Job:
         if not self.h:
             raise _err("create job")
         eli = winjobs._ELI()
-        flags = LIMIT_DIE_ON_UNHANDLED_EXCEPTION
+        # kill on close: the job's only handle is Turtle's; if Turtle ends (crash, kill), every jailed process ends
+        # with it instead of running on without its watchdog, limits and bridge (review W3 r1 M1)
+        flags = LIMIT_DIE_ON_UNHANDLED_EXCEPTION | LIMIT_KILL_ON_JOB_CLOSE
         if procs:
             flags |= LIMIT_ACTIVE_PROCESS
             eli.Basic.ActiveProcessLimit = procs
@@ -347,13 +352,17 @@ class _PipeServer:
 
     def __init__(self, name: str, container_sid: str, on_conn):
         self.name, self.on_conn = name, on_conn
-        sddl = (f"D:P(A;;GA;;;SY)(A;;GA;;;{user_sid()})(A;;GRGW;;;{container_sid})"
-                "S:(ML;;NW;;;LW)")                    # low label: the container runs at low integrity
+        # only the container may open the pipe (read/write data); Turtle's own user may only make more instances of
+        # it (FILE_CREATE_PIPE_INSTANCE + read control), so no other program of the person's account can connect as a
+        # client and take the traffic (review W3 r1 m2). Low label: the container runs at low integrity
+        sddl = (f"D:P(A;;0x120004;;;{user_sid()})(A;;0x{jailrelay.PIPE_CLIENT_ACCESS:x};;;{container_sid})"
+                "S:(ML;;NW;;;LW)")
         self._sd = ctypes.c_void_p()
         if not ConvertSDDL(sddl, 1, ctypes.byref(self._sd), None):
             raise _err("pipe security")
         self._sa = SECURITY_ATTRIBUTES(ctypes.sizeof(SECURITY_ATTRIBUTES), self._sd, False)
         self._stop = threading.Event()
+        self._lock = threading.Lock()
         self._ov = None
         self._first = True
         self._h = self._instance()                     # claim the name now (FIRST_PIPE_INSTANCE), before the task runs
@@ -368,31 +377,40 @@ class _PipeServer:
 
     def _loop(self) -> None:
         h = self._h
-        while not self._stop.is_set():
-            try:
-                ov = _winapi.ConnectNamedPipe(h, overlapped=True)
+        while True:
+            with self._lock:
+                if self._stop.is_set():
+                    _winapi.CloseHandle(h)
+                    return
+                try:
+                    ov = _winapi.ConnectNamedPipe(h, overlapped=True)
+                except OSError:
+                    ov = None
                 self._ov = ov
-                _, err = ov.GetOverlappedResult(True)
-            except OSError:
-                err = -1
+            err = -1
+            if ov is not None:
+                try:
+                    _, err = ov.GetOverlappedResult(True)
+                except OSError:
+                    err = -1
             self._ov = None
             if self._stop.is_set() or err:
                 _winapi.CloseHandle(h)
-                if self._stop.is_set():
-                    return
             else:
                 threading.Thread(target=self.on_conn, args=(jailrelay.PipeEnd(h),), daemon=True).start()
-            try:
-                h = self._instance()
-            except OSError:
+            h = None
+            while h is None:                           # keep serving: retry instance creation until closed (m3)
                 if self._stop.is_set():
                     return
-                time.sleep(0.05)
-                h = self._instance()
+                try:
+                    h = self._instance()
+                except OSError:
+                    time.sleep(0.1)
 
     def close(self) -> None:
-        self._stop.set()
-        ov = self._ov
+        with self._lock:                               # either the loop sees stop before connecting, or we cancel it
+            self._stop.set()
+            ov = self._ov
         if ov is not None:
             try:
                 ov.cancel()
@@ -410,6 +428,79 @@ def free_port() -> int:
     p = s.getsockname()[1]
     s.close()
     return p
+
+
+def remove_profile(name: str) -> None:
+    """Delete an AppContainer profile and its folder WITHOUT following links. The task could write there, so it could
+    leave a junction to the person's files in it; Turtle empties the folder itself first, removing links as links
+    (Python 3.12 shutil.rmtree does not descend into junctions or symlinks on Windows), then lets Windows delete the
+    rest (review W3 r1 M3)."""
+    psid = ctypes.c_void_p()
+    if DeriveAppContainerSidFromAppContainerName(name, ctypes.byref(psid)) == 0:
+        try:
+            p = wintypes.LPWSTR()
+            if GetAppContainerFolderPath(_sid_str(psid), ctypes.byref(p)) == 0:
+                folder = Path(p.value)
+                CoTaskMemFree(p)
+                root = folder.parent                   # ...\Packages\<name>: AC and what Windows put beside it
+                for top in (folder, root):
+                    if top.is_symlink() or getattr(os.path, "isjunction", lambda _: False)(str(top)):
+                        os.unlink(top)                 # a link where the folder should be: remove the link only
+                if folder.is_dir():
+                    shutil.rmtree(folder, ignore_errors=True)
+        finally:
+            FreeSid(psid)
+    DeleteAppContainerProfile(name)
+
+
+class _Record:
+    """A file per live jail in Turtle's records folder, locked while the jail lives. sweep() removes the profiles of
+    records nobody holds any more (Turtle crashed or was killed; review W3 r1 m5)."""
+
+    def __init__(self, folder: Path, name: str):
+        folder.mkdir(parents=True, exist_ok=True)
+        self.path = folder / (name + ".jail")
+        self.fd = os.open(self.path, os.O_RDWR | os.O_CREAT, 0o600)
+        msvcrt.locking(self.fd, msvcrt.LK_NBLCK, 1)
+
+    def release(self) -> None:
+        try:
+            msvcrt.locking(self.fd, msvcrt.LK_UNLCK, 1)
+        except OSError:
+            pass
+        os.close(self.fd)
+        try:
+            os.unlink(self.path)
+        except OSError:
+            pass
+
+
+def sweep(records: str | os.PathLike) -> list[str]:
+    """Remove the profiles of jails whose Turtle is gone (their record is no longer locked). Returns their names."""
+    out = []
+    folder = Path(records)
+    if not folder.is_dir():
+        return out
+    for rec in folder.glob("CoherentTurtle.*.jail"):
+        try:
+            fd = os.open(rec, os.O_RDWR)
+        except OSError:
+            continue
+        try:
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        except OSError:
+            os.close(fd)                               # held: that jail is alive
+            continue
+        name = rec.name[:-len(".jail")]
+        remove_profile(name)
+        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+        os.close(fd)
+        try:
+            os.unlink(rec)
+        except OSError:
+            pass
+        out.append(name)
+    return out
 
 
 def _winsta_name() -> str:
@@ -438,8 +529,21 @@ class Jail:
     """
 
     def __init__(self, tag: str, caps: list[str], procs: int = 0, mem_mb: int = 0, job_mem_mb: int = 0,
-                 lpac: bool = False, desktop: bool = True):
+                 lpac: bool = False, desktop: bool = True, records: str | os.PathLike | None = None):
         self.name = f"CoherentTurtle.{_short(tag)}.{secrets.token_hex(6)}"
+        self.closed = False
+        self._psid, self._capsids, self.job, self._desk = None, [], None, None
+        self._servers, self._listeners, self._relay, self._record = [], [], None, None
+        self._idle = queue.Queue()
+        try:
+            self._make(caps, procs, mem_mb, job_mem_mb, lpac, desktop, records)
+        except BaseException:
+            self.close()                               # nothing half-made is left behind (review W3 r1 m4)
+            raise
+
+    def _make(self, caps, procs, mem_mb, job_mem_mb, lpac, desktop, records) -> None:
+        if records is not None:                        # claimed before the profile exists: a crash leaves a record
+            self._record = _Record(Path(records), self.name)
         psid = ctypes.c_void_p()
         hr = CreateAppContainerProfile(self.name, self.name, "Coherent Turtle task", None, 0, ctypes.byref(psid))
         if hr != 0:
@@ -475,13 +579,7 @@ class Jail:
         self.folder = self._folder()                  # the container's own folder (Windows made it for this SID)
         self.temp = os.path.join(self.folder, "Temp")
         os.makedirs(self.temp, exist_ok=True)
-        self._servers: list[_PipeServer] = []
-        self._listeners: list[socket.socket] = []
-        self._ends: set = set()
-        self._relay: Proc | None = None
         self._reverse_pipe: str | None = None
-        self._idle: "queue.Queue[jailrelay.PipeEnd]" = queue.Queue()
-        self.closed = False
 
     def _folder(self) -> str:
         p = wintypes.LPWSTR()
@@ -495,8 +593,11 @@ class Jail:
 
     # ------------------------------------------------------------------ processes
     def spawn(self, argv: list[str], cwd: str | None = None, env: dict | None = None, stdin=None, stdout=None,
-              stderr=None) -> Proc:
-        """Start argv inside the container and the job. stdin/stdout/stderr: open files (or None = nothing)."""
+              stderr=None, detached: bool = False) -> Proc:
+        """Start argv inside the container and the job. stdin/stdout/stderr: open files (or None = nothing).
+        env: exactly what the program gets (plus the folder variables Windows needs); None = only those, never
+        Turtle's own environment (it may hold keys: review W3 r1 m6). detached: no console at all (no conhost.exe
+        in the job), so a process cap counts only the program's own processes."""
         if self.closed:
             raise OSError("jail closed")
         handles = []
@@ -540,8 +641,9 @@ class Jail:
                 si.StartupInfo.hStdInput, si.StartupInfo.hStdOutput, si.StartupInfo.hStdError = \
                     [h or None for h in handles]
             pi = PROCESS_INFORMATION()
-            envb = _env_block(env if env is not None else dict(os.environ))
-            flags = EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW
+            envb = _env_block(env if env is not None else {})
+            flags = EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | \
+                (DETACHED_PROCESS if detached else CREATE_NO_WINDOW)
             ok = CreateProcessW(None, ctypes.create_unicode_buffer(subprocess.list2cmdline(argv)), None, None,
                                 bool(inherit), flags, envb, cwd, ctypes.byref(si), ctypes.byref(pi))
             if not ok:
@@ -566,17 +668,33 @@ class Jail:
         return self.job.pids()
 
     def suspend(self) -> None:
-        self._each(NtSuspendProcess)
+        """Freeze every process in the job. Passes repeat until one finds no process it has not frozen yet (a child
+        started during a pass is caught by the next), and a pid is frozen only after its handle is confirmed to be in
+        THIS job (Windows reuses a freed pid at once: never freeze one of the person's programs; review W3 r1 M2)."""
+        done: set = set()
+        for _ in range(50):
+            new = [p for p in self.pids() if p not in done]
+            if not new:
+                return
+            for pid in new:
+                done.add(pid)
+                self._in_job(pid, NtSuspendProcess)
+        raise OSError("the task kept starting processes while being paused")
 
     def resume(self) -> None:
-        self._each(NtResumeProcess)
-
-    def _each(self, fn) -> None:
         for pid in self.pids():
-            h = winjobs.OpenProcess(0x0800, False, pid)                     # PROCESS_SUSPEND_RESUME
-            if h:
+            self._in_job(pid, NtResumeProcess)
+
+    def _in_job(self, pid: int, fn) -> None:
+        h = winjobs.OpenProcess(0x0800 | 0x1000, False, pid)              # SUSPEND_RESUME | QUERY_LIMITED
+        if not h:
+            return
+        try:
+            inside = wintypes.BOOL()
+            if winjobs.IsProcessInJob(h, self.job.h, ctypes.byref(inside)) and inside.value:
                 fn(h)
-                winjobs.CloseHandle(h)
+        finally:
+            winjobs.CloseHandle(h)
 
     def terminate(self, code: int = 1) -> None:
         self.job.terminate(code)
@@ -671,10 +789,11 @@ class Jail:
             return
         self.closed = True
         try:
-            self.job.terminate(1)
-            end = time.time() + 10
-            while self.job.active() and time.time() < end:
-                time.sleep(0.02)
+            if self.job:
+                self.job.terminate(1)
+                end = time.time() + 10
+                while self.job.active() and time.time() < end:
+                    time.sleep(0.02)
         finally:
             for s in self._listeners:
                 s.close()
@@ -684,14 +803,20 @@ class Jail:
                 self._idle.get_nowait().close()
             if self._relay:
                 self._relay.close()
-            self.job.close()
+            if self.job:
+                self.job.close()
             if self._desk:
                 CloseDesktop(self._desk)
                 self._desk = None
             for c in self._capsids:
                 LocalFree(c)
-            DeleteAppContainerProfile(self.name)
-            FreeSid(self._psid)
+            self._capsids = []
+            if self._psid:
+                remove_profile(self.name)
+                FreeSid(self._psid)
+                self._psid = None
+            if self._record:
+                self._record.release()
 
     def __enter__(self):
         return self

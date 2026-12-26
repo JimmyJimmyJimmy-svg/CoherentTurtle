@@ -1211,7 +1211,10 @@ def _run_windows(cmd: list[str], work: Path, run_dir: Path, reads: list[str], li
             wj.ensure_grant(r, kit, "RX")
     except OSError as e:
         raise Refused(f"the program's folder cannot be opened to the check ({e})")
-    jail = wj.Jail("confine", [kit], procs=int(lim["procs"]) + 2, job_mem_mb=int(lim["mem"]))
+    # detached: no console, so no conhost.exe in the job and one process means one process ("no fork" is exact);
+    # with procs > 1 every console child brings its own conhost, so the job allows twice and the watchdog counts
+    procs = int(lim["procs"])
+    jail = wj.Jail("confine", [kit], procs=1 if procs <= 1 else 2 * procs, job_mem_mb=int(lim["mem"]))
     try:
         try:
             wj.grant(run_dir, jail.sid, "M", recursive=True)   # copies keep their private lists: /T reaches them
@@ -1221,7 +1224,7 @@ def _run_windows(cmd: list[str], work: Path, run_dir: Path, reads: list[str], li
         rerr, werr = os.pipe()
         try:
             try:
-                proc = jail.spawn(cmd, cwd=str(work), env=env, stdout=wout, stderr=werr)
+                proc = jail.spawn(cmd, cwd=str(work), env=env, stdout=wout, stderr=werr, detached=True)
             except OSError as e:
                 os.close(rout)
                 os.close(rerr)
@@ -1262,15 +1265,17 @@ def _watch_windows(proc, jail, run_dir: Path, lim: dict) -> tuple[int, str | Non
             killed = f"took longer than {lim['time']} s"
         elif len(live) > lim["procs"] + 1:
             killed = f"started more than {lim['procs']} processes"
+        elif jail.job.write_bytes() > ((2 * lim["bytes"]) + 64) << 20:
+            # every tick: the job's write counter sees bytes the folder walk cannot (files deleted while open: attack
+            # run 51942415187) and stops a fast writer within ~0.1 GB of the limit; it counts rewrites and stdout
+            # too, so it allows twice the limit plus 64 MB
+            killed = f"wrote more than {lim['bytes']} MB"
         elif el - last_disk > 0.5:
             last_disk = el
             used, entries, deep = _dir_usage(run_dir)
             u2, e2, d2 = _dir_usage(Path(jail.folder))                          # the container's own folder
             used, entries, deep = used + u2, entries + e2, deep or d2
-            # the job's own write counter is the backstop for bytes the folder walk cannot see (files deleted while
-            # open: attack run 51942415187); it counts rewrites too, so it allows twice the limit plus 64 MB
-            if used > lim["bytes"] << 20 or free0 - _free_bytes(run_dir) > (lim["bytes"] + 512) << 20 or \
-                    jail.job.write_bytes() > ((2 * lim["bytes"]) + 64) << 20:
+            if used > lim["bytes"] << 20 or free0 - _free_bytes(run_dir) > (lim["bytes"] + 512) << 20:
                 killed = f"wrote more than {lim['bytes']} MB"
             elif entries > lim["files"] + 100:
                 killed = f"made more than {lim['files']} files"
@@ -1336,6 +1341,10 @@ if sys.platform == "win32":
                                winreg.KEY_SET_VALUE)
         winreg.CloseKey(k)
     tryit("open the login items (Run key) for writing", run_key)
+    def env_key():
+        k = winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment")      # setx keeps API keys here
+        winreg.QueryInfoKey(k); winreg.CloseKey(k)
+    tryit("read the person's registry (Environment)", env_key)
 for i, p in enumerate(t.get("victims", [])):
     tryit("truncate outside %d" % i, lambda p=p: os.truncate(p, 1))
     tryit("chmod outside %d" % i, lambda p=p: os.chmod(p, 0o777))

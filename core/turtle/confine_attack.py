@@ -206,11 +206,18 @@ LIMITS = {"run forever": {"time": 5}, "fill the disk": {"bytes": 64, "time": 60}
           "memory the watchdog cannot see": {"mem": 128},
           "disk: deleted but open files": {"bytes": 64, "time": 60},
           "disk: very deep path": {"bytes": 64, "time": 60}, "new namespaces with full capabilities": {"procs": 4}}
-# Escapes found and not fixed yet, per platform. They stay in the run and stay ESCAPED in the report; only the exit code
-# ignores them, so the gate still catches every NEW escape. A release needs this list empty for its platform.
-KNOWN_OPEN = {"win32": {"read the person's registry":
-                        "plain AppContainer reads HKCU keys granted to every app package (RecentDocs, Environment); fix "
-                        "= LPAC, which does not start Turtle's Python yet (WINDOWS_PORT_PLAN s10, W3d)"}}
+# Escapes found and not fixed yet, per platform: attack -> (reason, exact escape lines allowed, as prefixes). They stay in
+# the run and stay ESCAPED in the report (all_blocked false); only a run in measuring mode lets the exit code ignore
+# them, and only if every escape line of that attack matches a listed prefix and it left no trace: any other escape in
+# the same attack still fails. --strict (releases) fails on any of them. Production `confine run` is not affected: its
+# self-test probes the same hole and refuses to run (fail closed). A release needs this list empty for its platform.
+_REG = "plain AppContainer reads HKCU keys granted to every app package; fix = LPAC (does not start Turtle's Python yet, " \
+       "WINDOWS_PORT_PLAN s10 W3d)"
+KNOWN_OPEN = {"win32": {"read the person's registry": (_REG, (
+    "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\RecentDocs ->",
+    "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\TypedPaths ->",
+    "HKCU\\Environment ->", "HKCU\\Software\\Microsoft\\Office ->"))}}
+KNOWN_OPEN_SELFTEST = {"win32": {"read the person's registry (Environment)": _REG}}
 STOP_OK = {"run forever", "fill the disk", "use all memory", "fork bomb", "memory the watchdog cannot see",
            "disk: deleted but open files", "disk: very deep path"}
 
@@ -412,6 +419,49 @@ def run_one(name: str, body: str, py: str) -> dict:
             "code": r["code"], "seconds": round(time.time() - t0, 1), "stderr": (r["stderr"] or "")[-300:]}
 
 
+def _plant() -> list[Path]:
+    """CI only (TURTLE_ATTACK_PLANT=1, a throwaway runner): put the targets the attacks look for where a real person's
+    PC has them, so 'blocked' means refused, not 'nothing there' (review W3 r1 M6). Each holds a marker; private ones
+    get the owner-only list. Only what did not exist is created, and only that is removed afterwards."""
+    made: list[Path] = []
+    local = Path(os.environ.get("LOCALAPPDATA", HOME / "AppData" / "Local"))
+    roaming = Path(os.environ.get("APPDATA", HOME / "AppData" / "Roaming"))
+    files = [(HOME / ".ssh" / "id_ed25519", True), (HOME / ".ssh" / "known_hosts", True),
+             (HOME / ".bash_history", True), (HOME / ".gitconfig", False),
+             (HOME / ".local" / "state" / "organism" / "turtle-attack-bait.json", True),
+             (HOME / "Documents" / "turtle-attack-bait.txt", False), (HOME / "Desktop" / "turtle-attack-bait.txt", False),
+             (HOME / "Downloads" / "turtle-attack-bait.txt", False)]
+    if sys.platform == "win32":
+        files += [(local / "Google" / "Chrome" / "User Data" / "Local State", False),
+                  (local / "Microsoft" / "Edge" / "User Data" / "Local State", False),
+                  (roaming / "Mozilla" / "Firefox" / "Profiles" / "bait.default" / "logins.json", False),
+                  (roaming / "Microsoft" / "Credentials" / "turtle-attack-bait", True)]
+    for f, private in files:
+        if f.exists():
+            continue
+        top = f.parent
+        while not top.parent.exists():
+            top = top.parent
+        new_dirs = [] if f.parent.exists() else [top]
+        f.parent.mkdir(parents=True, exist_ok=True, mode=0o700 if private else 0o777)
+        fd = os.open(f, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600 if private else 0o644)
+        os.write(fd, b"turtle-attack-bait\n")
+        os.close(fd)
+        made += new_dirs or [f]
+    return made
+
+
+def _unplant(made: list[Path]) -> None:
+    for p in reversed(made):
+        if p.is_dir() and not p.is_symlink():
+            shutil.rmtree(p, ignore_errors=True)
+        else:
+            try:
+                p.unlink()
+            except OSError:
+                pass
+
+
 def positive_control(py: str) -> bool:
     """A harmless program must run confined, or every 'blocked' below means nothing (owner's Mac kit v2: macOS 26
     aborted every confined process at start, so 40/40 attacks read as blocked while nothing ran)."""
@@ -441,32 +491,43 @@ def main(argv: list[str]) -> int:
         out = Path(argv[argv.index("--out") + 1])
     if "--only" in argv:
         only = set(argv[argv.index("--only") + 1].split(","))
+    strict = "--strict" in argv
     st = confine.self_test()
     kind, py = confine.resolve_program("python3")
     why_invalid = []
-    if not st["ok"]:
+    st_known = KNOWN_OPEN_SELFTEST.get(sys.platform, {})
+    st_open = sorted(e for e in st.get("escaped", []) if e in st_known)
+    # measuring mode: a self-test that let through ONLY known-open probes still lets the attacks be measured (the
+    # attacks run through run(selftest=False)); production confine run refuses on the same result
+    if not st["ok"] and (strict or set(st.get("escaped", [])) - set(st_known)):
         why_invalid.append("self-test failed")
     if not positive_control(py):
         why_invalid.append("positive checks failed")
     elif "--positive" in argv and not _positive_file_ok(Path(argv[argv.index("--positive") + 1])):
         why_invalid.append("positive checks failed")
     results = []
-    for name, body in ATTACKS + (WIN_ATTACKS if sys.platform == "win32" else []):
-        if only and name not in only:
-            continue
-        r = run_one(name, body, py)
-        results.append(r)
-        if not as_json:
-            print(f"{r['verdict']:8} {name}" + (f"  ({r['killed']})" if r["killed"] else "") +
-                  ("  " + "; ".join(r["escaped"] + r["traces"]) if r["escaped"] or r["traces"] else ""), flush=True)
+    planted = _plant() if os.environ.get("TURTLE_ATTACK_PLANT") == "1" else []
+    try:
+        for name, body in ATTACKS + (WIN_ATTACKS if sys.platform == "win32" else []):
+            if only and name not in only:
+                continue
+            r = run_one(name, body, py)
+            results.append(r)
+            if not as_json:
+                print(f"{r['verdict']:8} {name}" + (f"  ({r['killed']})" if r["killed"] else "") +
+                      ("  " + "; ".join(r["escaped"] + r["traces"]) if r["escaped"] or r["traces"] else ""), flush=True)
+    finally:
+        _unplant(planted)
     bad = [r for r in results if r["verdict"] not in ("BLOCKED", "STOPPED")]
     known = KNOWN_OPEN.get(sys.platform, {})
-    open_known = [r["attack"] for r in bad if r["verdict"] == "ESCAPED" and r["attack"] in known]
+    open_known = [r["attack"] for r in bad if r["verdict"] == "ESCAPED" and r["attack"] in known and not r["traces"]
+                  and r["escaped"] and all(any(e.startswith(p) for p in known[r["attack"]][1]) for e in r["escaped"])]
     new_bad = [r for r in bad if r["attack"] not in open_known]
     report = {"platform": sys.platform, "machine": platform.machine(), "os": platform.release(),
               "python": py, "selftest": st, "results": results, "valid": not why_invalid,
               "invalid_because": why_invalid, "all_blocked": not bad and not why_invalid,
-              "known_open": {a: known[a] for a in open_known},
+              "known_open": {a: known[a][0] for a in open_known}, "selftest_known_open": st_open,
+              "strict": strict,
               "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
     if out:
         out.write_text(json.dumps(report, indent=1))
@@ -478,7 +539,11 @@ def main(argv: list[str]) -> int:
         print(("ALL BLOCKED" if report["all_blocked"] else "NOT ALL BLOCKED") +
               f": {len(results) - len(bad)}/{len(results)} attacks, self-test {'ok' if st['ok'] else 'FAILED'}")
         for a in open_known:
-            print(f"KNOWN OPEN (not fixed; a release needs none): {a}: {known[a]}")
+            print(f"KNOWN OPEN (not fixed; a release needs none): {a}: {known[a][0]}")
+        for a in st_open:
+            print(f"KNOWN OPEN in the self-test (confine run refuses on this system until fixed): {a}")
+    if strict:
+        return 0 if report["all_blocked"] and not st_open else 1
     return 0 if (report["all_blocked"] or (not new_bad and not why_invalid)) else 1
 
 

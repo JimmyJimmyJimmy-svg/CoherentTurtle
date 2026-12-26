@@ -34,57 +34,67 @@ except ImportError:                                   # imported on other system
 CHUNK = 65536
 ERROR_PIPE_BUSY = 231
 FILE_FLAG_OVERLAPPED = 0x40000000
-GENERIC_RW = 0x80000000 | 0x40000000
+# read data, write data, read attributes, synchronize: never GENERIC_WRITE (on a pipe that includes creating instances
+# of the name, review W3 r1 m1); the pipes' access list grants exactly this to the container
+PIPE_CLIENT_ACCESS = 0x00100083
 OPEN_EXISTING = 3
 
 
 class PipeEnd:
-    """One connected pipe instance with overlapped reads and writes; close() cancels whatever is pending."""
+    """One connected pipe instance with overlapped reads and writes; close() cancels whatever is pending.
+
+    An operation is started only under the lock and only while the end is open, and the handle is closed only once
+    no operation is in flight (review W3 r1 M4): a closed handle's number can be reused by Turtle for something else,
+    so no ReadFile/WriteFile may ever reach a closed number. If an operation does not finish after cancel, the
+    handle is kept (a leak) rather than closed under it."""
 
     def __init__(self, handle: int):
         self.h = handle
         self._lock = threading.Lock()
         self._pending: set = set()
+        self._busy = 0
         self.closed = False
 
-    def _run(self, ov):
+    def _io(self, start):
         with self._lock:
             if self.closed:
-                ov.cancel()
+                return None, None
+            self._busy += 1
+            try:
+                ov, _ = start()
+            except OSError:
+                self._busy -= 1
+                raise
             self._pending.add(ov)
         try:
             n, err = ov.GetOverlappedResult(True)
         finally:
             with self._lock:
                 self._pending.discard(ov)
-        return n, err
+                self._busy -= 1
+        return ov, (n, err)
 
     def read(self, n: int = CHUNK) -> bytes:
         """Up to n bytes; b'' at the end (the other side closed, or this end was closed)."""
-        if self.closed:
-            return b""
         try:
-            ov, _ = _winapi.ReadFile(self.h, n, overlapped=True)
-            _, err = self._run(ov)
+            ov, res = self._io(lambda: _winapi.ReadFile(self.h, n, overlapped=True))
         except OSError:
             return b""
-        if err not in (0, 234):                       # 234 ERROR_MORE_DATA (message mode only)
+        if ov is None or res[1] not in (0, 234):       # 234 ERROR_MORE_DATA (message mode only)
             return b""
         return ov.getbuffer() or b""
 
     def write_all(self, data: bytes) -> bool:
         view = memoryview(data)
         while view:
-            if self.closed:
-                return False
+            chunk = bytes(view)
             try:
-                ov, _ = _winapi.WriteFile(self.h, bytes(view), overlapped=True)
-                n, err = self._run(ov)
+                ov, res = self._io(lambda: _winapi.WriteFile(self.h, chunk, overlapped=True))
             except OSError:
                 return False
-            if err or not n:
+            if ov is None or res[1] or not res[0]:
                 return False
-            view = view[n:]
+            view = view[res[0]:]
         return True
 
     def close(self) -> None:
@@ -98,8 +108,14 @@ class PipeEnd:
                 except OSError:
                     pass
         deadline = time.time() + 5
-        while self._pending and time.time() < deadline:
+        while time.time() < deadline:
+            with self._lock:
+                if not self._busy:
+                    break
             time.sleep(0.005)
+        with self._lock:
+            if self._busy:
+                return                                # still in flight: keep the handle (never close under I/O)
         try:
             _winapi.CloseHandle(self.h)
         except OSError:
@@ -111,7 +127,7 @@ def open_client(name: str, timeout: float = 10.0) -> PipeEnd:
     end = time.time() + timeout
     while True:
         try:
-            h = _winapi.CreateFile(name, GENERIC_RW, 0, 0, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, 0)
+            h = _winapi.CreateFile(name, PIPE_CLIENT_ACCESS, 0, 0, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, 0)
             return PipeEnd(h)
         except OSError as e:
             if getattr(e, "winerror", None) not in (ERROR_PIPE_BUSY, 2) or time.time() > end:
