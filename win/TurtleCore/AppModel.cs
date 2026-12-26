@@ -40,6 +40,14 @@ public sealed class AppModel
     public bool LiveRead { get; private set; }
     string? sampleLive;
     List<TurtleLoop>? sampleLoops;
+    List<Artifact>? sampleArtifacts;
+    /// Artifacts: the cards (null until read), a red line, the filter, how many are asked for, whether there are more.
+    public List<Artifact>? Artifacts { get; private set; }
+    public string? ArtifactsNote { get; private set; }
+    public ArtifactFilter ArtifactFilter { get; private set; } = ArtifactFilter.All;
+    public int ArtifactsWanted { get; private set; } = ArtifactText.Page;
+    public bool ArtifactsMore { get; private set; }
+    public bool ArtifactAdding { get; private set; }
     /// Sample mode (CI ui-check and previews): a fixed state, commands recorded instead of run.
     public bool Preview => Toolkit.Sample;
     public bool SetUp => Config.FirstRunDone || Preview;
@@ -72,6 +80,8 @@ public sealed class AppModel
         if (System.Text.Json.Nodes.JsonNode.Parse(text)?["sample_loops"] is System.Text.Json.Nodes.JsonNode sl)
             m.sampleLoops = sl.Deserialize<List<TurtleLoop>>(Json.Options);
         if (System.Text.Json.Nodes.JsonNode.Parse(text)?["sample_live"] is System.Text.Json.Nodes.JsonNode lv) m.sampleLive = lv.ToJsonString();
+        if (System.Text.Json.Nodes.JsonNode.Parse(text)?["sample_artifacts"] is System.Text.Json.Nodes.JsonArray sa)
+            m.sampleArtifacts = sa.Select(Artifact.From).Where(x => x != null).Select(x => x!).ToList();
         tk.SampleReply = args => m.SampleEffect(args);
         if (recordFile != null)
             tk.CommandRan += rc =>
@@ -100,6 +110,10 @@ public sealed class AppModel
                 break;
             case "stop-turn": s.Now = null; break;
             case "loops": return SampleLoops(a);
+            case "artifacts": return SampleArtifacts(a);
+            case "received" when a.Count > 3 && a[2] == "delete":
+                sampleArtifacts?.RemoveAll(x => x.Id == a[3]);
+                return new CommandResult(0, "{\"ok\": true}", "", false);
             case "live": return new CommandResult(0, s.Now == null ? "{\"running\": false}" : sampleLive ?? "{\"running\": false}", "", false);
         }
         return ok;
@@ -153,6 +167,43 @@ public sealed class AppModel
                 return new CommandResult(0, Reply(new { loop = reply }), "", false);
         }
         return new CommandResult(0, "", "", false);
+    }
+
+    CommandResult SampleArtifacts(IReadOnlyList<string> a)
+    {
+        var all = sampleArtifacts ??= new();
+        var verb = a.Count > 2 ? a[2] : "";
+        if (verb == "--json")
+        {
+            int i = a.ToList().IndexOf("--which");
+            var which = i > 0 && i + 1 < a.Count ? a[i + 1] : "all";
+            var rows = all.Where(x => which == "all" || (which == "shared") == x.IsShared).ToList();
+            int li = a.ToList().IndexOf("--limit");
+            int limit = li > 0 && li + 1 < a.Count ? int.Parse(a[li + 1], System.Globalization.CultureInfo.InvariantCulture) : rows.Count;
+            var arr = new System.Text.Json.Nodes.JsonArray(rows.Take(limit).Select(x => (System.Text.Json.Nodes.JsonNode?)Row(x)).ToArray());
+            return new CommandResult(0, new System.Text.Json.Nodes.JsonObject { ["total"] = all.Count, ["more"] = rows.Count > limit, ["artifacts"] = arr }.ToJsonString(), "", false);
+        }
+        if (verb == "demote" && a.Count > 3) { all.RemoveAll(x => x.Id == a[3]); return new CommandResult(0, "{\"ok\": true}", "", false); }
+        if (verb == "promote" && a.Count > 3)
+        {
+            if (a[3].EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+                return new CommandResult(2, "", "[organism] error: a program can't be an artifact", false);
+            all.Insert(0, new Artifact { Id = "p" + all.Count, Kind = "document", Path = a[3], Origin = "own", Exists = true });
+            return new CommandResult(0, "{\"ok\": true}", "", false);
+        }
+        return new CommandResult(0, "", "", false);
+    }
+
+    static System.Text.Json.Nodes.JsonObject Row(Artifact x)
+    {
+        var o = new System.Text.Json.Nodes.JsonObject
+        {
+            ["id"] = x.Id, ["kind"] = x.Kind, ["title"] = x.Title, ["path"] = x.Path, ["url"] = x.Url, ["app_name"] = x.AppName,
+            ["bytes"] = x.Bytes, ["made_at"] = x.MadeAt, ["origin"] = x.Origin, ["exists"] = x.Exists, ["kind_warning"] = x.KindWarning,
+            ["note"] = x.Note, ["safe_mode"] = x.SafeMode,
+        };
+        if (x.HasSharedBy) o["shared_by"] = new System.Text.Json.Nodes.JsonObject { ["name"] = x.SharedByName, ["fingerprint"] = x.SharedByFingerprint };
+        return o;
     }
 
     public string TurtleName => Presenter.TurtleName(State);
@@ -216,6 +267,8 @@ public sealed class AppModel
         // the open tab is read again while the window shows it, at most every 30 s (AppModel.swift tabPollSeconds)
         if (Tab == PanelTab.Loops && LoopDraft == null && WindowShown && DateTime.UtcNow - loopsReadAt >= TimeSpan.FromSeconds(30))
             await LoadLoops();
+        if (Tab == PanelTab.Artifacts && WindowShown && DateTime.UtcNow - artifactsReadAt >= TimeSpan.FromSeconds(30))
+            await LoadArtifacts();
     }
 
     async Task Refresh()
@@ -234,6 +287,7 @@ public sealed class AppModel
         }
         Fire();
         if (t == PanelTab.Loops) _ = LoadLoops();
+        if (t == PanelTab.Artifacts) _ = LoadArtifacts();
     }
 
     public void ToggleSafety() { SafetyShown = !SafetyShown; if (SafetyShown) SnapshotsShown = false; Fire(); }
@@ -577,6 +631,103 @@ public sealed class AppModel
     public async Task RemoveLoop(TurtleLoop l)
     {
         await LoopChange(l.Id, async () => { await ApplyLoop(await Toolkit.RemoveLoop(l.Id), "Loop deleted."); });
+    }
+
+    // ---- Artifacts (AppModel.swift loadArtifacts ... deleteReceived)
+
+    DateTime artifactsReadAt = DateTime.MinValue;
+    bool artifactsAgain;
+    Task? artifactsReading;
+
+    public Task LoadArtifacts()
+    {
+        if (artifactsReading != null) { artifactsAgain = true; return artifactsReading; }
+        var t = ReadArtifacts();
+        if (!t.IsCompleted) artifactsReading = t;
+        return t;
+    }
+
+    async Task ReadArtifacts()
+    {
+        try
+        {
+            do
+            {
+                artifactsAgain = false;
+                artifactsReadAt = DateTime.UtcNow;
+                int want = ArtifactsWanted;
+                var which = ArtifactFilter;
+                var (a, e) = await Toolkit.Artifacts(want + 1, which);
+                // the filter or the page size changed meanwhile: that change's own read follows
+                if (which != ArtifactFilter || want != ArtifactsWanted) { artifactsAgain = true; continue; }
+                if (a != null)
+                {
+                    var p = ArtifactList.Page(a, want);
+                    Artifacts = p.Items;
+                    ArtifactsMore = p.More;
+                    ArtifactsNote = null;
+                }
+                else ArtifactsNote = e != null ? "The list couldn't be read: " + e : $"The list couldn't be read. {TurtleName} will try again in a moment.";
+                Fire();
+            } while (artifactsAgain);
+        }
+        finally { artifactsReading = null; }
+    }
+
+    /// All / Mine / Shared with me: the list is read again from its first page.
+    public async Task SetArtifactFilter(ArtifactFilter f)
+    {
+        if (f == ArtifactFilter) return;
+        ArtifactFilter = f;
+        ArtifactsWanted = ArtifactText.Page;
+        Artifacts = null;
+        Fire();
+        await LoadArtifacts();
+    }
+
+    public async Task MoreArtifacts()
+    {
+        if (!ArtifactsMore) return;
+        ArtifactsWanted += ArtifactText.Page;
+        await LoadArtifacts();
+    }
+
+    /// "Add a file...": the file the person picked joins Artifacts (a refusal is the toolkit's sentence).
+    public async Task AddArtifact(string path)
+    {
+        if (ArtifactAdding) return;
+        ArtifactAdding = true;
+        Fire();
+        try
+        {
+            var (_, e) = await Toolkit.PromoteArtifact(path);
+            if (e != null) { ArtifactsNote = "That file wasn't added: " + e; Fire(); return; }
+            ArtifactsNote = null;
+            await LoadArtifacts();
+        }
+        finally { ArtifactAdding = false; Fire(); }
+    }
+
+    /// Remove from Artifacts: off the list; the file stays where it is.
+    public async Task RemoveArtifact(Artifact a)
+    {
+        var (_, e) = await Toolkit.DemoteArtifact(a.Id);
+        if (e != null) { ArtifactsNote = "That didn't work: " + e; Fire(); return; }
+        ArtifactsNote = null;
+        Artifacts?.RemoveAll(x => x.Id == a.Id);
+        Fire();
+        await LoadArtifacts();
+    }
+
+    /// Delete a received item from this PC.
+    public async Task DeleteReceived(Artifact a)
+    {
+        var (_, e) = await Toolkit.DeleteReceived(a.Id);
+        if (e != null) { ArtifactsNote = "That didn't work: " + e; Fire(); return; }
+        ArtifactsNote = null;
+        Artifacts?.RemoveAll(x => x.Id == a.Id);
+        Fire();
+        await LoadArtifacts();
     }
 
     public void Quit() => QuitRequested?.Invoke();

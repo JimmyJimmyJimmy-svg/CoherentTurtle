@@ -198,5 +198,65 @@
     "text": "The board draws; now the scoring."
    }
   ]
- }
+ },
+ "sample_artifacts": [
+  {
+   "id": "a1",
+   "kind": "image",
+   "title": "Sunset over the lake",
+   "path": "C:\\turtle-sample\\work\\sunset.png",
+   "bytes": 2400000,
+   "made_at": "2026-12-26T08:00:00Z",
+   "origin": "own",
+   "exists": true
+  },
+  {
+   "id": "a2",
+   "kind": "app",
+   "app_name": "Snake",
+   "url": "http://127.0.0.1:8123/",
+   "made_at": "2026-12-25T09:00:00Z",
+   "origin": "own"
+  },
+  {
+   "id": "a3",
+   "kind": "other",
+   "title": "setup.exe",
+   "path": "C:\\turtle-sample\\out\\setup.exe",
+   "bytes": 81200,
+   "origin": "own",
+   "exists": true
+  },
+  {
+   "id": "a4",
+   "kind": "video",
+   "title": "Old clip",
+   "path": "C:\\turtle-sample\\out\\clip.mp4",
+   "origin": "own",
+   "exists": false
+  },
+  {
+   "id": "a5",
+   "kind": "image",
+   "title": "Holiday photo",
+   "path": "C:\\turtle-sample\\received\\photo.png",
+   "origin": "shared",
+   "shared_by": {
+    "name": "Ana‮",
+    "fingerprint": "ab12cd34"
+   },
+   "note": "for the‮ album\nenjoy",
+   "exists": true,
+   "made_at": "2026-12-26T07:00:00Z"
+  },
+  {
+   "id": "a6",
+   "kind": "document",
+   "title": "notes.md",
+   "path": "C:\\turtle-sample\\work\\notes.md",
+   "origin": "own",
+   "safe_mode": true,
+   "exists": true
+  }
+ ]
 }

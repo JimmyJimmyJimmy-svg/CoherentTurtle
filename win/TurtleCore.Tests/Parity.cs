@@ -37,6 +37,11 @@ static class Parity
         return new Clocks(zone, i["twelve"]?.GetValue<bool>() ?? false);
     }
     static bool? Bool(JsonObject i, string k) => i[k]?.GetValue<bool>();
+    static string ActWord(ArtifactAct x) => x switch
+    {
+        ArtifactAct.ShareStatus => "shareStatus",
+        _ => x.ToString().ToLowerInvariant(),
+    };
 
     public static JsonNode? Run(string fn, JsonObject i)
     {
@@ -107,6 +112,29 @@ static class Parity
                 var a = JsonSerializer.Deserialize<LiveState.ModelActivity>(i["model"]!.ToJsonString())!;
                 return LiveText.ModelLine(a) is { } ml ? new JsonArray(ml.Text, ml.Progress) : null;
             }
+            case "artifactTitle": return S(ArtifactText.Title(Artifact.From(i["artifact"])!));
+            case "artifactMeta": return S(ArtifactText.Meta(Artifact.From(i["artifact"])!, Now(i)));
+            case "artifactHeldLine": return S(ArtifactText.HeldLine(Artifact.From(i["artifact"])!));
+            case "artifactWarning": return S(ArtifactText.Warning(Artifact.From(i["artifact"])!));
+            case "shownText": return S(ArtifactText.ShownText(Str(i, "raw"), (int)(Num(i, "max") ?? 80)));
+            case "sharedByLine": return S(ArtifactText.SharedByLine(Artifact.From(i["artifact"])!));
+            case "artifactActs":
+                return L(ArtifactText.Acts(Artifact.From(i["artifact"])!, Bool(i, "window") ?? false).Select(ActWord));
+            case "artifactPrimary":
+                return S(ArtifactText.Primary(Artifact.From(i["artifact"])!, Bool(i, "window") ?? false) is ArtifactAct pa ? ActWord(pa) : null);
+            case "artifactThumbnail":
+                return JsonValue.Create(ArtifactText.Thumbnail(Artifact.From(i["artifact"])!, Str(i, "own")));
+            case "artifactsEmpty":
+                return S(ArtifactText.Empty(Str(i, "filter") == "shared" ? ArtifactFilter.Shared : Str(i, "filter") == "mine" ? ArtifactFilter.Mine : ArtifactFilter.All, name));
+            case "artifactsArguments":
+                return L(ArtifactText.Arguments(Num(i, "limit") is double lim ? (int)lim : null,
+                    Str(i, "which") == "shared" ? ArtifactFilter.Shared : Str(i, "which") == "mine" ? ArtifactFilter.Mine : ArtifactFilter.All));
+            case "artifactsPage":
+            {
+                var (items, more) = ArtifactList.Page(ArtifactList.Parse(i["list"]!.ToJsonString())!, (int)Num(i, "n")!);
+                return new JsonArray(new JsonArray(items.Select(x => (JsonNode?)JsonValue.Create(x.Id)).ToArray()), more);
+            }
+            case "cardShare": return S(ArtifactText.ShareOffWhy(Artifact.From(i["artifact"])!) ?? "on");
             case "message":
                 return S(new CommandResult((int)Num(i, "code")!, Str(i, "out")!, Str(i, "err")!, false).Message);
             default: throw new InvalidOperationException("unknown parity function " + fn);

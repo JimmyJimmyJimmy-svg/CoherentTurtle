@@ -371,4 +371,39 @@ public sealed class Toolkit
         DecodeReply<LoopReply>(await Run(new[] { "turtle", "loops", "remove", id }, TimeSpan.FromSeconds(30)));
     public async Task<(LoopReply? Value, string? Error)> RunLoopNow(string id) =>
         DecodeReply<LoopReply>(await Run(new[] { "turtle", "loops", "run-now", id }, TimeSpan.FromSeconds(30)));
+
+    // ---- Artifacts (Artifacts.swift Toolkit extension; Received.swift deleteReceived)
+
+    /// A command answering one JSON object read by `parse`: the value, or the sentence to show.
+    static (T? Value, string? Error) Parsed<T>(CommandResult r, Func<string, T?> parse) where T : class
+    {
+        if (!r.Ok)
+        {
+            if (r.TimedOut) return (null, "Turtle took too long to answer. Try again in a moment.");
+            var m = r.Message;
+            return (null, m.Length == 0 ? "Turtle didn't respond. Try again in a moment." : m);
+        }
+        foreach (var text in JsonCandidates(r.Out)) if (parse(text) is T v) return (v, null);
+        return (null, null);
+    }
+
+    public async Task<(ArtifactList? Value, string? Error)> Artifacts(int? limit = null, ArtifactFilter which = ArtifactFilter.All) =>
+        Parsed(await Run(ArtifactText.Arguments(limit, which), TimeSpan.FromSeconds(60)), ArtifactList.Parse);
+
+    public sealed class ArtifactReply
+    {
+        [System.Text.Json.Serialization.JsonPropertyName("ok")] public bool? Ok { get; set; }
+    }
+
+    /// The person adds a file to Artifacts (a refusal comes back as the toolkit's sentence).
+    public async Task<(ArtifactReply? Value, string? Error)> PromoteArtifact(string path) =>
+        DecodeReply<ArtifactReply>(await Run(new[] { "turtle", "artifacts", "promote", path, "--json" }, TimeSpan.FromSeconds(60)));
+
+    /// Off the list; the file stays where it is.
+    public async Task<(ArtifactReply? Value, string? Error)> DemoteArtifact(string id) =>
+        DecodeReply<ArtifactReply>(await Run(new[] { "turtle", "artifacts", "demote", id, "--json" }, TimeSpan.FromSeconds(30)));
+
+    /// A received item is deleted from this PC (`received delete <id> --json`).
+    public async Task<(ArtifactReply? Value, string? Error)> DeleteReceived(string id) =>
+        DecodeReply<ArtifactReply>(await Run(new[] { "turtle", "received", "delete", id, "--json" }, TimeSpan.FromSeconds(30)));
 }

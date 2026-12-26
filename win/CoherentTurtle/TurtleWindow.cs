@@ -53,6 +53,11 @@ internal sealed class TurtleWindow : Window
     readonly TextBlock loopEditorPrompt = new() { FontSize = 12, TextWrapping = TextWrapping.Wrap };
     readonly TextBlock loopEditorNote = new() { FontSize = 12, TextWrapping = TextWrapping.Wrap };
     readonly ProgressRing loopSavingRing = new() { IsActive = true, Width = 14, Height = 14 };
+    // the Artifacts header (title, Add a file..., All · Mine · Shared with me): stays in the tree like the loop form
+    readonly GroupStack artifactsHead = new() { Spacing = 8 };
+    readonly SelectorBar artifactFilter = new();
+    readonly Button addArtifact = new();
+    bool settingFilter;
     readonly Grid footer = new() { ColumnSpacing = 14 };
     readonly StackPanel headerText = new() { Spacing = 1, VerticalAlignment = VerticalAlignment.Center };
     readonly StackPanel placesRow = new() { Orientation = Orientation.Horizontal, Spacing = 8, HorizontalAlignment = HorizontalAlignment.Right };
@@ -95,11 +100,13 @@ internal sealed class TurtleWindow : Window
             if (!a.DidVisibilityChange) return;
             m.WindowShown = AppWindow.IsVisible;
             if (m.WindowShown && m.Tab == PanelTab.Loops && m.LoopDraft == null) _ = m.LoadLoops();     // read on show, as tabOpened
+            if (m.WindowShown && m.Tab == PanelTab.Artifacts) _ = m.LoadArtifacts();
         };
         Activated += (_, a) => { if (a.WindowActivationState == WindowActivationState.Deactivated) lastDeactivated = DateTime.UtcNow; };
 
         BuildStatic();
         BuildLoopEditor();
+        BuildArtifactsHead();
         scroll.Content = body;
         // Pause, Folder and More stay at the bottom, outside the scrolling part (always reachable)
         var root = new GroupGrid();
@@ -397,6 +404,7 @@ internal sealed class TurtleWindow : Window
         nowAll = Stack(12, taskPart, nowParts);
         AutomationProperties.SetAutomationId(nowAll, "now-place");
         body.Children.Add(nowAll);
+        placeParts.Children.Add(artifactsHead);
         placeParts.Children.Add(placeDynamic);
         placeParts.Children.Add(loopEditorCard);
         body.Children.Add(placeParts);
@@ -435,6 +443,8 @@ internal sealed class TurtleWindow : Window
             loops = m.Loops == null ? null : System.Text.Json.JsonSerializer.Serialize(m.Loops), m.LoopsNote,
             busyLoops = string.Join(",", m.LoopsBusy), draft = m.LoopDraft == null ? 0 : m.LoopDraft.GetHashCode(), m.LoopSaving,
             m.Flash, del = string.Join(",", confirmDelete),
+            arts = m.Artifacts == null ? null : string.Join("|", m.Artifacts.Select(x => x.Id + ":" + x.Exists + ":" + x.Title + ":" + x.MadeAt)),
+            m.ArtifactsNote, filter = m.ArtifactFilter.ToString(), m.ArtifactsMore, m.ArtifactAdding, m.ArtifactsWanted,
             minute = DateTime.UtcNow.ToString("yyyyMMddHHmm"),       // "12 min ago" moves on (review m14)
         });
         if (key != lastKey)
@@ -814,7 +824,7 @@ internal sealed class TurtleWindow : Window
     void RenderPlace(string name)
     {
         placeDynamic.Children.Clear();
-        bool editing = false;
+        bool editing = false, artifactsShown = false;
         if (m.SafetyShown)
         {
             var p = Stack(8, Text("Safety", 16, bold: true));
@@ -853,13 +863,12 @@ internal sealed class TurtleWindow : Window
         }
         else if (m.Tab == PanelTab.Artifacts)
         {
-            var total = m.State?.ArtifactsTotal ?? 0;
-            var p = Stack(8, Text(total == 1 ? "1 artifact so far." : $"{total} artifacts so far.", 13),
-                Text("The artifact cards with Share come in the next Windows test build.", 12, secondary: true));
-            AutomationProperties.SetAutomationId(p, "artifacts-place");
-            placeDynamic.Children.Add(p);
+            artifactsShown = true;
+            UpdateArtifactsHead();
+            placeDynamic.Children.Add(ArtifactsPlace(name));
         }
         loopEditorCard.Visibility = editing ? Visibility.Visible : Visibility.Collapsed;
+        artifactsHead.Visibility = artifactsShown ? Visibility.Visible : Visibility.Collapsed;
         placeDynamic.Visibility = placeDynamic.Children.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
@@ -1083,6 +1092,278 @@ internal sealed class TurtleWindow : Window
         loopEditorNote.Visibility = m.LoopsNote != null ? Visibility.Visible : Visibility.Collapsed;
         loopSavingRing.Visibility = m.LoopSaving ? Visibility.Visible : Visibility.Collapsed;
         UpdateLoopSave();
+    }
+
+    // ---------- Artifacts (Tabs.swift ArtifactsView, ArtifactCard)
+
+    void BuildArtifactsHead()
+    {
+        var head = new Grid();
+        head.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var cap = Caption("Artifacts");
+        cap.VerticalAlignment = VerticalAlignment.Center;
+        head.Children.Add(cap);
+        addArtifact.Content = Row(6, new FontIcon { Glyph = "\uE710", FontSize = 12 }, Text("Add a file...", 12));
+        addArtifact.Padding = new Thickness(10, 3, 10, 4);
+        AutomationProperties.SetAutomationId(addArtifact, "add-artifact");
+        AutomationProperties.SetName(addArtifact, "Add a file...");
+        ToolTipService.SetToolTip(addArtifact, "Put a file you choose on this list (the file stays where it is)");
+        addArtifact.Click += async (_, _) => await PickAndAddArtifact();
+        Grid.SetColumn(addArtifact, 1);
+        head.Children.Add(addArtifact);
+        artifactsHead.Children.Add(head);
+        foreach (var f in new[] { ArtifactFilter.All, ArtifactFilter.Mine, ArtifactFilter.Shared })
+        {
+            var it = new SelectorBarItem { Text = ArtifactText.FilterTitle(f), Tag = f };
+            AutomationProperties.SetAutomationId(it, "filter-" + f.ToString().ToLowerInvariant());
+            artifactFilter.Items.Add(it);
+        }
+        AutomationProperties.SetName(artifactFilter, "Show artifacts");
+        AutomationProperties.SetAutomationId(artifactFilter, "artifact-filter");
+        artifactFilter.SelectionChanged += async (_, _) =>
+        {
+            if (settingFilter || artifactFilter.SelectedItem?.Tag is not ArtifactFilter f) return;
+            await m.SetArtifactFilter(f);
+        };
+        artifactsHead.Children.Add(artifactFilter);
+        artifactsHead.Visibility = Visibility.Collapsed;
+    }
+
+    void UpdateArtifactsHead()
+    {
+        addArtifact.IsEnabled = !m.ArtifactAdding;
+        settingFilter = true;
+        var want = artifactFilter.Items.FirstOrDefault(i => Equals(i.Tag, m.ArtifactFilter));
+        if (!ReferenceEquals(artifactFilter.SelectedItem, want)) artifactFilter.SelectedItem = want;
+        settingFilter = false;
+    }
+
+    /// "Add a file...": Windows' own file picker (files only), then `artifacts promote <path>`.
+    async Task PickAndAddArtifact()
+    {
+        var picker = new Windows.Storage.Pickers.FileOpenPicker { CommitButtonText = "Add" };
+        picker.FileTypeFilter.Add("*");
+        WinRT.Interop.InitializeWithWindow.Initialize(picker, hwnd);
+        Windows.Storage.StorageFile? file;
+        try { file = await picker.PickSingleFileAsync(); }
+        catch (Exception e) when (e is System.Runtime.InteropServices.COMException or UnauthorizedAccessException)
+        {
+            m.Say("The file picker could not open: " + e.Message);
+            return;
+        }
+        if (file?.Path is string p && p.Length > 0) await m.AddArtifact(p);
+    }
+
+    UIElement ArtifactsPlace(string name)
+    {
+        var p = Stack(8);
+        AutomationProperties.SetAutomationId(p, "artifacts-place");
+        AutomationProperties.SetName(p, "Artifacts");
+        if (m.ArtifactAdding) p.Children.Add(Row(6, new ProgressRing { IsActive = true, Width = 14, Height = 14 }, Text("Adding...", 12, secondary: true)));
+        if (m.ArtifactsNote is string note)
+        {
+            var t = Text(note, 12, id: "artifacts-note");
+            t.Foreground = Res("SystemFillColorCriticalBrush");
+            p.Children.Add(t);
+        }
+        if (m.Artifacts is List<Artifact> items)
+        {
+            if (items.Count == 0) p.Children.Add(Text(ArtifactText.Empty(m.ArtifactFilter, name), 13, secondary: true, id: "artifacts-empty"));
+            else
+            {
+                // two cards side by side (the Mac's 150-170 pt cards in the panel)
+                var grid = new Grid { ColumnSpacing = 10, RowSpacing = 10 };
+                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                for (int k = 0; k < items.Count; k++)
+                {
+                    if (k % 2 == 0) grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+                    var card = (FrameworkElement)ArtifactCard(items[k], name);
+                    Grid.SetRow(card, k / 2);
+                    Grid.SetColumn(card, k % 2);
+                    grid.Children.Add(card);
+                }
+                p.Children.Add(grid);
+                if (m.ArtifactsMore) p.Children.Add(Btn("Show more", "artifacts-more", async () => await m.MoreArtifacts()));
+            }
+        }
+        else if (m.ArtifactsNote == null)
+            p.Children.Add(Row(6, new ProgressRing { IsActive = true, Width = 14, Height = 14 }, Text("Reading the list...", 13, secondary: true)));
+        var work = Row(4, Text($"Work files are in the {name} folder.", 12, secondary: true));
+        work.Children.Add(Link($"Open {name} folder", "artifacts-folder", $"Open {name} folder", () =>
+        {
+            if (m.Config.OrganismPath is string f) Reveal(f, folderItself: true);
+            else m.Say($"{name} has no folder yet: it is not set up on this PC.");
+        }, m.Config.OrganismPath != null));
+        p.Children.Add(work);
+        return p;
+    }
+
+    static string ActLabel(ArtifactAct x, Artifact a) => x switch
+    {
+        ArtifactAct.Open => a.AppAddress != null ? "Open App" : "Open",
+        ArtifactAct.Reveal => "Show in File Explorer",
+        ArtifactAct.Remove => "Remove from Artifacts",
+        ArtifactAct.Details => "Details...",
+        ArtifactAct.Delete => "Delete...",
+        _ => x.ToString(),
+    };
+
+    UIElement ArtifactCard(Artifact a, string name)
+    {
+        var title = ArtifactText.Title(a);
+        var meta = ArtifactText.Meta(a, DateTimeOffset.UtcNow);
+        var acts = ArtifactText.Acts(a, window: false);         // no previewer on Windows yet: the Mac's rule without one
+        var primary = ArtifactText.Primary(a, window: false);
+
+        // the picture: own pictures in Turtle's folder are drawn; everything else shows its kind
+        var pic = new Grid { Height = 86, CornerRadius = new CornerRadius(6), Background = Res("SubtleFillColorSecondaryBrush") };
+        if (ArtifactText.Thumbnail(a, m.Config.OrganismPath, System.IO.Path.DirectorySeparatorChar) && !m.Preview && a.Path is string ip)
+        {
+            try
+            {
+                var bmp = new BitmapImage { DecodePixelWidth = 320 };
+                bmp.UriSource = new Uri(ip);
+                pic.Children.Add(new Image { Source = bmp, Stretch = Stretch.UniformToFill });
+            }
+            catch (UriFormatException) { }
+        }
+        if (pic.Children.Count == 0)
+            pic.Children.Add(new FontIcon { Glyph = ArtifactText.Glyph(a.ShownKind), FontSize = 28, Foreground = Res(a.IsThere ? "AccentTextFillColorPrimaryBrush" : "TextFillColorSecondaryBrush") });
+        if (a.IsShared)
+            pic.Children.Add(new FontIcon { Glyph = "\uE716", FontSize = 11, Margin = new Thickness(6), HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top, Foreground = Res("AccentTextFillColorPrimaryBrush") });
+        AutomationProperties.SetAccessibilityView(pic, AccessibilityView.Raw);
+
+        var words = Stack(3, pic, Text(title, 13, bold: true, maxLines: 2), Text(meta, 11, secondary: true, maxLines: 1));
+        var spoken = new List<string> { title, meta };
+        if (a.IsShared) { words.Children.Add(Text(ArtifactText.SharedByLine(a), 11, secondary: true, maxLines: 1)); spoken.Add(ArtifactText.SharedByLine(a)); }
+        foreach (var warn in new[] { ArtifactText.HeldLine(a), ArtifactText.Warning(a) })
+            if (warn != null)
+            {
+                var t = Text(warn, 11, maxLines: 2);
+                t.Foreground = Res("SystemFillColorCautionBrush");
+                words.Children.Add(t);
+                spoken.Add(warn);
+            }
+        words.Opacity = a.IsThere ? 1 : 0.6;
+        // the card's own click: a real button a screen reader can press (Open own items; Details for received ones)
+        var about = new Button
+        {
+            Content = words, HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            Padding = new Thickness(0), Background = new SolidColorBrush(Colors.Transparent), BorderThickness = new Thickness(0),
+            IsEnabled = primary != null,
+        };
+        AutomationProperties.SetAutomationId(about, "artifact-" + a.Id);
+        AutomationProperties.SetName(about, string.Join(". ", spoken));
+        ToolTipService.SetToolTip(about, primary switch
+        {
+            ArtifactAct.Open => a.AppAddress != null ? "Open the app" : "Open",
+            ArtifactAct.Details => "Details",
+            _ => a.IsHeld && a.IsThere ? "Made in safe mode: it opens only after you clear safe mode" : "No longer there",
+        });
+        about.Click += (_, _) => { if (primary is ArtifactAct x) RunArtifact(x, a); };
+
+        // Share (visible, never hidden; off with its reason) and More (everything it can do)
+        var why = ArtifactText.ShareOffWhy(a);
+        var share = Btn("Share", "share-" + a.Id, () => m.Say("Sharing with your other turtles comes with the turtle mesh in a later Windows test build (stage W7)."),
+            help: why ?? "Share it with a turtle you are linked with");
+        share.IsEnabled = why == null;
+        AutomationProperties.SetName(share, "Share: " + title);
+        AutomationProperties.SetHelpText(share, why ?? "Share it with a turtle you are linked with");
+        var menu = new MenuFlyout();
+        foreach (var x in acts)
+        {
+            var it = new MenuFlyoutItem { Text = ActLabel(x, a) };
+            AutomationProperties.SetAutomationId(it, "act-" + x.ToString().ToLowerInvariant() + "-" + a.Id);
+            it.Click += (_, _) => RunArtifact(x, a);
+            menu.Items.Add(it);
+        }
+        var more = new Button
+        {
+            Content = new FontIcon { Glyph = "\uE712", FontSize = 14 }, Flyout = menu, Padding = new Thickness(6, 3, 6, 3),
+            Background = new SolidColorBrush(Colors.Transparent), BorderThickness = new Thickness(0),
+        };
+        AutomationProperties.SetName(more, "More: " + title);
+        AutomationProperties.SetAutomationId(more, "more-" + a.Id);
+        ToolTipService.SetToolTip(more, "More: everything you can do with it");
+        var actionRow = new Grid();
+        actionRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        actionRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        actionRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        actionRow.Children.Add(share);
+        Grid.SetColumn(more, 2);
+        actionRow.Children.Add(more);
+        var card = new GroupGrid { Padding = new Thickness(8), CornerRadius = new CornerRadius(9), Background = Res("SubtleFillColorSecondaryBrush") };
+        card.Children.Add(Stack(6, about, actionRow));
+        card.ContextFlyout = menu;                       // right-click: the same menu
+        AutomationProperties.SetAutomationId(card, "card-" + a.Id);
+        AutomationProperties.SetName(card, title);
+        return card;
+    }
+
+    async void RunArtifact(ArtifactAct x, Artifact a)
+    {
+        switch (x)
+        {
+            case ArtifactAct.Open:
+                if (a.KeptApart || !a.IsThere) return;                          // never a received or safe-mode item
+                if ((a.AppAddress ?? a.Path) is string o && o.Length > 0) OpenPath(o);
+                break;
+            case ArtifactAct.Reveal:
+                if (a.KeptApart) return;                                        // Explorer would open it on a double-click
+                if (!string.IsNullOrEmpty(a.Path)) Reveal(a.Path); else if (a.AppAddress is string u) Reveal(u);
+                break;
+            case ArtifactAct.Remove: await m.RemoveArtifact(a); break;
+            case ArtifactAct.Details: await ShowArtifactDetails(a); break;
+            case ArtifactAct.Delete:
+                if (await Ask($"Delete {ArtifactText.Title(a)}?", "It is removed from this PC.", "Delete", "artifact-delete-dialog"))
+                    await m.DeleteReceived(a);
+                break;
+        }
+    }
+
+    ContentDialog? artifactDialog;
+
+    async Task<bool> Ask(string title, string text, string yes, string id)
+    {
+        if (Content.XamlRoot == null || artifactDialog != null) return false;
+        artifactDialog = new ContentDialog
+        {
+            XamlRoot = Content.XamlRoot, Title = title, Content = new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap },
+            PrimaryButtonText = yes, CloseButtonText = "Cancel", DefaultButton = ContentDialogButton.Close,
+        };
+        AutomationProperties.SetAutomationId(artifactDialog, id);
+        AutomationProperties.SetName(artifactDialog, title);
+        var r = await artifactDialog.ShowAsync();
+        artifactDialog = null;
+        return r == ContentDialogResult.Primary;
+    }
+
+    /// Details of a received item: who shared it, what it is, the sender's note (untrusted: shown as plain cleaned text).
+    async Task ShowArtifactDetails(Artifact a)
+    {
+        if (Content.XamlRoot == null || artifactDialog != null) return;
+        var s = Stack(6);
+        if (a.IsShared) s.Children.Add(Text(ArtifactText.SharedByLine(a), 13));
+        s.Children.Add(Text(ArtifactText.Meta(a, DateTimeOffset.UtcNow), 13, secondary: true));
+        if (ArtifactText.ShownText(a.Note, 500) is string note)
+        {
+            s.Children.Add(Text("Their note:", 12, secondary: true));
+            var t = Text(note, 13, id: "artifact-note");
+            t.IsTextSelectionEnabled = true;
+            s.Children.Add(t);
+        }
+        if (ArtifactText.Warning(a) is string w) s.Children.Add(Text(w, 12));
+        s.Children.Add(Text("On this PC, shared items are kept apart: they are not opened or shown in File Explorer. A safe preview comes in a later Windows test build.", 12, secondary: true));
+        artifactDialog = new ContentDialog
+        {
+            XamlRoot = Content.XamlRoot, Title = ArtifactText.Title(a), Content = s, CloseButtonText = "Close",
+            DefaultButton = ContentDialogButton.Close,
+        };
+        AutomationProperties.SetAutomationId(artifactDialog, "artifact-details-dialog");
+        await artifactDialog.ShowAsync();
+        artifactDialog = null;
     }
 
     void RenderFooter(string name)

@@ -243,6 +243,26 @@ Check(m.LoopDraft == null && m.Flash == "This loop was deleted." && !m.Toolkit.R
 var bad = new TurtleLoop { Id = "L9" };
 m.RunLoopNow(bad).Wait();
 Check(m.LoopsNote == "That didn't work: No such loop", $"a refused change is said in plain words ({m.LoopsNote})");
+// 6e. Artifacts (the Mac's Artifacts tab actions; the sample answers like the toolkit)
+m.LoadArtifacts().Wait();
+Check(m.Artifacts?.Count == 6 && m.Toolkit.Ran.Any(x => string.Join(" ", x.Args) == "turtle artifacts --json --limit 21"),
+      $"Artifacts reads `turtle artifacts --json --limit 21` ({m.Artifacts?.Count})");
+var a5 = m.Artifacts!.First(x => x.Id == "a5");
+Check(ArtifactText.SharedByLine(a5) == "Shared by Ana" && !ArtifactText.Acts(a5, false).Contains(ArtifactAct.Open),
+      "a received item: who shared it (direction override removed), never Open");
+Check(ArtifactText.Acts(m.Artifacts!.First(x => x.Id == "a6"), false).SequenceEqual(new[] { ArtifactAct.Remove }), "a safe-mode item: Remove only");
+m.SetArtifactFilter(ArtifactFilter.Shared).Wait();
+Check(Last() == "turtle artifacts --json --limit 21 --which shared" && m.Artifacts?.Count == 1, "Shared with me reads `--which shared` from the first page");
+m.SetArtifactFilter(ArtifactFilter.All).Wait();
+m.RemoveArtifact(m.Artifacts!.First(x => x.Id == "a4")).Wait();
+Check(m.Toolkit.Ran.Any(x => string.Join(" ", x.Args) == "turtle artifacts demote a4 --json") && m.Artifacts!.All(x => x.Id != "a4"), "Remove from Artifacts: `artifacts demote <id> --json`");
+m.DeleteReceived(m.Artifacts!.First(x => x.Id == "a5")).Wait();
+Check(m.Toolkit.Ran.Any(x => string.Join(" ", x.Args) == "turtle received delete a5 --json") && m.Artifacts!.All(x => x.Id != "a5"), "Delete a received item: `received delete <id> --json`");
+m.AddArtifact(@"C:\Windows\notepad.exe").Wait();
+Check(m.ArtifactsNote == "That file wasn't added: A program can't be an artifact", $"Add a file: a refusal is said ({m.ArtifactsNote})");
+m.AddArtifact(@"C:\Users\a\report.pdf").Wait();
+Check(m.ArtifactsNote == null && m.Artifacts!.Any(x => x.Path == @"C:\Users\a\report.pdf"), "Add a file: `artifacts promote <path> --json`, then on the list");
+
 // 6d. Watch reads `turtle live` (sample: the running task; after Stop Task nothing runs)
 m.RefreshLive().Wait();
 Check(Last() == "turtle live" && m.Live?.Running == true && LiveText.Title(m.Live) == "Make a snake game"

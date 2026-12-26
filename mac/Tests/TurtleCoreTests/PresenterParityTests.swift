@@ -19,6 +19,21 @@ final class PresenterParityTests: XCTestCase {
 
     func moodWord(_ m: Mood) -> String { m.rawValue }
 
+    func actWord(_ x: ArtifactAct) -> String {
+        switch x {
+        case .open: return "open"
+        case .preview: return "preview"
+        case .reveal: return "reveal"
+        case .remove: return "remove"
+        case .jail: return "jail"
+        case .details: return "details"
+        case .save: return "save"
+        case .use: return "use"
+        case .delete: return "delete"
+        case .share: return "share"
+        case .shareStatus: return "shareStatus"
+        }
+    }
     func loop(_ i: [String: Any]) -> TurtleLoop { dec(TurtleLoop.self, i["loop"])! }
     /// The case's clock: a fixed offset from UTC in minutes and whether times are 12-hour (en_US) or 24-hour (en_GB).
     func cal(_ i: [String: Any]) -> Calendar {
@@ -87,6 +102,28 @@ final class PresenterParityTests: XCTestCase {
             return [a.text, a.stalled] as [Any]
         case "modelLine":
             return Presenter.modelLine(dec(LiveState.ModelActivity.self, i["model"])!).map { [$0.text, $0.progress as Any? ?? NSNull()] as [Any] }
+        case "artifactTitle": return Presenter.artifactTitle(dec(Artifact.self, i["artifact"])!)
+        case "artifactMeta": return Presenter.artifactMeta(dec(Artifact.self, i["artifact"])!, now: now)
+        case "artifactHeldLine": return Presenter.artifactHeldLine(dec(Artifact.self, i["artifact"])!)
+        case "artifactWarning": return Presenter.artifactWarning(dec(Artifact.self, i["artifact"])!)
+        case "shownText": return Presenter.shownText(str(i, "raw"), max: Int(num(i, "max") ?? 80))
+        case "sharedByLine": return Presenter.sharedByLine(dec(Artifact.self, i["artifact"])!)
+        case "artifactActs":
+            return Presenter.artifactActs(dec(Artifact.self, i["artifact"])!, window: (i["window"] as? Bool) ?? false).map(actWord)
+        case "artifactPrimary":
+            return Presenter.artifactPrimary(dec(Artifact.self, i["artifact"])!, window: (i["window"] as? Bool) ?? false).map(actWord)
+        case "artifactThumbnail": return Presenter.artifactThumbnail(dec(Artifact.self, i["artifact"])!, ownFolder: str(i, "own"))
+        case "artifactsEmpty": return Presenter.artifactsEmpty(ArtifactFilter(rawValue: str(i, "filter") ?? "all")!, name: name)
+        case "artifactsArguments":
+            return Toolkit.artifactsArguments(limit: num(i, "limit").map { Int($0) }, which: ArtifactFilter(rawValue: str(i, "which") ?? "all")!)
+        case "artifactsPage":
+            let p = ArtifactList.page(dec(ArtifactList.self, i["list"])!, Int(num(i, "n")!))
+            return [p.items.map { $0.id }, p.more] as [Any]
+        case "cardShare":
+            switch Share.cardShare(dec(Artifact.self, i["artifact"])!) {
+            case .on: return "on"
+            case .off(let why): return why
+            }
         case "message":
             return CommandResult(code: Int32(num(i, "code")!), out: str(i, "out")!, err: str(i, "err")!, timedOut: false).message
         default: throw NSError(domain: "parity", code: 1, userInfo: [NSLocalizedDescriptionKey: "unknown function \(fn)"])

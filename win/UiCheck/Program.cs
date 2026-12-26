@@ -394,6 +394,73 @@ ById(tw, "tab-artifacts")?.Click(true);
 bool art = Wait(() => ById(tw, "artifacts-place"), 4) != null;
 bool seen = WaitTrue(() => ById(tw, "tab-artifacts").Nm() == "Artifacts", 3);
 Rec("Artifacts tab: its place; the new count clears once opened", art && seen, $"place {art}, name \"{ById(tw, "tab-artifacts")?.Nm()}\"");
+// Artifacts cards (W6b-2a): open own items by the allowlist, received/safe-mode items kept apart, Remove, Delete, filter
+var c1 = Wait(() => ById(tw, "artifact-a1"), 5);
+Rec("Artifacts: each card says its title and facts (a screen reader reads it as one button)",
+    c1 != null && (c1.Nm() ?? "").StartsWith("Sunset over the lake. Picture · 2.4 MB", StringComparison.Ordinal), $"\"{c1?.Nm()}\"");
+var a5card = ById(tw, "artifact-a5");
+Rec("Artifacts: a received card says who shared it, with hidden direction marks removed", (a5card?.Nm() ?? "").Contains("Shared by Ana") && !(a5card?.Nm() ?? "").Contains("\u202e"),
+    $"\"{a5card?.Nm()}\"");
+Rec("Artifacts: Share is on a card, and off with its reason for a safe-mode item", ById(tw, "share-a1") is { IsEnabled: true } && ById(tw, "share-a6") is { IsEnabled: false }, "");
+if (TurtleWindow(app.Id) is { } aw) Shot(aw, "artifacts");
+ById(tw, "artifact-a3")?.Click(true);
+Rec("Artifacts: a program file is shown in File Explorer, never run", WaitRan(4, "(app)", "reveal", @"C:\turtle-sample\out\setup.exe"), "");
+ById(tw, "more-a2")?.Click(true);
+var openApp = Wait(() => desktop.FindFirstDescendant(cf => cf.ByAutomationId("act-open-a2")), 4);
+Thread.Sleep(500);
+openApp?.Click(true);
+Rec("Artifacts: More > Open App on an app starts it at its address", WaitRan(4, "(app)", "app", "http://127.0.0.1:8123/"), $"menu item {openApp != null}");
+a5card?.Click(true);
+var det = Wait(() => desktop.FindFirstDescendant(cf => cf.ByAutomationId("artifact-details-dialog")) ?? tw.FindFirstDescendant(cf => cf.ByName("Holiday photo").And(cf.ByControlType(ControlType.Window))), 5);
+var noteEl = Wait(() => desktop.FindFirstDescendant(cf => cf.ByAutomationId("artifact-note")), 3);
+Rec("Artifacts: a click on a received card shows Details (never opens it); the note is one clean line",
+    det != null && noteEl != null && noteEl.Nm() == "for the album enjoy" && !Commands().Any(c => c.Length > 2 && c[0] == "(app)" && c[2].Contains("photo.png")),
+    $"dialog {det != null}, note \"{noteEl?.Nm()}\"");
+(det == null ? null : Wait(() => det.FindFirstDescendant(cf => cf.ByName("Close").And(cf.ByControlType(ControlType.Button))), 3))?.Click(true);
+Thread.Sleep(600);
+ById(tw, "more-a5")?.Click(true);
+var del = Wait(() => desktop.FindFirstDescendant(cf => cf.ByAutomationId("act-delete-a5")), 4);
+Thread.Sleep(500);
+del?.Click(true);
+var delQ = Wait(() => desktop.FindFirstDescendant(cf => cf.ByAutomationId("artifact-delete-dialog")), 4);
+(delQ == null ? null : Wait(() => delQ.FindFirstDescendant(cf => cf.ByName("Cancel").And(cf.ByControlType(ControlType.Button))), 3))?.Click(true);
+Thread.Sleep(600);
+bool keptA5 = !Commands().Any(c => c.Length > 2 && c[1] == "received");
+ById(tw, "more-a5")?.Click(true);
+Thread.Sleep(500);
+Wait(() => desktop.FindFirstDescendant(cf => cf.ByAutomationId("act-delete-a5")), 4)?.Click(true);
+Thread.Sleep(500);
+var delQ2 = Wait(() => desktop.FindFirstDescendant(cf => cf.ByAutomationId("artifact-delete-dialog")), 4);
+(delQ2 == null ? null : Wait(() => delQ2.FindFirstDescendant(cf => cf.ByName("Delete").And(cf.ByControlType(ControlType.Button))), 4))?.Click(true);
+Rec("Artifacts: Delete on a received item asks first; Cancel keeps it; Delete runs `received delete a5`",
+    delQ != null && keptA5 && WaitRan(5, "turtle", "received", "delete", "a5", "--json") && WaitTrue(() => ById(tw, "artifact-a5") == null, 4),
+    $"question {delQ != null}, cancel kept it {keptA5}");
+ById(tw, "more-a4")?.Click(true);
+Thread.Sleep(500);
+var rem = Wait(() => desktop.FindFirstDescendant(cf => cf.ByAutomationId("act-remove-a4")), 4);
+rem?.Click(true);
+Rec("Artifacts: a missing item can only be removed (`artifacts demote a4`)",
+    rem != null && desktop.FindFirstDescendant(cf => cf.ByAutomationId("act-open-a4")) == null && WaitRan(5, "turtle", "artifacts", "demote", "a4", "--json"), "");
+ById(tw, "filter-shared")?.Click(true);
+Rec("Artifacts: Shared with me reads `--which shared`", WaitRan(5, "turtle", "artifacts", "--json", "--limit", "21", "--which", "shared")
+    && WaitTrue(() => ById(tw, "artifacts-empty") != null, 4), "");
+ById(tw, "filter-all")?.Click(true);
+// Add a file...: Windows' own file picker; a program is refused in plain words
+ById(tw, "add-artifact")?.Click(true);
+var picker = Wait(() => desktop.FindAllChildren(cf => cf.ByProcessId(app.Id).And(cf.ByControlType(ControlType.Window)))
+    .FirstOrDefault(w => w.ClassName == "#32770"), 8);
+if (picker != null)
+{
+    var fileBox = Wait(() => picker.FindFirstDescendant(cf => cf.ByAutomationId("1148")), 3);
+    fileBox?.Focus();
+    Thread.Sleep(300);
+    Type(@"C:\Windows\notepad.exe");
+    Keyboard.Type(VirtualKeyShort.ENTER);
+}
+bool refused = WaitTrue(() => ById(tw, "artifacts-note")?.Nm() == "That file wasn't added: A program can't be an artifact", 8);
+Rec("Artifacts: Add a file... opens Windows' file picker; a program is refused in plain words",
+    picker != null && refused && Ran("turtle", "artifacts", "promote", @"C:\Windows\notepad.exe", "--json"),
+    $"picker {picker != null}, refused {refused}", critical: false);
 ById(tw, "tab-loops")?.Click(true);
 Rec("Loops tab: its place", Wait(() => ById(tw, "loops-place"), 4) != null, "");
 ById(tw, "tab-now")?.Click(true);

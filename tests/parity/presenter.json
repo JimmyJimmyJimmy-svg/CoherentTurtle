@@ -2773,6 +2773,789 @@
     }
    },
    "expect": "Spent 0.12 of 2.50 USD this day"
+  },
+  {
+   "fn": "artifactTitle",
+   "in": {
+    "artifact": {
+     "id": "a1",
+     "kind": "image",
+     "title": "Sunset",
+     "path": "/o/Turtle/work/sunset.png",
+     "bytes": 2400000,
+     "made_at": "2026-12-23T08:00:00Z",
+     "exists": true,
+     "origin": "own"
+    }
+   },
+   "expect": "Sunset"
+  },
+  {
+   "fn": "artifactTitle",
+   "in": {
+    "artifact": {
+     "id": "a2",
+     "kind": "app",
+     "app_name": "Snake",
+     "url": "http://127.0.0.1:8123/",
+     "made_at": "2026-12-22T09:00:00Z",
+     "origin": "own"
+    }
+   },
+   "expect": "Snake"
+  },
+  {
+   "fn": "artifactTitle",
+   "in": {
+    "artifact": {
+     "id": "a3",
+     "kind": "document",
+     "path": "/Users/me/Documents/report.pdf",
+     "bytes": 812,
+     "origin": "own"
+    }
+   },
+   "expect": "report.pdf"
+  },
+  {
+   "fn": "artifactTitle",
+   "in": {
+    "artifact": {
+     "id": "a8",
+     "kind": "hologram",
+     "title": "  ",
+     "path": "/o/Turtle/work/",
+     "bytes": "big"
+    }
+   },
+   "expect": "work"
+  },
+  {
+   "fn": "artifactTitle",
+   "in": {
+    "artifact": {
+     "id": "a1",
+     "kind": "audio"
+    }
+   },
+   "expect": "Audio"
+  },
+  {
+   "fn": "artifactTitle",
+   "in": {
+    "artifact": {
+     "id": "a1",
+     "kind": "nope"
+    }
+   },
+   "expect": "File"
+  },
+  {
+   "fn": "artifactTitle",
+   "in": {
+    "artifact": {
+     "id": "a1",
+     "title": "a\u0007b​‍c   d"
+    }
+   },
+   "expect": "a b‍c d"
+  },
+  {
+   "fn": "artifactMeta",
+   "in": {
+    "artifact": {
+     "id": "a1",
+     "kind": "image",
+     "title": "Sunset",
+     "path": "/o/Turtle/work/sunset.png",
+     "bytes": 2400000,
+     "made_at": "2026-12-23T08:00:00Z",
+     "exists": true,
+     "origin": "own"
+    },
+    "now": "2026-12-23T10:00:00Z"
+   },
+   "expect": "Picture · 2.4 MB · 2 h ago"
+  },
+  {
+   "fn": "artifactMeta",
+   "in": {
+    "artifact": {
+     "id": "a2",
+     "kind": "app",
+     "app_name": "Snake",
+     "url": "http://127.0.0.1:8123/",
+     "made_at": "2026-12-22T09:00:00Z",
+     "origin": "own"
+    },
+    "now": "2026-12-23T10:00:00Z"
+   },
+   "expect": "App · yesterday"
+  },
+  {
+   "fn": "artifactMeta",
+   "in": {
+    "artifact": {
+     "id": "a3",
+     "kind": "document",
+     "path": "/Users/me/Documents/report.pdf",
+     "bytes": 812,
+     "origin": "own"
+    },
+    "now": "2026-12-23T10:00:00Z"
+   },
+   "expect": "Document · 812 bytes"
+  },
+  {
+   "fn": "artifactMeta",
+   "in": {
+    "artifact": {
+     "id": "a4",
+     "kind": "video",
+     "path": "/o/Turtle/out/clip.mp4",
+     "exists": false,
+     "origin": "own"
+    },
+    "now": "2026-12-23T10:00:00Z"
+   },
+   "expect": "No longer there"
+  },
+  {
+   "fn": "artifactMeta",
+   "in": {
+    "artifact": {
+     "id": "a8",
+     "kind": "hologram",
+     "title": "  ",
+     "path": "/o/Turtle/work/",
+     "bytes": "big"
+    },
+    "now": "2026-12-23T10:00:00Z"
+   },
+   "expect": "File"
+  },
+  {
+   "fn": "artifactHeldLine",
+   "in": {
+    "artifact": {
+     "id": "a6",
+     "kind": "document",
+     "path": "/o/Turtle/work/notes.md",
+     "origin": "own",
+     "safe_mode": true
+    }
+   },
+   "expect": "Made in safe mode: a preview only, and not shared, until you clear safe mode"
+  },
+  {
+   "fn": "artifactHeldLine",
+   "in": {
+    "artifact": {
+     "id": "a5",
+     "kind": "image",
+     "path": "/o/Turtle/received/x.png",
+     "origin": "shared",
+     "shared_by": {
+      "name": "Ana‮ evil",
+      "fingerprint": "ab12"
+     },
+     "note": "look\nhere"
+    }
+   },
+   "expect": null
+  },
+  {
+   "fn": "artifactWarning",
+   "in": {
+    "artifact": {
+     "id": "a1",
+     "kind_warning": "named .png but it is a program\u0000!"
+    }
+   },
+   "expect": "named .png but it is a program !"
+  },
+  {
+   "fn": "artifactWarning",
+   "in": {
+    "artifact": {
+     "id": "a1",
+     "kind": "image",
+     "title": "Sunset",
+     "path": "/o/Turtle/work/sunset.png",
+     "bytes": 2400000,
+     "made_at": "2026-12-23T08:00:00Z",
+     "exists": true,
+     "origin": "own"
+    }
+   },
+   "expect": null
+  },
+  {
+   "fn": "shownText",
+   "in": {
+    "raw": "  "
+   },
+   "expect": null
+  },
+  {
+   "fn": "shownText",
+   "in": {
+    "raw": "abcdef",
+    "max": 4
+   },
+   "expect": "abc…"
+  },
+  {
+   "fn": "shownText",
+   "in": {
+    "raw": "🐢🐢🐢",
+    "max": 2
+   },
+   "expect": "🐢…"
+  },
+  {
+   "fn": "shownText",
+   "in": {
+    "raw": "x y  z"
+   },
+   "expect": "x y z"
+  },
+  {
+   "fn": "shownText",
+   "in": {
+    "raw": "priv"
+   },
+   "expect": "priv"
+  },
+  {
+   "fn": "sharedByLine",
+   "in": {
+    "artifact": {
+     "id": "a5",
+     "kind": "image",
+     "path": "/o/Turtle/received/x.png",
+     "origin": "shared",
+     "shared_by": {
+      "name": "Ana‮ evil",
+      "fingerprint": "ab12"
+     },
+     "note": "look\nhere"
+    }
+   },
+   "expect": "Shared by Ana evil"
+  },
+  {
+   "fn": "sharedByLine",
+   "in": {
+    "artifact": {
+     "id": "a1",
+     "origin": "shared"
+    }
+   },
+   "expect": "Shared by another turtle"
+  },
+  {
+   "fn": "artifactActs",
+   "in": {
+    "artifact": {
+     "id": "a1",
+     "kind": "image",
+     "title": "Sunset",
+     "path": "/o/Turtle/work/sunset.png",
+     "bytes": 2400000,
+     "made_at": "2026-12-23T08:00:00Z",
+     "exists": true,
+     "origin": "own"
+    },
+    "window": false
+   },
+   "expect": [
+    "open",
+    "reveal",
+    "remove"
+   ]
+  },
+  {
+   "fn": "artifactActs",
+   "in": {
+    "artifact": {
+     "id": "a1",
+     "kind": "image",
+     "title": "Sunset",
+     "path": "/o/Turtle/work/sunset.png",
+     "bytes": 2400000,
+     "made_at": "2026-12-23T08:00:00Z",
+     "exists": true,
+     "origin": "own"
+    },
+    "window": true
+   },
+   "expect": [
+    "open",
+    "preview",
+    "reveal",
+    "remove"
+   ]
+  },
+  {
+   "fn": "artifactActs",
+   "in": {
+    "artifact": {
+     "id": "a2",
+     "kind": "app",
+     "app_name": "Snake",
+     "url": "http://127.0.0.1:8123/",
+     "made_at": "2026-12-22T09:00:00Z",
+     "origin": "own"
+    },
+    "window": true
+   },
+   "expect": [
+    "open",
+    "reveal",
+    "remove"
+   ]
+  },
+  {
+   "fn": "artifactActs",
+   "in": {
+    "artifact": {
+     "id": "a4",
+     "kind": "video",
+     "path": "/o/Turtle/out/clip.mp4",
+     "exists": false,
+     "origin": "own"
+    },
+    "window": true
+   },
+   "expect": [
+    "remove"
+   ]
+  },
+  {
+   "fn": "artifactActs",
+   "in": {
+    "artifact": {
+     "id": "a5",
+     "kind": "image",
+     "path": "/o/Turtle/received/x.png",
+     "origin": "shared",
+     "shared_by": {
+      "name": "Ana‮ evil",
+      "fingerprint": "ab12"
+     },
+     "note": "look\nhere"
+    },
+    "window": false
+   },
+   "expect": [
+    "details",
+    "delete"
+   ]
+  },
+  {
+   "fn": "artifactActs",
+   "in": {
+    "artifact": {
+     "id": "a5",
+     "kind": "image",
+     "path": "/o/Turtle/received/x.png",
+     "origin": "shared",
+     "shared_by": {
+      "name": "Ana‮ evil",
+      "fingerprint": "ab12"
+     },
+     "note": "look\nhere"
+    },
+    "window": true
+   },
+   "expect": [
+    "preview",
+    "details",
+    "save",
+    "use",
+    "delete"
+   ]
+  },
+  {
+   "fn": "artifactActs",
+   "in": {
+    "artifact": {
+     "id": "a7",
+     "kind": "app",
+     "path": "/o/Turtle/received/app.html",
+     "origin": "shared"
+    },
+    "window": true
+   },
+   "expect": [
+    "jail",
+    "details",
+    "save",
+    "use",
+    "delete"
+   ]
+  },
+  {
+   "fn": "artifactActs",
+   "in": {
+    "artifact": {
+     "id": "a6",
+     "kind": "document",
+     "path": "/o/Turtle/work/notes.md",
+     "origin": "own",
+     "safe_mode": true
+    },
+    "window": false
+   },
+   "expect": [
+    "remove"
+   ]
+  },
+  {
+   "fn": "artifactActs",
+   "in": {
+    "artifact": {
+     "id": "a6",
+     "kind": "document",
+     "path": "/o/Turtle/work/notes.md",
+     "origin": "own",
+     "safe_mode": true
+    },
+    "window": true
+   },
+   "expect": [
+    "preview",
+    "remove"
+   ]
+  },
+  {
+   "fn": "artifactActs",
+   "in": {
+    "artifact": {
+     "id": "a1",
+     "origin": "own",
+     "kind": "app",
+     "url": "file:///etc/passwd"
+    }
+   },
+   "expect": [
+    "remove"
+   ]
+  },
+  {
+   "fn": "artifactPrimary",
+   "in": {
+    "artifact": {
+     "id": "a1",
+     "kind": "image",
+     "title": "Sunset",
+     "path": "/o/Turtle/work/sunset.png",
+     "bytes": 2400000,
+     "made_at": "2026-12-23T08:00:00Z",
+     "exists": true,
+     "origin": "own"
+    }
+   },
+   "expect": "open"
+  },
+  {
+   "fn": "artifactPrimary",
+   "in": {
+    "artifact": {
+     "id": "a5",
+     "kind": "image",
+     "path": "/o/Turtle/received/x.png",
+     "origin": "shared",
+     "shared_by": {
+      "name": "Ana‮ evil",
+      "fingerprint": "ab12"
+     },
+     "note": "look\nhere"
+    }
+   },
+   "expect": "details"
+  },
+  {
+   "fn": "artifactPrimary",
+   "in": {
+    "artifact": {
+     "id": "a6",
+     "kind": "document",
+     "path": "/o/Turtle/work/notes.md",
+     "origin": "own",
+     "safe_mode": true
+    }
+   },
+   "expect": null
+  },
+  {
+   "fn": "artifactPrimary",
+   "in": {
+    "artifact": {
+     "id": "a4",
+     "kind": "video",
+     "path": "/o/Turtle/out/clip.mp4",
+     "exists": false,
+     "origin": "own"
+    }
+   },
+   "expect": null
+  },
+  {
+   "fn": "artifactThumbnail",
+   "in": {
+    "artifact": {
+     "id": "a1",
+     "kind": "image",
+     "title": "Sunset",
+     "path": "/o/Turtle/work/sunset.png",
+     "bytes": 2400000,
+     "made_at": "2026-12-23T08:00:00Z",
+     "exists": true,
+     "origin": "own"
+    },
+    "own": "/o/Turtle"
+   },
+   "expect": true
+  },
+  {
+   "fn": "artifactThumbnail",
+   "in": {
+    "artifact": {
+     "id": "a1",
+     "kind": "image",
+     "title": "Sunset",
+     "path": "/o/Turtle/work/sunset.png",
+     "bytes": 2400000,
+     "made_at": "2026-12-23T08:00:00Z",
+     "exists": true,
+     "origin": "own"
+    },
+    "own": "/o/Turtle/"
+   },
+   "expect": true
+  },
+  {
+   "fn": "artifactThumbnail",
+   "in": {
+    "artifact": {
+     "id": "a1",
+     "kind": "image",
+     "title": "Sunset",
+     "path": "/o/Turtle/work/sunset.png",
+     "bytes": 2400000,
+     "made_at": "2026-12-23T08:00:00Z",
+     "exists": true,
+     "origin": "own"
+    },
+    "own": "/o/Turt"
+   },
+   "expect": false
+  },
+  {
+   "fn": "artifactThumbnail",
+   "in": {
+    "artifact": {
+     "id": "a1",
+     "kind": "image",
+     "title": "Sunset",
+     "path": "/o/Turtle/work/sunset.png",
+     "bytes": 2400000,
+     "made_at": "2026-12-23T08:00:00Z",
+     "exists": null,
+     "origin": "own"
+    },
+    "own": "/o/Turtle"
+   },
+   "expect": false
+  },
+  {
+   "fn": "artifactThumbnail",
+   "in": {
+    "artifact": {
+     "id": "a5",
+     "kind": "image",
+     "path": "/o/Turtle/received/x.png",
+     "origin": "shared",
+     "shared_by": {
+      "name": "Ana‮ evil",
+      "fingerprint": "ab12"
+     },
+     "note": "look\nhere",
+     "exists": true
+    },
+    "own": "/o/Turtle"
+   },
+   "expect": false
+  },
+  {
+   "fn": "artifactThumbnail",
+   "in": {
+    "artifact": {
+     "id": "a1",
+     "kind": "image",
+     "title": "Sunset",
+     "path": "/o/Turtle/work/sunset.png",
+     "bytes": 2400000,
+     "made_at": "2026-12-23T08:00:00Z",
+     "exists": true,
+     "origin": "own"
+    }
+   },
+   "expect": false
+  },
+  {
+   "fn": "artifactsEmpty",
+   "in": {
+    "filter": "shared"
+   },
+   "expect": "Nothing shared with you yet. When a turtle you are connected to shares something, it shows here with its name."
+  },
+  {
+   "fn": "artifactsEmpty",
+   "in": {
+    "filter": "mine",
+    "name": "Shelly"
+   },
+   "expect": "When Shelly finishes a task, what it made shows here: a video, a picture, an app, a document."
+  },
+  {
+   "fn": "artifactsArguments",
+   "in": {
+    "limit": 21,
+    "which": "shared"
+   },
+   "expect": [
+    "turtle",
+    "artifacts",
+    "--json",
+    "--limit",
+    "21",
+    "--which",
+    "shared"
+   ]
+  },
+  {
+   "fn": "artifactsArguments",
+   "in": {},
+   "expect": [
+    "turtle",
+    "artifacts",
+    "--json"
+   ]
+  },
+  {
+   "fn": "artifactsPage",
+   "in": {
+    "list": {
+     "artifacts": [
+      {
+       "id": "x"
+      },
+      {
+       "kind": "image"
+      },
+      {
+       "id": "y",
+       "bytes": "bad"
+      },
+      {
+       "id": "z"
+      }
+     ],
+     "more": false
+    },
+    "n": 2
+   },
+   "expect": [
+    [
+     "x",
+     "y"
+    ],
+    true
+   ]
+  },
+  {
+   "fn": "artifactsPage",
+   "in": {
+    "list": {
+     "artifacts": [
+      {
+       "id": "x"
+      }
+     ],
+     "more": true
+    },
+    "n": 5
+   },
+   "expect": [
+    [
+     "x"
+    ],
+    true
+   ]
+  },
+  {
+   "fn": "artifactsPage",
+   "in": {
+    "list": {
+     "artifacts": [
+      {
+       "id": "x"
+      }
+     ]
+    },
+    "n": 5
+   },
+   "expect": [
+    [
+     "x"
+    ],
+    false
+   ]
+  },
+  {
+   "fn": "cardShare",
+   "in": {
+    "artifact": {
+     "id": "a1",
+     "kind": "image",
+     "title": "Sunset",
+     "path": "/o/Turtle/work/sunset.png",
+     "bytes": 2400000,
+     "made_at": "2026-12-23T08:00:00Z",
+     "exists": true,
+     "origin": "own"
+    }
+   },
+   "expect": "on"
+  },
+  {
+   "fn": "cardShare",
+   "in": {
+    "artifact": {
+     "id": "a6",
+     "kind": "document",
+     "path": "/o/Turtle/work/notes.md",
+     "origin": "own",
+     "safe_mode": true
+    }
+   },
+   "expect": "Made in safe mode: it can't be shared until you clear it in Safety > In safe mode."
+  },
+  {
+   "fn": "cardShare",
+   "in": {
+    "artifact": {
+     "id": "a4",
+     "kind": "video",
+     "path": "/o/Turtle/out/clip.mp4",
+     "exists": false,
+     "origin": "own"
+    }
+   },
+   "expect": "It is no longer there, so it can't be shared."
   }
  ]
 }
