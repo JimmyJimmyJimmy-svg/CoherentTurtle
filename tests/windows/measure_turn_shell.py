@@ -41,6 +41,16 @@ SCRIPT = "echo hi; echo a | cat; x=$(echo sub); echo $x; ls / | head -3; \"$PY\"
 
 k32 = ctypes.WinDLL("kernel32", use_last_error=True)
 adv = ctypes.WinDLL("advapi32", use_last_error=True)
+H, B, D, P = wintypes.HANDLE, wintypes.BOOL, wintypes.DWORD, ctypes.c_void_p
+k32.GetCurrentProcess.restype = H
+k32.WaitForSingleObject.argtypes = [H, D]
+k32.GetExitCodeProcess.argtypes = [H, ctypes.POINTER(D)]
+k32.TerminateProcess.argtypes = [H, ctypes.c_uint]
+k32.CloseHandle.argtypes = [H]
+adv.OpenProcessToken.argtypes = [H, D, ctypes.POINTER(H)]
+adv.CreateRestrictedToken.argtypes = [H, D, D, P, D, P, D, P, ctypes.POINTER(H)]
+adv.SetTokenInformation.argtypes = [H, ctypes.c_int, P, D]
+adv.CreateProcessAsUserW.argtypes = [H, wintypes.LPCWSTR, P, P, P, B, D, P, wintypes.LPCWSTR, P, P]
 
 
 def read_all(r: int, out: list) -> None:
@@ -59,7 +69,7 @@ def in_jail(argv: list[str], caps: list[str], env_extra: dict, grants: list[tupl
         for path, rights in grants:
             wj.grant(path, j.sid, rights)
         env = {k: os.environ[k] for k in wj.PROFILE_ENV if k in os.environ}
-        env.update(TEMP=j.temp, TMP=j.temp, PATH=os.environ.get("PATH", ""), **env_extra)
+        env.update({"TEMP": j.temp, "TMP": j.temp, "PATH": os.environ.get("PATH", ""), **env_extra})
         r, w = os.pipe()
         try:
             p = j.spawn(argv, env=env, stdout=w, stderr=w)
