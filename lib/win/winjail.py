@@ -153,6 +153,9 @@ SetTokenInformation = _fn(_adv, "SetTokenInformation", [H, ctypes.c_int, ctypes.
 GetSecurityDescriptorDacl = _fn(_adv, "GetSecurityDescriptorDacl",
                                 [ctypes.c_void_p, ctypes.POINTER(wintypes.BOOL), ctypes.POINTER(ctypes.c_void_p),
                                  ctypes.POINTER(wintypes.BOOL)])
+GetSecurityDescriptorSacl = _fn(_adv, "GetSecurityDescriptorSacl",
+                                [ctypes.c_void_p, ctypes.POINTER(wintypes.BOOL), ctypes.POINTER(ctypes.c_void_p),
+                                 ctypes.POINTER(wintypes.BOOL)])
 GetSecurityDescriptorControl = _fn(_adv, "GetSecurityDescriptorControl",
                                    [ctypes.c_void_p, ctypes.POINTER(wintypes.WORD), ctypes.POINTER(wintypes.DWORD)])
 GetNamedSecurityInfoW = _fn(_adv, "GetNamedSecurityInfoW",
@@ -976,7 +979,7 @@ def names_sid(path: str | os.PathLike, sid: str) -> bool:
     return f";;;{sid})" in _dacl_sddl(str(path))[0]
 
 
-def add_ace(path: str | os.PathLike, sid: str, rights: str, inherit: bool = True) -> bool:
+def add_ace(path: str | os.PathLike, sid: str, rights: str, inherit: bool = True, deny: bool = False) -> bool:
     """Add an allow entry for sid through the security API (icacls cannot name an S-1-9 SID). inherit: folders and
     files below get it too (private items keep their protected lists: they take no inherited entries). The entry goes
     after the explicit deny entries (canonical order) and the list keeps its protected/unprotected state. Returns
@@ -994,7 +997,7 @@ def add_ace(path: str | os.PathLike, sid: str, rights: str, inherit: bool = True
     n = 0
     while n < len(aces) and aces[n].startswith("(D;") and "ID" not in aces[n].split(";")[1]:
         n += 1
-    aces.insert(n, f"(A;{'OICI' if inherit else ''};{rights};;;{sid})")
+    aces.insert(0 if deny else n, f"({'D' if deny else 'A'};{'OICI' if inherit else ''};{rights};;;{sid})")
     sd = ctypes.c_void_p()
     if not ConvertSDDL(head + "".join(aces), 1, ctypes.byref(sd), None):
         raise _err(f"access list for {p}")
@@ -1034,14 +1037,61 @@ def _sid_ptrs(sids: list[str]) -> list:
     return out
 
 
-def restricted_token(turn: str, extra: list[str], dacl_extra: tuple = ()) -> int:
+LOW_IL = "S-1-16-4096"
+LABEL_INFO = 0x10
+
+
+def own_sids() -> list[str]:
+    """The person's user SID and every enabled group of this process's token (never deny-only groups, never the
+    integrity label): a restricting list made of these passes exactly where the person passes."""
+    tok = H()
+    if not OpenProcessToken(winjobs.GetCurrentProcess(), 0x8, ctypes.byref(tok)):
+        raise _err("open own token")
+    try:
+        n = wintypes.DWORD()
+        GetTokenInformation(tok, 2, None, 0, ctypes.byref(n))
+        buf = ctypes.create_string_buffer(n.value)
+        if not GetTokenInformation(tok, 2, buf, n, ctypes.byref(n)):
+            raise _err("token groups")
+        cnt = ctypes.cast(buf, ctypes.POINTER(wintypes.DWORD))[0]
+        arr = ctypes.cast(ctypes.addressof(buf) + ctypes.sizeof(ctypes.c_void_p),
+                          ctypes.POINTER(SID_AND_ATTRIBUTES * cnt)).contents
+        out = [user_sid()]
+        for a in arr:
+            s = _sid_str(a.Sid)
+            if a.Attributes & 0x4 and not a.Attributes & 0x10 and not s.startswith("S-1-16-"):
+                out.append(s)
+        return out
+    finally:
+        winjobs.CloseHandle(tok)
+
+
+def set_low_label(path: str | os.PathLike, inherit: bool = True) -> None:
+    """Mark a folder (and what it will hold) writable from low integrity: (ML;OICI;NW;;;LW). A low-integrity turn can
+    write only where this label is; everything the person has is medium (no write up)."""
+    sd = ctypes.c_void_p()
+    if not ConvertSDDL(f"S:(ML;{'OICI' if inherit else ''};NW;;;LW)", 1, ctypes.byref(sd), None):
+        raise _err("low label")
+    try:
+        present, sacl, dflt = wintypes.BOOL(), ctypes.c_void_p(), wintypes.BOOL()
+        GetSecurityDescriptorSacl(sd, ctypes.byref(present), ctypes.byref(sacl), ctypes.byref(dflt))
+        st = SetNamedSecurityInfoW(str(path), 1, LABEL_INFO, None, None, None, sacl)
+        if st:
+            raise OSError(st, f"label {path} low", None, st)
+    finally:
+        LocalFree(sd)
+
+
+def restricted_token(turn: str, extra: list[str], dacl_extra: tuple = (), low: bool = False) -> int:
     """A primary token: the person's, with every privilege but change-notify removed and restricted to RESTRICTING +
     the turn SID + extra. Its default access list (for what the turn creates: processes, pipes, files without an
     inherited list) names the person, SYSTEM and the turn SID only, so another organism's turn cannot open them."""
     tok = H()
     if not OpenProcessToken(winjobs.GetCurrentProcess(), 0x1 | 0x2 | 0x8 | 0x80, ctypes.byref(tok)):
         raise _err("open own token")
-    ptrs = _sid_ptrs([*RESTRICTING, turn, *extra])
+    # low: the restricting list is the person's own SIDs (so it passes where they pass) plus the turn's, whose only
+    # use is to be named by deny entries; integrity Low then closes every write the person's things did not open
+    ptrs = _sid_ptrs([*(own_sids() if low else RESTRICTING), turn, *extra])
     try:
         arr = (SID_AND_ATTRIBUTES * len(ptrs))(*[SID_AND_ATTRIBUTES(p.value, 0) for p in ptrs])
         new = H()
@@ -1065,6 +1115,15 @@ def restricted_token(turn: str, extra: list[str], dacl_extra: tuple = ()) -> int
             raise _err("token default access list")
     finally:
         LocalFree(sd)
+    if low:
+        lp = _sid_ptrs([LOW_IL])
+        try:
+            tml = SID_AND_ATTRIBUTES(lp[0].value, 0x20)                       # SE_GROUP_INTEGRITY
+            if not SetTokenInformation(new, 25, ctypes.byref(tml), ctypes.sizeof(tml)):   # TokenIntegrityLevel
+                winjobs.CloseHandle(new)
+                raise _err("token integrity low")
+        finally:
+            LocalFree(lp[0])
     return new.value
 
 
@@ -1076,7 +1135,8 @@ class TokenJail(Jail):
     sid: the turn SID (turn_sid(org)); extra: more restricting SIDs (turn_kit_sid()); temp: its TEMP folder."""
 
     def __init__(self, tag: str, sid: str, extra: list[str], temp: str, procs: int = 0, mem_mb: int = 0,
-                 job_mem_mb: int = 0, inner_breakaway: bool = True, desktop: bool = True, dacl_extra: tuple = ()):
+                 job_mem_mb: int = 0, inner_breakaway: bool = True, desktop: bool = True, dacl_extra: tuple = (),
+                 low: bool = False):
         self.name = f"CoherentTurtle.{_short(tag)}.{secrets.token_hex(6)}"
         self.closed = False
         self._psid, self._capsids, self.job, self._desk = None, [], None, None
@@ -1098,7 +1158,7 @@ class TokenJail(Jail):
                 eli.Basic.LimitFlags = LIMIT_BREAKAWAY_OK | LIMIT_KILL_ON_JOB_CLOSE
                 if not winjobs.SetInformationJobObject(self._inner, 9, ctypes.byref(eli), ctypes.sizeof(eli)):
                     raise _err("inner job limits")
-            self._token = restricted_token(sid, list(extra), dacl_extra)
+            self._token = restricted_token(sid, list(extra), dacl_extra, low)
             self.desktop = None
             if desktop:
                 self._make_desktop()
@@ -1117,8 +1177,8 @@ class TokenJail(Jail):
             return sd, SECURITY_ATTRIBUTES(ctypes.sizeof(SECURITY_ATTRIBUTES), sd, False)
 
         # the window station is the turn's alone (nothing else runs on it): full access for its SID
-        wsd, wsa = sa_for(f"D:P(A;;GA;;;SY)(A;;GA;;;{user})(A;;GA;;;{self.sid})")
-        dsd, dsa = sa_for(f"D:P(A;;GA;;;SY)(A;;GA;;;{user})(A;;0x{DESKTOP_TASK:x};;;{self.sid})")
+        wsd, wsa = sa_for(f"D:P(A;;GA;;;SY)(A;;GA;;;{user})(A;;GA;;;{self.sid})S:(ML;;NW;;;LW)")
+        dsd, dsa = sa_for(f"D:P(A;;GA;;;SY)(A;;GA;;;{user})(A;;0x{DESKTOP_TASK:x};;;{self.sid})S:(ML;;NW;;;LW)")
         try:
             self._winsta = CreateWindowStationW(wname, 0, 0x37F, ctypes.byref(wsa))      # WINSTA_ALL_ACCESS
             if not self._winsta:
