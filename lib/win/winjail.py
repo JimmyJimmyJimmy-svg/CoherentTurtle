@@ -1034,7 +1034,7 @@ def _sid_ptrs(sids: list[str]) -> list:
     return out
 
 
-def restricted_token(turn: str, extra: list[str]) -> int:
+def restricted_token(turn: str, extra: list[str], dacl_extra: tuple = ()) -> int:
     """A primary token: the person's, with every privilege but change-notify removed and restricted to RESTRICTING +
     the turn SID + extra. Its default access list (for what the turn creates: processes, pipes, files without an
     inherited list) names the person, SYSTEM and the turn SID only, so another organism's turn cannot open them."""
@@ -1052,7 +1052,8 @@ def restricted_token(turn: str, extra: list[str]) -> int:
             LocalFree(p)
         winjobs.CloseHandle(tok)
     sd = ctypes.c_void_p()
-    if not ConvertSDDL(f"D:(A;;GA;;;{user_sid()})(A;;GA;;;SY)(A;;GA;;;{turn})", 1, ctypes.byref(sd), None):
+    more = "".join(f"(A;;GA;;;{x})" for x in dacl_extra)
+    if not ConvertSDDL(f"D:(A;;GA;;;{user_sid()})(A;;GA;;;SY)(A;;GA;;;{turn}){more}", 1, ctypes.byref(sd), None):
         winjobs.CloseHandle(new)
         raise _err("default access list")
     try:
@@ -1075,7 +1076,7 @@ class TokenJail(Jail):
     sid: the turn SID (turn_sid(org)); extra: more restricting SIDs (turn_kit_sid()); temp: its TEMP folder."""
 
     def __init__(self, tag: str, sid: str, extra: list[str], temp: str, procs: int = 0, mem_mb: int = 0,
-                 job_mem_mb: int = 0, inner_breakaway: bool = True, desktop: bool = True):
+                 job_mem_mb: int = 0, inner_breakaway: bool = True, desktop: bool = True, dacl_extra: tuple = ()):
         self.name = f"CoherentTurtle.{_short(tag)}.{secrets.token_hex(6)}"
         self.closed = False
         self._psid, self._capsids, self.job, self._desk = None, [], None, None
@@ -1097,7 +1098,7 @@ class TokenJail(Jail):
                 eli.Basic.LimitFlags = LIMIT_BREAKAWAY_OK | LIMIT_KILL_ON_JOB_CLOSE
                 if not winjobs.SetInformationJobObject(self._inner, 9, ctypes.byref(eli), ctypes.sizeof(eli)):
                     raise _err("inner job limits")
-            self._token = restricted_token(sid, list(extra))
+            self._token = restricted_token(sid, list(extra), dacl_extra)
             self.desktop = None
             if desktop:
                 self._make_desktop()

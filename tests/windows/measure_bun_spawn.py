@@ -69,7 +69,22 @@ for label, sacc, cacc in (("plain", 0x1 | 0x40000000, 0x80000000), ("write_dac",
     c = k.CreateFileW(name, cacc, 0, None, 3, 0x40000000, None)
     out[label] = "ok" if c and c != BAD else "client error %d" % ctypes.get_last_error()
     if c and c != BAD: k.CloseHandle(c)
+    if label == "plain":
+        adv = ctypes.WinDLL("advapi32", use_last_error=True)
+        psd = ctypes.c_void_p()
+        adv.GetSecurityInfo.argtypes = [wintypes.HANDLE, ctypes.c_int, wintypes.DWORD, ctypes.c_void_p, ctypes.c_void_p,
+                                        ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
+        st = adv.GetSecurityInfo(s, 6, 0x1 | 0x4, None, None, None, None, ctypes.byref(psd))
+        txt = wintypes.LPWSTR()
+        if st == 0 and adv.ConvertSecurityDescriptorToStringSecurityDescriptorW(psd, 1, 0x1 | 0x4, ctypes.byref(txt), None):
+            out["pipe_sd"] = txt.value
+        else:
+            out["pipe_sd"] = "unreadable %d" % st
     k.CloseHandle(s)
+tok = wintypes.HANDLE()
+k.GetCurrentProcess.restype = wintypes.HANDLE
+adv = ctypes.WinDLL("advapi32", use_last_error=True)
+adv.OpenProcessToken(k.GetCurrentProcess(), 0x8, ctypes.byref(tok))
 print(json.dumps(out))
 '''
 
@@ -105,7 +120,7 @@ def main() -> int:
     r = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=120, cwd=str(root))
     R["outside"] = f"rc={r.returncode} {(r.stdout + r.stderr).strip()[-1500:]}"
     ts, ks = winturn.grants(wj, "measure-bun", root, KIT, [])
-    variants = {"jail": {}, "user_restricting": {"_extra": [wj.user_sid()]}}
+    variants = {"jail": {}}
     for name, kw in variants.items():
         extra = [ks, *kw.pop("_extra", [])]
         try:
@@ -113,12 +128,18 @@ def main() -> int:
             R[name] = run_in(t, argv, dict(env, TEMP=str(h / ("tmp-" + name))), str(root))
         except Exception as e:      # noqa: BLE001
             R[name] = f"failed {e!r}"
+    for name, de in (("turn", ()), ("rc", ("S-1-5-12",)), ("everyone", ("S-1-1-0",)), ("owner_rights", ("S-1-3-4",))):
+        try:
+            t = wj.TokenJail("measure.uvpair", ts, [ks], str(h / "tmp-uv"), dacl_extra=de)
+            R["uv_pair_dacl_" + name] = run_in(t, [str(KIT / ".tools" / "python" / "python.exe"), "-I", "-S", "-c",
+                                                  UVPAIR], dict(os.environ, TEMP=str(h / "tmp-uv")), str(root))
+        except Exception as e:      # noqa: BLE001
+            R["uv_pair_dacl_" + name] = f"failed {e!r}"
     try:
-        t = wj.TokenJail("measure.uvpair", ts, [ks], str(h / "tmp-uv"))
-        R["uv_pipe_pair_python"] = run_in(t, [str(KIT / ".tools" / "python" / "python.exe"), "-I", "-S", "-c", UVPAIR],
-                                          dict(os.environ, TEMP=str(h / "tmp-uv")), str(root))
+        t = wj.TokenJail("measure.bun", ts, [ks], str(h / "tmp-rc"), dacl_extra=("S-1-5-12",))
+        R["bun_jail_dacl_rc"] = run_in(t, argv, dict(env, TEMP=str(h / "tmp-rc")), str(root))
     except Exception as e:      # noqa: BLE001
-        R["uv_pipe_pair_python"] = f"failed {e!r}"
+        R["bun_jail_dacl_rc"] = f"failed {e!r}"
     shutil.rmtree(h, ignore_errors=True)
     print(json.dumps(R, indent=1))
     return 0
