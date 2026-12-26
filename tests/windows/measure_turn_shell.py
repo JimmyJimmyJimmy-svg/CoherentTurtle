@@ -33,8 +33,9 @@ sys.path[:0] = [str(KIT / "lib" / "win"), str(KIT / "core" / "turtle")]
 import winjail as wj  # noqa: E402
 import winsecret  # noqa: E402
 
-BB_URL = "https://frippery.org/files/busybox/busybox-w64u-FRP-6354-g5f09fb446.exe"
-BB_SHA = "36b266923fc5765b42f5f981319f39568498fba60b53ccf26e8fc1e575e2a9a9"     # frippery.org SHA256SUM
+# busybox-w32 as built and shipped inside w64devkit (frippery.org refuses GitHub's runners: 403 by address)
+BB_URL = "https://github.com/skeeto/w64devkit/releases/download/v2.12.1/w64devkit-x64-2.12.1.7z.exe"
+BB_SHA = "4b83a2d99084cd47a63d7845cfcf6cb21423a2b941ef59f7b17d152d82e3333a"     # GitHub asset digest
 PY = str(KIT / ".tools" / "python" / "python.exe")
 BASH = str(KIT / ".tools" / "git" / "usr" / "bin" / "bash.exe")
 SCRIPT = "echo hi; echo a | cat; x=$(echo sub); echo $x; ls / | head -3; \"$PY\" -c 'print(\"py ok\")'; echo end"
@@ -225,13 +226,21 @@ def main() -> int:
     try:
         if not bb.exists():
             req = urllib.request.Request(BB_URL, headers={"User-Agent": "coherent-turtle-ci"})
-            with urllib.request.urlopen(req, timeout=120) as resp:
+            with urllib.request.urlopen(req, timeout=300) as resp:
                 data = resp.read()
             got = hashlib.sha256(data).hexdigest()
             if got != BB_SHA:
-                raise RuntimeError(f"busybox sha256 {got} != {BB_SHA}")
-            bb.write_bytes(data)
+                raise RuntimeError(f"w64devkit sha256 {got} != {BB_SHA}")
+            td = Path(tempfile.mkdtemp(prefix="w64dk-"))
+            sfx = td / "w64devkit.7z.exe"
+            sfx.write_bytes(data)
+            subprocess.run([str(sfx), "-y", f"-o{td / 'x'}"], check=True, timeout=600, stdin=subprocess.DEVNULL,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
+            found = next((td / "x").rglob("busybox.exe"))
+            shutil.copyfile(found, bb)
             shutil.copyfile(bb, bbdir / "bash.exe")
+            R["i_busybox_version"] = subprocess.run([str(bb)], capture_output=True, text=True,
+                                                    timeout=30).stdout.splitlines()[:1]
         envi = {"PY": PY, "PATH": str(bbdir) + os.pathsep + os.environ.get("PATH", "")}
         R["i_busybox_sh"] = in_jail([str(bb), "sh", "-c", SCRIPT], [ks], envi)
         R["i_busybox_as_bash"] = in_jail([str(bbdir / "bash.exe"), "-c", SCRIPT + "; [[ -n $x ]] && echo dbl ok; "
