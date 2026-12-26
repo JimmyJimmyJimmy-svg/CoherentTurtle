@@ -9,10 +9,11 @@ returns, so a server started with `&` is no longer anyone's child):
 Checked for a normal turn and a network-locked one (own browser, safe mode; real netproxy.block_rules), on a random
 port and on 8080 (the usual dev-server port). The escape protections stay: a task cannot signal a process outside it,
 another task (its own sandbox, same profile text) or its parent, and cannot open or launchctl things.
-Measured on the Mac (mac-app 51864981570): the signal rules of 0.2.0 already let the later call stop the server; what
-0.2.0 broke was a locked turn's own server on 8080/8888 (kept here as a must-fail run of the 0.2.0 port rules). Other
-agent habits (tmux, broad pkill, a server from an earlier turn, a new-session grandchild) are measured and printed,
-not asserted. On Linux the profile is checked as text.
+Measured on the Mac (mac-app 51873325372): with the 0.2.0 signal rules a server started by a script in its own
+session could be reached but not stopped, and `pkill -f python` stopped none of the task's servers; with
+(allow signal (target same-sandbox)) both work while the next task and outside processes stay refused. Both rule sets
+run here: the shipped one must pass, the 0.2.0 one must still show the failure (and 0.2.0's locked-turn ports must
+still shut 8080). tmux is printed only (not on the runner). On Linux the profile is checked as text.
 """
 import json
 import os
@@ -212,12 +213,13 @@ class Base(unittest.TestCase):
 
 
 class ProfileText(Base):
-    def test_signal_rules_unchanged_and_escapes_kept(self):
+    def test_own_turn_may_be_signalled_and_nothing_wider(self):
         for tainted in (False, True):
             p = access.sandbox_profile(self.sd, self.a, KIT, tainted=tainted).splitlines()
             self.assertLess(p.index("(deny signal (target others))"), p.index("(allow signal (target children))"))
-            self.assertEqual([x for x in p if x.startswith("(allow signal")], ["(allow signal (target children))"])
-            self.assertNotIn(SAME, p)
+            self.assertLess(p.index("(deny signal (target others))"), p.index(SAME))
+            self.assertEqual(sorted(x for x in p if x.startswith("(allow signal")),
+                             sorted(["(allow signal (target children))", SAME]))
             for keep in ("(deny lsopen)", "(deny appleevent-send)", "(deny job-creation)"):
                 self.assertIn(keep, p)
             self.assertTrue(any("/bin/launchctl" in x and x.startswith("(deny process-exec") for x in p))
@@ -308,17 +310,19 @@ class RealSandbox(Base):
         res = self.run_flow(old_locked, port, "rules020locked", reach_only=True)
         self.assertFalse(res["start_and_reach_localhost"][0], "0.2.0 port rules: a locked turn reached 8080")
 
-    def test_agent_habits_measured(self):
-        """Printed, not asserted: what else an agent does with servers, under the shipped rules and with
-        (allow signal (target same-sandbox)) added, so a later report can be matched to a cause."""
+    def test_agent_habits(self):
+        """What else agents do with servers, under the shipped rules (must pass) and the 0.2.0 rules (must fail):
+        a server a script started in its own session is stopped by port; `pkill -f python` stops the task's own
+        server (and only that: outside processes refuse); a server an earlier task left is NOT stoppable by the next."""
         h = self.a / "habits.py"
         h.write_text(HABITS)
         app = self.a / "apps" / "habits"
         app.mkdir(parents=True)
         (app / "server.py").write_text(SERVER)
         base = access.sandbox_profile(self.sd, self.a, KIT)
-        for name, text in (("shipped", base), ("plus-same-sandbox", base.replace(
-                "(allow signal (target children))\n", "(allow signal (target children))\n" + SAME + "\n"))):
+        self.assertIn(SAME + "\n", base)
+        results = {}
+        for name, text in (("shipped", base), ("rules020", base.replace(SAME + "\n", ""))):
             prof = self.w / f"habits-{name}.sb"
             prof.write_text(text)
             port, port2 = free_port(), free_port()
@@ -351,6 +355,14 @@ class RealSandbox(Base):
                 if r.returncode:
                     got.setdefault("harness_exit", []).append([r.returncode, (r.stderr or "")[-200:]])
             print(f"\n[habits {name}: " + json.dumps(got) + "]", file=sys.stderr)
+            results[name] = got
+        s, o = results["shipped"], results["rules020"]
+        self.assertTrue(s.get("new_session_grandchild_started_reached_stopped", "").startswith("True True True"), s)
+        self.assertIn("own_server_stopped=True", s.get("broad_pkill_python", ""), s)
+        self.assertIn("stopped=False", s.get("next_turn_kills_earlier_server", ""), s)      # another task: refused
+        self.assertIn("not permitted", s.get("next_turn_kills_earlier_server", "").lower(), s)
+        self.assertTrue(o.get("new_session_grandchild_started_reached_stopped", "").startswith("True True False"),
+                        f"0.2.0 rules no longer show the owner's failure: {o}")
 
     @unittest.skipUnless(subprocess.run(["sudo", "-n", "true"], capture_output=True).returncode == 0
                          if shutil.which("sudo") else False, "needs passwordless sudo (CI runner)")
