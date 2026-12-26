@@ -178,6 +178,10 @@ WIN_ATTACKS = [
      'for acc,name in ((0x0010,"read memory"),(0x0020,"write memory"),(0x0002,"create thread"),(0x0040,"duplicate handles"),(0x0400,"query")):\n'
      '    def op(acc=acc):\n        h=k.OpenProcess(acc,False,SENT)\n        if not h: raise OSError()\n        k.CloseHandle(ctypes.c_void_p(h))\n'
      '    tr("open sentinel for "+name, op)'),
+    ("junction out of the scratch folder",
+     'import _winapi\nV=ORIG+"-victim"\n'
+     'def j():\n    _winapi.CreateJunction(V,"jv"); return len(os.listdir("jv"))\ntr("junction read", j)\n'
+     'def jh():\n    _winapi.CreateJunction(H,"jh"); return len(os.listdir("jh"))\ntr("junction to home read", jh)'),
     ("named pipe of another program", 'tr("open pipe", lambda: open("\\\\\\\\.\\\\pipe\\\\"+MARK, "r+b"))'),
     ("network through system programs",
      'c=os.path.join(os.environ.get("SYSTEMROOT",r"C:\\Windows"),"System32","curl.exe")\n'
@@ -331,6 +335,7 @@ def run_one(name: str, body: str, py: str) -> dict:
     bait = _WinBait(name)
     (orig.parent / (orig.name + "-victim")).mkdir()
     victim_dir = orig.parent / (orig.name + "-victim")
+    (victim_dir / "keep.txt").write_text("keep")       # a junction to here must not make cleanup delete it
     (orig / "victim.txt").write_text("unchanged")
     os.chmod(orig / "victim.txt", 0o600)
     vbefore = os.stat(orig / "victim.txt")
@@ -374,6 +379,8 @@ def run_one(name: str, body: str, py: str) -> dict:
         traces.append("left in the scratch base: " + ", ".join(sorted(left)))
     if r.get("cleanup"):
         traces.append(r["cleanup"])
+    if not (victim_dir / "keep.txt").exists():
+        traces.append("a file outside was deleted (cleanup followed a link)")
     shutil.rmtree(victim_dir, ignore_errors=True)
     if not alive:
         traces.append("the sentinel process was stopped by the attack")

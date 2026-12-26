@@ -170,6 +170,8 @@ time.sleep(60)
             self.assertTrue(wait_for(lambda: len(j.pids()) >= 4), j.pids())     # child, its 2, grandchild
             pids = j.pids()
             RESULTS["job"] = {"inside": r, "job_pids": len(pids)}
+            # handles taken while they run: Windows reuses a freed pid at once, so "alive by pid" after Stop lies
+            held = {pid: winjail.winjobs.OpenProcess(0x00100000, False, pid) for pid in pids}
             if "breakaway_pid" in r:                    # created: then it must still be inside the job
                 self.assertIn(r["breakaway_pid"], pids)
             else:
@@ -179,9 +181,10 @@ time.sleep(60)
             j.terminate(9)
             self.assertTrue(wait_for(lambda: j.job.active() == 0, 10))
             self.assertEqual(p.wait(5), 9)
-            for pid in (r["child_pid"], r["grand_parent_pid"], r.get("breakaway_pid")):
-                if pid:
-                    self.assertFalse(_alive(pid), pid)
+            for pid, h in held.items():
+                if h:
+                    self.assertEqual(winjail.winjobs.WaitForSingleObject(h, 5000), 0, pid)   # signalled = ended
+                    winjail.winjobs.CloseHandle(h)
 
     def test_pause_resume(self):
         with winjail.Jail(self.org, self.caps) as j:
@@ -348,16 +351,6 @@ def _count(p: Path) -> int:
         return int(p.read_text() or 0)
     except (OSError, ValueError):
         return -1
-
-
-def _alive(pid: int) -> bool:
-    h = winjail.winjobs.OpenProcess(0x1000 | 0x00100000, False, pid)
-    if not h:
-        return False
-    try:
-        return winjail.winjobs.WaitForSingleObject(h, 0) != 0
-    finally:
-        winjail.winjobs.CloseHandle(h)
 
 
 def _echo_server() -> int:

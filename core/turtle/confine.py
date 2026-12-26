@@ -36,6 +36,7 @@ Stdlib only.
 from __future__ import annotations
 
 import ctypes
+import errno
 import json
 import os
 import platform
@@ -929,6 +930,13 @@ def run(staged: Path | None, argv: list[str], limits: dict | None = None, selfte
     return res
 
 
+def _fchmod(fd: int, mode: int) -> None:
+    """Python 3.12 on Windows has no fchmod; there lib/win deletes read-only entries anyway (POSIX delete that
+    ignores the read-only attribute), so nothing is needed."""
+    if hasattr(os, "fchmod"):
+        os.fchmod(fd, mode)
+
+
 def _rmtree(p: Path) -> bool:
     """Remove a scratch folder by directory fds only (never a path below p, never following a link), making
     unreadable folders readable first (chmod 000 left by a check)."""
@@ -949,11 +957,16 @@ def _rmtree(p: Path) -> bool:
                         fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=dfd)
                     except (OSError, NotImplementedError):
                         continue
-                except OSError:
+                except OSError as e:
+                    if e.errno == errno.ELOOP:             # Windows: a junction lstat calls a folder; remove the link
+                        try:
+                            os.unlink(name, dir_fd=dfd)
+                        except OSError:
+                            pass
                     continue
                 try:
                     if not st.st_mode & 0o200:
-                        os.fchmod(fd, 0o700)
+                        _fchmod(fd, 0o700)
                     clear(fd, depth + 1)
                 finally:
                     os.close(fd)
@@ -985,7 +998,7 @@ def _rmtree(p: Path) -> bool:
             return True
         root = os.open(p, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
-            os.fchmod(root, 0o700)
+            _fchmod(root, 0o700)
             clear(root, 0)
         finally:
             os.close(root)
