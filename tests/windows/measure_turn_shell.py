@@ -194,7 +194,8 @@ def main() -> int:
     bb = bbdir / "busybox.exe"
     try:
         if not bb.exists():
-            with urllib.request.urlopen(BB_URL, timeout=120) as resp:
+            req = urllib.request.Request(BB_URL, headers={"User-Agent": "coherent-turtle-ci"})
+            with urllib.request.urlopen(req, timeout=120) as resp:
                 data = resp.read()
             got = hashlib.sha256(data).hexdigest()
             if got != BB_SHA:
@@ -209,7 +210,8 @@ def main() -> int:
         R["i_error"] = repr(e)
     # ii: bash under a restricted token
     try:
-        turn_sid = wj.capability_sid("CoherentTurtle.measure.turn")
+        # a plain SID under the resource-manager authority (capability SIDs are refused as restricting SIDs: 87)
+        turn_sid = "S-1-9-" + "-".join(str(int.from_bytes(os.urandom(4), "little")) for _ in range(4))
         h = Path(tempfile.mkdtemp(prefix="w4shell-"))
         org, state, docs = h / "Turtle", h / "state", h / "Documents"
         for d in (org, state, docs):
