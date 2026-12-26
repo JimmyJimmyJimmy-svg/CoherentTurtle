@@ -111,9 +111,18 @@ class WinPrivate(unittest.TestCase):
         self.assertEqual(self.mode(p), 0o600)
         s = self.sddl(p)
         self.assertRegex(s, r"D:P[A-Z]*\(")                 # protected: nothing inherited from the public folder
-        sids = {f.split(";")[5] for f in re.findall(r"\(([^()]*)\)", s.split("D:", 1)[1])}
-        self.assertEqual(sids, {"SY", "BA", "OW"}, s)
+        aces = [f.split(";") for f in re.findall(r"\(([^()]*)\)", s.split("D:", 1)[1])]
+        self.assertEqual({a[5] for a in aces if a[0] == "A"}, {"SY", "BA", "OW"}, s)
+        # first entry: task turns denied (their token passes where Administrators pass; W4c-3)
+        self.assertEqual((aces[0][0], aces[0][5]), ("D", winacl.TURNS_SID), s)
         self.assertEqual(Path(p).read_bytes(), b"secret\n")  # binary, readable by its owner
+
+    def test_mkdir_0700_denies_task_turns(self):
+        p = os.path.join(self.pub, "d700")
+        os.mkdir(p, 0o700)
+        s = self.sddl(p)
+        self.assertEqual(self.mode(p), 0o700)
+        self.assertIn(f"(D;OICI;FA;;;{winacl.TURNS_SID})", s)
 
     def test_open_0600_with_append_and_nofollow_is_private(self):
         for i, extra in enumerate((os.O_APPEND, os.O_NOFOLLOW, os.O_TRUNC)):
