@@ -33,9 +33,9 @@ jobs:
           Get-CimInstance Win32_VideoController | Format-List Name,DriverVersion,AdapterCompatibility
           Get-PSDrive C | Format-List Used,Free
 
-      - name: Pinned Python (tools.lock windows-x64, sha256 checked)
+      - name: Pinned Python and bash (tools.lock windows-x64, sha256 checked; bash = Git for Windows PortableGit, D6)
         run: |
-          $py = python tests/windows/fetch_tools.py "$PWD"
+          $py = python tests/windows/fetch_tools.py "$PWD" --bash
           if ($LASTEXITCODE -ne 0) { exit 1 }
           & $py -V
           "PINNED_PY=$py" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
