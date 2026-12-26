@@ -987,7 +987,10 @@ def add_ace(path: str | os.PathLike, sid: str, rights: str, inherit: bool = True
     import re
     p = str(path)
     sddl, protected = _dacl_sddl(p)
-    if f";;;{sid})" in sddl:
+    kind = "D" if deny else "A"
+    # already there: an EXPLICIT entry of the same kind for sid (an inherited one, e.g. a deny from a PRIVATE folder
+    # above a folder the person granted, does not count; run 52020270542)
+    if re.search(rf"\({kind};(?![^;]*ID)[^;]*;[^;]*;;;{re.escape(sid)}\)", sddl):
         return False
     head, sep, _rest = sddl.partition("(")
     body = sddl[len(head):]
@@ -1082,7 +1085,8 @@ def set_low_label(path: str | os.PathLike, inherit: bool = True) -> None:
         LocalFree(sd)
 
 
-def restricted_token(turn: str, extra: list[str], dacl_extra: tuple = (), low: bool = False) -> int:
+def restricted_token(turn: str, extra: list[str], dacl_extra: tuple = (), low: bool = False,
+                     restricting: list[str] | None = None) -> int:
     """A primary token: the person's, with every privilege but change-notify removed and restricted to RESTRICTING +
     the turn SID + extra. Its default access list (for what the turn creates: processes, pipes, files without an
     inherited list) names the person, SYSTEM and the turn SID only, so another organism's turn cannot open them."""
@@ -1091,7 +1095,8 @@ def restricted_token(turn: str, extra: list[str], dacl_extra: tuple = (), low: b
         raise _err("open own token")
     # low: the restricting list is the person's own SIDs (so it passes where they pass) plus the turn's, whose only
     # use is to be named by deny entries; integrity Low then closes every write the person's things did not open
-    ptrs = _sid_ptrs([*(own_sids() if low else RESTRICTING), turn, *extra])
+    base = restricting if restricting is not None else (own_sids() if low else list(RESTRICTING))
+    ptrs = _sid_ptrs([*base, turn, *extra])
     try:
         arr = (SID_AND_ATTRIBUTES * len(ptrs))(*[SID_AND_ATTRIBUTES(p.value, 0) for p in ptrs])
         new = H()
@@ -1136,7 +1141,7 @@ class TokenJail(Jail):
 
     def __init__(self, tag: str, sid: str, extra: list[str], temp: str, procs: int = 0, mem_mb: int = 0,
                  job_mem_mb: int = 0, inner_breakaway: bool = True, desktop: bool = True, dacl_extra: tuple = (),
-                 low: bool = False):
+                 low: bool = False, restricting: list[str] | None = None):
         self.name = f"CoherentTurtle.{_short(tag)}.{secrets.token_hex(6)}"
         self.closed = False
         self._psid, self._capsids, self.job, self._desk = None, [], None, None
@@ -1158,7 +1163,7 @@ class TokenJail(Jail):
                 eli.Basic.LimitFlags = LIMIT_BREAKAWAY_OK | LIMIT_KILL_ON_JOB_CLOSE
                 if not winjobs.SetInformationJobObject(self._inner, 9, ctypes.byref(eli), ctypes.sizeof(eli)):
                     raise _err("inner job limits")
-            self._token = restricted_token(sid, list(extra), dacl_extra, low)
+            self._token = restricted_token(sid, list(extra), dacl_extra, low, restricting)
             self.desktop = None
             if desktop:
                 self._make_desktop()

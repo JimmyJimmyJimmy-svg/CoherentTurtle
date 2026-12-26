@@ -91,17 +91,25 @@ def main() -> int:
     tmp = home / "tmp"
     env = dict(os.environ, TEMP=str(tmp), TMP=str(tmp), BUN_BE_BUN="1",
                PATH=str(Path(gitexe).parent) + os.pathsep + os.environ["PATH"])
+    groups = [x for x in wj.own_sids() if x != wj.user_sid()]
+    variants = {"own_sids": None, "groups_ba": [*groups, "S-1-5-32-544"], "groups": groups}
+    R["groups"] = groups
     try:
-        R["probe"] = run_in(wj.TokenJail("m.low", ts, [ks], str(tmp), low=True),
+        for name, rl in variants.items():
+            R["probe_" + name] = run_in(wj.TokenJail("m.low", ts, [ks], str(tmp), low=True, restricting=rl),
+                                        [py, "-I", "-S", str(KIT / "tests" / "windows" / "probe_turn.py"), str(sp)],
+                                        env, str(root))
+            R["bun_" + name] = run_in(wj.TokenJail("m.low", ts, [ks], str(tmp), low=True, restricting=rl),
+                                      [oc, str(root / "probe.js")], env, str(root))
+        rl = variants["groups_ba"]
+        R["probe"] = run_in(wj.TokenJail("m.low", ts, [ks], str(tmp), low=True, restricting=rl),
                             [py, "-I", "-S", str(KIT / "tests" / "windows" / "probe_turn.py"), str(sp)], env, str(root))
-        R["bun"] = run_in(wj.TokenJail("m.low", ts, [ks], str(tmp), low=True), [oc, str(root / "probe.js")], env,
-                          str(root))
         oenv = dict(env, OPENCODE_DISABLE_AUTOUPDATE="1", OPENCODE_DISABLE_MODELS_FETCH="1",
                     OPENCODE_DISABLE_LSP_DOWNLOAD="1", XDG_DATA_HOME=str(home / "data"),
                     XDG_STATE_HOME=str(home / "state"), XDG_CACHE_HOME=str(home / "cache"),
                     XDG_CONFIG_HOME=str(home / "config"), HOME=str(home), USERPROFILE=str(home))
         oenv.pop("BUN_BE_BUN")
-        out = run_in(wj.TokenJail("m.low", ts, [ks], str(tmp), low=True),
+        out = run_in(wj.TokenJail("m.low", ts, [ks], str(tmp), low=True, restricting=rl),
                      [oc, "run", "--print-logs", "--log-level", "INFO", "say hi"], oenv, str(root), 150)
         R["opencode_run_gitrepo"] = "\n".join(x for x in out.splitlines() if "rror" in x or "EPERM" in x or "rc=" in x
                                               or "exiting" in x or "fromDirectory" in x)[-1500:]
