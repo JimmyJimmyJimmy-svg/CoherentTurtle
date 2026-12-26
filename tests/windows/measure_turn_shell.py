@@ -260,6 +260,38 @@ def main() -> int:
             env.update(TEMP=str(org), TMP=str(org), PY=PY, PATH=str(Path(BASH).parent) + os.pathsep +
                        os.environ.get("PATH", ""))
             R["ii_bash"] = in_restricted([BASH, "-c", SCRIPT], turn_sid, env)
+            # ii-b: the jail-only runtime copy (its own key: nothing shared with Turtle's own bash), its two object
+            # directories made by Turtle first with entries for the restricting SIDs
+            sys.path.insert(0, str(Path(__file__).resolve().parent))
+            import measure_msys_jail as mm
+            copy = KIT / ".tools" / "git-jail-measure"
+            if not copy.exists():
+                src = KIT / ".tools" / "git"
+                for d, _dirs, files in os.walk(src):
+                    rel = Path(d).relative_to(src)
+                    (copy / rel).mkdir(parents=True, exist_ok=True)
+                    for f in files:
+                        try:
+                            os.link(Path(d) / f, copy / rel / f)
+                        except OSError:
+                            shutil.copy2(Path(d) / f, copy / rel / f)
+            b2 = str(copy / "usr" / "bin" / "bash.exe")
+            env2 = dict(env, PATH=str(Path(b2).parent) + os.pathsep + os.environ.get("PATH", ""))
+            first = in_restricted([b2, "-c", "echo hi"], turn_sid, env2)
+            R["ii_b_first"] = first
+            t2 = mm.path_from_error(first)
+            if t2:
+                hs, notes = mm.make_all(t2, f"D:(A;OICI;GA;;;{wj.user_sid()})(A;OICI;GA;;;SY)(A;OICI;GA;;;RC)"
+                                            f"(A;OICI;GA;;;{turn_sid})")
+                R["ii_b_made"] = notes or "both"
+                try:
+                    R["ii_b_bash"] = in_restricted([b2, "-c", SCRIPT], turn_sid, env2)
+                    R["ii_b_outside_bash_meanwhile"] = subprocess.run([BASH, "-c", "echo outside ok"],
+                                                                      capture_output=True, text=True,
+                                                                      timeout=60).stdout.strip()
+                finally:
+                    for hh in hs:
+                        k32.CloseHandle(hh)
             spec = {"cred_targets": [target], "read_refused": [str(second), str(docs / "notes.txt")],
                     "read_ok": [str(KIT / "bin" / "organism.py")], "write_ok": [str(org)],
                     "write_refused": [str(state), str(h)]}
