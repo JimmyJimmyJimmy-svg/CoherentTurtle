@@ -1075,7 +1075,7 @@ class TokenJail(Jail):
     sid: the turn SID (turn_sid(org)); extra: more restricting SIDs (turn_kit_sid()); temp: its TEMP folder."""
 
     def __init__(self, tag: str, sid: str, extra: list[str], temp: str, procs: int = 0, mem_mb: int = 0,
-                 job_mem_mb: int = 0, inner_breakaway: bool = True):
+                 job_mem_mb: int = 0, inner_breakaway: bool = True, desktop: bool = True):
         self.name = f"CoherentTurtle.{_short(tag)}.{secrets.token_hex(6)}"
         self.closed = False
         self._psid, self._capsids, self.job, self._desk = None, [], None, None
@@ -1098,7 +1098,9 @@ class TokenJail(Jail):
                 if not winjobs.SetInformationJobObject(self._inner, 9, ctypes.byref(eli), ctypes.sizeof(eli)):
                     raise _err("inner job limits")
             self._token = restricted_token(sid, list(extra))
-            self._make_desktop()
+            self.desktop = None
+            if desktop:
+                self._make_desktop()
         except BaseException:
             self.close()
             raise
