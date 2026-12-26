@@ -103,3 +103,25 @@ trial("kit python + traverse", [sys.executable, "-I", "-S", "-c", "print(1)"])
 winjail.grant(pyroot, ARAP, "RX")
 trial("kit python + traverse + ARAP on its folder", [sys.executable, "-I", "-S", "-c", "print(1)"])
 print(json.dumps(out3, indent=1))
+
+
+# from inside an LPAC cmd: what does Python's start trip on?
+out4 = {}
+py = str(Path(sys.executable).resolve())
+for label, line in (("dir", f'dir "{pyroot}" /b'),
+                    ("read python312.dll", f'type "{pyroot}\\python312.dll" > NUL & echo T=%ERRORLEVEL%'),
+                    ("read vcruntime", f'type "{pyroot}\\vcruntime140.dll" > NUL & echo T=%ERRORLEVEL%'),
+                    ("run python", f'"{py}" -I -S -c "print(1)" & echo EXIT=%ERRORLEVEL%'),
+                    ("run python -X frozen_modules=off -E", f'"{py}" -E -S -c "print(2)" & echo EXIT=%ERRORLEVEL%'),
+                    ("where vcruntime", "where vcruntime140.dll & where python312.dll")):
+    try:
+        with winjail.Jail("m4", [kit], lpac=True, desktop=True) as j:
+            log = open(os.path.join(d, "l4.txt"), "w")
+            p = j.spawn([cmd, "/d", "/s", "/c", line], env={"PATH": str(pyroot) + ";" + os.environ["SYSTEMROOT"] + "\\System32"},
+                        stdout=log, stderr=log)
+            log.close()
+            c = p.wait(30)
+            out4[label] = f"0x{c:08X} " + open(os.path.join(d, "l4.txt"), errors="replace").read().strip()[:400]
+    except Exception as e:
+        out4[label] = f"error {e}"
+print(json.dumps(out4, indent=1))
