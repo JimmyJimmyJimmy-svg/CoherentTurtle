@@ -131,12 +131,34 @@ class PipeEnd:
             pass
 
 
+SERVER_PID = None                                     # Turtle's pid (spec): the only process whose pipe instances we use
+
+
+def _server_ok(h: int) -> bool:
+    if SERVER_PID is None:
+        return True
+    import ctypes
+    from ctypes import wintypes
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    pid = wintypes.ULONG()
+    if not k.GetNamedPipeServerProcessId(wintypes.HANDLE(h), ctypes.byref(pid)):
+        return False
+    return pid.value == SERVER_PID
+
+
 def open_client(name: str, timeout: float = 10.0) -> PipeEnd:
-    """Connect to a pipe served outside; waits while every instance is busy."""
+    """Connect to a pipe served outside; waits while every instance is busy. An instance made by any process other
+    than Turtle (a same-user program can make instances of the name) is dropped (review W3 r2 m-D)."""
     end = time.time() + timeout
     while True:
         try:
             h = _winapi.CreateFile(name, PIPE_CLIENT_ACCESS, 0, 0, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, 0)
+            if not _server_ok(h):
+                _winapi.CloseHandle(h)
+                if time.time() > end:
+                    raise PermissionError("pipe instance not made by Turtle")
+                time.sleep(0.05)
+                continue
             return PipeEnd(h)
         except OSError as e:
             if getattr(e, "winerror", None) not in (ERROR_PIPE_BUSY, 2) or time.time() > end:
@@ -260,8 +282,10 @@ def _reverse_one(p: PipeEnd, port: int) -> None:
 
 
 def main(spec_path: str) -> int:
+    global SERVER_PID
     with open(spec_path, encoding="utf-8") as f:
         spec = json.load(f)
+    SERVER_PID = spec.get("server_pid")
     servers = [serve_forward(int(f["port"]), f["pipe"]) for f in spec.get("forward") or []]
     stop = threading.Event()
     rev = spec.get("reverse")

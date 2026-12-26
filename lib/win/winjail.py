@@ -155,8 +155,8 @@ GetNamedPipeClientProcessId = _fn(_k32, "GetNamedPipeClientProcessId", [H, ctype
 GetProcessWindowStation = _fn(_u32, "GetProcessWindowStation", [], H)
 GetUserObjectInformationW = _fn(_u32, "GetUserObjectInformationW",
                                 [H, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)])
-NtSuspendProcess = _fn(ctypes.WinDLL("ntdll"), "NtSuspendProcess", [H], ctypes.c_long)
-NtResumeProcess = _fn(ctypes.WinDLL("ntdll"), "NtResumeProcess", [H], ctypes.c_long)
+NtSetInformationJobObject = _fn(ctypes.WinDLL("ntdll"), "NtSetInformationJobObject",
+                                [H, ctypes.c_int, ctypes.c_void_p, wintypes.ULONG], ctypes.c_long)
 
 
 def _err(what: str) -> OSError:
@@ -358,8 +358,12 @@ class _PipeServer:
         # user's entry stays; other programs of the same user are kept out after connecting instead: the client must
         # be a process of this jail's job (verify), else the instance is dropped (review W3 r1 m2).
         # Low label: the container runs at low integrity
-        sddl = (f"D:P(A;;0x120087;;;{user_sid()})(A;;0x{jailrelay.PIPE_CLIENT_ACCESS:x};;;{container_sid})"
+        # user: FILE_GENERIC_READ|FILE_GENERIC_WRITE (0x12019F): Windows checks Turtle's own CreateNamedPipe of each
+        # further instance against this list for its open mode (review W3 r2 N1: with less, only one instance at a
+        # time could exist and parallel connections waited)
+        sddl = (f"D:P(A;;0x12019f;;;{user_sid()})(A;;0x{jailrelay.PIPE_CLIENT_ACCESS:x};;;{container_sid})"
                 "S:(ML;;NW;;;LW)")
+        self.errors: list[str] = []
         self._sd = ctypes.c_void_p()
         if not ConvertSDDL(sddl, 1, ctypes.byref(self._sd), None):
             raise _err("pipe security")
@@ -407,7 +411,9 @@ class _PipeServer:
                     return
                 try:
                     h = self._instance()
-                except OSError:
+                except OSError as e:
+                    if len(self.errors) < 20:
+                        self.errors.append(f"instance: winerror {getattr(e, 'winerror', None)}")
                     time.sleep(0.1)
 
     def close(self) -> None:
@@ -433,27 +439,35 @@ def free_port() -> int:
     return p
 
 
-def remove_profile(name: str) -> None:
+def remove_profile(name: str) -> bool:
     """Delete an AppContainer profile and its folder WITHOUT following links. The task could write there, so it could
     leave a junction to the person's files in it; Turtle empties the folder itself first, removing links as links
     (Python 3.12 shutil.rmtree does not descend into junctions or symlinks on Windows), then lets Windows delete the
     rest (review W3 r1 M3)."""
     psid = ctypes.c_void_p()
-    if DeriveAppContainerSidFromAppContainerName(name, ctypes.byref(psid)) == 0:
-        try:
-            p = wintypes.LPWSTR()
-            if GetAppContainerFolderPath(_sid_str(psid), ctypes.byref(p)) == 0:
-                folder = Path(p.value)
-                CoTaskMemFree(p)
-                root = folder.parent                   # ...\Packages\<name>: AC and what Windows put beside it
-                for top in (folder, root):
-                    if top.is_symlink() or getattr(os.path, "isjunction", lambda _: False)(str(top)):
-                        os.unlink(top)                 # a link where the folder should be: remove the link only
-                if folder.is_dir():
-                    shutil.rmtree(folder, ignore_errors=True)
-        finally:
-            FreeSid(psid)
+    if DeriveAppContainerSidFromAppContainerName(name, ctypes.byref(psid)) != 0:
+        return False
+    try:
+        p = wintypes.LPWSTR()
+        if GetAppContainerFolderPath(_sid_str(psid), ctypes.byref(p)) != 0:
+            return False                               # folder unknown: never let Windows delete blind (r2 N3)
+        folder = Path(p.value)
+        CoTaskMemFree(p)
+    finally:
+        FreeSid(psid)
+    isj = getattr(os.path, "isjunction", lambda _: False)
+    for top in (folder.parent, folder):                # the profile folder and its AC folder
+        if top.is_symlink() or isj(str(top)):
+            os.unlink(top)                             # a link where the folder should be: remove the link only
+    if folder.is_dir():
+        shutil.rmtree(folder, ignore_errors=True)
+    if folder.exists():
+        # something the task made could not be removed as a link or a file (it changed a list, or marked it). Windows'
+        # own profile delete is not trusted to stop at links, so the profile is kept (a leak, never a deletion
+        # outside); its record stays for sweep() to report and retry (review W3 r2 N3)
+        return False
     DeleteAppContainerProfile(name)
+    return True
 
 
 class _Record:
@@ -461,29 +475,35 @@ class _Record:
     records nobody holds any more (Turtle crashed or was killed; review W3 r1 m5)."""
 
     def __init__(self, folder: Path, name: str):
-        folder.mkdir(parents=True, exist_ok=True)
+        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        os.chmod(folder, 0o700)
         self.path = folder / (name + ".jail")
         self.fd = os.open(self.path, os.O_RDWR | os.O_CREAT, 0o600)
         msvcrt.locking(self.fd, msvcrt.LK_NBLCK, 1)
 
-    def release(self) -> None:
+    def release(self, remove: bool = True) -> None:
         try:
             msvcrt.locking(self.fd, msvcrt.LK_UNLCK, 1)
         except OSError:
             pass
         os.close(self.fd)
-        try:
-            os.unlink(self.path)
-        except OSError:
-            pass
+        if remove:
+            try:
+                os.unlink(self.path)
+            except OSError:
+                pass
 
 
 def sweep(records: str | os.PathLike) -> list[str]:
-    """Remove the profiles of jails whose Turtle is gone (their record is no longer locked). Returns their names."""
+    """Remove the profiles of jails whose Turtle is gone (their record is no longer locked). Returns the names
+    removed; a profile that could not be emptied safely keeps its record (reported again next time). The records
+    folder must be private to Turtle (an owner-only list): sweep acts on what it finds there."""
     out = []
     folder = Path(records)
     if not folder.is_dir():
         return out
+    if os.stat(folder).st_mode & 0o077:               # lib/win reports 0o700 only for a private, own folder
+        raise OSError(f"jail records folder {folder} is not private")
     for rec in folder.glob("CoherentTurtle.*.jail"):
         try:
             fd = os.open(rec, os.O_RDWR)
@@ -495,14 +515,15 @@ def sweep(records: str | os.PathLike) -> list[str]:
             os.close(fd)                               # held: that jail is alive
             continue
         name = rec.name[:-len(".jail")]
-        remove_profile(name)
+        gone = remove_profile(name)
         msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
         os.close(fd)
-        try:
-            os.unlink(rec)
-        except OSError:
-            pass
-        out.append(name)
+        if gone:
+            try:
+                os.unlink(rec)
+            except OSError:
+                pass
+            out.append(name)
     return out
 
 
@@ -671,33 +692,21 @@ class Jail:
         return self.job.pids()
 
     def suspend(self) -> None:
-        """Freeze every process in the job. Passes repeat until one finds no process it has not frozen yet (a child
-        started during a pass is caught by the next), and a pid is frozen only after its handle is confirmed to be in
-        THIS job (Windows reuses a freed pid at once: never freeze one of the person's programs; review W3 r1 M2)."""
-        done: set = set()
-        for _ in range(50):
-            new = [p for p in self.pids() if p not in done]
-            if not new:
-                return
-            for pid in new:
-                done.add(pid)
-                self._in_job(pid, NtSuspendProcess)
-        raise OSError("the task kept starting processes while being paused")
+        """Freeze the whole job at once (JobObjectFreezeInformation, what Windows itself uses to suspend apps): no
+        process of the job runs, so none can resume another (review W3 r2 N2: per-process suspend can be undone by two
+        processes resuming each other), and a process started later is frozen too."""
+        self._freeze(True)
 
     def resume(self) -> None:
-        for pid in self.pids():
-            self._in_job(pid, NtResumeProcess)
+        self._freeze(False)
 
-    def _in_job(self, pid: int, fn) -> None:
-        h = winjobs.OpenProcess(0x0800 | 0x1000, False, pid)              # SUSPEND_RESUME | QUERY_LIMITED
-        if not h:
-            return
-        try:
-            inside = wintypes.BOOL()
-            if winjobs.IsProcessInJob(h, self.job.h, ctypes.byref(inside)) and inside.value:
-                fn(h)
-        finally:
-            winjobs.CloseHandle(h)
+    def _freeze(self, on: bool) -> None:
+        info = (ctypes.c_ubyte * 16)()                 # JOBOBJECT_FREEZE_INFORMATION
+        info[0] = 0x1                                  # Flags.FreezeOperation
+        info[4] = 1 if on else 0                       # Freeze
+        st = NtSetInformationJobObject(self.job.h, 18, info, 16)
+        if st != 0:
+            raise OSError(f"job freeze 0x{st & 0xffffffff:08x}")
 
     def terminate(self, code: int = 1) -> None:
         self.job.terminate(code)
@@ -724,7 +733,8 @@ class Jail:
                pool: int = 4, timeout: float = 30, log=None) -> dict[int, int]:
         """Start the relay inside the jail. forwards: {outside port: inside port or 0}; returns {outside: inside}.
         reverse=True lets expose() reach the task's servers. python: an interpreter the container may run (kit)."""
-        spec = {"forward": [], "reverse": None, "ready": os.path.join(self.temp, f"relay-{secrets.token_hex(4)}.json")}
+        spec = {"forward": [], "reverse": None, "ready": os.path.join(self.temp, f"relay-{secrets.token_hex(4)}.json"),
+                "server_pid": os.getpid()}        # the relay talks only to pipe instances Turtle itself made (m-D)
         mapping = {}
         for out_port, in_port in (forwards or {}).items():
             name = self._pipe_name("f")
@@ -735,7 +745,7 @@ class Jail:
             mapping[out_port] = in_port
         if reverse:
             self._reverse_pipe = self._pipe_name("r")
-            self._servers.append(_PipeServer(self._reverse_pipe, self.sid, self._idle.put, self._client_in_jail))
+            self._servers.append(_PipeServer(self._reverse_pipe, self.sid, self._park, self._client_in_jail))
             spec["reverse"] = {"pipe": self._reverse_pipe, "pool": pool}
         spec_path = os.path.join(self.temp, f"relay-{secrets.token_hex(4)}.spec.json")
         with open(spec_path, "w", encoding="utf-8") as f:
@@ -766,6 +776,12 @@ class Jail:
             pipe.close()
             return
         jailrelay.pump(c, pipe)
+
+    def _park(self, pipe) -> None:
+        if self.closed:
+            pipe.close()                               # arrived after close (m-G)
+        else:
+            self._idle.put(pipe)
 
     def expose(self, inside_port: int) -> int:
         """A 127.0.0.1 port outside that reaches the task's server on inside_port (bridge(reverse=True) first)."""
@@ -831,12 +847,13 @@ class Jail:
             for c in self._capsids:
                 LocalFree(c)
             self._capsids = []
+            removed = True
             if self._psid:
-                remove_profile(self.name)
+                removed = remove_profile(self.name)
                 FreeSid(self._psid)
                 self._psid = None
             if self._record:
-                self._record.release()
+                self._record.release(remove=removed)   # kept (unlocked) if the profile could not be removed
 
     def __enter__(self):
         return self

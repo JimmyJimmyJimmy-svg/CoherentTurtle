@@ -74,7 +74,7 @@ jobs:
           # the self-test is printed, not gated here: on Windows it refuses (fail closed) while a known-open probe gets
           # through, and `attack` judges it itself (only listed known-open probes may pass; --strict for releases)
           & $env:PINNED_PY -B core/turtle/confine.py selftest
-          & $env:PINNED_PY -B core/turtle/confine.py attack --out "$env:RUNNER_TEMP/attack.json"
+          & $env:PINNED_PY -B core/turtle/confine.py attack --measure --out "$env:RUNNER_TEMP/attack.json"
           $at = $LASTEXITCODE
           if (Test-Path "$env:RUNNER_TEMP/attack.json") { Get-Content "$env:RUNNER_TEMP/attack.json" }
           exit $at

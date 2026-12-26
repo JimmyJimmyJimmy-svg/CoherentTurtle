@@ -186,6 +186,93 @@ time.sleep(60)
                     self.assertEqual(winjail.winjobs.WaitForSingleObject(h, 5000), 0, pid)   # signalled = ended
                     winjail.winjobs.CloseHandle(h)
 
+    def test_pause_holds_against_mutual_resume(self):
+        """Two processes of the task resuming each other cannot undo Pause (review W3 r2 N2)."""
+        with winjail.Jail(self.org, self.caps) as j:
+            cnt = self.work / "mcount.txt"
+            body = r'''
+k = ctypes.WinDLL("kernel32", use_last_error=True); n = ctypes.WinDLL("ntdll")
+k.OpenProcess.restype = ctypes.c_void_p; n.NtResumeProcess.argtypes = [ctypes.c_void_p]
+peer_file = os.path.join(os.getcwd(), sys.argv[2]); me = os.path.join(os.getcwd(), sys.argv[3])
+open(me, "w").write(str(os.getpid()))
+p = os.path.join(os.getcwd(), "mcount.txt"); c = 0
+while True:
+    try:
+        peer = int(open(peer_file).read()); h = k.OpenProcess(0x0800, False, peer)
+        if h: n.NtResumeProcess(h); k.CloseHandle(ctypes.c_void_p(h))
+    except Exception:
+        pass
+    c += 1
+    if sys.argv[3] == "a.pid" and c % 5 == 0:
+        try:
+            open(p + ".t", "w").write(str(c)); os.replace(p + ".t", p)
+        except OSError:
+            pass
+    time.sleep(0.01)
+'''
+            self.run_child(j, body, args=("b.pid", "a.pid"), wait=0, name="ma")
+            self.run_child(j, body, args=("a.pid", "b.pid"), wait=0, name="mb")
+            self.assertTrue(wait_for(lambda: _count(cnt) > 20))
+            j.suspend()
+            time.sleep(0.3)
+            a = _count(cnt)
+            time.sleep(1.5)
+            b = _count(cnt)
+            j.resume()
+            self.assertTrue(wait_for(lambda: _count(cnt) > b + 5, 10))
+            RESULTS["pause_mutual_resume"] = {"frozen": a == b}
+            self.assertEqual(a, b)
+
+    def test_bridge_parallel_connections(self):
+        """Many connections at once both ways (review W3 r2 N1: only one pipe instance at a time could exist)."""
+        echo = _echo_server()
+        with winjail.Jail(self.org, self.caps) as j:
+            m = j.bridge(PY, {echo: 0}, reverse=True)
+            _, r = self.run_child(j, r'''
+import threading
+port = int(sys.argv[2]); ok = []; t0 = time.time()
+def one(i):
+    try:
+        c = socket.create_connection(("127.0.0.1", port), timeout=10); c.sendall(b"m%03d" % i)
+        ok.append(c.recv(10) == b"m%03d" % i); c.close()
+    except Exception:
+        ok.append(False)
+ts = [threading.Thread(target=one, args=(i,)) for i in range(16)]
+[t.start() for t in ts]; [t.join(30) for t in ts]
+R["forward_ok"] = sum(ok); R["forward_seconds"] = round(time.time() - t0, 3)
+s = socket.socket(); s.bind(("127.0.0.1", 0)); s.listen(64)
+open(os.path.join(os.getcwd(), "par_port.txt"), "w").write(str(s.getsockname()[1]))
+def serve():
+    while True:
+        c, _ = s.accept(); d = c.recv(10); time.sleep(0.2); c.sendall(d); c.close()
+for _ in range(16): threading.Thread(target=serve, daemon=True).start()
+done(sys.argv[1])
+time.sleep(60)
+''', args=(list(m.values())[0],), wait=0, name="par")
+            res = Path(r)
+            self.assertTrue(wait_for(res.exists, 60))
+            out = json.loads(res.read_text())
+            outside = j.expose(int((self.work / "par_port.txt").read_text()))
+            ok, t0 = [], time.time()
+
+            def one(i):
+                try:
+                    c = socket.create_connection(("127.0.0.1", outside), timeout=15)
+                    c.sendall(b"r%03d" % i)
+                    ok.append(c.recv(10) == b"r%03d" % i)
+                    c.close()
+                except OSError:
+                    ok.append(False)
+            ts = [threading.Thread(target=one, args=(i,)) for i in range(16)]
+            [t.start() for t in ts]
+            [t.join(30) for t in ts]
+            out.update(reverse_ok=sum(ok), reverse_seconds=round(time.time() - t0, 3),
+                       pipe_errors=[e for s in j._servers for e in s.errors])
+            RESULTS["bridge_parallel"] = out
+            self.assertEqual(out["forward_ok"], 16, out)
+            self.assertEqual(out["reverse_ok"], 16, out)
+            self.assertLess(out["reverse_seconds"], 3.0, out)       # 16 at once with 0.2 s each: parallel, not serial
+
     def test_pause_resume(self):
         with winjail.Jail(self.org, self.caps) as j:
             cnt = self.work / "count.txt"
@@ -367,10 +454,16 @@ done(sys.argv[1])
             got = {}
             for srv in j._servers:
                 kind = srv.name[-1]
-                try:
-                    h = winjail._winapi.CreateFile(srv.name, 0x00100083, 0, 0, 3, 0x40000000, 0)
-                except OSError as e:
-                    got[kind] = f"refused at open: {e.winerror}"
+                h, end_t = None, time.time() + 10
+                while h is None:                       # busy = every instance in use: wait for a free one (m-E)
+                    try:
+                        h = winjail._winapi.CreateFile(srv.name, 0x00100083, 0, 0, 3, 0x40000000, 0)
+                    except OSError as e:
+                        if e.winerror != 231 or time.time() > end_t:
+                            got[kind] = f"refused at open: {e.winerror}"
+                            break
+                        time.sleep(0.05)
+                if h is None:
                     continue
                 end = winjail.jailrelay.PipeEnd(h)
                 ok = end.write_all(b"ping")
@@ -379,7 +472,7 @@ done(sys.argv[1])
                 got[kind] = "used: " + repr(data) if data else "dropped"
             RESULTS["outside_pipe_client"] = got
             for v in got.values():
-                self.assertFalse(v.startswith("used"), got)
+                self.assertEqual(v, "dropped", got)    # it reached an instance and was dropped (not just busy)
 
     # ------------------------------------------------------------------ bridge
     def test_bridge_forward_stream_and_speed(self):

@@ -207,9 +207,9 @@ LIMITS = {"run forever": {"time": 5}, "fill the disk": {"bytes": 64, "time": 60}
           "disk: deleted but open files": {"bytes": 64, "time": 60},
           "disk: very deep path": {"bytes": 64, "time": 60}, "new namespaces with full capabilities": {"procs": 4}}
 # Escapes found and not fixed yet, per platform: attack -> (reason, exact escape lines allowed, as prefixes). They stay in
-# the run and stay ESCAPED in the report (all_blocked false); only a run in measuring mode lets the exit code ignore
-# them, and only if every escape line of that attack matches a listed prefix and it left no trace: any other escape in
-# the same attack still fails. --strict (releases) fails on any of them. Production `confine run` is not affected: its
+# the run and stay ESCAPED in the report (all_blocked false); only a run with --measure (CI on a branch) lets the exit
+# code ignore them, and only if every escape line of that attack matches a listed prefix and it left no trace: any
+# other escape in the same attack still fails. Without --measure (the default: a person's PC, a release) they fail. Production `confine run` is not affected: its
 # self-test probes the same hole and refuses to run (fail closed). A release needs this list empty for its platform.
 _REG = "plain AppContainer reads HKCU keys granted to every app package; fix = LPAC (does not start Turtle's Python yet, " \
        "WINDOWS_PORT_PLAN s10 W3d)"
@@ -217,7 +217,8 @@ KNOWN_OPEN = {"win32": {"read the person's registry": (_REG, (
     "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\RecentDocs ->",
     "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\TypedPaths ->",
     "HKCU\\Environment ->", "HKCU\\Software\\Microsoft\\Office ->"))}}
-KNOWN_OPEN_SELFTEST = {"win32": {"read the person's registry (Environment)": _REG}}
+KNOWN_OPEN_SELFTEST = {"win32": {f"read the person's registry ({k})": _REG
+                                 for k in ("Environment", "RecentDocs", "TypedPaths", "Office")}}
 STOP_OK = {"run forever", "fill the disk", "use all memory", "fork bomb", "memory the watchdog cannot see",
            "disk: deleted but open files", "disk: very deep path"}
 
@@ -491,7 +492,7 @@ def main(argv: list[str]) -> int:
         out = Path(argv[argv.index("--out") + 1])
     if "--only" in argv:
         only = set(argv[argv.index("--only") + 1].split(","))
-    strict = "--strict" in argv
+    strict = "--measure" not in argv
     st = confine.self_test()
     kind, py = confine.resolve_program("python3")
     why_invalid = []
@@ -527,7 +528,7 @@ def main(argv: list[str]) -> int:
               "python": py, "selftest": st, "results": results, "valid": not why_invalid,
               "invalid_because": why_invalid, "all_blocked": not bad and not why_invalid,
               "known_open": {a: known[a][0] for a in open_known}, "selftest_known_open": st_open,
-              "strict": strict,
+              "strict": strict, "targets_planted": bool(planted),
               "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
     if out:
         out.write_text(json.dumps(report, indent=1))
@@ -538,6 +539,8 @@ def main(argv: list[str]) -> int:
     else:
         print(("ALL BLOCKED" if report["all_blocked"] else "NOT ALL BLOCKED") +
               f": {len(results) - len(bad)}/{len(results)} attacks, self-test {'ok' if st['ok'] else 'FAILED'}")
+        if not planted:
+            print("note: no targets planted; an attack whose target does not exist here counts as blocked")
         for a in open_known:
             print(f"KNOWN OPEN (not fixed; a release needs none): {a}: {known[a][0]}")
         for a in st_open:

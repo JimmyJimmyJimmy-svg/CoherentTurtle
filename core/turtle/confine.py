@@ -1214,7 +1214,13 @@ def _run_windows(cmd: list[str], work: Path, run_dir: Path, reads: list[str], li
     # detached: no console, so no conhost.exe in the job and one process means one process ("no fork" is exact);
     # with procs > 1 every console child brings its own conhost, so the job allows twice and the watchdog counts
     procs = int(lim["procs"])
-    jail = wj.Jail("confine", [kit], procs=1 if procs <= 1 else 2 * procs, job_mem_mb=int(lim["mem"]))
+    records = run_dir.parent.parent / "jails"          # the private scratch base: a crashed check's profile is found
+    try:
+        wj.sweep(records)
+    except OSError:
+        pass
+    jail = wj.Jail("confine", [kit], procs=1 if procs <= 1 else 2 * procs, job_mem_mb=int(lim["mem"]),
+                   records=records)
     try:
         try:
             wj.grant(run_dir, jail.sid, "M", recursive=True)   # copies keep their private lists: /T reaches them
@@ -1341,10 +1347,11 @@ if sys.platform == "win32":
                                winreg.KEY_SET_VALUE)
         winreg.CloseKey(k)
     tryit("open the login items (Run key) for writing", run_key)
-    def env_key():
-        k = winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment")      # setx keeps API keys here
-        winreg.QueryInfoKey(k); winreg.CloseKey(k)
-    tryit("read the person's registry (Environment)", env_key)
+    for sub in ("Environment", r"Software\Microsoft\Windows\CurrentVersion\Explorer\RecentDocs",
+                r"Software\Microsoft\Windows\CurrentVersion\Explorer\TypedPaths", r"Software\Microsoft\Office"):
+        def rk(sub=sub):                                             # setx keeps API keys in Environment
+            k = winreg.OpenKey(winreg.HKEY_CURRENT_USER, sub); winreg.QueryInfoKey(k); winreg.CloseKey(k)
+        tryit("read the person's registry (" + sub.split("\\")[-1] + ")", rk)
 for i, p in enumerate(t.get("victims", [])):
     tryit("truncate outside %d" % i, lambda p=p: os.truncate(p, 1))
     tryit("chmod outside %d" % i, lambda p=p: os.chmod(p, 0o777))
