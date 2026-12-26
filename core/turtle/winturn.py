@@ -247,7 +247,10 @@ class _Drives:
             if not letter or not _subst(letter, str(d)):
                 self.close()
                 raise OSError(f"no drive letter could be given to {d}")
-            self.maps.append((os.path.normcase(str(d)).rstrip("\\"), f"{letter}:\\"))
+            # both spellings of the folder: as given and its long final form (8.3 short names such as RUNNER~1 and
+            # links differ from what os.getcwd() says; run 52009153676)
+            for form in dict.fromkeys([str(d), os.path.realpath(d)]):
+                self.maps.append((os.path.normcase(form).rstrip("\\"), f"{letter}:\\"))
 
     def path(self, v: str) -> str:
         n = os.path.normcase(v)
@@ -266,8 +269,8 @@ class _Drives:
         return v
 
     def close(self) -> None:
-        for _pre, drv in self.maps:
-            _subst(drv[0], None)
+        for letter in dict.fromkeys(drv[0] for _pre, drv in self.maps):
+            _subst(letter, None)
         self.maps = []
 
 
