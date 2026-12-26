@@ -407,15 +407,20 @@ ById(tw, "artifact-a3")?.Click(true);
 Rec("Artifacts: a program file is shown in File Explorer, never run", WaitRan(4, "(app)", "reveal", @"C:\turtle-sample\out\setup.exe"), "");
 
 // a menu item clicked while its menu is still opening takes the hover, not the click: wait, and click again if open
-AutomationElement? MenuPick(string moreId, string itemId)
+AutomationElement? MenuPick(string moreId, string itemId, string? opensDialog = null)
 {
     ById(tw, moreId)?.Click(true);
     var item = Wait(() => desktop.FindFirstDescendant(cf => cf.ByAutomationId(itemId)), 4);
     if (item == null) return null;
     Thread.Sleep(500);
+    int before = Commands().Count;
     item.Click(true);
-    Thread.Sleep(700);
-    if (desktop.FindFirstDescendant(cf => cf.ByAutomationId(itemId)) is { IsOffscreen: false } still) still.Click(true);
+    Thread.Sleep(900);
+    // again only when the first click did nothing (no command, no question) and the menu is still fully there: a
+    // second click on a menu that is fading out could land on the card under it (review r2 N6)
+    if (Commands().Count == before && (opensDialog == null || DialogNamed(opensDialog) == null)
+        && desktop.FindFirstDescendant(cf => cf.ByAutomationId(itemId)) is { IsOffscreen: false } still)
+        still.Click(true);
     return item;
 }
 AutomationElement? DialogNamed(string name) => tw.FindFirstDescendant(cf => cf.ByName(name).And(cf.ByControlType(ControlType.Window)))
@@ -439,14 +444,14 @@ Rec("Artifacts: a click on a received card shows Details (never opens it); the n
 if (det != null) { Thread.Sleep(400); Shot(tw, "artifact-details"); DialogButton(det, "Close")?.Click(true); }
 NoDialogLeft("Details: Holiday photo");
 Thread.Sleep(800);
-MenuPick("more-a5", "act-delete-a5");
+MenuPick("more-a5", "act-delete-a5", "Delete Holiday photo?");
 var delQ = Wait(() => DialogNamed("Delete Holiday photo?"), 5);
 if (delQ != null) DialogButton(delQ, "Cancel")?.Click(true);
 bool closedQ = WaitTrue(() => DialogNamed("Delete Holiday photo?") == null, 4);
 NoDialogLeft("Delete Holiday photo?");
 bool keptA5 = !Commands().Any(c => c.Length > 2 && c[1] == "received");
 Thread.Sleep(1200);                                       // a dialog takes clicks for a moment after Cancel (W6a)
-MenuPick("more-a5", "act-delete-a5");
+MenuPick("more-a5", "act-delete-a5", "Delete Holiday photo?");
 var delQ2 = Wait(() => DialogNamed("Delete Holiday photo?"), 5);
 if (delQ2 != null) { Thread.Sleep(400); DialogButton(delQ2, "Delete")?.Click(true); }
 bool deleted = WaitRan(5, "turtle", "received", "delete", "a5", "--json");

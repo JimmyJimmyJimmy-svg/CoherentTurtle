@@ -1222,13 +1222,9 @@ internal sealed class TurtleWindow : Window
         if (ArtifactText.Thumbnail(a, m.Config.OrganismPath, System.IO.Path.DirectorySeparatorChar) && !m.Preview && a.Path is string ip0
             && SafeOwnFile(ip0) is string ip)
         {
-            try
-            {
-                var bmp = new BitmapImage { DecodePixelWidth = 320 };
-                bmp.UriSource = new Uri(ip);
-                pic.Children.Add(new Image { Source = bmp, Stretch = Stretch.UniformToFill });
-            }
-            catch (UriFormatException) { }
+            var img = new Image { Stretch = Stretch.UniformToFill };
+            pic.Children.Add(img);
+            _ = ShowOwnPicture(img, ip);
         }
         if (pic.Children.Count == 0)
             pic.Children.Add(new FontIcon { Glyph = ArtifactText.Glyph(a.ShownKind), FontSize = 28, Foreground = Res(a.IsThere ? "AccentTextFillColorPrimaryBrush" : "TextFillColorSecondaryBrush") });
@@ -1324,7 +1320,59 @@ internal sealed class TurtleWindow : Window
     /// The picture file a card may draw: inside Turtle's folder once resolved (no "..", no other drive), on this PC, and
     /// with no link anywhere from Turtle's folder down (a link could lead to another computer and send the Windows
     /// login, or outside the folder: review W6b-2a M1). Null = draw the kind instead.
+    readonly Dictionary<string, (DateTime At, string? Ok)> safeFiles = new();
+
     string? SafeOwnFile(string path)
+    {
+        // checked once a minute per path, not on every redraw (review r2 N4)
+        if (safeFiles.TryGetValue(path, out var hit) && DateTime.UtcNow - hit.At < TimeSpan.FromMinutes(1)) return hit.Ok;
+        var ok = CheckOwnFile(path);
+        if (safeFiles.Count > 500) safeFiles.Clear();
+        safeFiles[path] = (DateTime.UtcNow, ok);
+        return ok;
+    }
+
+    /// Reads the picture through a handle that does not follow a link at the file itself, checks where the handle
+    /// really is (inside Turtle's folder, on this PC), and only then decodes the bytes: a folder swapped for a link
+    /// after the check cannot lead the picture elsewhere unseen (review r2 N4). Pictures over 20 MB are not drawn.
+    async Task ShowOwnPicture(Image img, string full)
+    {
+        var root = m.Config.OrganismPath is string own ? System.IO.Path.TrimEndingDirectorySeparator(System.IO.Path.GetFullPath(own)) : null;
+        if (root == null) return;
+        var bytes = await Task.Run(() => ReadOwnPicture(full, root));
+        if (bytes == null) return;
+        try
+        {
+            var bmp = new BitmapImage { DecodePixelWidth = 320 };
+            using var ms = new MemoryStream(bytes);
+            await bmp.SetSourceAsync(ms.AsRandomAccessStream());
+            img.Source = bmp;
+        }
+        catch (Exception e) when (e is System.Runtime.InteropServices.COMException or ArgumentException or IOException) { }
+    }
+
+    static byte[]? ReadOwnPicture(string full, string root)
+    {
+        using var h = Native.CreateFileW(full, Native.GENERIC_READ, Native.FILE_SHARE_READ, IntPtr.Zero, Native.OPEN_EXISTING,
+            Native.FILE_FLAG_OPEN_REPARSE_POINT | Native.FILE_FLAG_SEQUENTIAL_SCAN, IntPtr.Zero);
+        if (h.IsInvalid) return null;
+        if (!Native.GetFileInformationByHandleEx(h, 9, out var tag, (uint)System.Runtime.InteropServices.Marshal.SizeOf<Native.FILE_ATTRIBUTE_TAG_INFO>())
+            || (tag.FileAttributes & Native.FILE_ATTRIBUTE_REPARSE_POINT) != 0) return null;
+        var buf = new char[1024];
+        uint n = Native.GetFinalPathNameByHandleW(h, buf, (uint)buf.Length, 0);
+        if (n == 0 || n >= buf.Length) return null;
+        var final = new string(buf, 0, (int)n);
+        if (final.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase) || !final.StartsWith(@"\\?\", StringComparison.Ordinal)) return null;
+        final = final[4..];
+        if (!final.StartsWith(root + System.IO.Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)) return null;
+        using var fs = new FileStream(h, FileAccess.Read);
+        if (fs.Length > 20_000_000) return null;
+        var data = new byte[fs.Length];
+        fs.ReadExactly(data);
+        return data;
+    }
+
+    string? CheckOwnFile(string path)
     {
         try
         {

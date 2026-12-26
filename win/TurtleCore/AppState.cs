@@ -41,7 +41,7 @@ public sealed class AppState
     [JsonPropertyName("dna")] public JsonElement? Dna { get; set; }
 
     public static AppState Decode(string json) =>
-        JsonSerializer.Deserialize<AppState>(json, Json.Options) ?? throw new JsonException("null app-state");
+        JsonSerializer.Deserialize<AppState>(Json.Clean(json), Json.Options) ?? throw new JsonException("null app-state");
 
     public sealed class RosterEntry
     {
@@ -287,8 +287,34 @@ internal sealed class SafetyConverter : JsonConverter<Safety>
     }
 }
 
-internal static class Json
+public static class Json
 {
+    /// The toolkit's JSON with every unpaired UTF-16 half (`\ud800`, which Python's json writes for a file name
+    /// Windows allows) replaced by U+FFFD before parsing: System.Text.Json would otherwise throw for the whole answer
+    /// (review W6b-2a B1, r2 N2). Paired halves and escaped backslashes are left as they are.
+    public static string Clean(string s)
+    {
+        if (s.IndexOf("\\u", StringComparison.OrdinalIgnoreCase) < 0) return s;
+        var b = new System.Text.StringBuilder(s.Length);
+        static int Hex(string t, int at) =>
+            at + 4 <= t.Length && int.TryParse(t.AsSpan(at, 4), System.Globalization.NumberStyles.AllowHexSpecifier, null, out var v) ? v : -1;
+        for (int i = 0; i < s.Length;)
+        {
+            if (s[i] != '\\' || i + 1 >= s.Length) { b.Append(s[i]); i++; continue; }
+            if (s[i + 1] != 'u') { b.Append(s, i, 2); i += 2; continue; }      // \\, \", \n ...: kept whole
+            int c = Hex(s, i + 2);
+            if (c >= 0xD800 && c <= 0xDBFF && i + 12 <= s.Length && s[i + 6] == '\\' && s[i + 7] == 'u'
+                && Hex(s, i + 8) is int lo && lo >= 0xDC00 && lo <= 0xDFFF)
+            {
+                b.Append(s, i, 12); i += 12; continue;
+            }
+            if (c >= 0xD800 && c <= 0xDFFF) { b.Append("\\ufffd"); i += 6; continue; }
+            int n = Math.Min(6, s.Length - i);
+            b.Append(s, i, n); i += n;
+        }
+        return b.ToString();
+    }
+
     public static readonly JsonSerializerOptions Options = new()
     {
         // like Swift's JSONDecoder: names exactly as the toolkit prints them, unknown fields ignored

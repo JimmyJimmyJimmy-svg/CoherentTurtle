@@ -102,9 +102,15 @@ public sealed class ArtifactList
 
     public static ArtifactList? Parse(string json)
     {
-        JsonNode? n;
-        try { n = JsonNode.Parse(json); } catch (Exception e) when (e is JsonException or InvalidOperationException) { return null; }
-        if (n is not JsonObject o) return null;
+        // a repeated key makes JsonObject's indexer throw ArgumentException (review r2 N1): the answer is then unreadable,
+        // never a crash
+        try { return Read(json); }
+        catch (Exception e) when (e is JsonException or InvalidOperationException or ArgumentException) { return null; }
+    }
+
+    static ArtifactList? Read(string json)
+    {
+        if (JsonNode.Parse(Json.Clean(json)) is not JsonObject o) return null;
         var l = new ArtifactList();
         if (o["total"] is JsonValue t)
         {
@@ -340,5 +346,6 @@ public static class ArtifactText
     public const string GoneShareWhy = "It is no longer there, so it can't be shared.";
 
     /// Share on a card: off with its reason for what safe mode made or what is gone (Share.cardShare).
-    public static string? ShareOffWhy(Artifact a) => a.IsHeld ? HeldShareWhy : !a.IsThere ? GoneShareWhy : null;
+    public static string? ShareOffWhy(Artifact a) => a.IsHeld ? HeldShareWhy : !a.IsThere ? GoneShareWhy
+        : a.Unknown ? "Turtle keeps this item apart, so it can't be shared." : null;
 }

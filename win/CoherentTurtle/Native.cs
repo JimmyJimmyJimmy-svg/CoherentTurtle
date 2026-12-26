@@ -127,6 +127,26 @@ internal static class Native
     [DllImport("ole32.dll")] public static extern void CoTaskMemFree(IntPtr pv);
     public const int WM_NULL = 0x0000;
 
+    // ---- reading a card's picture without following a link (TurtleWindow.ReadOwnPicture)
+    public const uint GENERIC_READ = 0x80000000, FILE_SHARE_READ = 1, OPEN_EXISTING = 3;
+    public const uint FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000, FILE_FLAG_SEQUENTIAL_SCAN = 0x08000000;
+    public const uint FILE_ATTRIBUTE_REPARSE_POINT = 0x400;
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct FILE_ATTRIBUTE_TAG_INFO { public uint FileAttributes; public uint ReparseTag; }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    public static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFileW(string name, uint access, uint share, IntPtr sa,
+        uint disposition, uint flags, IntPtr template);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern bool GetFileInformationByHandleEx(Microsoft.Win32.SafeHandles.SafeFileHandle h, int infoClass,
+        out FILE_ATTRIBUTE_TAG_INFO info, uint size);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    public static extern uint GetFinalPathNameByHandleW(Microsoft.Win32.SafeHandles.SafeFileHandle h,
+        [Out] char[] path, uint size, uint flags);
+
     public static int LowWord(IntPtr v) => (int)((long)v & 0xFFFF);
     public static int SignedLow(IntPtr v) => (short)((long)v & 0xFFFF);
     public static int SignedHigh(IntPtr v) => (short)(((long)v >> 16) & 0xFFFF);

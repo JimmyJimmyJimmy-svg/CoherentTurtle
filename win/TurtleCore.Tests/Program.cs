@@ -265,9 +265,12 @@ Check(m.ArtifactsNote == null && m.Artifacts!.Any(x => x.Path == @"C:\Users\a\re
 
 // 6f. a lone UTF-16 half in any text the toolkit prints never crashes the app (review W6b-2a B1)
 var lone = ArtifactList.Parse("{\"artifacts\": [{\"id\": \"x\", \"title\": \"a\\ud800b\", \"kind\": \"image\"}, {\"id\": \"y\"}]}");
-Check(lone != null && lone.Artifacts.Count == 2 && lone.Artifacts[0].Title == null && lone.Artifacts[0].Kind == "image",
-      "a title with a lone surrogate is unreadable (null), the row and the list are kept");
-Check(LiveState.Parse("{\"running\": true, \"asked\": \"\\udc00\"}") == null, "Watch: an unreadable live answer is 'cannot read', not a crash");
+Check(lone != null && lone.Artifacts.Count == 2 && lone.Artifacts[0].Title == "a\uFFFDb" && lone.Artifacts[0].Kind == "image",
+      "a lone surrogate in a title becomes U+FFFD; the row and the list are kept");
+Check(LiveState.Parse("{\"running\": true, \"asked\": \"\\udc00\"}")?.Asked == "\uFFFD", "Watch: a lone half in the live answer is shown as U+FFFD, the rest still read");
+Check(Json.Clean("\"\\\\ud800 \\ud83d\\udc22 \\ud800\\u0041\"") == "\"\\\\ud800 \\ud83d\\udc22 \\ufffd\\u0041\"",
+      "Clean keeps an escaped backslash before u, a paired emoji, and repairs only the lone half");
+Check(ArtifactList.Parse("{\"artifacts\": [{\"id\": \"x\", \"id\": \"y\"}]}") == null, "a repeated key: the list is unreadable, not a crash");
 var badReply = Toolkit.DecodeReply<Toolkit.ArtifactReply>(new CommandResult(0, "{\"ok\": \"\\ud800\"}", "", false));
 Check(badReply.Value == null, "a reply with a lone surrogate decodes to nothing, no exception");
 var odd = Artifact.From(System.Text.Json.Nodes.JsonNode.Parse("{\"id\": \"z\", \"origin\": \"Shared\", \"path\": \"C:/x.png\"}"));

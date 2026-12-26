@@ -70,8 +70,8 @@ public sealed class LiveState
     /// Swift's JSONDecoder on the whole of stdout (Toolkit.swift live()): null when it is not one JSON object.
     public static LiveState? Parse(string json)
     {
-        try { return JsonSerializer.Deserialize<LiveState>(json, Json.Options); }
-        catch (Exception e) when (e is JsonException or InvalidOperationException) { return null; }
+        try { return JsonSerializer.Deserialize<LiveState>(Json.Clean(json), Json.Options); }
+        catch (JsonException) { return null; }
     }
 }
 
