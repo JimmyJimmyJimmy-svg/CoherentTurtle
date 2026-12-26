@@ -51,6 +51,10 @@ adv.OpenProcessToken.argtypes = [H, D, ctypes.POINTER(H)]
 adv.CreateRestrictedToken.argtypes = [H, D, D, P, D, P, D, P, ctypes.POINTER(H)]
 adv.SetTokenInformation.argtypes = [H, ctypes.c_int, P, D]
 adv.CreateProcessAsUserW.argtypes = [H, wintypes.LPCWSTR, P, P, P, B, D, P, wintypes.LPCWSTR, P, P]
+adv.GetNamedSecurityInfoW.argtypes = [wintypes.LPCWSTR, ctypes.c_int, D, P, P, ctypes.POINTER(P), P, ctypes.POINTER(P)]
+adv.SetNamedSecurityInfoW.argtypes = [wintypes.LPWSTR, ctypes.c_int, D, P, P, P, P]
+adv.ConvertSecurityDescriptorToStringSecurityDescriptorW.argtypes = [P, D, D, ctypes.POINTER(wintypes.LPWSTR), P]
+k32.LocalFree.argtypes = [P]
 
 
 def read_all(r: int, out: list) -> None:
@@ -144,6 +148,32 @@ def restricted_token(turn_sid: str):
     return new
 
 
+def add_ace(path: str, sid: str, rights: str = "0x1301bf") -> None:
+    """Add an inheritable allow entry for sid on a folder through the security API (icacls cannot name this SID).
+    0x1301bf = modify (read, write, execute, delete)."""
+    psd, pdacl = ctypes.c_void_p(), ctypes.c_void_p()
+    st = adv.GetNamedSecurityInfoW(path, 1, 4, None, None, ctypes.byref(pdacl), None, ctypes.byref(psd))
+    if st:
+        raise OSError(f"get security {st}")
+    s = wintypes.LPWSTR()
+    if not adv.ConvertSecurityDescriptorToStringSecurityDescriptorW(psd, 1, 4, ctypes.byref(s), None):
+        raise OSError("to sddl")
+    sddl = s.value
+    k32.LocalFree(s)
+    k32.LocalFree(psd)
+    head, _, rest = sddl.partition("(")
+    sddl = f"{head}(A;OICI;{rights};;;{sid})(" + rest if rest else f"{head}(A;OICI;{rights};;;{sid})"
+    sd = ctypes.c_void_p()
+    if not adv.ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, 1, ctypes.byref(sd), None):
+        raise OSError(f"from sddl {ctypes.get_last_error()}: {sddl}")
+    present, dacl, defaulted = wintypes.BOOL(), ctypes.c_void_p(), wintypes.BOOL()
+    adv.GetSecurityDescriptorDacl(sd, ctypes.byref(present), ctypes.byref(dacl), ctypes.byref(defaulted))
+    st = adv.SetNamedSecurityInfoW(path, 1, 4, None, None, dacl, None)
+    k32.LocalFree(sd)
+    if st:
+        raise OSError(f"set security {st}")
+
+
 def env_block(env: dict):
     s = "".join(f"{k}={v}\0" for k, v in sorted(env.items(), key=lambda kv: kv[0].upper())) + "\0"
     return ctypes.create_unicode_buffer(s, len(s))
@@ -221,8 +251,8 @@ def main() -> int:
         fd = os.open(second, os.O_CREAT | os.O_WRONLY | os.O_EXCL, 0o600)
         os.write(fd, b"s" * 32)
         os.close(fd)
-        wj.grant(org, turn_sid, "M")
-        wj.ensure_grant(KIT, turn_sid, "RX")
+        add_ace(str(org), turn_sid)
+        add_ace(str(KIT), turn_sid, "0x1200a9")          # read + execute
         target = "Coherent Turtle test/" + os.urandom(4).hex()
         winsecret.cred_put(target, b"sk-test")
         try:
