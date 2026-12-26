@@ -23,6 +23,14 @@
    Here signal 0 is the existence check POSIX means: ProcessLookupError if there is no such live process,
    PermissionError if it exists but may not be queried, else nothing. Every other signal keeps Python's behaviour.
 
+5. Process groups. The toolkit starts sessions, engines and servers in a new session (Popen start_new_session=True or
+   process_group=0) and ends the whole tree with os.killpg. Windows ignores start_new_session and has no killpg,
+   getpgid or setsid. Here such a Popen child is created suspended, put in its own group (winjobs.py: a named Job
+   Object that everything it starts joins too), then resumed, so nothing it runs is ever outside the group; if the group
+   cannot be made the child is ended and the Popen raises. process_group=N joins group N. os.killpg ends a group
+   (TerminateJobObject; there is no catchable SIGTERM on Windows), os.getpgid gives the innermost group (a process in
+   none is a group of one), os.setsid makes the calling process lead a new group, os.getpgrp = os.getpgid(0).
+
 Flags this module does not know are refused (EINVAL) on its own paths rather than dropped. Opens with none of
 O_NOFOLLOW / O_APPEND go to Python's own os.open (plus O_BINARY). Limits: O_TRUNC is a separate step after the checks
 (not atomic with the open); dir_fd with these flags raises NotImplementedError (fails closed).
@@ -218,10 +226,72 @@ if not hasattr(os, "O_NOFOLLOW"):
     os.open = _open
     os.kill = _kill
 
+    import subprocess
+    import winjobs
+
+    _orig_exec = subprocess.Popen._execute_child
+    _co = _orig_exec.__code__
+    _names = list(_co.co_varnames[1:_co.co_argcount])                          # parameter names without self
+    try:
+        _I_FLAGS = _names.index("creationflags")
+        _I_NEWSESS = _names.index("unused_start_new_session")
+        _I_PGROUP = _names.index("unused_process_group")
+    except ValueError:                       # another Python's layout: not patched, and check() refuses to start
+        _I_FLAGS = None
+
+    def _execute_child(self, *a):
+        a = list(a)
+        pg = a[_I_PGROUP]                         # Popen passes -1 for "not given"
+        if not a[_I_NEWSESS] and (pg is None or pg == -1):
+            return _orig_exec(self, *a)
+        join = None
+        if pg not in (None, -1, 0):
+            if pg < 0:
+                raise ValueError(f"process_group must be >= 0 (got {pg})")
+            join = winjobs.open_job(pg, winjobs.JOB_ASSIGN)
+            if not join:
+                raise ProcessLookupError(errno.ESRCH, "No such process group", pg)
+        a[_I_FLAGS] = (a[_I_FLAGS] or 0) | winjobs.CREATE_SUSPENDED | winjobs.CREATE_NEW_PROCESS_GROUP
+        try:
+            _orig_exec(self, *a)
+            try:
+                if join:
+                    if not winjobs.AssignProcessToJobObject(join, int(self._handle)):
+                        raise winjobs._err("join the process group")
+                else:
+                    winjobs.make_group(int(self._handle), self.pid)
+                winjobs.resume(int(self._handle))
+            except BaseException:
+                winjobs.TerminateProcess(int(self._handle), 1)       # never left running outside its group
+                raise
+        finally:
+            if join:
+                winjobs.CloseHandle(join)
+
+    def _getpgid(pid):
+        if pid != 0:
+            try:
+                _kill(pid, 0)
+            except PermissionError:
+                pass
+        return winjobs.pgid_of(pid)
+
+    def _setsid():
+        winjobs.setsid()
+
+    if _I_FLAGS is not None:
+        subprocess.Popen._execute_child = _execute_child
+    os.killpg = winjobs.killpg
+    os.getpgid = _getpgid
+    os.getpgrp = lambda: winjobs.pgid_of(0)
+    os.setsid = _setsid
+
 
 def check() -> None:
     """Toolkit entry gate (SW-11): on Windows the stand-ins must be loaded, or link and byte protections are off."""
     if os.name == "nt" and (getattr(os, "O_NOFOLLOW", 0) != _NOFOLLOW or os.open.__module__ != __name__
-                            or os.kill.__module__ != __name__):
+                            or os.kill.__module__ != __name__ or os.getpgid.__module__ != __name__
+                            or getattr(getattr(os, "killpg", None), "__module__", "") != "winjobs"
+                            or __import__("subprocess").Popen._execute_child.__module__ != __name__):
         raise SystemExit("the toolkit's Windows layer (lib/win/seedling_win.py) is not loaded: run the toolkit with its "
                          "own Python (.tools/python), which loads it at start")

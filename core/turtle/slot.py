@@ -241,10 +241,18 @@ def holder_path(root: Path) -> Path:
 
 
 class Slot:
-    """The held slot. fd is inheritable: pass it to the session (subprocess pass_fds=[slot.fd])."""
+    """The held slot. fd is inheritable: pass it to the session (subprocess pass_fds=slot.inherit)."""
 
     def __init__(self, root: Path, fd: int, who: str, turn: str):
         self.root, self.fd, self.who, self.turn = root, fd, who, turn
+
+    @property
+    def inherit(self) -> tuple:
+        """Descriptors the session inherits: the lock, so it stays held while an orphan session lives. Windows ends a
+        byte-range lock with the process that took it, whoever else holds the handle, so it cannot outlive the loop
+        there; the session gets none and an orphan is found by checks 2 and 3 (marker, registry; winproc reads the
+        marker from each process's parameter block)."""
+        return () if os.name == "nt" else (self.fd,)
 
     def release(self) -> None:
         if self.fd >= 0:
@@ -464,6 +472,9 @@ _GUARD = r"""
 import os, sys
 from pathlib import Path
 fd, kit, root, turn = int(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4]
+if os.name == "nt":                 # Windows passes the pipe's handle, not a descriptor number
+    import msvcrt
+    fd = msvcrt.open_osfhandle(fd, os.O_RDONLY)
 sys.path.insert(0, os.path.join(kit, "core", "turtle"))
 import slot                         # now: an app update may replace the bundle before the console dies
 got = b""
@@ -496,9 +507,16 @@ def _console_guard(root: Path, turn: str) -> "int | None":
     try:
         os.set_inheritable(rfd, True)
         env = {k: v for k, v in os.environ.items() if k != MARK}      # the watcher is never itself marked
-        w = subprocess.Popen([sys.executable, "-I", "-B", "-c", _GUARD, str(rfd), str(KIT), str(root), turn],
-                             pass_fds=(rfd,), env=env, start_new_session=True, stdin=subprocess.DEVNULL,
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True)
+        arg, kw = str(rfd), {"pass_fds": (rfd,)}
+        if os.name == "nt":             # no pass_fds on Windows: inherit exactly the pipe's handle
+            import msvcrt
+            h = msvcrt.get_osfhandle(rfd)
+            si = subprocess.STARTUPINFO()
+            si.lpAttributeList = {"handle_list": [h]}
+            arg, kw = str(h), {"startupinfo": si}
+        w = subprocess.Popen([sys.executable, "-I", "-B", "-c", _GUARD, arg, str(KIT), str(root), turn],
+                             env=env, start_new_session=True, stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True, **kw)
         import threading
         threading.Thread(target=w.wait, daemon=True).start()      # reaped when it ends: no zombie, no warning
     except Exception:

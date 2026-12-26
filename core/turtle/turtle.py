@@ -2387,7 +2387,7 @@ class Loop:
         except Exception:      # noqa: BLE001
             cur["served_owner"] = True
         immune.turn_started(root, tid, mid)
-        p = subprocess.Popen(spfx + cmd, env=env, pass_fds=(s.fd,), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        p = subprocess.Popen(spfx + cmd, env=env, pass_fds=s.inherit, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                              stdin=subprocess.DEVNULL, start_new_session=True, cwd=str(root))
         if self.lineage:
             self.lineage.add_group(p.pid)       # macOS: also what the session starts and leaves at once (D8)

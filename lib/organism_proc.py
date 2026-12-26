@@ -4,10 +4,11 @@ One interface, one backend per system:
   linux        reads /proc (the behaviour the Linux tests pin; unchanged from before this module existed)
   darwin       macOS: libproc and sysctl through ctypes (part of the system: no compiler, no developer tools), with
                the system's own ps / lsof / netstat / vm_stat / sysctl commands where a call is refused
+  windows      Windows: lib/win/winproc.py (Toolhelp, process parameter blocks, Job Object groups from winjobs.py)
   ps           any other system: ps only (no environment, no working directory)
   darwin-emu   tests on Linux only: the darwin backend's code (record layouts, parsing, every caller above it), fed
                with macOS-shaped records built from /proc. It checks everything but the system calls themselves.
-ORGANISM_PROC_BACKEND=linux|darwin|darwin-emu|ps forces one (default: picked from the system).
+ORGANISM_PROC_BACKEND=linux|darwin|darwin-emu|windows|ps forces one (default: picked from the system).
 
   procs(all_users=False)   {pid: {pid, ppid, pgid, uid, state, argv}} (state "Z" = exited, not yet reaped). On macOS
                            all_users still lists only this user's processes (the kernel answers nothing else)
@@ -38,8 +39,10 @@ ME = os.getuid() if hasattr(os, "getuid") else None   # Windows: no uids (proces
 
 def _pick() -> str:
     b = os.environ.get("ORGANISM_PROC_BACKEND", "")
-    if b in ("linux", "darwin", "darwin-emu", "ps"):
+    if b in ("linux", "darwin", "darwin-emu", "windows", "ps"):
         return b
+    if os.name == "nt":
+        return "windows"
     if os.path.isdir("/proc/self"):
         return "linux"
     if platform.system() == "Darwin":
@@ -721,7 +724,95 @@ class _Ps(_Darwin):
         self.tb = (1, 1)
 
 
-_IMPL = {"linux": _Linux, "darwin": _Darwin, "darwin-emu": _DarwinEmu, "ps": _Ps}[BACKEND]()
+# ====================================================================== windows (lib/win/winproc.py)
+class _Windows:
+    """Windows: answers from lib/win/winproc.py; uid = the owner's SID string; pgid = Turtle process groups (Job
+    Objects, winjobs.py). The snapshot has no exited-but-held processes, so procs() never shows state "Z"."""
+    name = "windows"
+
+    def __init__(self):
+        sys.path.append(str(Path(__file__).resolve().parent / "win"))
+        import winjobs
+        import winproc
+        self.W, self.J = winproc, winjobs
+
+    def procs(self, all_users=False) -> dict:
+        out, groups = {}, self.J.table()
+        for pid, (pp, name) in self.W.snapshot().items():
+            if pid in (0, 4):
+                continue
+            u = self.W.sid(pid)
+            if not all_users and (u is None or u != self.W.ME):
+                continue
+            pr = self.W.params(pid)
+            av = self.W.split_cmdline(pr["cmdline"]) if pr else None
+            out[pid] = {"pid": pid, "ppid": pp, "pgid": groups.get(pid, pid), "uid": u, "state": "R",
+                        "argv": av if av else [name]}
+        return out
+
+    def pids(self) -> list[int]:
+        return [p for p in self.W.snapshot() if p not in (0, 4)]
+
+    def argv(self, pid):
+        pr = self.W.params(pid)
+        return self.W.split_cmdline(pr["cmdline"]) if pr else None
+
+    def environ(self, pid):
+        pr = self.W.params(pid)
+        return pr["env"] if pr else None
+
+    def cwd(self, pid):
+        pr = self.W.params(pid)
+        return pr["cwd"] if pr else None
+
+    def ppid(self, pid):
+        e = self.W.snapshot().get(pid)
+        return e[0] if e else None
+
+    def pgid(self, pid):
+        return self.J.pgid_of(pid) if self.W.state(pid) else None
+
+    def state(self, pid):
+        return self.W.state(pid)
+
+    def start_token(self, pid):
+        t = self.W.times(pid)
+        return str(t[0]) if t else None
+
+    def cpu_seconds(self, pids) -> float:
+        s = 0.0
+        for p in pids:
+            t = self.W.times(p)
+            if t:
+                s += (t[2] + t[3]) / 1e7
+        return s
+
+    def rss_kb(self, pid):
+        return self.W.rss_kb(pid)
+
+    def memory(self) -> dict:
+        return self.W.memory()
+
+    def boot_id(self) -> str:
+        return self.W.boot_id()
+
+    def listening_ports(self) -> list[int]:
+        return sorted({p for p, ok, _ in self.W.tcp_listeners() if ok})
+
+    def port_pids(self, port: int) -> list[int]:
+        return sorted({pid for p, _, pid in self.W.tcp_listeners() if p == port and pid})
+
+    def fd_holders(self, path) -> list[int]:
+        return self.W.fd_holders(path)
+
+    def has_lock_table(self) -> bool:
+        return False
+
+    def exe(self, pid):
+        return self.W.exe(pid)
+
+
+_IMPL = {"linux": _Linux, "darwin": _Darwin, "darwin-emu": _DarwinEmu, "windows": _Windows, "ps": _Ps}[BACKEND]()
 
 
 # ====================================================================== interface
@@ -744,6 +835,8 @@ def argv(pid: int):
 def exe(pid: int) -> str | None:
     """The program a process really runs, as the kernel records it (not its argv, which it sets itself): Linux
     /proc/<pid>/exe, macOS the executable path at the head of KERN_PROCARGS2. None when it cannot be read."""
+    if _IMPL.name == "windows":
+        return _IMPL.exe(pid)
     try:
         return os.readlink(f"/proc/{pid}/exe")
     except OSError:

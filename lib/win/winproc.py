@@ -1,0 +1,340 @@
+"""winproc.py — the Windows backend of lib/organism_proc.py (what the toolkit asks about processes and the machine).
+
+Same answers as the Linux /proc backend, from Windows' own calls (ctypes, nothing to install):
+  procs / ppid          a Toolhelp process snapshot (pid, parent pid, program name)
+  pgid                  winjobs.py (the innermost Turtle process group, else the process itself)
+  argv / environ / cwd  read from the process's own parameter block (PEB -> RTL_USER_PROCESS_PARAMETERS, 64-bit
+                        layout), the record /proc/<pid>/environ gives on Linux: the slot finds a turn's processes by
+                        the ORGANISM_TURN marker in it. Same-user processes only (others: None)
+  state                 "R" running, "Z" exited while someone still holds it (POSIX: a zombie), None gone
+  start_token           creation time (100 ns since 1601) - the same process always gives the same token
+  uid                   the owner's SID string (Windows has no uids); "mine" = the same SID as this process
+  cpu / rss / memory    GetProcessTimes, working set, GlobalMemoryStatusEx
+  boot_id               the kernel's boot time (stable for the whole boot)
+  listening ports       GetExtendedTcpTable (IPv4 + IPv6, owning pid)
+  fd_holders(path)      Restart Manager: processes holding the file open
+Windows only.
+"""
+from __future__ import annotations
+
+import ctypes
+import os
+from ctypes import wintypes
+
+import winjobs
+
+H = wintypes.HANDLE
+_fn = winjobs._fn
+_k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+_adv = ctypes.WinDLL("advapi32", use_last_error=True)
+_nt = ctypes.WinDLL("ntdll")
+_ip = ctypes.WinDLL("iphlpapi")
+_sh = ctypes.WinDLL("shell32")
+_rm = ctypes.WinDLL("rstrtmgr")
+
+QUERY_LIMITED, QUERY, VM_READ = 0x1000, 0x400, 0x10
+SYNCHRONIZE = 0x00100000
+
+
+class PE32(ctypes.Structure):
+    _fields_ = [("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD), ("th32ProcessID", wintypes.DWORD),
+                ("th32DefaultHeapID", ctypes.c_size_t), ("th32ModuleID", wintypes.DWORD),
+                ("cntThreads", wintypes.DWORD), ("th32ParentProcessID", wintypes.DWORD),
+                ("pcPriClassBase", wintypes.LONG), ("dwFlags", wintypes.DWORD), ("szExeFile", wintypes.WCHAR * 260)]
+
+
+class PBI(ctypes.Structure):
+    _fields_ = [("ExitStatus", ctypes.c_long), ("PebBaseAddress", ctypes.c_void_p),
+                ("AffinityMask", ctypes.c_size_t), ("BasePriority", ctypes.c_long),
+                ("UniqueProcessId", ctypes.c_size_t), ("InheritedFromUniqueProcessId", ctypes.c_size_t)]
+
+
+class PMC(ctypes.Structure):
+    _fields_ = [("cb", wintypes.DWORD), ("PageFaultCount", wintypes.DWORD), ("PeakWorkingSetSize", ctypes.c_size_t),
+                ("WorkingSetSize", ctypes.c_size_t), ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+                ("QuotaPagedPoolUsage", ctypes.c_size_t), ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+                ("QuotaNonPagedPoolUsage", ctypes.c_size_t), ("PagefileUsage", ctypes.c_size_t),
+                ("PeakPagefileUsage", ctypes.c_size_t)]
+
+
+class MSX(ctypes.Structure):
+    _fields_ = [("dwLength", wintypes.DWORD), ("dwMemoryLoad", wintypes.DWORD), ("ullTotalPhys", ctypes.c_ulonglong),
+                ("ullAvailPhys", ctypes.c_ulonglong), ("ullTotalPageFile", ctypes.c_ulonglong),
+                ("ullAvailPageFile", ctypes.c_ulonglong), ("ullTotalVirtual", ctypes.c_ulonglong),
+                ("ullAvailVirtual", ctypes.c_ulonglong), ("ullAvailExtendedVirtual", ctypes.c_ulonglong)]
+
+
+FT = wintypes.FILETIME
+Snapshot = _fn(_k32, "CreateToolhelp32Snapshot", [wintypes.DWORD, wintypes.DWORD], H)
+First = _fn(_k32, "Process32FirstW", [H, ctypes.POINTER(PE32)])
+Next = _fn(_k32, "Process32NextW", [H, ctypes.POINTER(PE32)])
+OpenProcess = winjobs.OpenProcess
+CloseHandle = winjobs.CloseHandle
+Wait = winjobs.WaitForSingleObject
+GetProcessTimes = _fn(_k32, "GetProcessTimes", [H] + [ctypes.POINTER(FT)] * 4)
+ReadProcessMemory = _fn(_k32, "ReadProcessMemory", [H, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t,
+                                                     ctypes.POINTER(ctypes.c_size_t)])
+NtQIP = _fn(_nt, "NtQueryInformationProcess", [H, ctypes.c_int, ctypes.c_void_p, wintypes.ULONG,
+                                               ctypes.POINTER(wintypes.ULONG)], ctypes.c_long)
+NtQSI = _fn(_nt, "NtQuerySystemInformation", [ctypes.c_int, ctypes.c_void_p, wintypes.ULONG,
+                                              ctypes.POINTER(wintypes.ULONG)], ctypes.c_long)
+GetPMI = _fn(_k32, "K32GetProcessMemoryInfo", [H, ctypes.POINTER(PMC), wintypes.DWORD])
+GlobalMemoryStatusEx = _fn(_k32, "GlobalMemoryStatusEx", [ctypes.POINTER(MSX)])
+OpenProcessToken = _fn(_adv, "OpenProcessToken", [H, wintypes.DWORD, ctypes.POINTER(H)])
+GetTokenInformation = _fn(_adv, "GetTokenInformation", [H, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD,
+                                                        ctypes.POINTER(wintypes.DWORD)])
+ConvertSidToStringSidW = _fn(_adv, "ConvertSidToStringSidW", [ctypes.c_void_p, ctypes.POINTER(wintypes.LPWSTR)])
+LocalFree = _fn(_k32, "LocalFree", [ctypes.c_void_p], ctypes.c_void_p)
+CommandLineToArgvW = _fn(_sh, "CommandLineToArgvW", [wintypes.LPCWSTR, ctypes.POINTER(ctypes.c_int)],
+                         ctypes.POINTER(wintypes.LPWSTR))
+GetExtendedTcpTable = _fn(_ip, "GetExtendedTcpTable", [ctypes.c_void_p, ctypes.POINTER(wintypes.DWORD),
+                                                       wintypes.BOOL, wintypes.ULONG, ctypes.c_int, wintypes.ULONG],
+                          wintypes.DWORD)
+
+
+def _open(pid: int, access: int):
+    return OpenProcess(access, False, int(pid)) or None
+
+
+def snapshot() -> dict[int, tuple[int, str]]:
+    """{pid: (ppid, program name)} of every process now."""
+    out = {}
+    h = Snapshot(0x2, 0)                               # TH32CS_SNAPPROCESS
+    if not h or h == H(-1).value:
+        return out
+    try:
+        e = PE32()
+        e.dwSize = ctypes.sizeof(PE32)
+        ok = First(h, ctypes.byref(e))
+        while ok:
+            out[int(e.th32ProcessID)] = (int(e.th32ParentProcessID), e.szExeFile)
+            ok = Next(h, ctypes.byref(e))
+    finally:
+        CloseHandle(h)
+    return out
+
+
+def sid(pid: int | None = None) -> str | None:
+    """Owner SID of a process (this one if pid is None)."""
+    hp = winjobs.GetCurrentProcess() if pid is None else _open(pid, QUERY_LIMITED)
+    if not hp:
+        return None
+    tok = H()
+    try:
+        if not OpenProcessToken(hp, 0x8, ctypes.byref(tok)):     # TOKEN_QUERY
+            return None
+        try:
+            buf = ctypes.create_string_buffer(256)
+            n = wintypes.DWORD()
+            if not GetTokenInformation(tok, 1, buf, 256, ctypes.byref(n)):      # TokenUser
+                return None
+            psid = ctypes.c_void_p.from_buffer(buf, 0).value
+            s = wintypes.LPWSTR()
+            if not ConvertSidToStringSidW(psid, ctypes.byref(s)):
+                return None
+            try:
+                return s.value
+            finally:
+                LocalFree(s)
+        finally:
+            CloseHandle(tok)
+    finally:
+        if pid is not None:
+            CloseHandle(hp)
+
+
+ME = sid()
+
+
+def _read(hp, addr: int, n: int) -> bytes | None:
+    if not addr or n <= 0:
+        return None
+    buf = ctypes.create_string_buffer(n)
+    got = ctypes.c_size_t()
+    if not ReadProcessMemory(hp, ctypes.c_void_p(addr), buf, n, ctypes.byref(got)) or got.value != n:
+        return None
+    return buf.raw
+
+
+def _ptr(hp, addr: int) -> int | None:
+    b = _read(hp, addr, 8)
+    return int.from_bytes(b, "little") if b else None
+
+
+def _ustr(hp, addr: int) -> str | None:
+    """A UNICODE_STRING at addr in the other process."""
+    b = _read(hp, addr, 16)
+    if not b:
+        return None
+    ln = int.from_bytes(b[0:2], "little")
+    data = _read(hp, int.from_bytes(b[8:16], "little"), ln) if ln else b""
+    return None if data is None else data.decode("utf-16-le", "replace")
+
+
+def params(pid: int) -> dict | None:
+    """{cmdline, cwd, env(bytes)} from the process's parameter block, or None (gone, other user, protected)."""
+    hp = _open(pid, QUERY | VM_READ)
+    if not hp:
+        return None
+    try:
+        pbi = PBI()
+        if NtQIP(hp, 0, ctypes.byref(pbi), ctypes.sizeof(pbi), None) < 0 or not pbi.PebBaseAddress:
+            return None
+        pp = _ptr(hp, pbi.PebBaseAddress + 0x20)                  # PEB.ProcessParameters
+        if not pp:
+            return None
+        cwd = _ustr(hp, pp + 0x38)                                 # CurrentDirectory.DosPath
+        cmd = _ustr(hp, pp + 0x70)                                 # CommandLine
+        envp, envn = _ptr(hp, pp + 0x80), _ptr(hp, pp + 0x3F0)     # Environment, EnvironmentSize
+        env = _read(hp, envp, min(envn or 0, 1 << 22)) if envp and envn else None
+        out = {"cmdline": cmd, "cwd": cwd.rstrip("\\") if cwd and len(cwd) > 3 else cwd, "env": None}
+        if env is not None:
+            txt = env.decode("utf-16-le", "replace").split("\0\0", 1)[0]
+            out["env"] = b"\0".join(v.encode("utf-8", "replace") for v in txt.split("\0") if v) + b"\0"
+        return out
+    finally:
+        CloseHandle(hp)
+
+
+def split_cmdline(cmd: str | None) -> list[str] | None:
+    if cmd is None:
+        return None
+    if not cmd.strip():
+        return []
+    n = ctypes.c_int()
+    av = CommandLineToArgvW(cmd, ctypes.byref(n))
+    if not av:
+        return [cmd]
+    try:
+        return [av[i] for i in range(n.value)]
+    finally:
+        LocalFree(av)
+
+
+def _ft(f: FT) -> int:
+    return (f.dwHighDateTime << 32) | f.dwLowDateTime
+
+
+def times(pid: int):
+    """(creation, exit, kernel, user) in 100 ns units, or None."""
+    hp = _open(pid, QUERY_LIMITED)
+    if not hp:
+        return None
+    try:
+        t = [FT() for _ in range(4)]
+        if not GetProcessTimes(hp, *[ctypes.byref(x) for x in t]):
+            return None
+        return tuple(_ft(x) for x in t)
+    finally:
+        CloseHandle(hp)
+
+
+def state(pid: int) -> str | None:
+    hp = _open(pid, QUERY_LIMITED | SYNCHRONIZE)
+    if not hp:
+        return None
+    try:
+        return "Z" if Wait(hp, 0) == 0 else "R"
+    finally:
+        CloseHandle(hp)
+
+
+def rss_kb(pid: int):
+    hp = _open(pid, QUERY_LIMITED)
+    if not hp:
+        return None
+    try:
+        m = PMC()
+        m.cb = ctypes.sizeof(PMC)
+        return int(m.WorkingSetSize // 1024) if GetPMI(hp, ctypes.byref(m), m.cb) else None
+    finally:
+        CloseHandle(hp)
+
+
+def memory() -> dict:
+    m = MSX()
+    m.dwLength = ctypes.sizeof(MSX)
+    if not GlobalMemoryStatusEx(ctypes.byref(m)):
+        return {"total_mb": None, "available_mb": None}
+    return {"total_mb": int(m.ullTotalPhys // 2**20), "available_mb": int(m.ullAvailPhys // 2**20)}
+
+
+def boot_id() -> str:
+    b = (ctypes.c_byte * 48)()
+    if NtQSI(3, b, 48, None) < 0:                              # SystemTimeOfDayInformation: BootTime first
+        return ""
+    return "win-" + str(int.from_bytes(bytes(x & 0xFF for x in b[0:8]), "little"))
+
+
+def tcp_listeners() -> list[tuple[int, bool, int]]:
+    """(port, bound to loopback or any, owning pid) of every listening TCP socket."""
+    out = []
+    for af, rowlen in ((2, 24), (23, 56)):                     # MIB_TCPROW_OWNER_PID / MIB_TCP6ROW_OWNER_PID
+        n = wintypes.DWORD(0)
+        GetExtendedTcpTable(None, ctypes.byref(n), False, af, 3, 0)      # TCP_TABLE_OWNER_PID_LISTENER
+        if not n.value:
+            continue
+        buf = ctypes.create_string_buffer(n.value + 4096)
+        n = wintypes.DWORD(len(buf))
+        if GetExtendedTcpTable(buf, ctypes.byref(n), False, af, 3, 0) != 0:
+            continue
+        raw = buf.raw
+        cnt = int.from_bytes(raw[0:4], "little")
+        for i in range(cnt):
+            r = raw[4 + i * rowlen: 4 + (i + 1) * rowlen]
+            if af == 2:
+                addr, port, pid = r[4:8], r[8:10], int.from_bytes(r[20:24], "little")
+                ok = addr in (b"\x7f\x00\x00\x01", b"\x00\x00\x00\x00")
+            else:
+                addr, port, pid = r[0:16], r[20:22], int.from_bytes(r[52:56], "little")
+                ok = addr in (bytes(16), bytes(15) + b"\x01")
+            out.append((int.from_bytes(port, "big"), ok, pid))
+    return out
+
+
+class _RMPI(ctypes.Structure):
+    _fields_ = [("dwProcessId", wintypes.DWORD), ("ProcessStartTime", FT), ("strAppName", wintypes.WCHAR * 256),
+                ("strServiceShortName", wintypes.WCHAR * 64), ("ApplicationType", ctypes.c_int),
+                ("AppStatus", wintypes.ULONG), ("TSSessionId", wintypes.DWORD), ("bRestartable", wintypes.BOOL)]
+
+
+def fd_holders(path) -> list[int]:
+    """Processes (other than this one) holding the file open (Restart Manager)."""
+    sess = wintypes.DWORD()
+    key = ctypes.create_unicode_buffer(64)
+    if _rm.RmStartSession(ctypes.byref(sess), 0, key) != 0:
+        return []
+    try:
+        files = (wintypes.LPCWSTR * 1)(os.fspath(path))
+        if _rm.RmRegisterResources(sess, 1, files, 0, None, 0, None) != 0:
+            return []
+        need, n, reason = wintypes.UINT(0), wintypes.UINT(0), wintypes.DWORD()
+        for _ in range(4):
+            arr = (_RMPI * max(n.value, need.value, 1))()
+            n = wintypes.UINT(len(arr))
+            r = _rm.RmGetList(sess, ctypes.byref(need), ctypes.byref(n), arr, ctypes.byref(reason))
+            if r == 0:
+                me = os.getpid()
+                return sorted({int(arr[i].dwProcessId) for i in range(n.value)} - {me})
+            if r != 234:                                       # ERROR_MORE_DATA
+                return []
+        return []
+    finally:
+        _rm.RmEndSession(sess)
+
+
+QueryFullProcessImageNameW = _fn(_k32, "QueryFullProcessImageNameW", [H, wintypes.DWORD, wintypes.LPWSTR,
+                                                                      ctypes.POINTER(wintypes.DWORD)])
+
+
+def exe(pid: int) -> str | None:
+    """The program file a process runs, as Windows records it."""
+    hp = _open(pid, QUERY_LIMITED)
+    if not hp:
+        return None
+    try:
+        buf = ctypes.create_unicode_buffer(32768)
+        n = wintypes.DWORD(len(buf))
+        return buf.value if QueryFullProcessImageNameW(hp, 0, buf, ctypes.byref(n)) else None
+    finally:
+        CloseHandle(hp)
