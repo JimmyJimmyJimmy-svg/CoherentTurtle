@@ -59,6 +59,9 @@ CAP_INTERNET_CLIENT = "S-1-15-3-1"
 EXTENDED_STARTUPINFO_PRESENT, CREATE_UNICODE_ENVIRONMENT = 0x80000, 0x400
 CREATE_SUSPENDED, CREATE_NO_WINDOW = 0x4, 0x08000000
 ATTR_HANDLE_LIST, ATTR_SECURITY_CAPABILITIES, ATTR_JOB_LIST = 0x20002, 0x20009, 0x2000D
+ATTR_ALL_APP_PACKAGES_POLICY, ALL_APP_PACKAGES_OPT_OUT = 0x2000F, 1
+# desktop rights a task needs to run programs with windows on its own desktop (never SWITCHDESKTOP, hooks, journals)
+DESKTOP_TASK = 0x1 | 0x2 | 0x4 | 0x40 | 0x80 | 0x20000
 STARTF_USESTDHANDLES = 0x100
 LIMIT_ACTIVE_PROCESS, LIMIT_PROCESS_MEMORY, LIMIT_JOB_MEMORY = 0x8, 0x100, 0x200
 LIMIT_DIE_ON_UNHANDLED_EXCEPTION, LIMIT_BREAKAWAY_OK, LIMIT_SILENT_BREAKAWAY_OK = 0x400, 0x800, 0x1000
@@ -141,6 +144,13 @@ GetExitCodeProcess = _fn(_k32, "GetExitCodeProcess", [H, ctypes.POINTER(wintypes
 OpenProcessToken = _fn(_adv, "OpenProcessToken", [H, wintypes.DWORD, ctypes.POINTER(H)])
 GetTokenInformation = _fn(_adv, "GetTokenInformation",
                           [H, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)])
+_u32 = ctypes.WinDLL("user32", use_last_error=True)
+CreateDesktopW = _fn(_u32, "CreateDesktopW", [wintypes.LPCWSTR, wintypes.LPCWSTR, ctypes.c_void_p, wintypes.DWORD,
+                                              wintypes.DWORD, ctypes.c_void_p], H)
+CloseDesktop = _fn(_u32, "CloseDesktop", [H])
+GetProcessWindowStation = _fn(_u32, "GetProcessWindowStation", [], H)
+GetUserObjectInformationW = _fn(_u32, "GetUserObjectInformationW",
+                                [H, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)])
 NtSuspendProcess = _fn(ctypes.WinDLL("ntdll"), "NtSuspendProcess", [H], ctypes.c_long)
 NtResumeProcess = _fn(ctypes.WinDLL("ntdll"), "NtResumeProcess", [H], ctypes.c_long)
 
@@ -394,12 +404,31 @@ def free_port() -> int:
     return p
 
 
+def _winsta_name() -> str:
+    n = wintypes.DWORD()
+    h = GetProcessWindowStation()
+    GetUserObjectInformationW(h, 2, None, 0, ctypes.byref(n))                     # UOI_NAME
+    buf = ctypes.create_unicode_buffer(n.value // 2 + 1)
+    if not GetUserObjectInformationW(h, 2, buf, n, ctypes.byref(n)):
+        raise _err("window station name")
+    return buf.value
+
+
 class Jail:
     """One task's confinement. caps: capability SIDs the task may use (files_sid(org), kit_sid(), and
     CAP_INTERNET_CLIENT for the internet; without it the task has no network beyond its own loopback and the bridge).
+
+    lpac: a less privileged AppContainer (opts out of what Windows grants to every app package). Measured on the
+    attack run 51941005660: an ordinary AppContainer reads parts of the person's registry (recent documents, the
+    environment key), granted to every package; LPAC is granted only what Turtle grants and what Windows grants to
+    restricted packages.
+    desktop: the jail's processes run on a desktop of their own that is never shown. Measured on the same run: on the
+    person's desktop a task could take a picture of the screen (BitBlt); on its own desktop it sees only its own
+    windows, cannot send messages to the person's programs, and cannot see keyboard or mouse input.
     """
 
-    def __init__(self, tag: str, caps: list[str], procs: int = 0, mem_mb: int = 0, job_mem_mb: int = 0):
+    def __init__(self, tag: str, caps: list[str], procs: int = 0, mem_mb: int = 0, job_mem_mb: int = 0,
+                 lpac: bool = True, desktop: bool = True):
         self.name = f"CoherentTurtle.{_short(tag)}.{secrets.token_hex(6)}"
         psid = ctypes.c_void_p()
         hr = CreateAppContainerProfile(self.name, self.name, "Coherent Turtle task", None, 0, ctypes.byref(psid))
@@ -414,7 +443,25 @@ class Jail:
             if not ConvertStringSidToSidW(c, ctypes.byref(p)):
                 raise _err("capability sid")
             self._capsids.append(p)
+        self.lpac = lpac
         self.job = _Job(procs, mem_mb, job_mem_mb)
+        self._desk = None
+        self.desktop = None
+        if desktop:
+            dname = f"CoherentTurtle-{secrets.token_hex(6)}"
+            sddl = (f"D:P(A;;GA;;;SY)(A;;GA;;;{user_sid()})(A;;0x{DESKTOP_TASK:x};;;{self.sid})"
+                    "S:(ML;;NW;;;LW)")
+            sd = ctypes.c_void_p()
+            if not ConvertSDDL(sddl, 1, ctypes.byref(sd), None):
+                raise _err("desktop security")
+            try:
+                sa = SECURITY_ATTRIBUTES(ctypes.sizeof(SECURITY_ATTRIBUTES), sd, False)
+                self._desk = CreateDesktopW(dname, None, None, 0, 0x10000000, ctypes.byref(sa))   # GENERIC_ALL
+                if not self._desk:
+                    raise _err("create desktop")
+            finally:
+                LocalFree(sd)
+            self.desktop = _winsta_name() + "\\" + dname
         self.folder = self._folder()                  # the container's own folder (Windows made it for this SID)
         self.temp = os.path.join(self.folder, "Temp")
         os.makedirs(self.temp, exist_ok=True)
@@ -452,7 +499,7 @@ class Jail:
                                           _winapi.DUPLICATE_SAME_ACCESS)
             handles.append(dup)
         inherit = sorted({h for h in handles if h})
-        n_attr = 3 if inherit else 2
+        n_attr = 2 + bool(inherit) + bool(self.lpac)
         size = ctypes.c_size_t()
         InitializeProcThreadAttributeList(None, n_attr, 0, ctypes.byref(size))
         alist = ctypes.create_string_buffer(size.value)
@@ -465,14 +512,19 @@ class Jail:
             sc = SECURITY_CAPABILITIES(self._psid.value, arr if self._capsids else None, len(self._capsids), 0)
             jobs = (H * 1)(self.job.h)
             hl = (H * max(1, len(inherit)))(*inherit)
+            opt_out = wintypes.DWORD(ALL_APP_PACKAGES_OPT_OUT)
             for attr, val, n in ((ATTR_SECURITY_CAPABILITIES, ctypes.byref(sc), ctypes.sizeof(sc)),
                                  (ATTR_JOB_LIST, jobs, ctypes.sizeof(jobs))) + \
-                    (((ATTR_HANDLE_LIST, hl, ctypes.sizeof(H) * len(inherit)),) if inherit else ()):
+                    (((ATTR_HANDLE_LIST, hl, ctypes.sizeof(H) * len(inherit)),) if inherit else ()) + \
+                    (((ATTR_ALL_APP_PACKAGES_POLICY, ctypes.byref(opt_out), 4),) if self.lpac else ()):
                 if not UpdateProcThreadAttribute(alist, 0, attr, ctypes.cast(val, ctypes.c_void_p), n, None, None):
                     raise _err(f"attribute 0x{attr:x}")
             si = STARTUPINFOEXW()
             si.StartupInfo.cb = ctypes.sizeof(si)
             si.lpAttributeList = ctypes.cast(alist, ctypes.c_void_p)
+            desk = ctypes.create_unicode_buffer(self.desktop) if self.desktop else None
+            if desk is not None:
+                si.StartupInfo.lpDesktop = ctypes.cast(desk, wintypes.LPWSTR)
             if inherit:
                 si.StartupInfo.dwFlags = STARTF_USESTDHANDLES
                 si.StartupInfo.hStdInput, si.StartupInfo.hStdOutput, si.StartupInfo.hStdError = \
@@ -623,6 +675,9 @@ class Jail:
             if self._relay:
                 self._relay.close()
             self.job.close()
+            if self._desk:
+                CloseDesktop(self._desk)
+                self._desk = None
             for c in self._capsids:
                 LocalFree(c)
             DeleteAppContainerProfile(self.name)
