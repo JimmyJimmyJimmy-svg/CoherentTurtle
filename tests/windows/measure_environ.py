@@ -1,6 +1,7 @@
 """Measurement (not a gate): where reading another process's environment fails (test_win_jobs
 test_backend_and_records flakes: environ() of a live child is sometimes None, runs 51962545043, 51964244263,
-51965042415, 51965448694). Starts 30 children like the test (env with ORGANISM_TURN), reads each 200 times through
+51965042415, 51965448694). First result (run 51965865873): these steps 6000/6000 ok while winproc.params() gave no
+environment 6/6000 on the same children: the fault is in params()' own path (open item, W1). Starts 30 children like the test (env with ORGANISM_TURN), reads each 200 times through
 winproc's own steps and counts which step failed. Prints one JSON object."""
 from __future__ import annotations
 
@@ -37,11 +38,9 @@ def step(pid: int) -> str:
             return "env-size-0"
         raw = W._read(hp, envp, min(envn, 1 << 22), partial=True)
         if raw is None:
-            blk = W._read_utf16_block(hp, envp, 1 << 22)
-            return "read-none/block-ok" if blk else "read-none/block-none"
+            return "read-none"
         if "\0\0" not in raw[: len(raw) - len(raw) % 2].decode("utf-16-le", "replace"):
-            blk = W._read_utf16_block(hp, envp, 1 << 22)
-            return f"no-end(len {len(raw)} of {envn})/block-{'ok' if blk else 'none'}"
+            return f"no-end(len {len(raw)} of {envn})"
         return "ok"
     finally:
         W.CloseHandle(hp)

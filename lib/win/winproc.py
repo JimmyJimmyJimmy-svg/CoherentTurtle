@@ -158,28 +158,6 @@ def _read(hp, addr: int, n: int, partial: bool = False) -> bytes | None:
     return buf.raw[: got.value] if partial and got.value else None
 
 
-def _read_utf16_block(hp, addr: int, limit: int) -> bytes | None:
-    """A double-NUL-ended UTF-16 block read page by page: never asks for memory past the page that holds the end, so a
-    recorded size larger than the block (it shrank or moved) cannot make the whole read fail (ReadProcessMemory gives
-    nothing when a range crosses into memory that is not there)."""
-    out = b""
-    page = 4096
-    a = addr
-    while len(out) < limit:
-        n = min(page - (a % page), limit - len(out))
-        b = _read(hp, a, n, partial=True)
-        if not b:
-            break
-        out += b
-        even = out[: len(out) - len(out) % 2]
-        if "\0\0" in even.decode("utf-16-le", "replace"):
-            return out
-        a += len(b)
-        if len(b) < n:
-            break
-    return None
-
-
 def _ptr(hp, addr: int) -> int | None:
     b = _read(hp, addr, 8)
     return int.from_bytes(b, "little") if b else None
@@ -223,23 +201,17 @@ def params(pid: int, env: bool = True) -> dict | None:
         # holds the terminating double NUL
         # (run 51934725327: a starting Python with the toolkit's layer changes its environment for longer; 4 quick
         # tries all missed once) up to 12 tries, the later ones spaced by a few milliseconds (~0.1 s at most)
-        # (runs 51962545043, 51964244263: a read right after a successful one still missed all 12 tries, so a live
-        # process looked marker-less: 30 tries, spaced up to 40 ms, ~0.8 s at most before saying "unknown")
         raw = None
-        for i in range(30):
+        for i in range(12):
             if i >= 3:
-                time.sleep(min(0.04, 0.002 * (i - 2)))
+                time.sleep(0.002 * (i - 2))
             envp, envn = _ptr(hp, pp + 0x80), _ptr(hp, pp + 0x3F0)     # Environment, EnvironmentSize
             if not (envp and envn):
                 continue
             raw = _read(hp, envp, min(envn, 1 << 22), partial=True)
             if raw is not None and "\0\0" in raw[: len(raw) - len(raw) % 2].decode("utf-16-le", "replace"):
                 break
-            # the recorded size may not match the block (runs 51964244263, 51965042415: every try failed after a
-            # good read): page by page up to the end marker instead
-            raw = _read_utf16_block(hp, envp, 1 << 22)
-            if raw is not None:
-                break
+            raw = None
         if raw is not None:
             txt = raw.decode("utf-16-le", "replace").split("\0\0", 1)[0]
             out["env"] = b"\0".join(v.encode("utf-8", "replace") for v in txt.split("\0") if v) + b"\0"
