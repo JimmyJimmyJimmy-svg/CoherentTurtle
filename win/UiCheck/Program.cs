@@ -458,8 +458,15 @@ ById(tw, "tab-now")?.Click(true);
 Wait(() => ById(tw, "task-box") is { IsOffscreen: false } b ? b : null, 4)?.Click(true);
 Type("send me the weather");
 ById(tw, "repeat")?.Click(true);
-Wait(() => desktop.FindFirstDescendant(cf => cf.ByAutomationId("repeat-daily")), 4)?.Click(true);
-var dform = Wait(() => ById(tw, "loop-editor"), 4);
+// a menu item found while the menu is still opening takes the hover but not the click (run 51970570937): wait for
+// the menu to settle, and click once more if the menu is still open
+var daily = Wait(() => desktop.FindFirstDescendant(cf => cf.ByAutomationId("repeat-daily")), 4);
+Thread.Sleep(500);
+daily?.Click(true);
+if (!WaitTrue(() => ById(tw, "loop-editor") is { IsOffscreen: false }, 2)
+    && desktop.FindFirstDescendant(cf => cf.ByAutomationId("repeat-daily")) is { IsOffscreen: false } again1)
+    again1.Click(true);
+var dform = Wait(() => ById(tw, "loop-editor") is { IsOffscreen: false } f ? f : null, 4);
 bool carried = ById(tw, "loop-task")?.AsTextBox().Text == "send me the weather" && ById(tw, "loop-time") is { IsOffscreen: false };
 if (TurtleWindow(app.Id) is { } fw) Shot(fw, "loop-form");
 ById(tw, "loop-cancel")?.Click(true);

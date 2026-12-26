@@ -206,7 +206,10 @@ def params(pid: int, env: bool = True) -> dict | None:
         # copy that already holds the terminating double NUL is accepted. Up to 12 tries, the later ones spaced by a
         # few milliseconds (~0.1 s at most).
         out, why, empty_once = None, [], False
-        for i in range(12 if env else 1):
+        # command line only (argv, the process list): a few quick tries (~6 ms), since a starting process replaces
+        # its block then too (run 51970570937: argv() None right after the environment read); unreadable processes
+        # are not waited on longer
+        for i in range(12 if env else 5):
             if i >= 3:
                 time.sleep(0.002 * (i - 2))
             pp = _ptr(hp, pbi.PebBaseAddress + 0x20)              # PEB.ProcessParameters
@@ -217,7 +220,10 @@ def params(pid: int, env: bool = True) -> dict | None:
             cmd = _ustr(hp, pp + 0x70)                             # CommandLine
             out = {"cmdline": cmd, "cwd": cwd.rstrip("\\") if cwd and len(cwd) > 3 else cwd, "env": None}
             if not env:
-                return out
+                if cmd is not None:
+                    return out
+                why.append(("cmdline", pp, None, ctypes.get_last_error()))
+                continue
             envp, envn = _ptr(hp, pp + 0x80), _ptr(hp, pp + 0x3F0)     # Environment, EnvironmentSize
             if not (envp and envn):
                 why.append(("env-ptr" if not envp else "env-size-0", envp, envn, ctypes.get_last_error()))
