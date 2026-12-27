@@ -190,7 +190,9 @@ public static class SafetyWords
 }
 
 /// What Windows does differently in this beta, in the words the Safety place, the README and the tester notes quote
-/// (owner decisions 2026-12-26; measured in the W4c review). One sentence each, no jargon.
+/// (owner decisions 2026-12-26; measured in the W4c review). One sentence each, no jargon. What depends on the
+/// installer's one administrator step (tasks without internet, lib/win/winlocked.py) takes `offlineReady`: the
+/// toolkit's word (`turtle capabilities --json` offline_tasks.ready; unknown = not ready, fail closed).
 public static class SafetyWindows
 {
     public const string Heading = "What tasks can reach on Windows";
@@ -202,10 +204,21 @@ public static class SafetyWindows
         + "settings: your environment variables (also keys set with setx), the lists of files and folders you opened "
         + "recently, and settings other programs keep there, which for a few programs include saved passwords.";
 
-    /// Turns that must run with the internet off (safe mode, your own browser) are refused, never run with it on.
+    /// Without the admin step: turns that must run with the internet off (safe mode, your own browser) are refused,
+    /// never run with it on.
     public const string Offline = "Tasks that must run with their internet off (a helper in safe mode after reading "
-        + "something another turtle sent, or work in your own browser) are refused on Windows in this beta: they do not "
-        + "run, rather than run with the internet on.";
+        + "something another turtle sent, or work in your own browser) are refused on this PC: they do not run, rather "
+        + "than run with the internet on, until you allow tasks without internet when you install Turtle.";
+
+    /// With the admin step (measured on CI: internet by address and by name refused, Turtle's own local services
+    /// reached, the person's Documents and Turtle's private files refused; plan s10 net-lock records).
+    public const string OfflineReady = "Tasks that must run with their internet off (a helper in safe mode, or work in "
+        + "your own browser) run as a separate hidden Windows account, \"Coherent Turtle tasks\", that cannot reach "
+        + "the internet or open your files; Turtle lets it into your turtle's folder and the folders you add.";
+
+    /// The stated limit of that account (Windows' name lookups run on its behalf; owner wall 2026-12-27).
+    public const string NameLookups = "Such a task can still look up web addresses by name, because Windows does those "
+        + "lookups for it, which a task could misuse to send a little information out.";
 
     /// The check's own confinement has no network; its self-test finds the user registry readable and fails closed
     /// (confine_attack KNOWN_OPEN, plan s10 W3d).
@@ -237,28 +250,25 @@ public static class SafetyWindows
     public const string Network = "Tasks can reach the internet and this PC's network.";
 
     /// In the order shown under Heading.
-    public static readonly string[] All = { Registry, Offline, StrangerCode, MovedFiles, LockedFiles, NetworkFolders, Removable,
-        OtherPrograms, Network };
+    public static string[] Lines(bool offlineReady) => offlineReady
+        ? new[] { Registry, OfflineReady, NameLookups, StrangerCode, MovedFiles, LockedFiles, NetworkFolders, Removable, OtherPrograms, Network }
+        : new[] { Registry, Offline, StrangerCode, MovedFiles, LockedFiles, NetworkFolders, Removable, OtherPrograms, Network };
 
-    /// The safe-mode part of Safety, on Windows.
-    public const string SafeModeLine = "On this PC a helper in safe mode starts no tasks until you clear safe mode: "
-        + "this Windows beta cannot turn a task's internet off.";
+    /// The safe-mode part of Safety, on Windows: only while tasks without internet are not allowed here (null: as on
+    /// the Mac, a helper in safe mode works with its internet off).
+    public static string? SafeModeLine(bool offlineReady) => offlineReady ? null
+        : "On this PC a helper in safe mode starts no tasks until you clear safe mode, or until you run the installer "
+          + "again and allow tasks without internet.";
 
-    /// Next to "Stop using your browser", which is off on Windows.
-    public const string StopBrowserRefused = "Refused on Windows in this beta: work in your own browser must run with "
-        + "its internet off, which this PC cannot do yet, so Turtle does not use your browser here.";
+    /// Next to "Stop using your browser" and "Use your own browser" while browser work cannot run here.
+    public const string StopBrowserRefused = "Refused on this PC: work in your own browser must run with its internet "
+        + "off, which needs the one-time administrator step when you install Turtle, so Turtle does not use your browser here.";
 
-    /// Whether this Windows build can run a turn with its internet off (safe mode, your own browser). False until the
-    /// one-time admin step at install exists (winturn.NET_LOCKED_REFUSAL); while false, the app says StopBrowserRefused
-    /// next to "Use your own browser" (OwnBrowserWin.RefusedLine) and never shows it as working.
-    public const bool NetworkLockedTurns = false;
-
-    /// The sentence a button gets when Windows refuses it (null: it runs as on the Mac).
-    /// The sentence a button gets when Windows refuses it (null: it runs as on the Mac). The Safety alert's Stop stays
-    /// refused while browser turns are: no browser alert can arise on Windows then (W8 review m5 noted; the browser
-    /// bar's own Stop runs `browser own stop`, which only lets go).
-    public static string? Refused(SafetyButton b) =>
-        b.Kind == SafetyButtonKind.StopBrowser && !NetworkLockedTurns ? StopBrowserRefused : null;
+    /// The sentence a button gets when Windows refuses it (null: it runs as on the Mac). Stop using your browser is
+    /// refused only while browser turns are (no browser alert can arise then; the browser bar's own Stop runs
+    /// `browser own stop`, which only lets go); with the admin step it runs the Mac's command.
+    public static string? Refused(SafetyButton b, bool offlineReady) =>
+        b.Kind == SafetyButtonKind.StopBrowser && !offlineReady ? StopBrowserRefused : null;
 }
 
 public static class SafetyRules
@@ -452,7 +462,7 @@ public static class SafetyRules
     public static string[]? PauseLinkArgs(string link) =>
         Argument(link) is string l ? new[] { "turtle", "received", "pause-link", l, "--json" } : null;
 
-    /// The Mac's OwnBrowser.stopArgs. Not run on Windows (SafetyWindows.Refused): kept so the words and the rule match.
+    /// The Mac's OwnBrowser.stopArgs (refused on Windows while tasks without internet are not allowed: SafetyWindows.Refused).
     public static readonly string[] StopBrowserArgs = { "browser", "own", "stop" };
 
     // ---- safe mode (SafeModeSection on the Mac)

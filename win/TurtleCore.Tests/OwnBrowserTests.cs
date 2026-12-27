@@ -12,25 +12,39 @@ static class OwnBrowserTests
     public static void Run(Action<bool, string> check, string root)
     {
         // ---- the switch: honest about Windows
-        check(SafetyWindows.NetworkLockedTurns == false, "this build cannot lock a turn's internet (the admin step comes later)");
-        check(OwnBrowserWin.RefusedLine() == SafetyWindows.StopBrowserRefused, "the refusal sentence is Safety's, one source");
-        check(OwnBrowserWin.RefusedLine(networkLockedTurns: true) == null, "no refusal once turns can run offline");
+        check(OwnBrowserWin.RefusedLine(false) == SafetyWindows.StopBrowserRefused, "the refusal sentence is Safety's, one source");
+        check(OwnBrowserWin.RefusedLine(true) == null, "no refusal once turns can run offline");
+        // offline_tasks: the toolkit's word on the installer's admin step; absent or damaged = not ready (fail closed)
+        check(OfflineTasks.Parse("""{"capabilities":[],"offline_tasks":{"ready":true,"why":""}}""") is { Ready: true }
+              && OfflineTasks.Parse("""{"capabilities":[]}""") == null
+              && OfflineTasks.Parse("""{"offline_tasks":{"ready":"yes"}}""") is { Ready: false }
+              && OfflineTasks.Parse("""{"offline_tasks":[true]}""") == null && OfflineTasks.Parse("nope") == null,
+              "offline_tasks: only a real true is ready");
+        check(OwnBrowserWin.AllowLine(null) == OfflineTasks.NotSetUp
+              && OwnBrowserWin.AllowLine(new(false, "the tasks account is not set up (one administrator step)")) == OfflineTasks.NotSetUp
+              && OwnBrowserWin.AllowLine(new(false, "Windows Firewall is off for a network profile")) == OfflineTasks.FirewallOff
+              && OwnBrowserWin.AllowLine(new(false, "the firewall rule for the tasks account is missing")) == OfflineTasks.Changed,
+              "offline_tasks: the reason in plain words (set up / firewall off / not complete)");
+        foreach (var t in new[] { OfflineTasks.NotSetUp, OfflineTasks.FirewallOff, OfflineTasks.Changed })
+            foreach (var word in new[] { "SID", "rule", "account", "token", "kit" })
+                check(!System.Text.RegularExpressions.Regex.IsMatch(t, @"\b" + word + @"\b"), $"offline_tasks words: no \"{word}\" in: {t}");
         // today's toolkit on Windows (access.py: mac only): not switchable, off, "Not on this PC yet"
         var today = CapabilityRow.ParseList("""{"capabilities":[{"id":"files","on":true},{"id":"own_browser","name":"Use your own browser","on":false,"can_switch":false,"status":"not_on_this_mac","detail":"x"},{"id":"own_browser_cloud","on":false,"can_switch":false,"status":"not_on_this_mac"}]}""")!;
         var row = today.First(r => r.Id == "own_browser");
-        check(!OwnBrowserWin.CanSwitch(row) && !OwnBrowserWin.IsOn(row, null) && OwnBrowserWin.StatusWord(row) == "Not on this PC yet",
+        check(!OwnBrowserWin.CanSwitch(row, false) && !OwnBrowserWin.IsOn(row, null, false) && !OwnBrowserWin.CanSwitch(row, true)
+              && OwnBrowserWin.StatusWord(row) == "Not on this PC yet",
               "today's toolkit: the switch is off and cannot be pressed, and says why");
         var later = CapabilityRow.ParseList("""{"capabilities":[{"id":"own_browser","on":true,"can_switch":true,"status":"works"}]}""")![0];
-        check(OwnBrowserWin.CanSwitch(later, networkLockedTurns: true) && OwnBrowserWin.IsOn(later, null, networkLockedTurns: true)
+        check(OwnBrowserWin.CanSwitch(later, true) && OwnBrowserWin.IsOn(later, null, true)
               && OwnBrowserWin.StatusWord(later) == "Works", "a toolkit that allows it, once turns can run offline: switchable, on");
-        check(!OwnBrowserWin.CanSwitch(later) && !OwnBrowserWin.IsOn(later, null)
-              && !OwnBrowserWin.IsOn(later, OwnBrowserState.Parse("""{"enabled": true}""")),
+        check(!OwnBrowserWin.CanSwitch(later, false) && !OwnBrowserWin.IsOn(later, null, false)
+              && !OwnBrowserWin.IsOn(later, OwnBrowserState.Parse("""{"enabled": true}"""), false),
               "while Windows refuses browser turns: never pressable or shown on, whatever the toolkit or broker says (review W8 M2)");
-        check(!OwnBrowserWin.IsOn(later, OwnBrowserState.Parse("""{"enabled":false}""")), "the broker's own word wins over the row");
-        check(OwnBrowserWin.StatusWord(null) == "Reading..." && !OwnBrowserWin.CanSwitch(null), "not read yet: Reading..., not switchable");
+        check(!OwnBrowserWin.IsOn(later, OwnBrowserState.Parse("""{"enabled":false}"""), true), "the broker's own word wins over the row");
+        check(OwnBrowserWin.StatusWord(null) == "Reading..." && !OwnBrowserWin.CanSwitch(null, true), "not read yet: Reading..., not switchable");
         check(CapabilityRow.ParseList("""{"other":1}""") == null && CapabilityRow.ParseList("nope") == null, "capabilities: not a list is null");
         check(CapabilityRow.ParseList("""{"capabilities":[{"id":3},{"on":true},{"id":"own_browser","can_switch":"yes"}]}""") is { Count: 1 } bad
-              && !OwnBrowserWin.CanSwitch(bad[0]), "capabilities: a wrong-typed can_switch is not a yes");
+              && !OwnBrowserWin.CanSwitch(bad[0], true), "capabilities: a wrong-typed can_switch is not a yes");
 
         // ---- cards: buttons, limits, learn more
         var site = Ask("""{"id":"s1","kind":"site","site":"mail.example.com"}""");
@@ -106,6 +120,7 @@ static class OwnBrowserTests
             m.LoadCapabilities().GetAwaiter().GetResult();
             check(m.OwnBrowserCap != null && m.OwnBrowserCloudCap != null && m.Toolkit.Ran.Count == ran0 + 1,
                   "sample: capabilities read with one `turtle capabilities --json`");
+            check(!m.OfflineReady && m.OfflineTasksNow == null, "sample: no offline_tasks in the sample = not ready");
             m.ReadOwnBrowser().GetAwaiter().GetResult();
             var s = m.OwnBrowserNow;
             check(s != null && s.Asks.Count == asks!.Count && s.Activity.Count > 0 && s.Sites.Count > 0, "sample: app-state read (asks, sites, activity)");

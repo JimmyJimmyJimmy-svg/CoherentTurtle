@@ -45,7 +45,7 @@ internal sealed partial class SettingsWindow
             name, shown = m.ShownSafety, health = m.SafetyHealthNow().ToString(), m.SafetyNote, m.SafetyNoteIsError, m.SafetyBusy,
             acted = m.SafetyActed.OrderBy(k => k.Key, StringComparer.Ordinal).Select(k => k.Key + "=" + k.Value).ToList(), m.SafetyPaused,
             safeMode = m.SafeModeRows?.Select(r => r.Member + "=" + r.Reason).ToList(), m.SafeModeUnreadable, m.SafeModeProblem,
-            m.SafeModeBusy, held = m.SafeModeHeld, putBackAsk, clearTaintAsk,
+            m.SafeModeBusy, held = m.SafeModeHeld, putBackAsk, clearTaintAsk, offline = m.OfflineReady,
             minute = DateTime.UtcNow.ToString("yyyyMMddHHmm"),
         });
         if (key == safetyKey) return;
@@ -135,7 +135,8 @@ internal sealed partial class SettingsWindow
         var win = Stack(4, Caption(SafetyWindows.Heading));
         AutomationProperties.SetAutomationId(win, "safety-windows");
         AutomationProperties.SetName(win, SafetyWindows.Heading);
-        for (int i = 0; i < SafetyWindows.All.Length; i++) win.Children.Add(Text(SafetyWindows.All[i], 12, secondary: true, id: $"safety-windows-{i}"));
+        var lines = SafetyWindows.Lines(m.OfflineReady);
+        for (int i = 0; i < lines.Length; i++) win.Children.Add(Text(lines[i], 12, secondary: true, id: $"safety-windows-{i}"));
         p.Children.Add(win);
         return p;
     }
@@ -188,7 +189,7 @@ internal sealed partial class SettingsWindow
                 foreach (var b in row)
                 {
                     var label = SafetyRules.Label(b, name);
-                    var no = SafetyWindows.Refused(b);
+                    var no = SafetyWindows.Refused(b, m.OfflineReady);
                     var btn = Btn(label, $"alert-{a.Id}-{b.IdPart}", async () =>
                     {
                         if (b.Kind == SafetyButtonKind.PutBack) { putBackAsk = a.Id; SafetyRedraw(); }
@@ -229,7 +230,7 @@ internal sealed partial class SettingsWindow
             }
         }
         if (rows.Count > 0) s.Children.Add(Text(SafetyRules.SafeModeExplain, 12, secondary: true));
-        s.Children.Add(Text(SafetyWindows.SafeModeLine, 12, secondary: true, id: "safe-mode-windows"));
+        if (SafetyWindows.SafeModeLine(m.OfflineReady) is string sml) s.Children.Add(Text(sml, 12, secondary: true, id: "safe-mode-windows"));
         foreach (var (member, reason) in rows)
         {
             var who = SafetyRules.SafeModeWho(member, name);

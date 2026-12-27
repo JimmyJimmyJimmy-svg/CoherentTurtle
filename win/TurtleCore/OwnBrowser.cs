@@ -262,22 +262,20 @@ public static class OwnBrowserWin
         + "drives; Stop ends it. Turtle never reads your saved passwords, cookies or history.";
 
     /// The one plain sentence while this PC cannot run browser work (one source: SafetyWindows), or null.
-    /// Windows refuses every turn that must run with its internet off until the install step that makes that possible
-    /// exists (SafetyWindows.NetworkLockedTurns); the app never shows the switch as if it worked.
-    public static string? RefusedLine(bool networkLockedTurns = SafetyWindows.NetworkLockedTurns) =>
-        networkLockedTurns ? null : SafetyWindows.StopBrowserRefused;
+    /// Windows refuses every turn that must run with its internet off until the installer's one administrator step
+    /// is in place (OfflineTasks; the toolkit checks it); the app never shows the switch as if it worked.
+    public static string? RefusedLine(bool offlineReady) => offlineReady ? null : SafetyWindows.StopBrowserRefused;
 
-    /// What comes next, said once under the refusal (never a silent gap).
-    public const string LaterLine = "A later Windows test build adds a one-time step when you install Turtle, with "
-        + "administrator rights, that lets it do this.";
+    /// What to do about it, said under the refusal (never a silent gap): the toolkit's reason in plain words.
+    public static string AllowLine(OfflineTasks? t) => OfflineTasks.Plain(t);
 
-    /// Whether the switch can be pressed: only where the toolkit says so (today's toolkit says no on Windows).
-    public static bool CanSwitch(CapabilityRow? row, bool networkLockedTurns = SafetyWindows.NetworkLockedTurns) =>
-        networkLockedTurns && row?.CanSwitch == true;      // refused here: never pressable, whatever the row says
+    /// Whether the switch can be pressed: only where the toolkit says so AND tasks without internet can run here.
+    public static bool CanSwitch(CapabilityRow? row, bool offlineReady) =>
+        offlineReady && row?.CanSwitch == true;      // refused here: never pressable, whatever the row says
 
     /// Whether it is on: the broker's own word when it answered, else the capability row.
-    public static bool IsOn(CapabilityRow? row, OwnBrowserState? s, bool networkLockedTurns = SafetyWindows.NetworkLockedTurns) =>
-        networkLockedTurns && (s?.Enabled ?? (row?.On == true));   // refused here: shown off (W8 review M2)
+    public static bool IsOn(CapabilityRow? row, OwnBrowserState? s, bool offlineReady) =>
+        offlineReady && (s?.Enabled ?? (row?.On == true));   // refused here: shown off (W8 review M2)
 
     /// The switch's status line (the Mac's capabilityStatus words, with "Not on this PC").
     public static string StatusWord(CapabilityRow? row) => (row?.Status ?? "") switch
@@ -327,5 +325,32 @@ public static class OwnBrowserWin
             ? new[] { "ProgramFiles(x86)", "ProgramFiles", "LOCALAPPDATA" }
             : new[] { "LOCALAPPDATA", "ProgramFiles", "ProgramFiles(x86)" };
         return roots.Select(env).Where(r => !string.IsNullOrEmpty(r)).Select(r => r!.TrimEnd('\\') + @"\" + rel).Distinct().ToList();
+    }
+}
+
+/// Tasks without internet on this PC (`turtle capabilities --json` offline_tasks {ready, why}; lib/win/winlocked.py
+/// status: the tasks account, its firewall rule, the firewall on, its password saved). Absent or unreadable = not
+/// ready (fail closed): the app never offers what the toolkit would refuse.
+public sealed record OfflineTasks(bool Ready, string Why)
+{
+    public static OfflineTasks? From(JsonObject? o) =>
+        o?["offline_tasks"] is JsonObject t ? new OfflineTasks(MJ.B(t, "ready") == true, MJ.S(t, "why") ?? "") : null;
+
+    public static OfflineTasks? Parse(string text) => From(MJ.Parse(text) as JsonObject);
+
+    public const string NotSetUp = "To allow it, run the installer again and say yes when it asks about tasks without "
+        + "internet (Windows asks once for administrator permission).";
+    public const string FirewallOff = "Windows Firewall is off for a network type on this PC, so Turtle cannot keep "
+        + "such tasks off the internet: turn the firewall back on in Windows Security.";
+    public const string Changed = "The installer's step for tasks without internet is not complete on this PC: run the "
+        + "installer again and say yes when it asks about tasks without internet.";
+
+    /// The toolkit's reason (English, from winlocked.status) as one plain sentence for the person.
+    public static string Plain(OfflineTasks? t)
+    {
+        var why = t?.Why ?? "";
+        if (t == null || why.Length == 0 || why.StartsWith("the tasks account is not set up", StringComparison.Ordinal)) return NotSetUp;
+        if (why.Contains("Firewall is off", StringComparison.Ordinal)) return FirewallOff;
+        return Changed;
     }
 }

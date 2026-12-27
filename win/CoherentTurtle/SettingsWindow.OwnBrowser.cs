@@ -10,8 +10,8 @@ namespace CoherentTurtle;
 
 /// Settings > Use your own browser (W8; the Mac's capability switch "own_browser" with OwnBrowserSetup under it).
 /// Top: the switch (pressable only where the toolkit lets it be switched), its status, what it does, and, while this PC
-/// cannot run browser work, the one plain sentence that says so (SafetyWindows.StopBrowserRefused) with what comes
-/// next. Then "Also with cloud models". When it is on: connected, or the guided setup (install the helper once; open
+/// cannot run browser work (the toolkit's offline_tasks: the installer's admin step), the one plain sentence that says
+/// so (SafetyWindows.StopBrowserRefused) with what to do about it. Then "Also with cloud models". When it is on: connected, or the guided setup (install the helper once; open
 /// Chrome's or Edge's extensions page; load the Turtle extension folder); the sites answered; Recent browser activity.
 /// The switches are built once and kept (W6b-1 M3); the part under them is rebuilt only when what it shows changed.
 internal sealed partial class SettingsWindow
@@ -21,7 +21,7 @@ internal sealed partial class SettingsWindow
     readonly ToggleSwitch ownCloudSwitch = new() { Margin = new Thickness(16, 0, 0, 0) };
     readonly TextBlock ownStatus = Text("", 12, secondary: true, id: "own-browser-status");
     readonly TextBlock ownRefused = Text("", 12, id: "own-browser-refused");
-    readonly TextBlock ownLater = Text(OwnBrowserWin.LaterLine, 12, secondary: true, id: "own-browser-later");
+    readonly TextBlock ownLater = Text("", 12, secondary: true, id: "own-browser-later");
     readonly TextBlock ownCloudDetail = Text("", 11, secondary: true, id: "own-browser-cloud-detail");
     bool settingOwn, ownActivityOpen;
     string ownKey = "", ownSetupNote = "";
@@ -67,20 +67,23 @@ internal sealed partial class SettingsWindow
         var row = m.OwnBrowserCap;
         var cloud = m.OwnBrowserCloudCap;
         var s = m.OwnBrowserNow;
-        bool on = OwnBrowserWin.IsOn(row, s);
+        bool ready = m.OfflineReady;
+        bool on = OwnBrowserWin.IsOn(row, s, ready);
 
         settingOwn = true;
-        ownSwitch.IsEnabled = OwnBrowserWin.CanSwitch(row) && !m.OwnBrowserBusy;
+        ownSwitch.IsEnabled = OwnBrowserWin.CanSwitch(row, ready) && !m.OwnBrowserBusy;
         if (ownSwitch.IsOn != on) ownSwitch.IsOn = on;
-        ownCloudSwitch.IsEnabled = OwnBrowserWin.CanSwitch(cloud) && !m.OwnBrowserBusy;
+        ownCloudSwitch.IsEnabled = OwnBrowserWin.CanSwitch(cloud, ready) && !m.OwnBrowserBusy;
         if (ownCloudSwitch.IsOn != (cloud?.On == true)) ownCloudSwitch.IsOn = cloud?.On == true;
         settingOwn = false;
         // with the switch on and a status that says otherwise, the switch's own word wins ("Works" once connected)
         ownStatus.Text = OwnBrowserWin.StatusWord(row);
         AutomationProperties.SetName(ownStatus, ownStatus.Text);
-        var refused = OwnBrowserWin.RefusedLine();
+        var refused = OwnBrowserWin.RefusedLine(ready);
         ownRefused.Text = refused ?? "";
         Show(ownRefused, refused != null);
+        ownLater.Text = refused != null ? OwnBrowserWin.AllowLine(m.OfflineTasksNow) : "";
+        AutomationProperties.SetName(ownLater, ownLater.Text);
         Show(ownLater, refused != null);
         // the toolkit's own words for the cloud switch, said for this PC
         ownCloudDetail.Text = (cloud?.Detail ?? "").Replace("your Mac", "this PC").Replace("this Mac", "this PC");
@@ -89,7 +92,7 @@ internal sealed partial class SettingsWindow
 
         var key = System.Text.Json.JsonSerializer.Serialize(new
         {
-            on, st = s?.Key(), m.OwnBrowserNote, m.CapabilitiesNote, m.HelperLine, m.ExtensionFolder, m.OwnBrowserBusy,
+            on, ready, st = s?.Key(), m.OwnBrowserNote, m.CapabilitiesNote, m.HelperLine, m.ExtensionFolder, m.OwnBrowserBusy,
             ownActivityOpen, ownSetupNote, name,
         });
         if (key == ownKey) return;

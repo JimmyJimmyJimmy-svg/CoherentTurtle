@@ -1058,7 +1058,7 @@ if (Wait(SettingsWin, 6) is { } sfw)
     // the Windows sentences, under their heading (the README quotes the same words)
     var sfWinTexts = Enumerable.Range(0, 9).Select(i => Find(sfw, $"safety-windows-{i}").Nm()).ToList();
     bool sfReg = sfWinTexts.Any(t => t.Contains("environment variables") && t.Contains("setx") && t.Contains("opened recently"));
-    bool sfOffline = sfWinTexts.Any(t => t.Contains("refused on Windows in this beta") && t.Contains("safe mode"));
+    bool sfOffline = sfWinTexts.Any(t => t.Contains("refused on this PC") && t.Contains("safe mode"));
     bool sfLimits = sfWinTexts.Any(t => t.Contains("FAT or exFAT")) && sfWinTexts.Any(t => t.Contains("moved into a private folder"))
         && sfWinTexts.Any(t => t.Contains("exact path")) && sfWinTexts.Any(t => t.Contains("reach the internet"))
         && sfWinTexts.Any(t => t.Contains("network drive")) && sfWinTexts.Any(t => t.Contains("connect to some other programs"));
@@ -1069,8 +1069,8 @@ if (Wait(SettingsWin, 6) is { } sfw)
     // an action that needs a network-locked turn: off, says it is refused on Windows, runs nothing
     var sfStop = ById(sfw, "alert-a4-stop-browser");
     var sfWhy = ById(sfw, "alert-a4-refused").Nm();
-    Rec("Safety: \"Stop using your browser\" is off and says it is refused on Windows; nothing runs",
-        sfStop is { IsEnabled: false } && sfWhy.StartsWith("Refused on Windows in this beta", StringComparison.Ordinal)
+    Rec("Safety: \"Stop using your browser\" is off and says it is refused on this PC (no admin step in the sample); nothing runs",
+        sfStop is { IsEnabled: false } && sfWhy.StartsWith("Refused on this PC", StringComparison.Ordinal)
         && !Commands().Any(c => c.Length > 2 && c[0] == "browser" && c[2] == "stop"), $"enabled {sfStop?.IsEnabled}, \"{sfWhy}\"");
     bool smLine = (ById(sfw, "safe-mode-windows").Nm()).Contains("starts no tasks until you clear safe mode");
     Rec("Safety: In safe mode lists the sample helper and says it starts no tasks on Windows",
@@ -1144,22 +1144,22 @@ if (sw != null)
             smsg != null && ById(sw, "settings-mesh-ping-l-bob") != null && ById(sw, "settings-mesh-message-l-ann") == null
             && ById(sw, "settings-mesh-new") != null, $"Bob's Message... {smsg != null}");
     }
-    // W8: Settings > Use your own browser on Windows today: the rows as the toolkit gives them on Windows (access.py:
-    // not switchable here), so the switch is off and cannot be pressed, the one honest line (Safety.cs) and what comes
-    // later are said, and no setup is offered (review W8 r1 M2: never shown as working). The setup, sites and activity
-    // views are covered by TurtleCore tests until a Windows build can lock a task's internet.
+    // W8: Settings > Use your own browser on a PC WITHOUT the installer's admin step (the sample has no offline_tasks):
+    // the rows as the toolkit gives them then (access.py: not switchable), so the switch is off and cannot be pressed,
+    // the one honest line (Safety.cs) and how to allow it are said, and no setup is offered (review W8 r1 M2: never
+    // shown as working). With the admin step: section 7.
     {
-        const string refusedWords = "Refused on Windows in this beta: work in your own browser must run with its internet off, which this PC cannot do yet, so Turtle does not use your browser here.";
+        const string refusedWords = "Refused on this PC: work in your own browser must run with its internet off, which needs the one-time administrator step when you install Turtle, so Turtle does not use your browser here.";
         var obSwitch = Wait(() => ById(sw, "own-browser-switch"), 5);
         var obRefused = Wait(() => ById(sw, "own-browser-refused") is { } x && x.Nm().Length > 0 ? x : null, 5);
-        bool obLater = (ById(sw, "own-browser-later")?.Nm() ?? "").StartsWith("A later Windows test build adds a one-time step", StringComparison.Ordinal);
+        bool obLater = (ById(sw, "own-browser-later")?.Nm() ?? "").StartsWith("To allow it, run the installer again", StringComparison.Ordinal);
         bool obReadCaps = WaitRan(4, "turtle", "capabilities", "--json");
         bool obSwitchOff = obSwitch?.Patterns.Toggle.PatternOrDefault?.ToggleState.ValueOrDefault == ToggleState.Off;
         obSwitch?.Click(true);
         Thread.Sleep(800);
         bool obNoRun = !Ran("turtle", "capabilities", "on", "own_browser");
         bool obNoSetup = ById(sw, "own-browser-install") == null;
-        Rec("Settings: Use your own browser on Windows: off and cannot be pressed, the one honest line and what comes later, no setup offered",
+        Rec("Settings: Use your own browser without the admin step: off and cannot be pressed, the one honest line and how to allow it, no setup offered",
             obSwitch != null && obSwitch.Nm() == "Use your own browser" && obSwitchOff && obSwitch.IsEnabled == false && obNoRun
             && obRefused?.Nm() == refusedWords && obLater && obReadCaps && obNoSetup,
             $"switch {obSwitch != null} off {obSwitchOff} enabled {obSwitch?.IsEnabled}, pressed ran nothing {obNoRun}, line \"{obRefused?.Nm()}\", later {obLater}, read {obReadCaps}, no setup {obNoSetup}");
@@ -1370,6 +1370,63 @@ if (!dark.HasExited) dark.Kill(true);
     }
     else Rec("own browser: the window shows (own-browser sample)", false, Diag(ob));
     if (!ob.HasExited) ob.Kill(true);
+}
+
+// ---------------------------------------------------------------- 7. a PC WITH the installer's admin step (W8): the
+// toolkit says offline_tasks ready and lets "Use your own browser" be switched. Safety says what such tasks can reach
+// (the separate hidden account, the name-lookup limit) and has no safe-mode refusal line; the browser alert's Stop is
+// on and runs `browser own stop`; the switch is pressable and runs `turtle capabilities on own_browser`
+{
+    var okSample = Path.Combine(outDir, "sample_offline_ready.json");
+    var j = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(sample))!;
+    j["sample_own_browser"]!["offline_tasks"] = System.Text.Json.Nodes.JsonNode.Parse("{\"ready\": true, \"why\": \"\"}");
+    foreach (var row in j["sample_own_browser"]!["capabilities"]!.AsArray().OfType<System.Text.Json.Nodes.JsonObject>())
+        if ((string?)row["id"] == "own_browser") { row["can_switch"] = true; row["status"] = "off"; }
+    File.WriteAllText(okSample, j.ToJsonString());
+    Thread.Sleep(1500);                                 // one app per sample: the last one's tray window must be gone
+    var ok7 = StartWith(okSample, "--show");
+    var w7 = Wait(() => TurtleWindow(ok7.Id), 10);
+    AutomationElement? Settings7() => desktop.FindAllChildren(cf => cf.ByProcessId(ok7.Id).And(cf.ByControlType(ControlType.Window)))
+        .FirstOrDefault(w => w.Nm() == "Settings" && !w.IsOffscreen);
+    if (w7 != null)
+    {
+        try { w7.SetForeground(); } catch (Exception) { }
+        Thread.Sleep(800);
+        ById(w7, "safety-alert-open")?.Click(true);
+        var s7 = Wait(Settings7, 6);
+        if (s7 != null)
+        {
+            // the Safety place redraws once the capabilities (with offline_tasks) are read
+            var ready = Wait(() => Enumerable.Range(0, 10).Select(i => Find(s7, $"safety-windows-{i}")?.Nm() ?? "")
+                .Any(t => t.Contains("separate hidden Windows account", StringComparison.Ordinal)) ? "yes" : null, 10) != null;
+            var texts = Enumerable.Range(0, 10).Select(i => Find(s7, $"safety-windows-{i}")?.Nm() ?? "").ToList();
+            bool lookups = texts.Any(t => t.Contains("look up web addresses by name", StringComparison.Ordinal));
+            bool noRefusal = !texts.Any(t => t.Contains("refused on this PC", StringComparison.Ordinal));
+            Rec("admin step done: Safety says tasks without internet run as a separate hidden account, with the name-lookup limit, and no refusal",
+                ready && lookups && noRefusal && WaitRan(4, "turtle", "capabilities", "--json"), $"account {ready}, lookups {lookups}, no refusal {noRefusal}");
+            bool noSafeLine = Wait(() => ById(s7, "clear-taint-researcher"), 4) != null && Find(s7, "safe-mode-windows") == null;
+            Rec("admin step done: In safe mode lists the helper without the 'starts no tasks' line", noSafeLine, "");
+            var stop = InView(s7, "alert-a4-stop-browser");
+            bool stopOn = stop is { IsEnabled: true } && Find(s7, "alert-a4-refused") == null;
+            stop?.Click(true);
+            bool stopRan = WaitRan(5, "browser", "own", "stop");
+            var said7 = Wait(() => Find(s7, "alert-a4-done") is { } x && x.Nm().Length > 0 ? x : null, 5);
+            Rec("admin step done: the browser alert's Stop is on and runs `browser own stop`; the card says Shelly stopped",
+                stopOn && stopRan && said7?.Nm() == "Shelly stopped using your browser.", $"on {stopOn}, ran {stopRan}, \"{said7?.Nm()}\"");
+            Shot(s7, "settings-safety-offline-ready");
+            var sw7 = InView(s7, "own-browser-switch");
+            bool enabled = sw7 is { IsEnabled: true } && Find(s7, "own-browser-refused") is null or { IsOffscreen: true }
+                && (Find(s7, "own-browser-refused")?.Nm() ?? "") == "";
+            sw7?.Click(true);
+            bool switched = WaitRan(5, "turtle", "capabilities", "on", "own_browser");
+            Rec("admin step done: Use your own browser can be switched on (runs `turtle capabilities on own_browser`), no refusal line",
+                enabled && switched, $"enabled {sw7?.IsEnabled}, no refusal {enabled}, ran {switched}");
+            if (Settings7() is { } shot7) { ById(shot7, "own-browser-switch"); Shot(shot7, "settings-own-browser-offline-ready"); }
+        }
+        else Rec("admin step done: the window's Open opens Settings", false, Diag(ok7));
+    }
+    else Rec("admin step done: the window shows (offline-ready sample)", false, Diag(ok7));
+    if (!ok7.HasExited) ok7.Kill(true);
 }
 
 Finish();

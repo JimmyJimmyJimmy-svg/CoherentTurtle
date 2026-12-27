@@ -190,30 +190,43 @@ static class SafetyTests
               "safe mode: what clearing lets go");
 
         // ---- Windows: what it refuses and says (owner decisions 2026-12-26)
-        check(SafetyWindows.Refused(SafetyButton.StopBrowser) == SafetyWindows.StopBrowserRefused
-              && new[] { SafetyButton.PutBack, SafetyButton.PauseMember("x"), SafetyButton.PauseLink("y"), SafetyButton.ThatWasMe, SafetyButton.Dismiss }.All(b => SafetyWindows.Refused(b) == null),
-              "windows: only Stop using your browser (a network-locked turn) is refused");
-        check(SafetyWindows.StopBrowserRefused.StartsWith("Refused on Windows in this beta"), "windows: the refusal says so");
+        check(SafetyWindows.Refused(SafetyButton.StopBrowser, false) == SafetyWindows.StopBrowserRefused
+              && new[] { SafetyButton.PutBack, SafetyButton.PauseMember("x"), SafetyButton.PauseLink("y"), SafetyButton.ThatWasMe, SafetyButton.Dismiss }.All(b => SafetyWindows.Refused(b, false) == null),
+              "windows: without tasks without internet only Stop using your browser (a network-locked turn) is refused");
+        check(SafetyWindows.Refused(SafetyButton.StopBrowser, true) == null, "windows: with tasks without internet, Stop using your browser runs");
+        check(SafetyWindows.StopBrowserRefused.StartsWith("Refused on this PC") && SafetyWindows.StopBrowserRefused.Contains("administrator step"),
+              "windows: the refusal says so and what it needs");
         check(SafetyWindows.Registry.Contains("environment variables") && SafetyWindows.Registry.Contains("setx") && SafetyWindows.Registry.Contains("opened recently")
               && SafetyWindows.Registry.Contains("Windows user settings") && SafetyWindows.Registry.Contains("saved passwords"),
               "windows: the registry sentence (owner-accepted)");
-        check(SafetyWindows.Offline.Contains("refused on Windows in this beta") && SafetyWindows.Offline.Contains("safe mode") && SafetyWindows.Offline.Contains("your own browser")
+        check(SafetyWindows.Offline.Contains("refused on this PC") && SafetyWindows.Offline.Contains("safe mode") && SafetyWindows.Offline.Contains("your own browser")
+              && SafetyWindows.OfflineReady.Contains("separate hidden Windows account") && SafetyWindows.OfflineReady.Contains("cannot reach the internet")
+              && SafetyWindows.NameLookups.Contains("look up web addresses by name")
               && SafetyWindows.StrangerCode.Contains("refused on Windows") && SafetyWindows.StrangerCode.Contains("user settings")
               && !SafetyWindows.StrangerCode.Contains("same reason"), "windows: offline turns and stranger-code checks refused (each with its own reason)");
-        check(SafetyWindows.All.Length == 9 && SafetyWindows.All.Distinct().Count() == 9 && SafetyWindows.All.Contains(SafetyWindows.MovedFiles) && SafetyWindows.All.Contains(SafetyWindows.LockedFiles)
-              && SafetyWindows.All.Contains(SafetyWindows.Removable) && SafetyWindows.All.Contains(SafetyWindows.Network) && SafetyWindows.Removable.Contains("FAT or exFAT")
-              && SafetyWindows.All.Contains(SafetyWindows.NetworkFolders) && SafetyWindows.NetworkFolders.Contains("network drive")
-              && SafetyWindows.All.Contains(SafetyWindows.OtherPrograms)
+        var allNo = SafetyWindows.Lines(false);
+        var allYes = SafetyWindows.Lines(true);
+        check(allNo.Length == 9 && allNo.Distinct().Count() == 9 && allNo.Contains(SafetyWindows.Offline) && !allNo.Contains(SafetyWindows.OfflineReady)
+              && allYes.Length == 10 && allYes.Distinct().Count() == 10 && allYes.Contains(SafetyWindows.OfflineReady) && allYes.Contains(SafetyWindows.NameLookups)
+              && !allYes.Contains(SafetyWindows.Offline) && allNo.Where(t => t != SafetyWindows.Offline).All(allYes.Contains),
+              "windows: the offline line follows the admin step (ready: the account and the name-lookup limit)");
+        var All = allYes.Concat(allNo).Distinct().ToArray();
+        check(All.Contains(SafetyWindows.MovedFiles) && All.Contains(SafetyWindows.LockedFiles)
+              && All.Contains(SafetyWindows.Removable) && All.Contains(SafetyWindows.Network) && SafetyWindows.Removable.Contains("FAT or exFAT")
+              && All.Contains(SafetyWindows.NetworkFolders) && SafetyWindows.NetworkFolders.Contains("network drive")
+              && All.Contains(SafetyWindows.OtherPrograms)
               && SafetyWindows.LockedFiles.Contains("exact path") && SafetyWindows.LockedFiles.Contains(@"AppData\Local") && SafetyWindows.LockedFiles.Contains("another turtle"),
               "windows: the measured limits are all listed");
-        check(SafetyWindows.All.All(t => t.Count(ch => ch == '.') <= 1 && t.EndsWith('.')), "windows: one sentence each");
+        check(All.All(t => t.Count(ch => ch == '.') <= 1 && t.EndsWith('.')), "windows: one sentence each");
+        check(SafetyWindows.SafeModeLine(true) == null && SafetyWindows.SafeModeLine(false)!.Contains("starts no tasks until you clear safe mode"),
+              "windows: the safe-mode line only while tasks without internet are not allowed");
 
         // no internal words in what a person reads (testNoInternalWordsInUIText, plus the Windows words)
         var shown = new List<string> { SafetyWords.Stopped, SafetyWords.Unreadable, SafetyWords.Help, SafetyWords.RunNow, SafetyWords.NotifyTitle,
             SafetyWords.ChangesTitle, SafetyWords.ChangesHelp, SafetyRules.PutBackQuestion(), SafetyRules.PutBackDone(Array.Empty<string>()),
             SafetyRules.SafeModeExplain, SafetyRules.SafeModeUnreadable, SafetyRules.ClearMessage("m", 1), SafetyWindows.Heading,
-            SafetyWindows.SafeModeLine, SafetyWindows.StopBrowserRefused };
-        shown.AddRange(SafetyWindows.All);
+            SafetyWindows.SafeModeLine(false)!, SafetyWindows.StopBrowserRefused, OfflineTasks.NotSetUp, OfflineTasks.FirewallOff, OfflineTasks.Changed };
+        shown.AddRange(All);
         shown.AddRange(new[] { SafetyButton.PutBack, SafetyButton.PauseMember("m"), SafetyButton.PauseLink("l"), SafetyButton.StopBrowser, SafetyButton.ThatWasMe, SafetyButton.Dismiss }
             .Select(b => SafetyRules.Label(b)));
         foreach (var t in shown)
@@ -245,6 +258,30 @@ static class SafetyTests
         int before = m.Toolkit.Ran.Count;
         m.SafetyAct(SafetyButton.StopBrowser, alert("a4")).Wait();
         check(m.Toolkit.Ran.Count == before && m.SafetyNote == SafetyWindows.StopBrowserRefused && m.SafetyNoteIsError, "model: Stop using your browser runs nothing on Windows and says why");
+
+        // with the installer's admin step (the toolkit says offline_tasks ready): Stop runs the Mac's command
+        {
+            var jj = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(sampleFile))!;
+            jj["sample_own_browser"]!["offline_tasks"] = System.Text.Json.Nodes.JsonNode.Parse("""{"ready": true, "why": ""}""");
+            var tmpS = Path.Combine(Path.GetTempPath(), "w8_offline_" + Guid.NewGuid().ToString("N") + ".json");
+            File.WriteAllText(tmpS, jj.ToJsonString());
+            try
+            {
+                var mr = AppModel.Sample(tmpS, null);
+                mr.UseSampleSafety(File.ReadAllText(tmpS));
+                mr.LoadSafety(force: true).Wait();
+                mr.LoadCapabilities().Wait();
+                check(mr.OfflineReady, "model: offline_tasks ready read from `turtle capabilities --json`");
+                var a4 = mr.SafetyDetail!.Alerts.First(x => x.Id == "a4");
+                int b0 = mr.Toolkit.Ran.Count;
+                mr.SafetyAct(SafetyButton.StopBrowser, a4).Wait();
+                var ranS = mr.Toolkit.Ran.Skip(b0).Select(r => string.Join(" ", r.Args)).ToList();
+                check(ranS.Count > 0 && ranS[0] == "browser own stop" && mr.SafetyActed.GetValueOrDefault("a4") == "Shelly stopped using your browser."
+                      && mr.SafetyNote == "Shelly stopped using your browser and stays off until you resume." && !mr.SafetyNoteIsError,
+                      $"model: with tasks without internet, Stop using your browser runs `browser own stop` ({string.Join(" | ", ran)})");
+            }
+            finally { File.Delete(tmpS); }
+        }
 
         // pause a helper, then let it work again
         m.SafetyAct(SafetyButton.PauseMember("root"), alert("a1")).Wait();

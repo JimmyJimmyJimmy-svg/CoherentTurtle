@@ -13,6 +13,9 @@ public sealed partial class AppModel
     /// The two capability rows (null until read): "own_browser" and "own_browser_cloud".
     public CapabilityRow? OwnBrowserCap { get; private set; }
     public CapabilityRow? OwnBrowserCloudCap { get; private set; }
+    /// Tasks without internet on this PC (the toolkit's offline_tasks; null until read = not ready).
+    public OfflineTasks? OfflineTasksNow { get; private set; }
+    public bool OfflineReady => OfflineTasksNow?.Ready == true;
     public string? CapabilitiesNote { get; private set; }
     /// What the helper install said ("The helper is installed for Chrome and Edge."), and the folder it reported.
     public string? HelperLine { get; private set; }
@@ -128,9 +131,11 @@ public sealed partial class AppModel
     void TakeCapabilities(CommandResult r)
     {
         List<CapabilityRow>? rows = null;
-        if (r.Ok) foreach (var t in Toolkit.JsonCandidates(r.Out)) if ((rows = CapabilityRow.ParseList(t)) != null) break;
+        string? text = null;
+        if (r.Ok) foreach (var t in Toolkit.JsonCandidates(r.Out)) if ((rows = CapabilityRow.ParseList(t)) != null) { text = t; break; }
         if (rows == null) { CapabilitiesNote = "What Turtle can do couldn't be read: " + Why(r); return; }
         CapabilitiesNote = null;
+        OfflineTasksNow = OfflineTasks.Parse(text!);     // absent (an older toolkit) = not ready
         OwnBrowserCap = rows.FirstOrDefault(x => x.Id == "own_browser");
         OwnBrowserCloudCap = rows.FirstOrDefault(x => x.Id == "own_browser_cloud");
     }
@@ -141,7 +146,7 @@ public sealed partial class AppModel
     {
         if (!OwnReady) return;
         var row = id == "own_browser" ? OwnBrowserCap : OwnBrowserCloudCap;
-        if (!OwnBrowserWin.CanSwitch(row)) return;
+        if (!OwnBrowserWin.CanSwitch(row, OfflineReady)) return;
         OwnBrowserBusy = true;
         Fire();
         try
@@ -220,6 +225,8 @@ public sealed partial class AppModel
         var so = sampleOwnBrowser;
         var rows = so?["capabilities"] as JsonArray;
         if (rows == null) return new CommandResult(0, "{\"capabilities\": []}", "", false);
+        var reply = new JsonObject { ["capabilities"] = rows.DeepClone() };
+        if (so!["offline_tasks"] is JsonObject ot) reply["offline_tasks"] = ot.DeepClone();
         if (a.Count > 3 && a[2] is "on" or "off")
         {
             var on = a[2] == "on";
@@ -232,6 +239,7 @@ public sealed partial class AppModel
             if (a[3] == "own_browser" && rows.OfType<JsonObject>().FirstOrDefault(x => MJ.S(x, "id") == "own_browser_cloud") is JsonObject cl)
                 cl["can_switch"] = on;
         }
-        return new CommandResult(0, new JsonObject { ["capabilities"] = rows.DeepClone() }.ToJsonString(), "", false);
+        reply["capabilities"] = rows.DeepClone();
+        return new CommandResult(0, reply.ToJsonString(), "", false);
     }
 }

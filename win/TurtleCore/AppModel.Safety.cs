@@ -121,7 +121,7 @@ public sealed partial class AppModel
     public async Task SafetyAct(SafetyButton b, SafetyAlert a)
     {
         if (SafetyBusy != null) return;
-        if (SafetyWindows.Refused(b) is string no)
+        if (SafetyWindows.Refused(b, OfflineReady) is string no)
         {
             // never a silent no-op: Windows refuses it in this beta, in plain words
             SafetyDone(no, error: true);
@@ -150,6 +150,15 @@ public sealed partial class AppModel
                 if (e != null) { SafetyDone($"That didn't work: {e}", true); SafetyFire(); return; }
                 SafetyActed[a.Id] = "This connection is paused.";
                 SafetyDone("Nothing more is accepted over this connection until you accept again.");
+                break;
+            }
+            case SafetyButtonKind.StopBrowser:       // the Mac's .stopBrowser (only with tasks without internet here)
+            {
+                var (_, e) = await SafetyRun(SafetyRules.StopBrowserArgs, a.Id, 30);
+                if (e != null) { SafetyDone(OwnBrowser.StopNote(TurtleName, e), true); SafetyFire(); return; }
+                SafetyActed[a.Id] = $"{TurtleName} stopped using your browser.";
+                SafetyDone($"{TurtleName} stopped using your browser and stays off until you resume.");
+                await ReadOwnBrowser();
                 break;
             }
             default:     // That was me, Dismiss
