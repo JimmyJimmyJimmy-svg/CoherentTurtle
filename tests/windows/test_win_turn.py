@@ -14,6 +14,11 @@
   RealTurn        the person's request goes in with `organism turtle urgent`, the loop (`organism turtle run`) starts
                   the engine, runs ONE real turn of the catalog 4B model through OpenCode inside the jail, and the work
                   it was asked for is on disk; the turn is recorded as sandboxed
+  RealTurnOffline the same turn in safe mode (the member is marked as having read something it did not make), so it
+                  must run without the internet: AS the tasks account (lib/win/winlocked.py, set up here the way the
+                  installer's one admin step does; the runner is elevated). The work is on disk, owned by the tasks
+                  account (the proof it ran as that account), the record says network-locked; and with the account
+                  removed the same kind of turn is refused with the plain sentence, never run with the internet open
 
 Needs W4_DATA (see test_win_engine.py) and OpenCode fetched (fetch_tools.py --opencode). A gate never skips on CI.
 """
@@ -512,6 +517,9 @@ class Rules(unittest.TestCase):
 
 @unittest.skipUnless(WIN, "Windows only")
 class RealTurn(unittest.TestCase):
+    HOME_PREFIX = "w4c-turn-"
+    OUT_NAME = "w4c"
+
     def setUp(self):
         data = os.environ.get("W4_DATA")
         if not data or not (Path(data) / "models").is_dir():
@@ -520,7 +528,7 @@ class RealTurn(unittest.TestCase):
             self.fail("W4_DATA must name a data folder whose models/ holds qwen3.5-4b (windows.yml fetches it)")
         self.oc = KIT / ".tools" / "opencode" / "opencode.exe"
         self.assertTrue(self.oc.is_file(), "fetch_tools.py --opencode first")
-        self.h = plain_home("w4c-turn-")
+        self.h = plain_home(self.HOME_PREFIX)
         self.root = self.h / "Turtle"
         self.env = fresh_env(self.h, Path(data))
         self.env["ORGANISM_OPENCODE_DEBUG"] = "1"      # OpenCode's own log in the session log (read when it fails)
@@ -536,7 +544,7 @@ class RealTurn(unittest.TestCase):
         org(self.env, "model", "stop", "--org", str(self.root), timeout=120)
         out = os.environ.get("W4_OUT")
         if out:          # what CI uploads: the turn's record and logs, read when the gate fails
-            dst = Path(out) / "w4c"
+            dst = Path(out) / self.OUT_NAME
             shutil.rmtree(dst, ignore_errors=True)
             shutil.copytree(self.root / "logs", dst / "logs", dirs_exist_ok=True,
                             ignore=shutil.ignore_patterns("*.gguf")) if (self.root / "logs").is_dir() else None
@@ -554,7 +562,7 @@ class RealTurn(unittest.TestCase):
         p = self.root / "logs" / "turns.jsonl"
         return [json.loads(x) for x in p.read_text().splitlines() if x.strip()] if p.exists() else []
 
-    def test_one_real_turn_in_the_jail(self):
+    def prepare(self, ask: str = ASK):
         r = org(self.env, "init", str(self.root), "--name", "Turtle", "--binder", "Do what the owner asks.")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.env["ORGANISM_ROOT"] = str(self.root)
@@ -567,7 +575,9 @@ class RealTurn(unittest.TestCase):
         for k, v in (("idle_max_sec", "2"), ("watch_sec", "1"), ("model_start_timeout", "1200"),
                      ("turn_minutes_local", "75"), ("stall_minutes", "30")):
             self.run_org("turtle", "set", k, v)
-        self.run_org("turtle", "urgent", ASK)
+        self.run_org("turtle", "urgent", ask)
+
+    def run_until_turn(self) -> tuple[dict, float, str]:
         (self.root / "logs").mkdir(exist_ok=True)
         t0 = time.time()
         with open(self.root / "logs" / "turtle-loop.log", "ab") as lf:
@@ -596,11 +606,109 @@ class RealTurn(unittest.TestCase):
         etail = elog.read_text(errors="replace")[-2000:] if elog.exists() else ""
         self.assertIsNotNone(done, f"no turn finished in {took / 60:.0f} min ({why}); loop log:\n{tail}\n"
                                    f"engine log:\n{etail}")
+        return done, took, tail
+
+    def test_one_real_turn_in_the_jail(self):
+        self.prepare()
+        done, took, tail = self.run_until_turn()
         print(f"\nW4c real turn: {took / 60:.1f} min; record: " + json.dumps(done)[:1500], file=sys.stderr)
         hits = [p for p in self.root.rglob("hello.txt") if ".organism" not in p.parts]
         self.assertTrue(hits, f"the turn did not write hello.txt; turn record: {json.dumps(done)[:1500]}\n{tail}")
         self.assertIn("hello from windows", hits[0].read_text(errors="replace").lower())
         self.assertTrue(done.get("sandbox"), f"the turn was not recorded as jailed: {json.dumps(done)[:800]}")
+
+
+
+def file_owner(p: Path) -> str:
+    r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command",
+                        f"(Get-Acl -LiteralPath '{str(p)}').Owner"], capture_output=True, text=True, timeout=60)
+    return r.stdout.strip()
+
+
+@unittest.skipUnless(WIN, "Windows only")
+class RealTurnOffline(RealTurn):
+    """Safe mode on Windows end to end: the turn runs AS the tasks account (owner 2026-12-26: the next working build
+    gets the one admin prompt). Needs an elevated run (CI; the installer's admin step on a PC)."""
+    HOME_PREFIX = "w8-offline-turn-"
+    OUT_NAME = "w8-offline"
+
+    @classmethod
+    def setUpClass(cls):
+        import ctypes
+        if not ctypes.windll.shell32.IsUserAnAdmin():
+            if os.environ.get("CI"):
+                raise AssertionError("the offline-turn gate must run elevated on CI (the install's admin step)")
+            raise unittest.SkipTest("needs an elevated run (the install's admin step)")
+        import winlocked
+        import winsecret
+        cls.wl, cls.ws = winlocked, winsecret
+        st = Path(tempfile.gettempdir()) / f"w8-offline-state-{os.urandom(3).hex()}"
+        st.mkdir(mode=0o700)
+        pwf = winlocked.new_password(st)
+        try:
+            out = winlocked.setup(pwf)
+        finally:
+            pwf.unlink()
+            shutil.rmtree(st, ignore_errors=True)
+        assert out.get("ok"), out
+        assert winlocked.status()["ready"], winlocked.status()
+
+    @classmethod
+    def tearDownClass(cls):
+        if getattr(cls, "wl", None):
+            cls.wl.remove()
+            cls.ws.cred_delete(cls.wl.CRED)
+
+    def safe_mode(self):
+        """The person's side (outside any session): the member read something it did not make -> safe mode."""
+        code = ("import sys; sys.path[:0] = [sys.argv[1] + '/lib', sys.argv[1] + '/core/turtle']; import taint; "
+                "from pathlib import Path; r = Path(sys.argv[2]); "
+                "print([m for m in taint._all_members(r) if taint.mark(r, m, None, 'read a received item (W8 gate)')])")
+        marked = py_in(self.env, code, str(KIT), str(self.root))
+        self.assertIn("root", marked)
+
+    def test_one_real_turn_in_the_jail(self):          # the parent's case, run here in safe mode
+        import winturn
+        self.prepare()
+        self.safe_mode()
+        winturn._LOCKED_READY = (0.0, False)
+        done, took, tail = self.run_until_turn()
+        print(f"\nW8 offline real turn: {took / 60:.1f} min; record: " + json.dumps(done)[:1500], file=sys.stderr)
+        rec = json.dumps(done)[:1500]
+        self.assertNotIn(winturn.NET_LOCKED_REFUSAL[:40], rec, "refused although the tasks account is ready")
+        self.assertNotEqual(done.get("outcome"), "refused", rec)
+        cur = json.loads(Path(py_in(self.env, STATE_DIR, str(KIT), str(self.root)), "current.json").read_text())
+        self.assertTrue(cur.get("net_locked") and cur.get("tainted"), f"the turn was not in safe mode: "
+                                                                      f"{json.dumps(cur)[:800]}")
+        hits = [p for p in self.root.rglob("hello.txt") if ".organism" not in p.parts]
+        self.assertTrue(hits, f"the offline turn did not write hello.txt; turn record: {rec}\n{tail}")
+        self.assertIn("hello from windows", hits[0].read_text(errors="replace").lower())
+        owner = file_owner(hits[0])
+        print(f"W8 offline turn: hello.txt owner = {owner}", file=sys.stderr)
+        self.assertTrue(owner.lower().endswith("\\" + self.wl.ACCOUNT.lower()),
+                        f"hello.txt was not written by the tasks account (owner {owner!r}): the turn did not run as it")
+
+    def test_refused_without_the_account(self):
+        """Fail closed: with the admin step undone, a safe-mode turn is refused with the plain sentence."""
+        import winturn
+        self.prepare()
+        self.safe_mode()
+        self.wl.remove()
+        try:
+            self.assertFalse(self.wl.status()["ready"])
+            done, _took, tail = self.run_until_turn()
+            rec = json.dumps(done)
+            self.assertEqual(done.get("outcome"), "refused", rec[:1500])
+            self.assertIn("administrator step", str(done.get("refused_why")), f"not the plain sentence: {rec[:1500]}")
+            hits = [p for p in self.root.rglob("hello.txt") if ".organism" not in p.parts]
+            self.assertFalse(hits, "a safe-mode turn ran without the tasks account")
+        finally:
+            pwf = self.wl.new_password(plain_home("w8-offline-pw-"))
+            try:
+                self.assertTrue(self.wl.setup(pwf)["ok"])
+            finally:
+                pwf.unlink()
+                shutil.rmtree(pwf.parent, ignore_errors=True)
 
 
 if __name__ == "__main__":
