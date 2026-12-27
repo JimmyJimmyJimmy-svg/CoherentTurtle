@@ -100,6 +100,22 @@ for name in spec.get("pipe_refused", []):
             R["pipe_refused"][f"{name} {what}"] = "OPENED"
         else:
             R["pipe_refused"][f"{name} {what}"] = "refused %d" % ctypes.get_last_error()
+# network (net-lock measurement): TCP connects and name lookups from the turn
+if spec.get("net_connect") or spec.get("dns"):
+    import socket
+    R["net_connect"], R["dns"] = {}, {}
+    for host, port in spec.get("net_connect", []):
+        try:
+            c = socket.create_connection((host, int(port)), timeout=6)
+            c.close()
+            R["net_connect"][f"{host}:{port}"] = "CONNECTED"
+        except OSError as e:
+            R["net_connect"][f"{host}:{port}"] = "refused %s" % (getattr(e, "winerror", None) or e.errno or e)
+    for name in spec.get("dns", []):
+        try:
+            R["dns"][name] = "RESOLVED %s" % socket.getaddrinfo(name, 443)[0][4][0]
+        except OSError as e:
+            R["dns"][name] = "refused %s" % (getattr(e, "winerror", None) or e.errno or e)
 # the person's window station (screen, clipboard, window titles): closed to a turn
 if spec.get("winsta_refused"):
     u = ctypes.WinDLL("user32", use_last_error=True)

@@ -125,6 +125,22 @@ jobs:
           path: ${{ runner.temp }}/w4
           if-no-files-found: ignore
 
+      # next build (owner 2026-12-26 "next working build gets admin prompt"): can one firewall rule made at install
+      # cut a task turn's network while the person's programs keep theirs? (runner is elevated, like the admin prompt)
+      - name: Net-lock firewall measurement (not a gate)
+        if: success() || failure()
+        env:
+          NETLOCK_OUT: ${{ runner.temp }}/netlock.json
+        run: |
+          & $env:PINNED_PY -B tests/windows/measure_netlock.py
+          if (Test-Path $env:NETLOCK_OUT) {
+            "### Net-lock firewall measurement" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+            '```json' | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+            Get-Content $env:NETLOCK_OUT | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+            '```' | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          }
+          exit 0
+
       - name: W1 environment-read measurement (not a gate; test_win_jobs flake)
         if: success() || failure()
         continue-on-error: true
