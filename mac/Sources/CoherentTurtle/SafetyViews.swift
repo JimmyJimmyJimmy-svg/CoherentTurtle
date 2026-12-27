@@ -14,9 +14,11 @@ extension AppModel {
         SafetyRules.health(state?.safety, stateRead: state != nil && stateError == nil, appStarted: appStarted)
     }
 
-    /// The Turtle window on the Safety place (the panel line, a safety notice).
+    /// Settings, where Safety lives (0.2.2 owner 2026-12-27: Snapshots and Safety moved from the window's header into
+    /// Settings; the Turtle window only shows a line when something needs the person).
     func showSafety() {
-        windows.showPanel(safety: true)
+        safetyShown = false
+        windows.showSettings()
     }
 
     private func safetyDone(_ note: String?, error: Bool = false) {
@@ -168,7 +170,36 @@ struct SafetyShield: View {
     }
 }
 
-/// The stopped-checks banner: the Safety place's top, and one line in the Turtle window's header.
+/// The Turtle window's only safety line (0.2.2): shown when the checks stopped (with Run Checks Now) or found something
+/// (one sentence + Open, which shows Settings > Safety); nothing at all when all is fine.
+struct SafetyAlertLine: View {
+    @EnvironmentObject var m: AppModel
+
+    var body: some View {
+        let h = m.safetyHealth
+        if h == .late || h == .unreadable {
+            SafetyStoppedBanner(compact: true)
+        } else if let b = SafetyRules.badge(m.state?.safety) {
+            HStack(spacing: 8) {
+                Image(systemName: "exclamationmark.shield").foregroundColor(b.critical ? .red : .orange)
+                Text(verbatim: line(b.count)).font(.callout).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 4)
+                Button("Open") { m.showSafety() }
+                    .controlSize(.small)
+                    .uiProbe("safety-alert-open") { m.showSafety() }
+            }
+            .help("Settings > Safety: every alert and what you can do about it")
+        }
+    }
+
+    func line(_ n: Int) -> String {
+        let first = (m.state?.safety?.alerts.first?.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let head = n == 1 ? "Safety alert" : "\(n) safety alerts"
+        return first.isEmpty ? head + "." : head + ": " + first
+    }
+}
+
+/// The stopped-checks banner: the Safety section's top, and one line in the Turtle window.
 struct SafetyStoppedBanner: View {
     @EnvironmentObject var m: AppModel
     var compact = false
@@ -206,6 +237,8 @@ struct SafetyStoppedBanner: View {
 /// The Safety place in the Turtle window: status, open alerts, recent changes to who Turtle is, work nobody asked for.
 struct SafetyView: View {
     @EnvironmentObject var m: AppModel
+    /// shown inside Settings > Safety (no title or Done of its own)
+    var embedded = false
     /// the alert whose Put back waits for the yes (asked here, in the ordinary window)
     @State private var putBackAsk: Safety.Alert?
 
@@ -247,10 +280,12 @@ struct SafetyView: View {
 
     var top: some View {
         VStack(alignment: .leading, spacing: 2) {
-            HStack {
-                Text("Safety").font(.headline)
-                Spacer()
-                Button("Done") { m.safetyShown = false }.controlSize(.small)
+            if !embedded {
+                HStack {
+                    Text("Safety").font(.headline)
+                    Spacer()
+                    Button("Done") { m.safetyShown = false }.controlSize(.small)
+                }
             }
             Text(SafetyRules.statusLine(safety, health: m.safetyHealth))
                 .font(.caption).foregroundColor(.secondary)

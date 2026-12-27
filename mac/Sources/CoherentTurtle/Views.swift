@@ -139,22 +139,14 @@ struct PanelView: View {
         VStack(alignment: .leading, spacing: 12) {
             header
             if m.config.firstRunDone || m.preview {
-                places
                 meshBar
                 if m.routerWaiting > 0 { RouterWaitingButton() }
                 OwnBrowserBar()
-                // 0.2 M4: safety alerts: the Safety button under the header carries the count; the place itself
-                if !m.safetyShown { SafetyStoppedBanner(compact: true) }
-                // 0.2 M5: moved to another Mac, and the Snapshots place
-                MovedBanner()
-                if m.safetyShown {
-                    SafetyView()
-                } else if m.snapshotsShown {
-                    SnapshotsView()
-                } else {
-                    tabSwitch
-                    tabContent
-                }
+                // 0.2.2: Snapshots and Safety are in Settings; here only a line when safety needs the person
+                SafetyAlertLine()
+                MovedBanner()                         // 0.2 M5: moved to another Mac
+                tabSwitch
+                tabContent
                 Divider()
                 footer
             } else {
@@ -218,17 +210,6 @@ struct PanelView: View {
             Spacer()
             MoodPill(mood: m.mood, paused: m.state?.paused == true)
         }
-    }
-
-    /// owner 2026-12-25 ("I have no idea how to find any of the UI elements"): right under the header, in words:
-    /// Snapshots (and the password) and Safety (0.2 M4/M5 places), not icons alone.
-    var places: some View {
-        HStack(spacing: 8) {
-            Spacer(minLength: 0)
-            SnapshotsButton()                         // 0.2 M5: Snapshots
-            SafetyShield()                            // 0.2 M4: the Safety place, with the open alerts' count
-        }
-        .controlSize(.small)
     }
 
     /// the turtle's ID and the mesh menu, right under its name (owner 2026-12-17)
@@ -1295,6 +1276,13 @@ struct SettingsView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             PasswordSettingsSection()             // owner 2026-12-25: right under the turtle's name
+            // 0.2.2 owner 2026-12-27: Snapshots and Safety live here (not as buttons in the Turtle window's header)
+            Section("Snapshots") {
+                SnapshotsView(embedded: true).uiProbe("settings-snapshots") {}
+            }
+            Section("Safety") {
+                SafetyView(embedded: true).uiProbe("settings-safety") {}
+            }
             FoldersSection()
             CapabilitiesSection()
             AppsSection()

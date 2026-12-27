@@ -15,7 +15,8 @@ extension AppModel {
     func showSnapshots(highlight: String? = nil) {
         dnaHighlight = highlight
         safetyShown = false
-        snapshotsShown = true
+        snapshotsShown = false
+        windows.showSettings()            // 0.2.2: Snapshots lives in Settings
     }
 
     func dnaSay(_ note: String?, error: Bool = false) {
@@ -150,7 +151,6 @@ extension AppModel {
         if let a = o.answer {
             if let c = a.code {
                 dnaPendingCode = DNAPendingCode(code: c, fingerprint: a.fingerprint)
-                snapshotsShown = true
             }
             let at = Migration.tilde(a.exported.map { URL(fileURLWithPath: $0) } ?? url)
             var line = "Saved to \(at)."
@@ -400,6 +400,8 @@ enum SnapshotSheet: Identifiable {
 /// Snapshots in the Turtle window: the list, take one now, restore, the password, another Mac.
 struct SnapshotsView: View {
     @EnvironmentObject var m: AppModel
+    /// shown inside Settings > Snapshots (no title, Done or password block: Settings has Password right above)
+    var embedded = false
     @State var ask: SnapshotAsk?
     @State var sheet: SnapshotSheet?
 
@@ -414,7 +416,7 @@ struct SnapshotsView: View {
                     VStack(alignment: .leading, spacing: 14) {
                         heldSection
                         list
-                        passwordSection
+                        if !embedded { passwordSection }
                         otherMacSection
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -461,16 +463,18 @@ struct SnapshotsView: View {
     var top: some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack {
-                Text(DNAWords.title).font(.headline)
+                if !embedded { Text(DNAWords.title).font(.headline) }
                 Spacer()
                 Button(DNAWords.takeNow) { Task { await m.dnaTakeSnapshot() } }
                     .controlSize(.small)
                     .disabled(m.dnaBusy != nil || dna?.orgId == nil)
-                Button("Done") {
-                    m.snapshotsShown = false
-                    m.dnaHighlight = nil
+                if !embedded {
+                    Button("Done") {
+                        m.snapshotsShown = false
+                        m.dnaHighlight = nil
+                    }
+                    .controlSize(.small)
                 }
-                .controlSize(.small)
             }
             Text(DNAWords.about).font(.caption).foregroundColor(.secondary)
                 .fixedSize(horizontal: false, vertical: true)

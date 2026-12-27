@@ -274,7 +274,8 @@ swarm continue. Your answer is run next.
 - **Machine**: low memory makes it careful; a nearly full disk parks it; old session logs are compressed after 2 days
   and removed after 30.
 - **Safety checks (0.2)**: Turtle watches for something that is not you, and not Turtle doing what you asked, acting
-  on it, and tells you in plain words with one suggested action (`core/turtle/immune.py`; the app's Safety place;
+  on it, and tells you in plain words with one suggested action (`core/turtle/immune.py`; Settings > Safety in the app,
+  with one line in the Turtle window while an alert is open;
   `organism turtle immune ...`). Checked: the files that make your turtle itself (charters, the helper roster, the
   organism settings, the rules, and what the AI programs load: `AGENTS.md` links, `.claude/settings.json` hooks,
   `.mcp.json`, `GEMINI.md`, `CLAUDE.local.md`, `opencode.json`) changing while no task runs, changing in a task in
@@ -305,8 +306,8 @@ swarm continue. Your answer is run next.
   its instructions, Turtle's settings, git's own hooks and settings (`git init` fails; `git add` and `git commit`
   work), the common hook managers' files, `.envrc` or editor settings. Other tools can still run files it wrote (a
   project's scripts, lint configs), so look at what a safe-mode helper changed before you commit or run it; what it made is marked **Made in safe mode** in Artifacts and opens only as a preview
-  (or in the sealed window for a page) and cannot be shared until you clear safe mode. Clear it under Safety (the
-  shield) > In safe mode, or `organism turtle clear-taint <helper>`, which lists the files it lets go. Clear it only if
+  (or in the sealed window for a page) and cannot be shared until you clear safe mode. Clear it under Settings >
+  Safety > In safe mode, or `organism turtle clear-taint <helper>`, which lists the files it lets go. Clear it only if
   you trust what the helper read: a file or page can still have steered what it made. In your browser, a site you
   already allowed can still receive data a page talked the helper into putting in the address itself (not in `?...`,
   which waits for your yes), and a link or redirect can reach a site you never allowed before Turtle pauses to ask:
@@ -320,8 +321,8 @@ swarm continue. Your answer is run next.
   (charters, the helper roster, settings, rules, your settings in Turtle's private folder, its identity and
   connections to other turtles), never your work files, models, logs or the API keys you connected in Turtle (they
   stay in your Keychain; a key or token written into an AI tool's own settings file, such as `.mcp.json`,
-  `.claude/settings.json` or `opencode.json`, is in the snapshot with that file) (`core/turtle/dna.py`; the app's
-  Snapshots place; `organism turtle dna ...`). Each one is encrypted and signed with keys the Mac app keeps in your
+  `.claude/settings.json` or `opencode.json`, is in the snapshot with that file) (`core/turtle/dna.py`; Settings >
+  Snapshots in the app; `organism turtle dna ...`). Each one is encrypted and signed with keys the Mac app keeps in your
   Keychain. One is taken within the hour after something changed, never while a task runs or a safety alert about
   these files is open; Turtle keeps the ten newest, plus one for each day of the last week and each week of the last
   month; the safety checks run first, and a change they have not looked at is never snapshotted. **Restore** puts

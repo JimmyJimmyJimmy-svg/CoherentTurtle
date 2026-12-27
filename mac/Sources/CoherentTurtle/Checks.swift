@@ -228,9 +228,9 @@ enum Checks {
         _ = await waitFor(6) { pm.windows.panelShown != nil }
         if let w = pm.windows.panelShown {
             await settle(1.5)
+            // 0.2.2 (owner 2026-12-27): no Snapshots / Safety buttons in the window; they are sections in Settings
             let snap = UIProbe.find("snapshots", in: w), safe = UIProbe.find("safety", in: w)
-            rec("window: Snapshots and Safety are there, side by side under the name", snap.count == 1 && safe.count == 1
-                && abs(snap[0].frame.midY - safe[0].frame.midY) < 4,
+            rec("window: no Snapshots or Safety buttons (they are in Settings)", snap.isEmpty && safe.isEmpty,
                 "Snapshots \(snap.count), Safety \(safe.count); probes: \(seen(w))")
             // the Abandon question: a sheet on this window, the window kept
             if let rq = (pm.state?.requests ?? []).first(where: { Presenter.canAbandon($0) }) {
@@ -245,29 +245,6 @@ enum Checks {
                 await settle(1)
             } else {
                 rec("sheet in the menu-bar window: Abandon question, window kept", false, "no task to abandon in the sample")
-            }
-            // Snapshots > Set Password...
-            if let b = UIProbe.find("snapshots", in: w).first {
-                b.press()
-                let place = await waitFor(4) { pm.snapshotsShown }
-                await settle(1)
-                let setB = UIProbe.find("set-password", in: w)
-                if let s0 = setB.first, s0.enabled { s0.press() }
-                let ok = await waitFor(6) { w.attachedSheet != nil }
-                rec("sheet in the menu-bar window: Snapshots > Set Password..., window kept",
-                    place && setB.count == 1 && ok && w.isVisible,
-                    "Snapshots shown \(place), Set Password \(setB.count) on \(setB.first?.enabled ?? false), sheet \(w.attachedSheet != nil)")
-                endSheet(w)
-                await settle(1)
-                pm.snapshotsShown = false
-            }
-            // Safety opens its place in the same window
-            if let b = UIProbe.find("safety", in: w).first {
-                b.press()
-                let ok = await waitFor(4) { pm.safetyShown }
-                rec("window: Safety opens its place there", ok && w.isVisible, "safety shown \(pm.safetyShown)")
-                pm.safetyShown = false
-                await settle(0.5)
             }
             // Artifacts: Share opens the share sheet on this window
             pm.tab = .artifacts
@@ -333,6 +310,27 @@ enum Checks {
         } else {
             rec("Settings: Set Password... opens the password sheet", false, "control \(setP != nil), on \(setP?.enabled ?? false)")
         }
+        // 0.2.2: Snapshots and Safety are sections of Settings, right under Password (one Set Password... only)
+        let snapS = UIProbe.find("settings-snapshots", in: sw).first, safeS = UIProbe.find("settings-safety", in: sw).first
+        let below = snapS != nil && safeS != nil && setP != nil && setP!.frame.minY > snapS!.frame.maxY
+            && snapS!.frame.minY > safeS!.frame.maxY && (folders == nil || safeS!.frame.minY > folders!.frame.maxY)
+        rec("Settings: Snapshots then Safety, under Password and above Folders", below
+            && UIProbe.find("set-password", in: sw).count == 1,
+            "Snapshots y \(snapS.map { Int($0.frame.midY) } ?? -1), Safety y \(safeS.map { Int($0.frame.midY) } ?? -1), "
+            + "Set Password count \(UIProbe.find("set-password", in: sw).count)")
+        // the window's one safety line opens Settings
+        var at = st
+        at.safety = SafetySamples.safety(late: false, alerts: true)
+        let am = model(at)
+        let aw = host(PanelView().environment(\.inPanelWindow, true), am, CGSize(width: 380, height: 760))
+        await settle(1.5)
+        let open = UIProbe.find("safety-alert-open", in: aw)
+        rec("window: a safety alert shows one line with Open", open.count == 1, "Open \(open.count); probes: \(seen(aw))")
+        let flt = UIProbe.find("artifact-filter", in: aw)
+        am.tab = .artifacts
+        await settle(1)
+        rec("Artifacts: All / Mine / Shared with me is one small menu", UIProbe.find("artifact-filter", in: aw).count == 1,
+            "filter \(UIProbe.find("artifact-filter", in: aw).count) (before the tab switch \(flt.count))")
 
         for w in opened { w.orderOut(nil) }
         let out: [String: Any] = ["ok": allOK, "steps": steps]
@@ -565,19 +563,20 @@ enum Checks {
         }
         // 0.2 M4: the Safety place (a critical browser alert, a changed-files alert with put back, work nobody asked
         // for, recent changes), the stopped-checks banner there and in the window's header, the menu-bar panel line
-        for (name, late, place, window) in [("window-safety", false, true, true), ("window-safety-stopped", true, true, true),
+        // 0.2.2: Safety is a section of Settings (kind 64); the window shows one line only when something needs you
+        for (name, late, place, window) in [("settings-safety", false, true, true), ("settings-safety-stopped", true, true, true),
                                             ("window-safety-header-stopped", true, false, true),
+                                            ("window-safety-alert-line", false, false, true),
                                             ("panel-safety-line", false, false, false),
                                             ("panel-safety-stopped", true, false, false)] {
             var st = state()
             st.safety = SafetySamples.safety(late: late, alerts: !(late && !place))
             let sm = model(st)
-            sm.safetyShown = place
-            shots.append((name, sm, window ? 6 : 0))
+            shots.append((name, sm, place ? 64 : (window ? 6 : 0)))
         }
         // 0.2 M5: Snapshots in the Turtle window (one row pointed at from a safety alert), the moved banner, the
         // password warning sheet, the transfer-code sheet, bringing a turtle from another Mac (its fingerprint)
-        let dnaShots: [(String, Int, Bool, Bool)] = [("window-snapshots", 6, false, true),
+        let dnaShots: [(String, Int, Bool, Bool)] = [("settings-snapshots", 63, false, true),
                                                      ("window-moved-banner", 6, true, false),
                                                      ("sheet-password-warning", 60, false, false),
                                                      ("sheet-transfer-code", 61, false, false),
@@ -586,7 +585,6 @@ enum Checks {
             var st = state()
             st.dna = DNASamples.dna(moved: moved)
             let dm = model(st)
-            dm.snapshotsShown = place
             if place { dm.dnaHighlight = st.dna?.snapshots.dropFirst().first?.id }
             shots.append((name, dm, kind))
         }
@@ -776,6 +774,14 @@ enum Checks {
                     shot = await Snapshot.png(TransferCodeSheet(code: DNASamples.code, fingerprint: DNASamples.fingerprint) {}
                                                 .background(Color(nsColor: .windowBackgroundColor)),
                                               model: m, dark: dark)
+                case 63:
+                    shot = await Snapshot.png(Form { Section("Snapshots") { SnapshotsView(embedded: true) } }
+                                                .formStyle(.grouped).background(Color(nsColor: .windowBackgroundColor)),
+                                              model: m, dark: dark, size: CGSize(width: 480, height: 640))
+                case 64:
+                    shot = await Snapshot.png(Form { Section("Safety") { SafetyView(embedded: true) } }
+                                                .formStyle(.grouped).background(Color(nsColor: .windowBackgroundColor)),
+                                              model: m, dark: dark, size: CGSize(width: 480, height: 680))
                 case 62:
                     shot = await Snapshot.png(ImportTurtleSheet(shown: .constant(true), sample: DNASamples.peek)
                                                 .background(Color(nsColor: .windowBackgroundColor)),
