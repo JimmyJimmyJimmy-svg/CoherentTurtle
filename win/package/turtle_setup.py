@@ -53,6 +53,13 @@ RUN_VALUE = APP                         # the value the app writes for "Start at
 CRED_FILTER = APP + "*"                 # every Credential Manager item of Turtle's starts with "Coherent Turtle"
 REPORT_NAME = "Coherent Turtle machine report.txt"
 DELETE_WORD = "DELETE"
+OFFLINE_WORDS = (
+    "Some tasks must run with their internet off: a helper in safe mode after reading something another turtle sent, "
+    "and work in your own browser. On Windows that needs one step with administrator rights: Turtle makes a hidden "
+    "Windows account for those tasks only (\"Coherent Turtle tasks\", not on the sign-in screen) and a firewall rule "
+    "that blocks its internet. Tasks under that account cannot open your files at all; Turtle lets them into your "
+    "turtle's folder and the folders you add. Windows asks for administrator permission once. Without it, such tasks "
+    "are refused.")
 INSTALL_MARK = "INSTALLED.json"         # written by install into the folder it installs to (reviews m2, m5)
 SNAPSHOT_KEYS = APP + " snapshot keys/"  # + the Turtle folder's id (win/TurtleCore/Snapshots.cs DnaRules.KeysService)
 UNINSTALL_TIMEOUT = 1800                # stopping loops and undoing labels on big profile folders can take minutes
@@ -245,6 +252,20 @@ def uninstall(ops, install: Path, yes: bool = False) -> int:
         else:
             say(f"Your Turtle folder is kept: {org}")
 
+    # the tasks account for tasks without internet (made by the installer's administrator step), if there is one
+    if ops.offline_tasks_account():
+        if yes or ask("Also remove the hidden Windows account Turtle made for tasks without internet, and its firewall "
+                      "rule? Windows asks for administrator permission. y = remove, Enter = keep it (unused): "):
+            ok, why = ops.remove_offline_tasks(install)
+            if ok:
+                say("The tasks account and its firewall rule are removed.")
+            else:
+                problems.append(f"The hidden Windows account \"Coherent Turtle tasks\" is still there ({why}); it is not "
+                                "used once Turtle is gone. To remove it later: run Uninstall again, or Computer "
+                                "Management > Local Users and Groups as an administrator.")
+        else:
+            say("The tasks account is kept (unused without Turtle).")
+
     try:
         items = ops.creds(CRED_FILTER)
         n = kept = 0
@@ -306,7 +327,7 @@ def copy_payload(src: Path, dst: Path) -> int:
 
 
 def install(ops, payload: Path, to: Path | None = None, yes: bool = False, start: bool = True,
-            shortcuts: bool = True) -> int:
+            shortcuts: bool = True, offline: str = "ask") -> int:
     say, ask = ops.say, ops.ask
     payload = Path(payload)
     prob = version_problem(ops.windows_build())
@@ -363,6 +384,18 @@ def install(ops, payload: Path, to: Path | None = None, yes: bool = False, start
                                    ("Read me (beta)", to / "README-BETA.txt", "")):
             ops.shortcut(menu / f"{name}.lnk", target, args, to, icon)
         say(f'Start menu: "{APP}" folder (the app, Make machine report, Uninstall, Read me).')
+    # the one administrator step (owner 2026-12-26): tasks without internet run as their own account (winlocked.py).
+    # offline: "ask" (the person decides; --yes runs never answer it for them), "yes" (CI and scripted installs), "no"
+    if offline != "no":
+        say("")
+        say(OFFLINE_WORDS)
+        if offline == "yes" or (not yes and ask("Allow tasks without internet now? y = allow (Windows asks for "
+                                                  "administrator permission), Enter = not now: ")):
+            ok, why = ops.allow_offline_tasks(to)
+            say("Tasks without internet are allowed." if ok else f"Not done: {why} Such tasks stay refused; you can "
+                "run the installer again later to allow them.")
+        else:
+            say("Not now: tasks that must run without internet are refused. Run the installer again to allow them.")
     if start:
         ops.start(to / EXE)
         say(f"{APP} is starting: its window opens; afterwards the turtle sits near the clock (look under ^ if you "
@@ -566,6 +599,70 @@ class WinOps:
                        stdin=subprocess.DEVNULL, capture_output=True, timeout=60,
                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
+    # the one administrator step: the tasks account and its firewall rule (lib/win/winlocked.py, elevated)
+    def _elevated_winlocked(self, install: Path, args: list[str]) -> dict:
+        """Run winlocked.py elevated (Windows asks for administrator permission) and read its answer file."""
+        import ctypes
+        import json as _json
+        from ctypes import wintypes
+        d = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local") / APP / "setup"
+        d.mkdir(parents=True, exist_ok=True)
+        os.chmod(d, 0o700)                                  # private: the person (and administrators) only
+        res = d / "offline-tasks.json"
+        res.unlink(missing_ok=True)
+
+        class SEI(ctypes.Structure):
+            _fields_ = [("cbSize", wintypes.DWORD), ("fMask", wintypes.ULONG), ("hwnd", wintypes.HWND),
+                        ("lpVerb", wintypes.LPCWSTR), ("lpFile", wintypes.LPCWSTR),
+                        ("lpParameters", wintypes.LPCWSTR), ("lpDirectory", wintypes.LPCWSTR),
+                        ("nShow", ctypes.c_int), ("hInstApp", wintypes.HINSTANCE), ("lpIDList", ctypes.c_void_p),
+                        ("lpClass", wintypes.LPCWSTR), ("hkeyClass", wintypes.HKEY), ("dwHotKey", wintypes.DWORD),
+                        ("hIcon", wintypes.HANDLE), ("hProcess", wintypes.HANDLE)]
+        kit = Path(install) / "kit"
+        py = kit / ".tools" / "python" / "python.exe"
+        params = subprocess.list2cmdline(["-X", "utf8", "-B", str(kit / "lib" / "win" / "winlocked.py"), *args,
+                                          "--out", str(res)])
+        sei = SEI(cbSize=ctypes.sizeof(SEI), fMask=0x40, lpVerb="runas", lpFile=str(py), lpParameters=params,
+                  lpDirectory=str(kit), nShow=0)                # SEE_MASK_NOCLOSEPROCESS, hidden window
+        shell = ctypes.WinDLL("shell32", use_last_error=True)
+        if not shell.ShellExecuteExW(ctypes.byref(sei)):
+            e = ctypes.get_last_error()
+            return {"ok": False, "error": "administrator permission was not given." if e == 1223 else f"Windows error {e}."}
+        k32 = ctypes.WinDLL("kernel32")
+        k32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+        k32.CloseHandle.argtypes = [wintypes.HANDLE]
+        k32.WaitForSingleObject(sei.hProcess, 180000)
+        k32.CloseHandle(sei.hProcess)
+        try:
+            return _json.loads(res.read_text())
+        except (OSError, ValueError):
+            return {"ok": False, "error": "the administrator step did not report back."}
+        finally:
+            res.unlink(missing_ok=True)
+
+    def allow_offline_tasks(self, install: Path) -> tuple[bool, str]:
+        import winlocked
+        d = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local") / APP / "setup"
+        d.mkdir(parents=True, exist_ok=True)
+        os.chmod(d, 0o700)
+        pwf = winlocked.new_password(d)
+        try:
+            out = self._elevated_winlocked(install, ["setup", str(pwf)])
+        finally:
+            pwf.unlink(missing_ok=True)
+        if not out.get("ok"):
+            return False, str(out.get("error") or "the administrator step failed.")
+        st = winlocked.status()
+        return (True, "") if st.get("ready") else (False, str(st.get("why", "it is not in place")) + ".")
+
+    def offline_tasks_account(self) -> bool:
+        import winlocked
+        return winlocked.account_sid() is not None
+
+    def remove_offline_tasks(self, install: Path) -> tuple[bool, str]:
+        out = self._elevated_winlocked(install, ["remove"])
+        return bool(out.get("ok")), str(out.get("error") or "")
+
     # talking to the person
     def say(self, s: str) -> None:
         print(s, flush=True)
@@ -592,8 +689,9 @@ def main(argv: list[str]) -> int:
     ops = WinOps(kit)
     try:
         if cmd == "install":
+            off = "yes" if "--allow-offline-tasks" in flags else "no" if "--no-offline-tasks" in flags else "ask"
             return install(ops, where, to, yes="--yes" in flags, start="--no-start" not in flags,
-                           shortcuts="--no-shortcuts" not in flags)
+                           shortcuts="--no-shortcuts" not in flags, offline=off)
         if cmd == "uninstall":
             return uninstall(ops, where, yes="--yes" in flags)
         return report(ops, where)

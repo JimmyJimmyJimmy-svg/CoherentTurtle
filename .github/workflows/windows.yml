@@ -381,9 +381,13 @@ jobs:
           & $env:PKG_PY -B -c "import sys; sys.path.insert(0, r'$env:RUNNER_TEMP\pkg\kit\lib\win'); import winsecret; import ctypes; W=winsecret; c=W.CREDENTIALW(); c.Type, c.TargetName, c.UserName, c.Persist = W.CRED_TYPE_GENERIC, 'Other app w9b-e2e', 'someone', W.CRED_PERSIST_LOCAL_MACHINE; b=(ctypes.c_ubyte*7).from_buffer_copy(b'keep-me'); c.CredentialBlobSize, c.CredentialBlob = 7, b; W.CredWriteW(ctypes.byref(c), 0) or sys.exit(2); sys.exit(0 if winsecret.cred_get('Other app w9b-e2e') == b'keep-me' else 1)"
           if ($LASTEXITCODE -ne 0) { Write-Error "planting another program's key failed" }
 
-          & "$env:RUNNER_TEMP/unzipped/Install Coherent Turtle.cmd" --yes --no-start
+          # --allow-offline-tasks: the installer's one administrator step (the runner is elevated: no prompt)
+          & "$env:RUNNER_TEMP/unzipped/Install Coherent Turtle.cmd" --yes --no-start --allow-offline-tasks
           if ($LASTEXITCODE -ne 0) { Write-Error "install failed ($LASTEXITCODE)" }
           $inst = Join-Path $env:LOCALAPPDATA 'Programs\Coherent Turtle'
+          $lk = & "$inst\kit\.tools\python\python.exe" -X utf8 -B "$inst\kit\lib\win\winlocked.py" status | Out-String
+          "tasks without internet after install: $lk"
+          if ($lk -notmatch '"ready": true') { Write-Error "the installer's administrator step did not set up tasks without internet: $lk" }
           $menu = Join-Path ([Environment]::GetFolderPath('Programs')) 'Coherent Turtle'
           foreach ($f in 'CoherentTurtle.exe', 'kit\bin\organism.py', 'Uninstall Coherent Turtle.cmd', 'PACKAGE.json', 'INSTALLED.json') { if (-not (Test-Path (Join-Path $inst $f))) { Write-Error "installed copy has no $f" } }
           $links = (Get-ChildItem $menu -Filter *.lnk).Name | Sort-Object
@@ -430,6 +434,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { $bad += "someone else's saved key was removed" }
           if (-not (Test-Path "$org/my-work.txt")) { $bad += 'the Turtle folder was touched' }
           if (Test-Path "$env:LOCALAPPDATA/Coherent Turtle") { $bad += "the app's settings folder is still there" }
+          if (Get-LocalUser -Name 'CoherentTurtleTasks' -ErrorAction SilentlyContinue) { $bad += 'the tasks account is still there' }
+          if (Get-NetFirewallRule -DisplayName 'Coherent Turtle: tasks without internet' -ErrorAction SilentlyContinue) { $bad += 'the tasks firewall rule is still there' }
           & $env:PKG_PY -B -c "import sys; sys.path.insert(0, r'$env:RUNNER_TEMP\pkg\kit\lib\win'); import winsecret; winsecret.cred_delete('Other app w9b-e2e')"
           # nothing of Turtle's left: loops, tasks, access entries and labels, saved keys (but the snapshot key)
           & $env:PKG_PY -B win/tools/test_package.py e2e check --kit "$env:RUNNER_TEMP\pkg\kit" --state $e2e

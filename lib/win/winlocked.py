@@ -260,9 +260,26 @@ class Locked:
 def main(argv: list[str]) -> int:
     cmd = argv[0] if argv else ""
     if cmd == "setup":
-        print(json.dumps(setup(Path(argv[1]))))
+        # run elevated by the installer (ShellExecute runas: no console to read); the answer goes to --out
+        out = Path(argv[argv.index("--out") + 1]) if "--out" in argv else None
+        try:
+            r = setup(Path(argv[1]))
+        except Exception as e:      # noqa: BLE001 -- said to the installer, never a silent half state
+            r = {"ok": False, "error": f"{type(e).__name__}: {e}"}
+        if out:
+            out.write_text(json.dumps(r), encoding="utf-8")
+        print(json.dumps(r))
+        return 0 if r.get("ok") else 1
     elif cmd == "remove":
-        print(json.dumps(remove()))
+        out = Path(argv[argv.index("--out") + 1]) if "--out" in argv else None
+        try:
+            r = remove()
+        except Exception as e:      # noqa: BLE001
+            r = {"ok": False, "error": f"{type(e).__name__}: {e}"}
+        if out:
+            out.write_text(json.dumps(r), encoding="utf-8")
+        print(json.dumps(r))
+        return 0 if r.get("ok") else 1
     elif cmd == "status":
         print(json.dumps(status()))
     else:

@@ -1,5 +1,5 @@
 @echo off
-rem Coherent Turtle for Windows (test build): installs this copy for you only, no admin. In the zip root, next to the
+rem Coherent Turtle for Windows (test build): installs this copy for you only (one optional admin step). Next to the
 rem "Coherent Turtle" folder. What it does: setup\turtle_setup.py install (read the top of that file).
 setlocal
 set "TT_PAYLOAD=%~dp0Coherent Turtle"

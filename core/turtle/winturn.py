@@ -48,8 +48,26 @@ if str(WIN) not in sys.path:
 _GRANTED: set = set()          # (path, sid) done by this process: each access list is read once per folder per loop
 _NO_REPLAY = False             # set by the machine report's self-check while it runs (its own journal is not replayed)
 
-NET_LOCKED_REFUSAL = ("Not started: this task must run offline (safe mode or your own browser), and this Windows beta "
-                      "cannot turn a task's internet off yet. Clear safe mode in Safety, or run it on a Mac.")
+NET_LOCKED_REFUSAL = ("Not started: this task must run offline (safe mode or your own browser). On Windows that needs "
+                      "the one-time administrator step that lets Turtle run tasks without internet, and it is not done "
+                      "on this PC. Clear safe mode in Safety, or run it on a Mac.")
+_LOCKED_READY: tuple[float, bool] = (0.0, False)
+
+
+def locked_ready() -> bool:
+    """Tasks without internet can run here: the tasks account and its firewall rule are in place (lib/win/winlocked
+    .py status(), read at most once a minute). Fail closed: any doubt is 'no'."""
+    global _LOCKED_READY
+    import time
+    if time.time() - _LOCKED_READY[0] < 60:
+        return _LOCKED_READY[1]
+    try:
+        import winlocked
+        ok = bool(winlocked.status().get("ready"))
+    except Exception:      # noqa: BLE001
+        ok = False
+    _LOCKED_READY = (time.time(), ok)
+    return ok
 
 
 # The Windows form of access.PRIVATE (the person's places a turn never reads unless granted): known folders, tool
@@ -533,7 +551,8 @@ def agent(cmd: list[str], spec_json: str, out_fd: int) -> Turn:
     (core/water/run_session.py), which stays outside: the toolkit's bash scripts need Git for Windows' bash, which
     cannot run confined (measured), while the agent's own shell is busybox-w32, which can."""
     sp = json.loads(spec_json)
-    if not sp.get("internet", True):
+    locked = not sp.get("internet", True)
+    if locked and not locked_ready():
         raise NetLockedRefused(NET_LOCKED_REFUSAL)       # fail closed: never a 'locked' turn with the network open
     extra, argv = _split_env(cmd)
     bb = KIT / ".tools" / "busybox"
@@ -560,5 +579,31 @@ def agent(cmd: list[str], spec_json: str, out_fd: int) -> Turn:
     env.update(GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="safe.directory", GIT_CONFIG_VALUE_0=root.as_posix())
     for k in (SPEC_ENV, "PWD", "OLDPWD", "SHELL"):     # bash's own (MSYS forms like /c/Users/...): never the agent's
         env.pop(k, None)
+    if locked:
+        return start_locked(root, KIT, argv, env, list(sp.get("folders") or []), out_fd, os.getcwd())
     return start(root, Path(sp["state_dir"]), KIT, sp["org_id"], argv, env, list(sp.get("folders") or []),
                  bool(sp.get("internet", True)), out_fd=out_fd, cwd=os.getcwd())
+
+
+def start_locked(root: Path, kit: Path, cmd: list[str], env: dict, folders: list[str], out_fd: int,
+                 cwd: str | None = None) -> Turn:
+    """A turn that must run without the internet: AS the tasks account (lib/win/winlocked.py), whose every outbound
+    connection the firewall rule blocks (127.0.0.1 stays: the model, the provider proxy, the browser broker). The
+    account cannot read the person's files at all; Turtle lets it into the organism and the given folders (modify)
+    and the kit (read and run) only. In Turtle's kill-on-close job, like every turn."""
+    import winlocked
+    jail = winlocked.Locked()
+    try:
+        jail.grant(root, "M")
+        for f in folders:
+            jail.grant(f, "M")
+        jail.grant(kit, "RX")
+        tmp = agent_home(root) / "tmp"
+        e = {k: v for k, v in env.items() if v is not None}
+        e.update(TEMP=str(tmp), TMP=str(tmp), TMPDIR=str(tmp), ORGANISM_JAILED="1", ORGANISM_NET_LOCKED="1")
+        e.pop("ORGANISM_JAIL_PORTS", None)
+        p = jail.spawn(cmd, cwd=cwd or str(root), env=e, stdout=out_fd, stderr=out_fd)
+        return Turn(jail, p, None)
+    except BaseException:
+        jail.close()
+        raise

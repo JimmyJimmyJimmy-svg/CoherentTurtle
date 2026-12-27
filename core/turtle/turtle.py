@@ -2405,9 +2405,10 @@ class Loop:
             # agent and every program it runs are started by run_session.py inside a jail made from this spec
             # (core/turtle/winturn.py agent(); Git for Windows' bash, which the runner needs, cannot run in a jail)
             import winturn
-            if net_locked:
-                # owner 2026-12-26: a Windows beta turn cannot have its network shut without admin, so a turn that must
-                # be network-locked is refused, said plainly (never run with the network open)
+            if net_locked and not winturn.locked_ready():
+                # owner 2026-12-26: a Windows turn's network can be shut only after the one admin step (the tasks
+                # account, lib/win/winlocked.py); without it a turn that must be network-locked is refused, said
+                # plainly (never run with the network open)
                 stop_tap(tap)
                 cur["water_out"] = [winturn.NET_LOCKED_REFUSAL]
                 try:

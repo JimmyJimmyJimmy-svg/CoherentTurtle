@@ -434,10 +434,24 @@ class FakeOps:
         self.started: list[Path] = []
         self.run_code = 0
         self.codes: dict[tuple, int] = {}             # per command, e.g. ("turtle", "uninstall"): 1
+        self.account = False                          # the tasks account for tasks without internet exists
+        self.offline_calls: list[str] = []
         for d in ("home", "local", "menu", "programs", "desktop"):
             (td / d).mkdir(exist_ok=True)
 
     def env(self): return {"COMSPEC": "cmd.exe"}
+
+    def allow_offline_tasks(self, install):
+        self.offline_calls.append("allow")
+        self.account = True
+        return True, ""
+
+    def offline_tasks_account(self): return self.account
+
+    def remove_offline_tasks(self, install):
+        self.offline_calls.append("remove")
+        self.account = False
+        return True, ""
     def home(self): return str(self.td / "home")
     def local_appdata(self): return str(self.td / "local")
     def user_programs(self): return str(self.td / "programs")
@@ -537,6 +551,26 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(ts.install(o3, self.payload), 2)               # Enter = keep the installed one
         self.assertEqual(ts.install(FakeOps(self.td), to), 1)           # never into itself
 
+    def test_install_offers_tasks_without_internet_once(self):
+        o = FakeOps(self.td, answers=["y"])
+        self.assertEqual(ts.install(o, self.payload, start=False), 0)
+        self.assertEqual(o.offline_calls, ["allow"])
+        self.assertTrue(any("hidden Windows account" in x and "administrator" in x for x in o.said), o.said)
+        self.assertTrue(any(x == "Tasks without internet are allowed." for x in o.said), o.said)
+        o2 = FakeOps(self.td, answers=["y", ""])                       # replace: yes; tasks without internet: not now
+        self.assertEqual(ts.install(o2, self.payload, start=False), 0)
+        self.assertEqual(o2.offline_calls, [])
+        self.assertTrue(any(x.startswith("Not now") for x in o2.said), o2.said)
+        o3 = FakeOps(self.td)                                          # unattended: never answered for the person
+        self.assertEqual(ts.install(o3, self.payload, yes=True, start=False), 0)
+        self.assertEqual(o3.offline_calls, [])
+        o4 = FakeOps(self.td)                                          # scripted with the flag (CI)
+        self.assertEqual(ts.install(o4, self.payload, yes=True, start=False, offline="yes"), 0)
+        self.assertEqual(o4.offline_calls, ["allow"])
+        o5 = FakeOps(self.td)
+        self.assertEqual(ts.install(o5, self.payload, yes=True, start=False, offline="no"), 0)
+        self.assertFalse(any("hidden Windows account" in x for x in o5.said))
+
     def test_install_to_only_an_installed_copy(self):
         # review m5: --to an existing folder is replaced only when it is an installed copy of Turtle
         theirs = self.td / "Theirs"
@@ -601,6 +635,14 @@ class SetupTests(unittest.TestCase):
         self.assertFalse((self.td / "menu" / ts.APP).exists())
         self.assertFalse((self.td / "local" / ts.APP).exists())
         self.assertEqual(o.recycled, [])
+
+    def test_uninstall_removes_the_tasks_account(self):
+        to, _org, _models = self._installed()
+        o = FakeOps(self.td)
+        o.account = True
+        self.assertEqual(ts.uninstall(o, to, yes=True), 0)
+        self.assertEqual(o.offline_calls, ["remove"])
+        self.assertFalse(o.account)
 
     def test_uninstall_asks_and_deletes_only_with_the_word(self):
         to, org, models = self._installed()
