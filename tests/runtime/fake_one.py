@@ -4,6 +4,7 @@
 like One's launcher. Records every request's headers so tests can check what Turtle sent."""
 import http.server
 import json
+import os
 import secrets
 import threading
 from pathlib import Path
@@ -50,7 +51,8 @@ class FakeOne:
         self.srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
         threading.Thread(target=self.srv.serve_forever, daemon=True).start()
         (self.home / "run").mkdir(parents=True, exist_ok=True)
-        (self.home / "run" / "server.json").write_text(json.dumps({"url": self.url, "port": self.port}))
+        (self.home / "run" / "server.json").write_text(json.dumps({"url": self.url, "port": self.port,
+                                                                  "server_pid": os.getpid()}))
 
     @property
     def port(self):

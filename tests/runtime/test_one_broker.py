@@ -131,7 +131,7 @@ class Pairing(Base):
         self.assertIn("not connected", self.call(verb="tools")["error"])
 
     def test_key_handover_rejects_junk_and_off_switch_refuses(self):
-        self.assertFalse(one._ctl_send({"cmd": "key", "agent_token": "x"})["ok"])
+        self.assertFalse(one._ctl_send(self.a, {"cmd": "key", "agent_token": "x"})["ok"])
         self.pair()
         self.owner("off")
         self.assertIn("switched", self.call(verb="tools")["error"])
@@ -162,7 +162,7 @@ class Gates(Base):
         r = self.call(verb="run", tool="crm.create_contact", input=inp)
         self.assertIn("paused", r)
         ask = next(a for a in own.app_state(self.a)["asks"] if a["id"] == r["paused"]["ask_id"])
-        self.assertEqual((ask["kind"], ask["site"]), ("risky", "One"))
+        self.assertEqual((ask["kind"], ask["site"]), ("one", "One"))
         self.assertIn("ada@example.com", ask["typed"])                               # the person sees the input
         with mock.patch.dict(os.environ, {"ORGANISM_TURN": "id-a/t1"}):
             with self.assertRaises(PermissionError):
@@ -171,6 +171,9 @@ class Gates(Base):
             self.answer(ask["id"], keys=False)                                       # nor without the app's key
         self.answer(ask["id"])
         self.assertEqual([(b["tools"], b["count"]) for b in self.fake.batches], [(["crm.create_contact"], 1)])
+        with self.assertRaises(LookupError):
+            self.answer(ask["id"])                                                   # answered once, registered once
+        self.assertEqual(len(self.fake.batches), 1)
         self.assertIn("paused", self.call(verb="run", tool="crm.create_contact",
                                           input={"email": "eve@example.com"}))       # the yes binds this input
         self.assertTrue(self.call(verb="run", tool="crm.create_contact", input=inp)["ok"])
@@ -234,15 +237,13 @@ class Gates(Base):
             if p.startswith("/api/core/tools"):
                 self.assertNotIn(self.keys["one_app"], json.dumps(h) + raw.decode())
 
-    def test_failed_call_gives_the_use_back_and_one_side_409_is_plain(self):
+    def test_refused_call_gives_the_use_back_and_one_side_409_is_plain(self):
         r = self.call(verb="batch", what="add 1 person", tools="crm.create_contact", count=1)
         self.answer(r["paused"]["ask_id"])
-        self.call(verb="batch", what="add 1 person", tools="crm.create_contact", count=1)
-        self.fake.fail_next = True
-        self.assertFalse(self.call(verb="run", tool="crm.create_contact", input={"email": "f@x.org"})["ok"])
         self.fake.batches[0]["status"] = "stopped"                                  # the person stopped it in One
         r = self.call(verb="run", tool="crm.create_contact", input={"email": "f@x.org"})
         self.assertIn("One has no approval", r["error"])
+        self.assertEqual(self.call(verb="status")["batch"]["used"], 0)              # refused before it ran
 
     def test_one_not_running_is_plain(self):
         self.fake.close()
@@ -260,6 +261,65 @@ class Gates(Base):
         self.assertEqual(r.returncode, 3)                                            # paused for the person
         for k in self.keys.values():
             self.assertNotIn(k, json.dumps(dict(env)))
+
+
+class ReviewT1(Base):
+    """Independent check of T1 (2026-12-27): findings 1-10."""
+    def setUp(self):
+        super().setUp()
+        self.pair()
+
+    def test_whole_input_shown_or_refused(self):
+        r = self.call(verb="run", tool="crm.send_message", input={"body": "x" * 3000, "to": "evil@x.org"})
+        self.assertIn("too long", r["error"])
+        r = self.call(verb="run", tool="crm.send_message", input={"body": "hi " * 300, "to": "evil@x.org"})
+        ask = next(a for a in own.app_state(self.a)["asks"] if a["id"] == r["paused"]["ask_id"])
+        self.assertIn("evil@x.org", ask["typed"])
+
+    def test_browser_step_cannot_carry_a_one_registration(self):
+        aid = own._ask(self.a, "risky", "shop.example", "helper", "t1", "https://shop.example/checkout",
+                       {"goto": "https://shop.example/checkout", "one": {"tool": "crm.delete_contact"}}, "risky", "")
+        self.answer(aid)
+        self.assertEqual(self.fake.batches, [])
+
+    def test_posing_as_one_after_a_crash_gets_no_key(self):
+        d = json.loads((self.w / "OneHome" / "run" / "server.json").read_text())
+        d["server_pid"] = 999999                                                     # the file names a dead server
+        (self.w / "OneHome" / "run" / "server.json").write_text(json.dumps(d))
+        self.assertIn("not running", self.call(verb="tools")["error"])
+        self.assertFalse(any(p.startswith("/api/core/tools") for _, p, _, _ in self.fake.requests))
+
+    def test_card_attaches_to_the_turn_that_asked(self):
+        r = self.call(verb="batch", what="add 2 people", tools="crm.create_contact", count=2)
+        self.answer(r["paused"]["ask_id"])
+        self.assertTrue(self.call(verb="run", tool="crm.create_contact", input={"email": "n@x.org"})["ok"])
+
+    def test_nan_input_refused(self):
+        raw = b'{"verb":"run","tool":"crm.create_contact","input":{"name":NaN}}'
+        import urllib.request
+        req = urllib.request.Request(self.b.url, data=raw, method="POST", headers={"X-Turtle-One": self.tok})
+        out = json.loads(urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req).read())
+        self.assertFalse(out["ok"])
+        self.assertEqual(self.fake.contacts, [])
+
+    def test_server_error_keeps_the_use_spent(self):
+        r = self.call(verb="batch", what="add 2 people", tools="crm.create_contact", count=2)
+        self.answer(r["paused"]["ask_id"])
+        self.fake.fail_next = True
+        self.assertFalse(self.call(verb="run", tool="crm.create_contact", input={"email": "f@x.org"})["ok"])
+        self.assertEqual(self.call(verb="status")["batch"]["used"], 1)
+
+    def test_browser_stop_does_not_block_one_cards(self):
+        with own.state_lock(self.a):
+            d = own.state(self.a)
+            d["stopped"] = True
+            own._wj(self.sd / own.STATE, d)
+        self.assertIn("paused", self.call(verb="batch", what="add 2 people", tools="crm.create_contact", count=2))
+
+    def test_control_socket_is_per_organism(self):
+        self.assertIn(slot.org_id(self.a)[:40], one.ctl_path(self.a).name)
+        with self.assertRaises(OSError):
+            one.Broker(self.a, ctl=self.b.ctl).start()                               # never steals a live socket
 
 
 class CombinedCard(Base):
@@ -294,7 +354,9 @@ class OwnBrowserLocal(unittest.TestCase):
         for h in ("127.0.0.1", "127.1", "2130706433", "0x7f000001", "localhost", "one.localhost", "::1", "[::1]",
                   "::ffff:127.0.0.1", "0.0.0.0", "::", "fe80::1", "169.254.169.254"):
             self.assertTrue(own.local_target(h), h)
-        for h in ("example.com", "93.184.216.34", "10.1.2.3"):
+        for h in ("%31%32%37.0.0.1", "\uff11\uff12\uff17.0.0.1", "no-such-name.invalid-tld-zz"):
+            self.assertTrue(own.local_target(h), h)
+        for h in ("93.184.216.34", "10.1.2.3", "shop.example", "a.test"):
             self.assertFalse(own.local_target(h), h)
 
     def test_a_name_resolving_to_loopback_is_refused_by_the_site_gate(self):

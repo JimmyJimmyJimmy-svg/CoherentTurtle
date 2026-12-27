@@ -721,9 +721,13 @@ def build_task(root: Path, c: dict, cfg: dict, stats: dict, limits: dict) -> str
     try:                  # Turtle x One: the person paired One for Mac and left it on; this loop runs the broker
         one_st = rj(slotmod.state_dir(root) / "one.json", {})
         one_beat = rj(slotmod.state_dir(root) / "one_beat.json", {})
-        one_on = bool(one_st.get("paired") and one_st.get("on") and one_beat.get("pid") == os.getpid()) and (
+        caps1 = access.caps_on(slotmod.state_dir(root))
+        one_on = bool(one_st.get("paired") and one_st.get("on") and one_beat.get("pid") == os.getpid()
+                      and one_beat.get("has_key")) and (
             (sys.platform == "darwin" and str(cfg.get("sandbox", "on")) != "off")
-            or os.environ.get("ORGANISM_ONE_ANY_OS") == "1")
+            or os.environ.get("ORGANISM_ONE_ANY_OS") == "1") and (
+            c.get("billing") == "local" or (bool(caps1.get("own_browser_cloud"))
+                                             and str(c.get("pipe") or "").split(":")[0] == "claude"))
     except Exception:      # noqa: BLE001
         one_on = False
     if one_on:
@@ -2325,7 +2329,20 @@ class Loop:
         browser_turn = bool(self.browser and cap.get("own_browser") and str(cfg.get("sandbox", "on")) != "off"
                             and (c.get("billing") == "local" or (cap.get("own_browser_cloud") and self.proxy
                                                                  and str(c.get("pipe") or "").split(":")[0] == "claude")))
-        net_locked = bool(why_t) or browser_turn
+        # Turtle x One: a turn that may act in the person's One is network-locked the same way (what it reads in the
+        # CRM can never leave through curl or web tools in the same turn; review T1 #5), so the same models qualify
+        one_turn = False
+        if self.one and (str(cfg.get("sandbox", "on")) != "off" or os.environ.get("ORGANISM_ONE_ANY_OS") == "1") and (
+                c.get("billing") == "local" or (cap.get("own_browser_cloud") and self.proxy
+                                                and str(c.get("pipe") or "").split(":")[0] == "claude")):
+            try:
+                sys.path.insert(0, str(KIT / "core" / "one"))
+                import one as onemod
+                ost = onemod.state(root)
+                one_turn = bool(ost.get("paired") and ost.get("on") and self.one.has_key())
+            except Exception:      # noqa: BLE001 -- One is optional; the turn runs without it
+                one_turn = False
+        net_locked = bool(why_t) or browser_turn or one_turn
         tap = start_tap(root, c["pipe"]) if c.get("billing") == "local" else None
         net_extra: list[str] = []
         if net_locked and self.proxy:
@@ -2369,14 +2386,10 @@ class Loop:
             env[ownmod.TOKEN_ENV] = ownmod.issue_token(root, tid, mid)
         # Turtle x One: this turn's own key to the One broker (dies with it), when the person paired One and left it
         # on; only for a sandboxed turn (a turn outside the sandbox could rewrite the approvals the broker reads)
-        if self.one and (sbx or os.environ.get("ORGANISM_ONE_ANY_OS") == "1"):
+        if one_turn and (sbx or os.environ.get("ORGANISM_ONE_ANY_OS") == "1"):
             try:
-                sys.path.insert(0, str(KIT / "core" / "one"))
-                import one as onemod
-                ost = onemod.state(root)
-                if ost.get("paired") and ost.get("on"):
-                    env[onemod.URL_ENV] = self.one.url
-                    env[onemod.TOKEN_ENV] = onemod.issue_token(root, tid, mid)
+                env[onemod.URL_ENV] = self.one.url
+                env[onemod.TOKEN_ENV] = onemod.issue_token(root, tid, mid)
             except Exception as e:      # noqa: BLE001 -- One is optional; the turn runs without it
                 print(f"turtle: One key not issued: {type(e).__name__}", file=sys.stderr, flush=True)
         if net_locked:     # 0.2 M0 G0.5 / B: own-Mac-only network; web tools would only fail (and cost prompt tokens)
@@ -4606,7 +4619,7 @@ def start_one(root: Path):
     try:
         sys.path.insert(0, str(KIT / "core" / "one"))
         import one as onemod
-        ctl = onemod.ctl_path()
+        ctl = onemod.ctl_path(root)
         if ctl.exists():
             try:
                 t = socket.socket(socket.AF_UNIX)

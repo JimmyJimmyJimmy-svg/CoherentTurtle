@@ -603,7 +603,7 @@ def _ask_locked(root, kind, site, member, turn, url, step, why, fingerprint, wha
     aid = secrets.token_hex(6)
     d["asks"][aid] = {"kind": kind, "site": site, "member": member, "turn": turn, "url": url, "step": step,
                       "why": why, "ts": now, "fingerprint": fingerprint, "what": str(what)[:300],
-                      "typed": str(typed)[:2000 if kind == "batch" else 400]}
+                      "typed": str(typed)[:2000 if kind in ("batch", "one") else 400]}
     _wj(_sd(root) / STATE, d)
     return aid
 
@@ -612,18 +612,22 @@ def risky_subject(site: str, step: dict, url: str, fingerprint: str = "") -> dic
     return {"site": site, "step": step, "url": url, "element": fingerprint}
 
 
-LOCAL_REFUSED = ("this page is on this Mac itself (a local address): Turtle never drives local apps such as One "
-                 "through your browser")
+LOCAL_REFUSED = ("this page is on this Mac itself (a local address), or Turtle cannot look its address up: Turtle "
+                 "never drives local apps such as One through your browser")
 
 
 def local_target(host: str) -> bool:
     """The host is, or resolves to, this computer or its local link (127.0.0.0/8, 0.0.0.0, ::1, ::, IPv4-mapped forms,
     fe80::/10, 169.254/16), or is a *.localhost name. Checked on every navigation and before every step (the page
     address is looked up again each time: a name that moves to 127.0.0.1 later is caught then). One for Mac's approve
-    buttons live on such an address (design T1); a lookup that fails is left to Chrome (it cannot load it either)."""
+    buttons live on such an address (design T1). A name that does not resolve is refused too (unsure = refuse)."""
     import ipaddress
     h = (host or "").strip("[]").lower().rstrip(".")
-    if h == "localhost" or h.endswith(".localhost"):
+    if h == "localhost" or h.endswith(".localhost") or ("%" in h and ":" not in h):
+        return True                            # a percent-encoded name: Chrome decodes it (%31%32%37.0.0.1)
+    try:
+        h = h.encode("idna").decode("ascii") if not h.isascii() else h    # what Chrome looks up (full-width digits)
+    except UnicodeError:
         return True
 
     def bad(a: str) -> bool:
@@ -643,7 +647,9 @@ def local_target(host: str) -> bool:
     try:
         infos = socket.getaddrinfo(h, None)
     except (OSError, UnicodeError):
-        return False
+        # a name that does not resolve here is refused (Chrome uses the same resolver); the reserved test names
+        # (.example, .test, .invalid: RFC 2606) cannot resolve anywhere and stay usable in tests
+        return not re.search(r"(^|\.)(example|test|invalid)$", h)
     return any(bad(str(i[4][0])) for i in infos)
 
 
@@ -700,7 +706,7 @@ def batch_request(root: Path, member: str, turn: str, body: dict, one: dict | No
     if spec["sites"] and not enabled(root):
         raise PermissionError("the person has not switched on 'Use your own browser' (Settings > What Turtle can do)")
     d = state(root)
-    if d.get("stopped"):
+    if d.get("stopped") and spec["sites"]:
         raise PermissionError("the person pressed Stop: Turtle does not use the browser until they resume it")
     never = [x for x in spec["sites"] if d["sites"].get(x) == "never"]
     if never:
@@ -740,9 +746,10 @@ def _one_register(root: Path, keys: dict, tools: list, count: int, reason: str, 
 
 
 def turn_alive(root: Path, turn: str) -> bool:
+    """The turn runs now (it holds a browser key or a One key, core/one)."""
     now = time.time()
     return any(isinstance(v, dict) and v.get("turn") == turn and v.get("until", 0) > now
-               for v in _rj(_sd(root) / TOKENS, {}).values())
+               for f in (TOKENS, "one_tokens.json") for v in _rj(_sd(root) / f, {}).values())
 
 
 def _answer_locked(root: Path, ask_id: str, choice: str, owner_seal, keys: dict | None = None) -> dict:
@@ -784,13 +791,20 @@ def _answer_locked(root: Path, ask_id: str, choice: str, owner_seal, keys: dict 
                         d["batch_active"][a2["turn"]] = key
         elif choice != "no":
             raise ValueError("batch answers: yes | no")
+    elif a["kind"] == "one":                               # a change in One the broker asked about (core/one)
+        if a.get("answer"):
+            raise LookupError("this question was already answered")
+        if choice == "yes":                                # One must hold the same yes (count 1) before it is granted
+            one_call = (a.get("step") or {}).get("one") or {}
+            _one_register(root, keys or {}, [str(one_call.get("tool") or "")], 1,
+                          "yes to: " + str(a.get("what") or "")[:200], "ask:" + ask_id)
+            owner_seal.grant(root, "browser_risky", risky_subject(a["site"], a["step"], a["url"], ""))
+        elif choice != "no":
+            raise ValueError("answers: yes | no")
     else:
+        if a.get("answer"):
+            raise LookupError("this question was already answered")
         if choice == "yes":
-            one_call = (a.get("step") or {}).get("one") if isinstance(a.get("step"), dict) else None
-            if isinstance(one_call, dict):                 # a change in One: One must hold the yes too (count 1)
-                _one_register(root, keys or {}, [str(one_call.get("tool") or "")], 1, "yes to: " + str(a.get("what")
-                                                                                                       or "")[:200],
-                              "ask:" + ask_id)
             owner_seal.grant(root, "browser_risky", risky_subject(a["site"], a["step"], a["url"],
                                                                   a.get("fingerprint") or ""))
         elif choice != "no":
@@ -1175,7 +1189,7 @@ def app_state(root: Path) -> dict:
     fresh = time.time() - float(beat.get("at", 0) or 0) < 10
     now = time.time()
     asks = [{"id": k, **{x: str(v.get(x) or "")[:300] for x in ("kind", "site", "url", "why", "member", "what")},
-             "typed": str(v.get("typed") or "")[:2000 if v.get("kind") == "batch" else 400]}
+             "typed": str(v.get("typed") or "")[:2000 if v.get("kind") in ("batch", "one") else 400]}
             for k, v in d["asks"].items() if not v.get("answer") and now - v.get("ts", 0) < ASK_TTL]
     rows = []
     try:

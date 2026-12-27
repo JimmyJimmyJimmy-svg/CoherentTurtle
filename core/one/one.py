@@ -72,6 +72,10 @@ class Refused(Exception):
     pass
 
 
+def _no_constant(c):
+    raise ValueError(f"{c} is not allowed")
+
+
 # ------------------------------------------------------------------ private state
 def _sd(root: Path) -> Path:
     import slot
@@ -126,10 +130,11 @@ def machine_dir() -> Path:
     return Path(os.environ.get("ORGANISM_MACHINE_DIR") or Path.home() / ".local" / "state" / "organism")
 
 
-def ctl_path() -> Path:
-    """The broker's control socket (the app hands it the key here). In the machine dir, denied to every turn
-    (access.py), like the own-browser host socket."""
-    return machine_dir() / "one" / "ctl.sock"
+def ctl_path(root: Path) -> Path:
+    """This organism's broker control socket (its window hands the key here). In the machine dir, denied to every
+    turn (access.py), like the own-browser host socket; one per organism (two turtles never share a key)."""
+    import slot
+    return machine_dir() / "one" / (slot.org_id(root)[:40] + ".sock")
 
 
 def one_home() -> Path:
@@ -141,20 +146,67 @@ def one_home() -> Path:
 
 
 def one_url() -> str:
-    """One for Mac's address from its launcher file (<home>/run/server.json); only this Mac's loopback is accepted."""
+    """One for Mac's address from its launcher file (<home>/run/server.json); only this Mac's loopback is accepted, and
+    only while the port is held by the server process the file names: after a crash the file can name a dead port that
+    a task could take to pose as One and receive Turtle's keys (review T1 #3)."""
     d = _rj(one_home() / "run" / "server.json", {})
     url = str(d.get("url") or "").rstrip("/")
     u = urllib.parse.urlsplit(url)
-    if u.scheme != "http" or u.hostname not in ("127.0.0.1", "localhost", "::1") or u.path not in ("",) or u.query:
+    try:
+        port = u.port
+    except ValueError:
+        port = None
+    if u.scheme != "http" or u.hostname not in ("127.0.0.1", "localhost", "::1") or u.path not in ("",) or u.query \
+            or not port:
         raise Refused("One for Mac is not running on this Mac (open One, then try again)")
+    if not listener_is(port, d.get("server_pid")):
+        raise Refused("One for Mac is not running on this Mac (its address is held by another program; reopen One)")
     return url
+
+
+def listener_is(port: int, pid) -> bool:
+    """The TCP port on this Mac is listened on by exactly this process (unsure = no)."""
+    try:
+        pid = int(pid)
+    except (TypeError, ValueError):
+        return False
+    if pid <= 1:
+        return False
+    if sys.platform == "darwin":
+        import subprocess
+        try:
+            r = subprocess.run(["/usr/sbin/lsof", "-nP", "-a", "-p", str(pid), f"-iTCP:{port}", "-sTCP:LISTEN", "-t"],
+                               capture_output=True, text=True, timeout=10)
+        except (OSError, subprocess.SubprocessError):
+            return False
+        return r.stdout.split() == [str(pid)]
+    inodes = set()                                     # Linux: /proc/net/tcp{,6} listening sockets on this port
+    for f in ("/proc/net/tcp", "/proc/net/tcp6"):
+        try:
+            for line in Path(f).read_text().splitlines()[1:]:
+                c = line.split()
+                if c[3] == "0A" and int(c[1].rsplit(":", 1)[1], 16) == port:
+                    inodes.add(c[9])
+        except (OSError, IndexError, ValueError):
+            continue
+    if not inodes:
+        return False
+    mine = set()
+    try:
+        fds = os.listdir(f"/proc/{pid}/fd")
+    except OSError:
+        return False
+    for x in fds:                                      # (the listing's own descriptor is gone by now: skip it)
+        with contextlib.suppress(OSError):
+            mine.add(os.readlink(f"/proc/{pid}/fd/{x}"))
+    return all(f"socket:[{i}]" in mine for i in inodes)
 
 
 # ------------------------------------------------------------------ talking to One (never sends an Origin header)
 def call_one(method: str, path: str, bearer: str = "", body: dict | None = None, headers: dict | None = None,
              timeout: float = 60.0) -> tuple[int, dict]:
     url = one_url() + path
-    raw = json.dumps(body).encode() if body is not None else None
+    raw = json.dumps(body, allow_nan=False).encode() if body is not None else None
     h = {"Accept": "application/json", "User-Agent": "coherent-turtle"}
     if raw is not None:
         h["Content-Type"] = "application/json"
@@ -249,9 +301,12 @@ def call_subject(ws: str, tool: str, inp) -> dict:
     return own.risky_subject("One", {"one": {"tool": tool, "input": inp}}, "one:" + ws, "")
 
 
+TYPED_MAX = 1800                   # own.py keeps 2000 characters of a "one" ask
+
+
 def typed_line(inp) -> str:
-    s = json.dumps(inp, ensure_ascii=False, sort_keys=True)
-    return s if len(s) <= 1500 else s[:1500] + f" ... and {len(s) - 1500} more characters"
+    """The whole input as the person reads it before a yes (a longer one is refused, never cut)."""
+    return json.dumps(inp, ensure_ascii=False, sort_keys=True, indent=1)
 
 
 # ------------------------------------------------------------------ approval in One (the APP's key, never a task's)
@@ -265,7 +320,7 @@ def register_in_one(app_token: str, ws: str, tools: list[str], count: int, reaso
         raise PermissionError("One's approval key from Turtle's window is needed (reopen Turtle's window)")
     try:
         st, out = call_one("POST", f"/api/core/turtle/{urllib.parse.quote(ws, safe='')}/batches", app_token,
-                           {"tools": tools, "count": int(count), "reason": reason[:500] or "Turtle batch",
+                           {"tools": tools, "count": int(count), "reason": reason[:240] or "Turtle batch",
                             "sourceRef": source_ref[:200]}, timeout=20)
     except Refused as e:
         raise PermissionError(str(e)) from None
@@ -285,14 +340,14 @@ class Broker:
         self._tools_at = 0.0
         self._locks: dict[str, threading.Lock] = {}
         self._guard = threading.Lock()
-        self.ctl = Path(ctl) if ctl else ctl_path()
+        self.ctl = Path(ctl) if ctl else ctl_path(self.root)
         b = self
 
         class H(http.server.BaseHTTPRequestHandler):
             def do_POST(self):
                 try:
                     n = max(0, min(INPUT_MAX + 10_000, int(self.headers.get("Content-Length") or 0)))
-                    body = json.loads(self.rfile.read(n) or b"{}")
+                    body = json.loads(self.rfile.read(n) or b"{}", parse_constant=_no_constant)
                     if not isinstance(body, dict):
                         body = {}
                 except ValueError:
@@ -340,8 +395,18 @@ class Broker:
     def _serve_ctl(self) -> None:
         self.ctl.parent.mkdir(parents=True, exist_ok=True)
         os.chmod(self.ctl.parent, 0o700)
-        with contextlib.suppress(OSError):
-            self.ctl.unlink()
+        if self.ctl.exists():                          # another live broker of this organism keeps its socket
+            t = socket.socket(socket.AF_UNIX)
+            try:
+                t.settimeout(1)
+                t.connect(str(self.ctl))
+                raise OSError("another Turtle loop of this organism already serves One")
+            except (ConnectionRefusedError, FileNotFoundError, socket.timeout):
+                pass
+            finally:
+                t.close()
+            with contextlib.suppress(OSError):
+                self.ctl.unlink()
         srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         old = os.umask(0o177)
         try:
@@ -485,9 +550,12 @@ class Broker:
             if not ok:
                 import owner_seal
                 if not owner_seal.require(self.root, "browser_risky", call_subject(ws, tool, inp)):
+                    if len(typed_line(inp)) > TYPED_MAX:   # the person must see the whole input before a yes
+                        return {"ok": False, "error": "this input is too long to show the person for a yes; ask for "
+                                                      "the change on a card: organism one batch --tools " + tool}
                     why = f"waiting for the person's yes: {tool} {'changes' if kind == 'write' else kind + 's'} " \
                           f"something in One{note}"
-                    aid = own._ask(self.root, "risky", "One", member, turn, "one:" + ws,
+                    aid = own._ask(self.root, "one", "One", member, turn, "one:" + ws,
                                    {"one": {"tool": tool, "input": inp}}, why, "",
                                    f"{tool} in One ({kind})", typed_line(inp))
                     log(self.root, member=member, tool=tool, kind=kind, result="paused: asks the person")
@@ -498,8 +566,8 @@ class Broker:
         st_code, out = call_one("POST", f"/api/core/tools/{urllib.parse.quote(ws, safe='')}/"
                                 f"{urllib.parse.quote(tool, safe='')}", self._key,
                                 {"input": inp, "sourceRef": src[:200]}, headers=hdr)
-        if st_code != 200 and kind != "read" and key and note.startswith("batch"):
-            self._give_back(key)                     # a failed call gives the use back (as One does)
+        if 400 <= st_code < 500 and kind != "read" and key and note.startswith("batch"):
+            self._give_back(key)                     # refused before it ran: the use comes back (a 5xx may have run)
         if st_code == 409 and out.get("code") == "approval_needed":
             log(self.root, member=member, tool=tool, kind=kind, result="One asks for approval")
             return {"ok": False, "error": "One has no approval for this change (the approved batch in One ended or "
@@ -575,8 +643,8 @@ def _read_stdin_json() -> dict:
     return d
 
 
-def _ctl_send(msg: dict) -> dict:
-    p = ctl_path()
+def _ctl_send(root: Path, msg: dict) -> dict:
+    p = ctl_path(root)
     try:
         c = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         c.settimeout(5)
@@ -653,7 +721,7 @@ def owner_cli(argv: list[str]) -> int:
             out = pair(root, _read_stdin_json())
         elif v == "keys":                              # hand the teammate key to the running broker (never stored)
             d = _read_stdin_json()
-            out = _ctl_send({"cmd": "key", "agent_token": str(d.get("agent_token") or "")})
+            out = _ctl_send(root, {"cmd": "key", "agent_token": str(d.get("agent_token") or "")})
         elif v in ("on", "off"):
             with _lock(root):
                 st = state(root)
@@ -693,7 +761,7 @@ def pair(root: Path, d: dict) -> dict:
         _wj(_sd(root) / STATE, {"paired": True, "on": True, "workspace": ws, "agent_id": aid,
                                 "paired_at": time.time(), "batch_hours": out.get("batchHours")})
     log(root, member="you", tool="", kind="pair", result="paired with One workspace " + ws[:80])
-    handed = _ctl_send({"cmd": "key", "agent_token": agent})
+    handed = _ctl_send(root, {"cmd": "key", "agent_token": agent})
     return {"ok": True, "paired": True, "workspace": ws, "agent_id": aid, "turtle_has_key": bool(handed.get("ok")),
             "keys": {"one_agent": agent, "one_app": app}}
 
@@ -711,7 +779,7 @@ def unpair(root: Path, d: dict) -> dict:
             pass
     with _lock(root):
         _wj(_sd(root) / STATE, {"paired": False, "on": False})
-    _ctl_send({"cmd": "forget"})
+    _ctl_send(root, {"cmd": "forget"})
     import own                                        # One parts of approved cards end with the pairing
     with own.state_lock(root):
         s = own.state(root)
