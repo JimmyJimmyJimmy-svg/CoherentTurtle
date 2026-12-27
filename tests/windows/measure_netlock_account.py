@@ -99,7 +99,7 @@ def main() -> int:
     out: dict = {}
     work = Path(tempfile.gettempdir()) / f"nla-{os.urandom(3).hex()}"
     work.mkdir()
-    pw = "Ct!9" + secrets.token_urlsafe(18)          # upper, lower, digit, symbol (password rules)
+    pw = "Ct!9" + secrets.token_hex(5)    # 14 characters: upper, lower, digit, symbol; net user asks (on the console, not stdin) above 14
     srv = socket.socket()
     srv.bind(("127.0.0.1", 0))
     srv.listen(16)
