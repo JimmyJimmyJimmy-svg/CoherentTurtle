@@ -613,6 +613,107 @@ if (ww != null)
     Rec("Watch: closing hides it", WaitTrue(() => WatchWin() == null, 4), "", critical: false);
 }
 
+// [W6b-2b setup] First-run setup steps (unit: setup)
+// A second copy of the app runs beside the sample one with --setup (its own tray class) on `sample_setup`: a turtle that
+// is not set up. Setup shows in THE Turtle window in place of Now; this PC's verdict (poor, sample) shows before any
+// download and Continue waits for it; the model step recommends a model; Download records `model use <id>` and shows
+// progress; Cancel stops it; Finish starts the model and the loop (`turtle ensure`); Open shows the task box and a
+// first task is sent. The copy records to its own file and quits at the end (More > Quit), so no tray icon is left
+// behind for later steps.
+{
+    // its own record file: the later steps' "this command ran" checks must not be met by the setup copy's commands
+    var suRecord = Path.Combine(outDir, "commands-setup.jsonl");
+    File.Delete(suRecord);
+    List<string[]> SuCmds()
+    {
+        var list = new List<string[]>();
+        if (!File.Exists(suRecord)) return list;
+        foreach (var line in File.ReadAllLines(suRecord))
+        {
+            using var d = JsonDocument.Parse(line);
+            list.Add(d.RootElement.GetProperty("args").EnumerateArray().Select(a => a.GetString() ?? "").ToArray());
+        }
+        return list;
+    }
+    int SuIndex(params string[] a) => SuCmds().FindIndex(c => c.Length >= a.Length && c.Take(a.Length).SequenceEqual(a));
+    bool SuWaitRan(double seconds, params string[] a) => WaitTrue(() => SuIndex(a) >= 0, seconds);
+    var suPsi = new ProcessStartInfo(exe) { UseShellExecute = false };
+    foreach (var a in new[] { "--sample", sample, "--record", suRecord, "--setup" }) suPsi.ArgumentList.Add(a);
+    var su = Process.Start(suPsi)!;
+    var suw = Wait(() => TurtleWindow(su.Id), 15);
+    AutomationElement? SuVisible(string id) => suw == null ? null : ById(suw, id) is { IsOffscreen: false } e ? e : null;
+    Rec("setup: a turtle that is not set up shows setup in the Turtle window, in place of Now",
+        suw != null && Wait(() => SuVisible("setup-place"), 5) != null && ById(suw, "task-box") == null && ById(suw, "tabs") == null,
+        suw == null ? Diag(su) : $"setup {SuVisible("setup-place") != null}, task box hidden {ById(suw, "task-box") == null}");
+    if (suw != null)
+    {
+        // while this PC is checked (the sample takes 15 s), Continue is off: a click on it makes nothing
+        var vcard = SuVisible("setup-verdict");
+        var go0 = SuVisible("setup-continue");
+        bool checkingShown = vcard?.Nm() == "Checking this PC..." && go0 != null && !go0.IsEnabled;
+        go0?.Click(true);
+        Thread.Sleep(800);
+        Rec("setup: Continue is off until this PC's verdict is on screen (a click does nothing)",
+            checkingShown && SuIndex("init") < 0 && SuIndex("machine", "check", "--json") >= 0,
+            $"card \"{vcard?.Nm()}\", continue enabled {go0?.IsEnabled}, init ran {SuIndex("init") >= 0}");
+        var verdict = Wait(() => SuVisible("setup-verdict") is { } v && v.Nm().StartsWith("This PC: Will not give good results:", StringComparison.Ordinal) ? v : null, 30);
+        var goAnyway = verdict == null ? null : Wait(() => SuVisible("setup-continue") is { IsEnabled: true } b ? b : null, 5);
+        Rec("setup: the verdict (\"Will not give good results\") shows before any download; then Continue Anyway",
+            verdict != null && goAnyway?.Nm() == "Continue Anyway" && SuIndex("model", "use") < 0 && SuIndex("init") < 0,
+            $"verdict \"{SuVisible("setup-verdict")?.Nm()}\", button \"{goAnyway?.Nm()}\", download ran {SuIndex("model", "use") >= 0}");
+        if (Wait(() => TurtleWindow(su.Id), 2) is { } swv) Shot(swv, "setup-verdict");
+        goAnyway?.Click(true);
+        var recd = Wait(() => SuVisible("setup-recommended"), 10);
+        int iMc = SuIndex("machine", "check", "--json"), iInit = SuIndex("init", @"C:\Users\you\Turtle"), iOn = SuIndex("turtle", "on", "--local");
+        Rec("setup: Continue Anyway makes the Turtle folder (init, turtle on --local); the model step recommends a model for this PC",
+            recd?.Nm() == "Recommended for this PC: Qwen3.5 4B" && iMc >= 0 && iInit > iMc && iOn > iInit && SuVisible("setup-model-gemma3-1b-q4") != null,
+            $"recommended \"{recd?.Nm()}\", order machine {iMc} init {iInit} on {iOn}, on this PC {SuVisible("setup-model-gemma3-1b-q4") != null}");
+        if (recd != null && Wait(() => TurtleWindow(su.Id), 2) is { } swm) Shot(swm, "setup-model");
+        SuVisible("setup-download")?.Click(true);
+        bool dlRan = SuWaitRan(5, "model", "use", "qwen3.5-4b");
+        var dlText = Wait(() => SuVisible("setup-download-text") is { } t && t.Nm().Contains(" of 2.7 GB", StringComparison.Ordinal) ? t : null, 10);
+        Rec("setup: Download and Use records `model use qwen3.5-4b` and shows the download's progress",
+            dlRan && dlText != null && SuVisible("setup-progress") != null && SuVisible("setup-cancel") != null,
+            $"ran {dlRan}, progress \"{SuVisible("setup-download-text")?.Nm()}\"");
+        if (dlText != null && Wait(() => TurtleWindow(su.Id), 2) is { } swd) Shot(swd, "setup-download");
+        SuVisible("setup-cancel")?.Click(true);
+        var note = Wait(() => SuVisible("setup-note") is { } n && n.Nm().StartsWith("Download stopped.", StringComparison.Ordinal) ? n : null, 8);
+        Rec("setup: Cancel stops the download (back on the model step, what was downloaded kept)",
+            note != null && SuVisible("setup-download-row") == null && SuVisible("setup-recommended") != null && SuVisible("setup-name") == null,
+            $"note \"{note?.Nm()}\", download row gone {SuVisible("setup-download-row") == null}");
+        // a model already on this PC: no download; then name + sign-in, Finish, the checklist, ready
+        SuVisible("setup-use-gemma3-1b-q4")?.Click(true);
+        var suName = Wait(() => SuVisible("setup-name"), 8);
+        Rec("setup: Use on a model already on this PC goes on to the name (no download)",
+            suName?.AsTextBox().Text == "Shelly" && SuIndex("model", "use", "gemma3-1b-q4") >= 0 && SuVisible("setup-sign-in") != null,
+            $"name \"{suName?.AsTextBox().Text}\"");
+        SuVisible("setup-finish")?.Click(true);
+        var ready = Wait(() => SuVisible("setup-open"), 20);
+        int iStart = SuIndex("model", "start"), iEnsure = SuIndex("turtle", "ensure");
+        Rec("setup: Finish loads the model (`model start`), starts the loop (`turtle ensure`) and says it is ready",
+            ready?.Nm() == "Open Shelly" && iStart >= 0 && iEnsure > iStart && SuIndex("(app)", "start-at-sign-in", "on") >= 0,
+            $"open \"{ready?.Nm()}\", model start {iStart}, ensure {iEnsure}, sign-in {SuIndex("(app)", "start-at-sign-in", "on")}");
+        if (ready != null && Wait(() => TurtleWindow(su.Id), 2) is { } swr) Shot(swr, "setup-ready");
+        ready?.Click(true);
+        var suBox = Wait(() => SuVisible("task-box"), 8);
+        bool gone = WaitTrue(() => ById(suw, "setup-place") == null, 4);
+        suBox?.Click(true);
+        Type("hello from setup");
+        Keyboard.Type(VirtualKeyShort.ENTER);
+        bool sent = SuWaitRan(6, "turtle", "urgent", "hello from setup");
+        Rec("setup: Open shows the Turtle window with the task box; a first task is sent (`turtle urgent`)",
+            suBox != null && gone && sent, $"task box {suBox != null}, setup gone {gone}, sent {sent}");
+        // quit this copy (More > Quit) so its tray icon does not stay for the later steps
+        SuVisible("more")?.Click(true);
+        var suQuit = Wait(() => desktop.FindFirstDescendant(cf => cf.ByAutomationId("more-quit")), 4);
+        Thread.Sleep(500);
+        suQuit?.Click(true);
+        Rec("setup: the setup copy quits", su.WaitForExit(10000), $"exited {su.HasExited}", critical: false);
+    }
+    if (!su.HasExited) su.Kill(true);
+    Rec("the app still runs and answers after the setup steps", !app.HasExited && TurtleWindow(app.Id) != null && ById(tw, "more") != null, Diag(app));
+}
+
 // [W6b-2b snapshots] Snapshots + password steps (unit: Snapshots)
 {
     const string snSentence = "I understand that if I lose this password my turtle cannot be recovered";

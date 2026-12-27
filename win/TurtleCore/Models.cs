@@ -294,10 +294,35 @@ public sealed class MachineCheck
     [JsonPropertyName("result")] public Result? Verdict { get; set; }
     [JsonPropertyName("ram_mb")] public int? RamMb { get; set; }
     [JsonPropertyName("disk_free_mb")] public long? DiskFreeMb { get; set; }
+    [JsonPropertyName("cpu")] public CpuInfo? Cpu { get; set; }
+    [JsonPropertyName("os")] public OsInfo? Os { get; set; }
+
+    public sealed class OsInfo
+    {
+        [JsonPropertyName("system")] public string? System { get; set; }
+        [JsonPropertyName("build")] public int? Build { get; set; }
+    }
+
+    /// The oldest Windows Turtle runs on: 11 24H2 / Server 2025 (hwcheck MIN_BUILD; owner D8).
+    public const int MinBuild = 26100;
+
+    public sealed class CpuInfo
+    {
+        /// the real machine's processor (amd64 / arm64), also under x64 emulation (hwcheck arch_from_machines)
+        [JsonPropertyName("arch")] public string? Arch { get; set; }
+        [JsonPropertyName("emulated")] public bool? Emulated { get; set; }
+    }
+
+    /// Windows on ARM (Snapdragon): not supported in 0.2, an honest verdict the person may still go past (owner D4).
+    public bool IsArm => Cpu?.Arch?.ToLowerInvariant() is "arm64" or "arm";
+
+    /// This Windows is older than Turtle needs (hwcheck checks the version before the processor: an ARM PC on an older
+    /// Windows gets the version's refusal, not the ARM verdict).
+    public bool WindowsTooOld => Os?.System == "windows" && Os.Build is int b && b > 0 && b < MinBuild;
 
     public sealed class Result
     {
-        /// works_well | works_slowly | poor | not_yet_tested | fix_first
+        /// works_well | works_slowly | poor | not_yet_tested | fix_first | not_supported
         [JsonPropertyName("verdict")] public string Verdict { get; set; } = "";
         [JsonPropertyName("say")] public string? Say { get; set; }
         [JsonPropertyName("class_label")] public string? ClassLabel { get; set; }
@@ -313,6 +338,7 @@ public sealed class MachineCheck
         "poor" => "Will not give good results",
         "not_yet_tested" => "Not yet tested",
         "fix_first" => "Fix this first",
+        "not_supported" => "Not supported",
         _ => "Not checked",
     };
 
@@ -440,6 +466,11 @@ public sealed class ModelChoice
     public bool HubLooking { get; private set; }
     public bool Reading { get; private set; }
 
+    /// Runs a download command instead of the toolkit (null = the toolkit). Setup's sample mode sets one that records
+    /// the command and then reports progress slowly, so the UI check can see the bar and press Cancel (a recorded
+    /// sample command otherwise ends at once).
+    public Func<string[], CancellationToken, Action<string>, Task<CommandResult>>? DownloadRunner { get; set; }
+
     CancellationTokenSource? cancel;
     int downloadGen;
     DateTime? hubLookedAt;
@@ -540,8 +571,9 @@ public sealed class ModelChoice
             }
             if (ctx != null) ctx.Post(_ => Apply(), null); else lock (clock) Apply();
         }
-        var r = await tk.Run(args, TimeSpan.FromHours(6), cancel: token.Token, onLine: OnLine,
-                             env: new Dictionary<string, string> { ["SEEDLING_PROGRESS"] = "json" }, killTree: true);
+        var r = DownloadRunner != null ? await DownloadRunner(args, token.Token, OnLine)
+            : await tk.Run(args, TimeSpan.FromHours(6), cancel: token.Token, onLine: OnLine,
+                           env: new Dictionary<string, string> { ["SEEDLING_PROGRESS"] = "json" }, killTree: true);
         downloadGen++;                                     // late progress lines from this download are dropped
         bool cancelled = token.IsCancellationRequested && !r.Ok;   // finished just as Cancel was pressed: it is done
         Download = null;

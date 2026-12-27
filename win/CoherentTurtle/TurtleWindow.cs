@@ -607,13 +607,7 @@ internal sealed partial class TurtleWindow : Window
     void RenderNow(string name)
     {
         nowParts.Children.Clear();
-        if (!m.SetUp)
-        {
-            nowParts.Children.Add(Card(Stack(8,
-                Text($"{name} is not set up yet.", 14, bold: true),
-                Text("Setting up Turtle on Windows comes in a later test build.", 12, secondary: true)), id: "not-set-up"));
-            return;
-        }
+        if (m.NeedsSetup) { RenderSetup(); return; }      // first-run setup in place of Now (SetupView.cs)
         var s = m.State;
         // the status card
         if (m.SendFailed)
@@ -644,7 +638,7 @@ internal sealed partial class TurtleWindow : Window
             }
             else if (mood == Mood.Problem && s?.LoopRunning == false)
             {
-                card.Children.Add(Btn($"Start {name}", "start-turtle", () => m.Say("Starting the turtle from the Windows app comes with setup in a later test build."), accent: true));
+                card.Children.Add(Btn($"Start {name}", "start-turtle", () => _ = m.StartTurtle(), accent: true));
             }
             else if (Presenter.EngineIssueOf(s) != null || Presenter.NeedsModel(s?.WaitingOnInfo))
             {

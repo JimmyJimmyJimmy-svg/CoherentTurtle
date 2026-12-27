@@ -971,11 +971,86 @@ def present() -> dict:
     return out
 
 
+GPU_MIN_VRAM_MB = 7500         # hw_tiers.json fit.gpu_min_vram_mb: below this a graphics card does not decide the model
+
+
+def gpu_vram_mb(m: dict) -> int:
+    """Memory of the biggest separate graphics card Turtle's engine will use (0: none, or a Mac's shared memory).
+    machine.gpus() only asks nvidia-smi; on Windows the machine check (hwcheck) also finds AMD and Intel cards and
+    knows whether the engine build uses the card at all (a 'cpu' build does not)."""
+    if any(g.get("unified") for g in m.get("gpus") or []):
+        return 0
+    v = max([int(g.get("vram_mb") or 0) for g in m.get("gpus") or []] or [0])
+    if WIN and not v:
+        try:
+            hw = str(KIT / "core" / "turtle")
+            if hw not in sys.path:
+                sys.path.insert(0, hw)
+            import hwcheck
+            e = hwcheck.engine(hwcheck.probe())
+            if e.get("build") != "cpu":
+                v = int((e.get("gpu") or {}).get("vram_mb") or 0)
+        except Exception:           # no answer from the machine check: decide by system memory, as before
+            v = 0
+    return v
+
+
+def gpu_budget_mb(vram_mb: int) -> int:
+    """What a model (weights + KV cache + engine buffers) may use on a graphics card: all but the desktop's share
+    (the screen, the browser and the driver keep ~1 GB, more on big cards)."""
+    return int(vram_mb - max(1024, vram_mb * 0.08))
+
+
+def recommend_gpu(m: dict, vram: int) -> dict | None:
+    """Windows/Linux with a graphics card of >= GPU_MIN_VRAM_MB (the design median: a 16 GB gaming card): the biggest
+    catalog model whose weights + KV cache fit the card at the working context (WORK_CTX, or the model's own if
+    smaller) and whose weights fit the system memory too (the file is mapped from it). A model that spills out of
+    the card runs several times slower, so the card decides, not the system memory. None: nothing fits the card."""
+    total = m.get("ram_mb") or 0
+    budget = gpu_budget_mb(vram)
+    best, ctx = None, None
+    for c in sorted(catalog(), key=lambda c: c["size"]):
+        if c.get("experimental") or c.get("format") != "gguf":
+            continue
+        w = c["size"] / (1 << 20)
+        if total and w > fitmod.model_budget_mb(total):
+            continue
+        want = int(c.get("context") or fitmod.WORK_CTX)
+        floor = min(fitmod.WORK_CTX, want)
+        cx = next((x for x in [want] + [s for s in fitmod.CTX_STEPS if s < want]
+                   if x >= floor and fitmod.need_mb(w, c.get("kv_mb_per_1k"), x) <= budget), None)
+        if cx:
+            best, ctx = c, cx
+    if not best:
+        return None
+    return {"model": best, "why": f"fits this computer's graphics card ({round(vram / 1024)} GB) at a {ctx // 1024}K context",
+            "total_mb": total, "vram_mb": vram, "apple_silicon": False, "context": ctx, "fits": True}
+
+
 def recommend(m: dict | None = None) -> dict:
     """The biggest catalog model this machine is meant for (min_total_mb) that also fits its model budget at a context
     of at least 16k (found.fit_context), and the context to start it with. Small Macs: <= 55% of memory (owner
-    2026-12-17: the 4B at 32k froze an 8 GB Mac)."""
+    2026-12-17: the 4B at 32k froze an 8 GB Mac). A separate graphics card of >= GPU_MIN_VRAM_MB decides instead
+    (recommend_gpu; owner 2026-12-26: model choice for the 16 GB-VRAM median)."""
     m = m or machine.detect()
+    vram = gpu_vram_mb(m)
+    r = _recommend_ram(m)
+    if vram < GPU_MIN_VRAM_MB:
+        return r
+    # Coherent Turtle binder (owner 2026-12-21): result quality first, speed second. The card never talks Turtle
+    # into a smaller model than the system memory allows; it only says whether the choice runs fully on the card.
+    g = recommend_gpu(m, vram)
+    if g and (not r["fits"] or g["model"]["size"] >= r["model"]["size"]):
+        return g
+    w = r["model"]["size"] / (1 << 20)
+    on_card = fitmod.need_mb(w, r["model"].get("kv_mb_per_1k"), r["context"] or fitmod.MIN_CTX) <= gpu_budget_mb(vram)
+    return {**r, "vram_mb": vram, "on_card": on_card,
+            "why": r["why"] + ("" if on_card else f"; it is bigger than the graphics card's {round(vram / 1024)} GB, "
+                               "so part of it runs on the processor: slower, but better results than a smaller model")}
+
+
+def _recommend_ram(m: dict) -> dict:
+    """recommend() by system memory (the rule before graphics cards counted; Macs always)."""
     total = m.get("ram_mb") or 0
     apple = any(g.get("unified") for g in m.get("gpus") or [])
     best, ctx, small = None, None, None

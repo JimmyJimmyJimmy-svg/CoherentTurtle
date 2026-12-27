@@ -12,6 +12,8 @@ namespace CoherentTurtle;
 ///   --theme dark|light   force a theme (screenshots in both)
 ///   --show          show the window at start (also what a second start does)
 ///   --kit DIR       the toolkit folder (default: the "kit" folder next to the app)
+///   --setup         with --sample: show first-run setup from the sample's `sample_setup` (a copy that runs beside
+///                   the sample app: its own tray class)
 public partial class App : Application
 {
     readonly string[] args = Environment.GetCommandLineArgs().Skip(1).ToArray();
@@ -61,7 +63,7 @@ public partial class App : Application
     void Launch()
     {
         var sample = Arg("--sample");
-        var trayClass = TrayIcon.WindowClass + (sample != null ? "Sample" : "");
+        var trayClass = TrayIcon.WindowClass + (sample != null ? "Sample" + (Has("--setup") ? "Setup" : "") : "");
         // one app: a running Turtle is asked to show its window, and this start ends
         var running = Native.FindWindow(trayClass, null);
         if (running != IntPtr.Zero)
@@ -76,6 +78,7 @@ public partial class App : Application
         {
             model = AppModel.Sample(sample, Arg("--record"));
             model.LoadSampleSnapshots(sample);         // W6b-2b snapshots: the sample's snapshots, keys in memory
+            if (Has("--setup")) model.UseSetupSample(File.ReadAllText(sample));    // W6b-2b setup
         }
         else
         {
@@ -103,12 +106,14 @@ public partial class App : Application
         {
             timer = window.DispatcherQueue.CreateTimer();
             timer.Interval = TimeSpan.FromSeconds(5);
-            timer.Tick += async (_, _) => { await model.Poll(); await model.DnaAutoIfDue(); };     // + hourly snapshot (W6b-2b)
+            // + hourly snapshot (W6b-2b); + the loop kept running: `turtle ensure` (W6b-2b setup: no Windows service)
+            timer.Tick += async (_, _) => { await model.Poll(); await model.DnaAutoIfDue(); await model.KeepLoopAlive(); };
             timer.Start();
             _ = model.Poll();
         }
-        // before setup there is nothing in the tray worth finding first: show the window (it says how to set up)
-        if (Has("--show") || !model.SetUp) window.ShowPanel();
+        // before setup there is nothing in the tray worth finding first: show the window with setup in it
+        if (Has("--show") || model.NeedsSetup) window.ShowPanel();
+        if (model.NeedsSetup) _ = model.BeginSetup();
     }
 
     void RefreshTray()

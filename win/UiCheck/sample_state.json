@@ -567,5 +567,132 @@
    ],
    "own": "C:\\Users\\sample\\Turtle"
   }
+ },
+ "sample_setup": {
+  "check_delay_s": 25,
+  "download_seconds": 90,
+  "existing": [],
+  "machine": {
+   "report": "coherent-turtle-machine/1",
+   "os": {
+    "system": "windows",
+    "build": 26100,
+    "installation": "client"
+   },
+   "cpu": {
+    "arch": "amd64",
+    "emulated": false,
+    "avx2": true
+   },
+   "ram_mb": 8192,
+   "disk_free_mb": 60000,
+   "result": {
+    "class": "cpu-8",
+    "class_label": "a computer with 8 GB of memory",
+    "engine": "cpu",
+    "gpu": null,
+    "verdict": "poor",
+    "say": "this computer has 8 GB of memory and no graphics card Turtle can use; the smallest model Turtle runs needs about 6 GB free. It would not give good results."
+   }
+  },
+  "recommend": {
+   "model": {
+    "id": "qwen3.5-4b",
+    "name": "Qwen3.5 4B",
+    "size": 2899102924,
+    "for": "everyday tasks and small coding jobs"
+   },
+   "why": "this machine has 8 GB of memory and no GPU (slow)",
+   "fits": true
+  },
+  "finder": {
+   "rows": [
+    {
+     "id": "qwen3.5-4b",
+     "name": "Qwen3.5-4B-Q4_K_M.gguf",
+     "badge": {
+      "key": "qwen",
+      "label": "Qwen",
+      "initial": "Q",
+      "tone": 0
+     },
+     "format": "gguf",
+     "quant": "Q4_K_M",
+     "size_gb": 2.7,
+     "fit": {
+      "state": "tight",
+      "context": 16384
+     },
+     "here": false,
+     "in_use": false,
+     "source": "catalog",
+     "tested": true
+    },
+    {
+     "id": "gemma3-1b-q4",
+     "name": "gemma-3-1b-it-Q4_K_M.gguf",
+     "badge": {
+      "key": "gemma",
+      "label": "Gemma",
+      "initial": "G",
+      "tone": 1
+     },
+     "format": "gguf",
+     "quant": "Q4_K_M",
+     "size_gb": 0.8,
+     "fit": {
+      "state": "fits",
+      "context": 32768
+     },
+     "here": true,
+     "in_use": false,
+     "source": "catalog",
+     "tested": true
+    },
+    {
+     "id": "qwen3-1.7b-q4",
+     "name": "Qwen3-1.7B-Q4_K_M.gguf",
+     "badge": {
+      "key": "qwen",
+      "label": "Qwen",
+      "initial": "Q",
+      "tone": 0
+     },
+     "format": "gguf",
+     "quant": "Q4_K_M",
+     "size_gb": 1.1,
+     "fit": {
+      "state": "fits",
+      "context": 32768
+     },
+     "here": false,
+     "in_use": false,
+     "source": "catalog",
+     "tested": true
+    },
+    {
+     "id": "qwen3.5-9b",
+     "name": "Qwen3.5-9B-Q4_K_M.gguf",
+     "badge": {
+      "key": "qwen",
+      "label": "Qwen",
+      "initial": "Q",
+      "tone": 0
+     },
+     "format": "gguf",
+     "quant": "Q4_K_M",
+     "size_gb": 5.7,
+     "fit": {
+      "state": "wont_fit",
+      "context": 4096,
+      "why": "needs more memory than this PC has"
+     },
+     "here": false,
+     "in_use": false,
+     "source": "catalog",
+     "tested": true
+    }
+   ]
+  }
  }
 }

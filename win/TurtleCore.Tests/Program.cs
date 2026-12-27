@@ -316,6 +316,7 @@ Directory.Delete(Path.GetDirectoryName(cfgPath)!, true);
 SnapshotsTests.Run(Check, root);
 SafetyTests.Run(Check, root);
 SettingsTests.Run(Check, root);
+SetupTests.Run(Check, root);
 
 Console.WriteLine($"TurtleCore tests: {pass} passed, {fail} failed ({n} parity cases)");
 return fail == 0 ? 0 : 1;

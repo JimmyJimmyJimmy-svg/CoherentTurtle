@@ -4813,7 +4813,10 @@ def _loop_lock_held(root: Path) -> bool:
 # macOS has no cron here (a user crontab makes macOS ask for permission): the 5-minute launchd check runs the
 # organism's cheap scheduled jobs instead, on the cron schedule's spacing (core/cron/cron.sh). (file it marks, seconds
 # between runs, command). None of them starts an AI session.
-MAC_JOBS = (("logs/host_watchdog.jsonl", 540, ["bash", str(KIT / "core" / "sensors" / "host_watchdog.sh")]),
+# Windows (the app runs `turtle ensure`): "bash" there may be System32's WSL launcher; `organism sensors host` runs the
+# script with the toolkit's own Git for Windows bash (bin/organism.py refuses WSL's)
+MAC_JOBS = (("logs/host_watchdog.jsonl", 540, [*launch.organism(KIT), "sensors", "host"] if os.name == "nt"
+             else ["bash", str(KIT / "core" / "sensors" / "host_watchdog.sh")]),
             ("logs/.mac_refresh", 840, [*launch.organism(KIT), "refresh"]),
             ("logs/.mac_archive", 3540, [*launch.organism(KIT), "archive"]),
             ("logs/.mac_prune", 86000, [*launch.organism(KIT), "prune"]))

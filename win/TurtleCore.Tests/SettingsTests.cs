@@ -258,13 +258,23 @@ static class SettingsTests
         {
             string? childPid = null;
             using var cts = new CancellationTokenSource();
+            // the child's pid also goes to a file: on the Windows runner no "pid" line arrived through -Command (quotes
+            // inside one argument; CI runs 52034841684, 52037396437); -EncodedCommand carries the script unquoted
+            var pidFile = Path.Combine(Path.GetTempPath(), $"turtle-killtree-{Guid.NewGuid():N}.txt");
+            var ps = $"$p = Start-Process -PassThru -NoNewWindow ping -ArgumentList '-n','300','127.0.0.1'; " +
+                     $"Set-Content -LiteralPath '{pidFile}' -Value $p.Id; [Console]::Out.WriteLine('pid ' + $p.Id); [Console]::Out.Flush(); $p.WaitForExit()";
             var (prog, args) = OperatingSystem.IsWindows()
                 ? (Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "WindowsPowerShell", "v1.0", "powershell.exe"),
-                   new List<string> { "-NoProfile", "-Command", "$p = Start-Process -PassThru -NoNewWindow ping -ArgumentList '-n','300','127.0.0.1'; [Console]::Out.WriteLine(\"pid $($p.Id)\"); [Console]::Out.Flush(); $p.WaitForExit()" })
-                : ("/bin/sh", new List<string> { "-c", "sleep 300 & echo \"pid $!\"; wait" });
+                   new List<string> { "-NoProfile", "-EncodedCommand", Convert.ToBase64String(System.Text.Encoding.Unicode.GetBytes(ps)) })
+                : ("/bin/sh", new List<string> { "-c", $"sleep 300 & echo $! > '{pidFile}'; echo \"pid $!\"; wait" });
             var run = Task.Run(() => Toolkit.Exec(prog, args, env, Path.GetTempPath(), TimeSpan.FromSeconds(60), null, cts.Token,
                 line => { if (line.StartsWith("pid ", StringComparison.Ordinal)) childPid = line[4..].Trim(); }, killTree: tree));
-            bool got = SpinWait.SpinUntil(() => childPid != null, 20_000);
+            bool got = SpinWait.SpinUntil(() =>
+            {
+                if (childPid == null && File.Exists(pidFile)) { var t = File.ReadAllText(pidFile).Trim(); if (t.Length > 0) childPid = t; }
+                return childPid != null;
+            }, 30_000);
+            try { File.Delete(pidFile); } catch (IOException) { }
             cts.Cancel();
             run.Wait(15_000);
             if (tree) check(got && SpinWait.SpinUntil(() => Gone(childPid!), 5000), $"Cancel with killTree stops what the command started ({childPid})");
