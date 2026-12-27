@@ -795,31 +795,48 @@ def pair(root: Path, d: dict) -> dict:
     except Refused as e:                               # One closed or restarting: the pairing in One is still open
         return {"ok": True, "waiting": True, "one_running": False, "note": str(e)}
     if st == 404 and out.get("code") == "no_pairing":
-        return {"ok": True, "waiting": True}
+        return {"ok": True, "waiting": True}           # the reserved model address stays pending (not served)
     if st != 200:
+        _model_drop(root)                              # this pairing ended (wrong code etc.): nothing reserved stays
         return {"ok": False, "error": _err(st, out), "code": out.get("code")}
     ws, agent, app, aid = (str(out.get(k) or "") for k in ("workspace", "agentToken", "appToken", "agentId"))
     if not (ws and agent.startswith("one_agent_") and app.startswith("one_turtle_") and aid):
         return {"ok": False, "error": "One's pairing answer was incomplete"}
-    with _lock(root):
+    with _lock(root):                                  # one lock with unpair: never a served model address unpaired
         _wj(_sd(root) / STATE, {"paired": True, "on": True, "workspace": ws, "agent_id": aid,
                                 "paired_at": time.time(), "batch_hours": out.get("batchHours")})
+        if body.get("modelUrl"):
+            _runtime().activate_outside(root, "one")
     log(root, member="you", tool="", kind="pair", result="paired with One workspace " + ws[:80])
     handed = _ctl_send(root, {"cmd": "key", "agent_token": agent})
     return {"ok": True, "paired": True, "workspace": ws, "agent_id": aid, "turtle_has_key": bool(handed.get("ok")),
             "keys": {"one_agent": agent, "one_app": app}}
 
 
+def _runtime():
+    sys.path.insert(0, str(KIT / "core" / "runtime"))
+    import runtime
+    return runtime
+
+
+def _model_drop(root: Path) -> None:
+    try:
+        _runtime().remove_outside(root, "one")
+    except (Exception, SystemExit):                   # noqa: BLE001 -- never block pairing or unpairing
+        pass
+
+
 def share_model(root: Path) -> dict:
     """T4: One's AI teammates think with Turtle's model (owner D-T4/D-T5): an OUTSIDE app in Turtle's app runtime
     (core/runtime/runtime.py), text only, on its own 127.0.0.1 port with its own access code. The code goes to One in
     the pairing call only (One keeps it in its Keychain); Turtle keeps it where it keeps every app's code (private
-    state, denied to tasks). Kept across the pairing polls; unpair removes it (a new pairing gets a new code). Only a
-    model on this Mac is offered: a paid model would be refused by the runtime anyway (no silent cloud use)."""
-    sys.path.insert(0, str(KIT / "core" / "runtime"))
-    import runtime
+    state, denied to tasks). Reserved but NOT served while the person types the code (the pairing polls reuse it);
+    served only after One accepts (pair -> activate_outside); dropped when the pairing fails and on unpair; a new
+    pairing gets a new code. Only Turtle's own engine is offered: never a paid model, never the endpoint list a task
+    can write (no silent cloud use)."""
+    runtime = _runtime()
     be = runtime.text_backend(root)
-    if be.get("why") or not be.get("local"):
+    if be.get("why") or not be.get("local") or not be.get("engine"):     # Turtle's own engine only (review T4 M3)
         return {}
     row, code = runtime.register_outside(root, "one")
     runtime.ensure(root)
@@ -844,13 +861,8 @@ def unpair(root: Path, d: dict) -> dict:
             pass
     with _lock(root):
         _wj(_sd(root) / STATE, {"paired": False, "on": False})
+        _model_drop(root)                             # One's teammates stop using Turtle's model at once
     _ctl_send(root, {"cmd": "forget"})
-    try:                                              # One's teammates stop using Turtle's model at once
-        sys.path.insert(0, str(KIT / "core" / "runtime"))
-        import runtime
-        runtime.remove_outside(root, "one")
-    except (Exception, SystemExit):                   # noqa: BLE001 -- never block an unpair
-        pass
     import own                                        # One parts of approved cards end with the pairing
     with own.state_lock(root):
         s = own.state(root)

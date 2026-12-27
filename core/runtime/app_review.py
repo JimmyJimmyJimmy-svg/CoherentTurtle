@@ -211,7 +211,10 @@ def find_app(root: Path, ref: str) -> dict:
             if os.path.realpath(a.get("dir") or "") == p:
                 return a
         raise SystemExit(f"the folder {ref} is not served as an app yet: organism app add {ref} --name \"...\" first")
-    return rt.get_app(d, ref)
+    row = rt.get_app(d, ref)
+    if row.get("outside"):
+        raise SystemExit(f"{row['id']} is an outside program (no pages to review)")
+    return row
 
 
 def run_browser(args: list[str], timeout: int = 1800) -> tuple[int, str]:

@@ -134,15 +134,28 @@ def main() -> int:
           and row["outside"] and row["port"] > 1024, row)
     check("the code stays the same across the pairing polls", code == code2 and len(code) >= 20 and
           row2["port"] == row["port"])
+    R0 = rt.Runtime(root)
+    R0.sync()
+    try:
+        socket_ok = http.client.HTTPConnection("127.0.0.1", row["port"], timeout=3)
+        socket_ok.request("GET", "/_turtle/v1/status")
+        socket_ok.getresponse()
+        served = True
+    except OSError:
+        served = False
+    check("pending (One has not accepted yet): the port is not served (review T4 M2)", not served)
+    check("only after One accepts is it served", rt.activate_outside(root, "one") and
+          not rt.activate_outside(root, "one"))
     try:
         rt.register_outside(root, "evil")
         check("only known outside apps", False)
     except SystemExit:
         check("only known outside apps", True)
 
-    R = rt.Runtime(root)
+    R = R0
     R.sync()
-    port = row["port"]
+    # the runtime moves an app whose port is taken (another Turtle on this machine): read where it is now
+    port = next(a for a in rt.load_apps(root)["apps"] if a["id"] == "one-outside")["port"]
     one = {"Authorization": f"Bearer {code}", "x-turtle": "1", "Content-Type": "application/json"}
     body = {"model": "qwen-4b", "max_tokens": 900, "messages": [{"role": "system", "content": "You are Sales."},
                                                                 {"role": "user", "content": "find Ada"}]}
@@ -232,12 +245,14 @@ def main() -> int:
     check("a paid model: nothing offered in the pairing", onemod.share_model(root) == {})
     rt.text_backend = lambda _root: dict(BE)
     offered = onemod.share_model(root)
-    check("pairing offers One its own address, code, model name and context", offered.get("modelUrl") ==
-          f"http://127.0.0.1:{port}" and offered.get("modelKey") == code and offered.get("modelName") == "qwen-4b"
-          and offered.get("contextTokens") == 16384, offered)
+    check("pairing offers One its own address, a NEW code, model name and context", offered.get("modelUrl") ==
+          f"http://127.0.0.1:{port}" and len(offered.get("modelKey") or "") >= 20 and offered.get("modelKey") != code
+          and offered.get("modelName") == "qwen-4b" and offered.get("contextTokens") == 16384, offered)
+    code = offered["modelKey"]
     check("the engine's own key is never offered", "engine-key-never-leaves" not in json.dumps(offered))
 
     # ---- unpair closes it
+    one = {**one, "Authorization": f"Bearer {code}"}
     rt.remove_outside(root, "one")
     R.sync()
     time.sleep(0.3)
@@ -249,6 +264,28 @@ def main() -> int:
           rt.peek_token(root, "one-outside") is None, st)
     _row3, code3 = rt.register_outside(root, "one")
     check("a new pairing gets a new code", code3 != code)
+    rt.activate_outside(root, "one")
+    _row4, code4 = rt.register_outside(root, "one")
+    check("pairing again while paired: a new code too (review T4 m3)", code4 != code3)
+    rt.remove_outside(root, "one")
+
+    # ---- review T4 M3/m4: Turtle's own engine only; no paid model; no page review
+    rt.text_backend = lambda _root: {**BE, "engine": False}       # an endpoint from the list a task can write
+    check("an endpoint that is not Turtle's own engine is never offered", onemod.share_model(root) == {})
+    rt.text_backend = lambda _root: dict(BE)
+    rowx, _c = rt.register_outside(root, "one")
+    rt.activate_outside(root, "one")
+    env_owner = {k: v for k, v in os.environ.items() if k != "ORGANISM_TURN"}
+    r = subprocess.run([str(KIT / "bin" / "organism"), "app", "allow", "one-outside", "paid", "--daily-tokens", "100"],
+                       env=env_owner, capture_output=True, text=True, timeout=60)
+    check("organism app allow paid: refused for an outside program", r.returncode != 0 and "never a paid" in
+          (r.stderr + r.stdout), r.stderr[-300:])
+    import app_review
+    try:
+        app_review.find_app(root, "one-outside")
+        check("organism app review: refused for an outside program", False)
+    except SystemExit as e:
+        check("organism app review: refused for an outside program", "outside" in str(e), e)
     rt.remove_outside(root, "one")
 
     print(f"\n{N - len(FAILS)}/{N} checks passed")
