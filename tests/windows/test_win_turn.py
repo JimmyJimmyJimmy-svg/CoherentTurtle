@@ -100,6 +100,13 @@ class KeysOutOfReach(unittest.TestCase):
         self.key = self.ssh / "id_test"
         self.key.write_text("PRIVATE KEY")
         winjail._write_dacl(str(self.key), "D:(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;OW)", True)
+        # review r3: a CLI's token folder in Roaming made with a protected (SY, BA, OW) list, as Python's mkdir(0o700)
+        tooldir = self.h / "AppData" / "Roaming" / "sometool"
+        tooldir.mkdir(parents=True)
+        self.token = tooldir / "token.json"
+        self.token.write_text('{"token": "secret"}')
+        winjail._write_dacl(str(tooldir), "D:(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;OW)", True)
+        winjail._write_dacl(str(self.token), "D:(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;OW)", True)
         self.proj = self.docs / "proj"                     # a folder the person gives inside Documents
         self.proj.mkdir()
         self.other = self.h / "OtherOrganism"              # another organism's folder, opened to ITS turns
@@ -133,7 +140,7 @@ class KeysOutOfReach(unittest.TestCase):
         import winturn
         self.oid = "keys-" + os.urandom(3).hex()
         winturn.grants(self.wj, "other-organism", self.other, KIT, [], home=self.h, state_dir=self.state)
-        res = self.probe({"read_refused": [str(self.key), str(self.docs / "private-notes.txt")],
+        res = self.probe({"read_refused": [str(self.key), str(self.docs / "private-notes.txt"), str(self.token)],
                           "write_ok": [str(self.root), str(self.proj), str(self.given)],
                           "write_refused": [str(self.other), str(self.root / "jl"), str(self.outside), str(self.docs)],
                           "winsta_refused": self.wj._winsta_name()}, [str(self.proj), str(self.given)])

@@ -7,8 +7,8 @@ private places and Turtle's keys. How (measured on GitHub's Windows runners, run
            folders the person added (grants(); the agent's home, data and TEMP live inside the organism)
   reads    the turn's token is restricted to the person's groups + Administrators + the turn SID + TURNS_SID; every
            private list of Turtle's and every PRIVATE place below denies TURNS_SID (a folder the person added inside
-           one gets its organism's allow first); SECRET places also carry a Medium no-read-up label, which reaches
-           protected-list keys. Credential Manager refuses the turn (no user SID in its token). Another organism's
+           one gets its organism's allow first); except the libraries and app containers they also carry a Medium
+           no-read-up label, which reaches protected-list items. Credential Manager refuses the turn (no user SID in its token). Another organism's
            folder: its turns' allow, then a full deny for every turn.
   other    the person's processes (medium) cannot be opened; own window station and desktop; a job that ends with the
            runner (kill on close), no breakaway out of it.
@@ -55,14 +55,11 @@ PRIVATE = ["Desktop", "Documents", "Downloads", "Music", "Pictures", "Videos", "
            "AppData/Local/Microsoft/OneAuth", "AppData/Local/.IdentityService", "AppData/Local/Microsoft/Windows/INetCookies",
            "AppData/Local/Microsoft/Windows/WebCache", "AppData/Local/Microsoft/Teams"]
 PRIVATE_GLOBS = ["OneDrive - *"]
-# PRIVATE places that hold secrets (keys, tokens, credential caches): besides the deny entry they get a Medium
-# no-read-up label, which also reaches items whose own list is protected (a deny entry does not: review W4c-3 B2).
-# Never on the person's libraries or app containers: Store apps run Low and must keep reading Pictures, Music, ...
-# (review r2 N3).
-SECRET = {".ssh", ".gnupg", ".aws", ".config", ".docker", ".kube", ".azure", ".netrc", ".git-credentials", ".npmrc",
-          ".pypirc", "AppData/Local/Microsoft/Credentials", "AppData/Local/Microsoft/Vault",
-          "AppData/Local/Microsoft/TokenBroker", "AppData/Local/Microsoft/IdentityCache",
-          "AppData/Local/Microsoft/OneAuth", "AppData/Local/.IdentityService"}
+# Besides the deny entry, PRIVATE places get a Medium no-read-up label, which also reaches items whose own list is
+# protected (a deny entry does not: review W4c-3 B2, r3). Never on the person's libraries or app containers: Store
+# apps run Low and must keep reading Pictures, Music, ... (review r2 N3); there the deny alone holds (said in Safety).
+NO_LABEL = {"Desktop", "Documents", "Downloads", "Music", "Pictures", "Videos", "Favorites", "Contacts", "Links",
+            "Saved Games", "Searches", "OneDrive", "AppData/Local/Packages"}
 KNOWN = {"Desktop": "B4BFCC3A-DB2C-424C-B029-7FE99A87C641", "Documents": "FDD39AD0-238F-46AF-ADB4-6C85480369C7",
          "Downloads": "374DE290-123F-4565-9164-39C4925E467B", "Music": "4BD8D571-6D19-48D3-BE97-422220080E43",
          "Pictures": "33E28130-4E1E-4676-835A-98395C3BC3BB", "Videos": "18989B1D-99B5-455B-841C-AB7C74E4DDFC"}
@@ -97,18 +94,34 @@ def _inside(p, top) -> bool:
     return a == b or a.startswith(b + os.sep)
 
 
-def private_dirs(home: Path, real_profile: bool) -> list[Path]:
-    """PRIVATE places that exist; a link is followed to the folder it names (closing the link itself closes nothing)."""
-    out = [home / p for p in PRIVATE] + [x for g in PRIVATE_GLOBS for x in home.glob(g)]
+def private_dirs(home: Path, real_profile: bool) -> list[tuple[Path, bool]]:
+    """PRIVATE places that exist, with whether they take the no-read-up label (decided by the entry's name, before a
+    link is followed to the folder it names: closing the link itself closes nothing)."""
+    out = [(home / p, p not in NO_LABEL) for p in PRIVATE] + [(x, False) for g in PRIVATE_GLOBS for x in home.glob(g)]
     if real_profile:
-        out += [k for k in (_known_folder(g) for g in KNOWN.values()) if k]
-    res = []
-    for p in out:
+        out += [(k, False) for k in (_known_folder(g) for g in KNOWN.values()) if k]
+    res: list = []
+    for p, lab in out:
         if os.path.islink(p) or getattr(os.path, "isjunction", lambda _x: False)(str(p)):
             p = Path(os.path.realpath(p))
-        if os.path.exists(p) and _norm(p) not in {_norm(x) for x in res}:
-            res.append(p)
+        if os.path.exists(p) and _norm(p) not in {_norm(x) for x, _l in res}:
+            res.append((p, lab))
     return res
+
+
+def _put_allow_first(wj, d: Path, ts: str, all_turns: str) -> None:
+    """If an explicit deny for every turn comes before this organism's allow (the place was closed before the person
+    gave it), remove that deny; grants() then puts the allow first and the deny for other turns after it (r3)."""
+    import re
+    sddl = wj._dacl_sddl(str(d))[0]
+    aces = re.findall(r"\([^()]*\)", sddl)
+    first_d = next((i for i, a in enumerate(aces) if a.startswith("(D;") and a.endswith(f";;;{all_turns})")
+                    and "ID" not in a.split(";")[1]), None)
+    first_a = next((i for i, a in enumerate(aces) if a.startswith("(A;") and a.endswith(f";;;{ts})")
+                    and "ID" not in a.split(";")[1]), None)
+    if first_d is not None and (first_a is None or first_d < first_a):
+        wj.remove_aces(d, all_turns, "D")
+        _GRANTED.discard(_norm(d))
 
 
 def ungrantable(p: Path, home: Path, kit: Path) -> str | None:
@@ -123,9 +136,10 @@ def ungrantable(p: Path, home: Path, kit: Path) -> str | None:
                 home / "AppData" / "Roaming" / "Microsoft" / "Windows"):          # programs, Start menu, Startup
         if top and _inside(p, top):
             return "a Windows or program folder"
-    for a in ("AppData", "AppData/Local", "AppData/Roaming", "AppData/LocalLow"):
-        if _inside(home / a, p):
-            return "a folder holding your programs' data"
+    if _inside(home / "AppData", p):
+        return "a folder holding your programs' data"
+    if _inside(p, home / "AppData") and not _inside(p, home / "AppData" / "Local" / "Temp"):
+        return "inside your programs' data"            # LocalLow is writable by every turn (review r3)
     if _inside(kit, p) or _inside(p, kit):
         return "Turtle's own program folder"
     return None
@@ -143,8 +157,8 @@ def grants(wj, org_id: str, root: Path, kit: Path, folders: list[str], home: Pat
     """Open what a turn of this organism may write, close the person's PRIVATE places, and close again what Turtle
     opened earlier and is no longer given. Writes are opened by an explicit allow for this organism's turn SID followed
     at once by a write-deny for every turn (TURNS_SID): another organism's turn is stopped there (review W4c-3 B1).
-    PRIVATE places get a deny for every turn (a folder given inside one gets its organism's allow first); the SECRET
-    ones also a Medium no-read-up label. Returns (turn SID, TURNS_SID)."""
+    PRIVATE places get a deny for every turn (a folder given inside one gets its organism's allow first) and, except
+    libraries and app containers, a Medium no-read-up label. Returns (turn SID, TURNS_SID)."""
     ts, all_turns = wj.turn_sid(org_id), wj.turns_sid()
     real = home is None
     home = Path(home or os.environ.get("USERPROFILE") or Path.home())
@@ -155,19 +169,23 @@ def grants(wj, org_id: str, root: Path, kit: Path, folders: list[str], home: Pat
     for f in folders:
         if not os.path.isdir(f):
             continue
-        real = Path(os.path.realpath(f))
-        why = ungrantable(real, home, kit)
+        rp = Path(os.path.realpath(f))
+        why = ungrantable(rp, home, kit)
         if not why and (os.path.islink(f) or getattr(os.path, "isjunction", lambda _x: False)(f)):
             why = "a link to another folder"
-        if not why and any(_inside(real, g) or _inside(g, real) for g in given):
+        if not why and any(_inside(rp, g) or _inside(g, rp) for g in given):
             # a folder inside the organism (or inside another given one) could be swapped by a task for a link to
             # anywhere before the next turn opens it (review r2 N1); it is already open through the outer one
             why = "inside or around a folder already given"
         if why:
             print(f"winturn: {f} not opened to tasks ({why})", file=sys.stderr)
         else:
-            given.append(real)
-    privs = [d for d in private_dirs(home, real) if not any(_norm(d) == _norm(g) for g in given)]
+            given.append(rp)
+    allp = private_dirs(home, real)
+    privs = [(d, lab) for d, lab in allp if not any(_norm(d) == _norm(g) for g in given)]
+    for d, _lab in allp:
+        if (d, _lab) not in privs:
+            _put_allow_first(wj, d, ts, all_turns)  # a PRIVATE place the person gave: its old deny must not come first
     rec_path = Path(state_dir) / RECORD if state_dir else None
     rec = _load(rec_path) if rec_path else {}
     old = rec.get(ts, {})
@@ -183,17 +201,17 @@ def grants(wj, org_id: str, root: Path, kit: Path, folders: list[str], home: Pat
             wj.set_low_label(g)                      # also overrides a PRIVATE folder's label above it
         _GRANTED.add(key)
     for key in old:                                 # opened before, not given any more: closed again
-        if key in now or not os.path.isdir(key):
-            continue
+        if key in now or not os.path.isdir(key) or os.path.islink(key) \
+                or getattr(os.path, "isjunction", lambda _x: False)(key) or _norm(os.path.realpath(key)) != key:
+            continue                                # never act through a link a task may have put there (r3)
         wj.remove_aces(key, ts)
         wj.remove_aces(key, all_turns, "D")
-        wj.set_medium_label(key)            # inside a PRIVATE place it is closed again by the deny it inherits
+        wj.set_medium_label(key)            # inside a PRIVATE place it is closed again by what it inherits
         _GRANTED.discard(key)
-    for d in privs:
+    for d, secret in privs:
         key = ("private", _norm(d))
         if key in _GRANTED:
             continue
-        secret = any(_norm(d) == _norm(home / x) for x in SECRET)
         try:
             wj.add_ace(d, all_turns, "FA", inherit=os.path.isdir(d), deny=True)
             if secret and "NR" not in wj.label_of(d):
