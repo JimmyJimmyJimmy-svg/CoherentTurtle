@@ -3733,6 +3733,11 @@ def p26_cli(root: Path, cmd: str, a: list[str]) -> int:
                 _owner_only(f"turtle capabilities {sub}")
                 if len(a) < 2:
                     oc.die(f"usage: organism turtle capabilities {sub} <id>", 2)
+                if sub == "on" and a[1] in ("own_browser", "own_browser_cloud") and sys.platform == "win32":
+                    import winturn         # browser turns must run without internet: needs the admin step (fail closed)
+                    if not winturn.locked_ready():
+                        oc.die("turtle: on Windows, using your own browser needs the installer's one-time administrator "
+                               "step (tasks without internet). Run the installer again to allow it.", 2)
                 access.set_cap(s, a[1], sub == "on")
                 if a[1] == "own_browser" and sub == "on":     # 0.2 B: the native host manifest, so Chrome can start it
                     hr = subprocess.run([sys.executable, "-I", "-B", str(KIT / "core" / "browser_own" / "host.py"),
@@ -3750,7 +3755,15 @@ def p26_cli(root: Path, cmd: str, a: list[str]) -> int:
             rows = access.capabilities(s, env_values(root), _browser_status(), _image_status(root),
                                        str(cfg_of(root).get("sandbox", "on")) != "off")
             if "--json" in a or sub:
-                print(json.dumps({"capabilities": rows}, indent=1))
+                out = {"capabilities": rows}
+                if sys.platform == "win32":    # one signal for the app: tasks without internet can run on this PC
+                    try:
+                        import winlocked
+                        st = winlocked.status()
+                        out["offline_tasks"] = {"ready": bool(st.get("ready")), "why": st.get("why", "")}
+                    except Exception as e:      # noqa: BLE001 -- fail closed
+                        out["offline_tasks"] = {"ready": False, "why": f"could not be checked ({type(e).__name__})"}
+                print(json.dumps(out, indent=1))
             else:
                 for r in rows:
                     print(f"  {r['name']}: {r['status'].replace('_', ' ')}" + (" (off)" if not r["on"] else ""))

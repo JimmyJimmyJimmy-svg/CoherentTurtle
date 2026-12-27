@@ -536,6 +536,19 @@ def capabilities(state_dir: Path, env: dict, browser_status: str | None = None,
     status: works | needs_setup | needs_key | not_on_this_mac | off."""
     on = caps_on(state_dir)
     mac = sys.platform == "darwin"
+    # Windows: the person's browser needs network-locked turns, which need the installer's one administrator step
+    # (the tasks account, lib/win/winlocked.py); fail closed on any doubt (winturn.locked_ready)
+    win = sys.platform == "win32"
+    own_ok = mac
+    if win:
+        try:
+            import winturn
+            own_ok = winturn.locked_ready()
+        except Exception:      # noqa: BLE001
+            own_ok = False
+    own_off = "not_on_this_mac" if not win else "needs_setup"
+    win_note = (" On Windows this needs the installer's one-time administrator step (tasks without internet); run "
+                "the installer again to do it." if win and not own_ok else "")
     rows = [
         {"id": "files", "name": "Read and change files", "on": True, "can_switch": False, "status": "works",
          "detail": "In its own folder and the folders you add under Folders Turtle can use."},
@@ -557,16 +570,17 @@ def capabilities(state_dir: Path, env: dict, browser_status: str | None = None,
                    "sandbox (instead of Chromium's own)."},
         {"id": "pictures", "name": "Make pictures", "on": on["pictures"], "can_switch": True,
          "status": image_status or "needs_setup", "detail": "With the picture model in Settings > Pictures."},
-        {"id": "own_browser", "name": "Use your own browser", "on": bool(on.get("own_browser")) and mac,
-         "can_switch": mac, "status": ("works" if on.get("own_browser") else "off") if mac else "not_on_this_mac",
+        {"id": "own_browser", "name": "Use your own browser", "on": bool(on.get("own_browser")) and own_ok,
+         "can_switch": own_ok, "status": ("works" if on.get("own_browser") else "off") if own_ok else own_off,
          "detail": "Turtle uses your Chrome, with your logins, through the Turtle extension. It works only in its "
                    "own \"Turtle\" tab group, asks before each new site, and asks again before paying, sending, "
                    "posting, deleting, changing account settings or filling passwords. Chrome shows a bar while "
-                   "Turtle drives; Stop ends it. Turtle never reads your saved passwords, cookies or history."},
-        {"id": "own_browser_cloud", "name": "Also with cloud models", "on": bool(on.get("own_browser_cloud")) and mac
-         and bool(on.get("own_browser")), "can_switch": mac and bool(on.get("own_browser")),
-         "status": ("works" if on.get("own_browser_cloud") and on.get("own_browser") else "off") if mac
-         else "not_on_this_mac",
+                   "Turtle drives; Stop ends it. Turtle never reads your saved passwords, cookies or history."
+                   + win_note},
+        {"id": "own_browser_cloud", "name": "Also with cloud models", "on": bool(on.get("own_browser_cloud")) and own_ok
+         and bool(on.get("own_browser")), "can_switch": own_ok and bool(on.get("own_browser")),
+         "status": ("works" if on.get("own_browser_cloud") and on.get("own_browser") else "off") if own_ok
+         else own_off,
          "detail": "Off: only the model on your Mac uses your browser. On: Claude can use it too (Codex and Gemini "
                    "not yet). The pages it reads go to Anthropic with the rest of the task; while it uses your "
                    "browser the task can reach only Anthropic, and Claude's own web search is off. Turtle cannot see "
