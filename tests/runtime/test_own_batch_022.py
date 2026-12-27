@@ -1,0 +1,162 @@
+#!/usr/bin/env python3
+"""0.2.2 batch approval for own-browser tasks (owner 2026-12-27: "When you want to do a batch job ... you accept the
+whole batch job"; cancellations included). Fake native host, no Chrome needed.
+  - a task asks once for its batch (what, sites or any, how many, the file it works from); only the person approves;
+  - inside it, send/post/submit/delete/cancel and unknown buttons on the batch's sites run without a per-click yes,
+    each logged; counted actions stop at the approved number, then the per-click yes is back;
+  - paying/buying, passwords/codes/security settings, sign-out and uploads still ask unless the approval names them;
+  - cancel flows (subscriptions, memberships, renewals, orders) are covered, also under account/billing pages;
+  - the batch ends with the task and on Stop; a site the person said never to stays refused.
+"""
+import json
+import os
+import sys
+import unittest
+from pathlib import Path
+from unittest import mock
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import test_own_browser_020 as T  # noqa: E402
+
+own, el = T.own, T.el
+GMAIL = "https://mail.google.com/mail/u/0/#inbox"
+
+
+class Batch(T.Base):
+    def setUp(self):
+        super().setUp()
+        self.on()
+
+    def ask_batch(self, **spec):
+        body = {"verb": "batch", "what": "send the 3 emails in leads.csv", "sites": "mail.google.com", "count": 3,
+                "source": "leads.csv", **spec}
+        return self.call(**body)
+
+    def approve(self, **spec):
+        r = self.ask_batch(**spec)
+        self.assertIn("paused", r, r)
+        own.answer(self.a, r["paused"]["ask_id"], "yes")
+        r = self.ask_batch(**spec)
+        self.assertTrue(r["ok"], r)
+        return r
+
+    def at(self, url, **elements):
+        self.host.page["url"] = url
+        self.host.elements.update(elements)
+
+    def step(self, **st):
+        return self.call(verb="step", step=st)
+
+    def acts(self):
+        return [m for m in self.host.got if m.get("cmd") == "act"]
+
+    def test_one_approval_then_sends_run_counted_to_the_limit(self):
+        r = self.ask_batch()
+        self.assertIn("paused", r)
+        ask = next(a for a in own.app_state(self.a)["asks"] if a["id"] == r["paused"]["ask_id"])
+        self.assertEqual(ask["kind"], "batch")
+        for words in ("mail.google.com", "Up to 3 actions", "leads.csv", "Still asks you each time for: paying",
+                      "ends when this task ends"):
+            self.assertIn(words, ask["typed"])
+        with mock.patch.dict(os.environ, {"ORGANISM_TURN": "id-a/t1"}):
+            with self.assertRaises(PermissionError):
+                own.answer(self.a, ask["id"], "yes")                 # a task cannot approve its own batch
+        own.answer(self.a, ask["id"], "yes")
+        self.assertTrue(self.ask_batch()["ok"])
+        self.at(GMAIL, Compose=el("Compose", tag="div", role="button"), To=el("", tag="input", aria="To recipients"),
+                Send=el("Send", tag="div", role="button", aria="Send (Ctrl-Enter)"))
+        self.marked.clear()
+        for _ in range(3):
+            self.assertTrue(self.step(click={"role": "button", "name": "Compose"})["ok"])     # unknown button: free
+            self.assertTrue(self.step(fill={"label": "To", "value": "lead@example.ca"})["ok"])
+            self.assertTrue(self.step(click={"role": "button", "name": "Send"})["ok"])
+        r = self.step(click={"role": "button", "name": "Send"})
+        self.assertIn("paused", r, "a 4th send went through a batch of 3")
+        self.assertIn("used up", r["paused"]["why"])
+        self.assertEqual(own.app_state(self.a)["batches"][0]["used"], 3)
+        rows = [json.loads(x) for x in (self.sd / own.LOG).read_text().splitlines()]
+        self.assertEqual(sum(1 for x in rows if str(x.get("result", "")).startswith("batch send")), 3)
+        self.assertNotIn("site", [a["kind"] for a in own.app_state(self.a)["asks"]], "the batch site was asked again")
+
+    def test_payment_password_signout_upload_still_ask(self):
+        self.approve(sites="shop.example", what="delete my old listings", count=10)
+        self.at("https://shop.example/listings", Pay=el("Pay now"), Pw=el("", tag="input", type_="password", name="pw"),
+                Out=el("Sign out"), Del=el("Delete listing"),
+                File=el("", tag="input", type_="file", name="upload"))
+        self.assertTrue(self.step(click={"role": "button", "name": "Del"})["ok"])
+        self.assertIn("paused", self.step(click={"role": "button", "name": "Pay"}))
+        self.assertIn("paused", self.step(fill={"label": "Pw", "value": "x"}))
+        self.assertIn("paused", self.step(click={"role": "button", "name": "Out"}))
+        self.assertIn("paused", self.step(check={"label": "File"}))
+
+    def test_named_extras_are_covered(self):
+        self.approve(sites="shop.example", what="buy the 2 parts in parts.csv", count=2, also="payment")
+        self.at("https://shop.example/cart", Pay=el("Pay now"))
+        self.assertTrue(self.step(click={"role": "button", "name": "Pay"})["ok"])
+        self.assertTrue(self.step(click={"role": "button", "name": "Pay"})["ok"])
+        self.assertIn("paused", self.step(click={"role": "button", "name": "Pay"}))
+
+    def test_cancel_all_subscriptions_on_sites_found(self):
+        self.approve(sites="any", what="cancel all my subscriptions", count=5, source="")
+        r = self.call(verb="read", url="https://stream.example/account/billing")
+        self.assertTrue(r["ok"], r)                                  # no separate site ask inside an any-site batch
+        self.at("https://stream.example/account/billing/subscription",
+                C1=el("Cancel subscription"), C2=el("Cancel membership", tag="a", href="/account/cancel"),
+                C3=el("Turn off auto-renew"), C4=el("Yes, cancel", tag="button", submits=True),
+                Order=el("Cancel order"), Reason=el("", tag="input", type_="radio", name="reason", aria="Too expensive"),
+                Pay=el("Upgrade and pay"), Pw=el("Change password"))
+        for n in ("C1", "C2", "C3", "C4", "Order"):
+            self.assertTrue(self.step(click={"role": "button", "name": n})["ok"], n)
+        self.assertTrue(self.step(check={"label": "Reason"})["ok"])
+        self.assertIn("paused", self.step(click={"role": "button", "name": "Pay"}), "paying is not cancelling")
+        self.assertIn("paused", self.step(click={"role": "button", "name": "Pw"}), "security is not cancelling")
+        self.assertEqual(len([m for m in self.acts() if "click" in m["step"]]), 5)
+        d = own.state(self.a)
+        d["sites"]["never.example"] = "never"                        # said earlier: an any-site batch keeps it
+        own._wj(self.sd / own.STATE, d)
+        self.assertIn("said never", self.call(verb="read", url="https://never.example/")["error"])
+
+    def test_other_sites_are_outside_the_batch(self):
+        self.approve()
+        self.at("https://other.example/", Send=el("Send"))
+        r = self.call(verb="read", url="https://other.example/")
+        self.assertIn("asks the person", r["paused"]["why"])
+
+    def test_batch_ends_with_the_task_and_on_stop(self):
+        self.approve()
+        own.revoke_turn(self.a, "t1")
+        self.assertEqual(own.app_state(self.a)["batches"], [])
+        self.tok = own.issue_token(self.a, "t1", "helper")
+        self.approve()
+        with mock.patch.dict(os.environ, {"ORGANISM_ROOT": str(self.a)}):
+            with mock.patch("builtins.print"):
+                own.owner_cli(["stop"])
+        self.assertEqual(own.state(self.a)["batches"], {})
+
+    def test_bad_requests_and_never_sites(self):
+        for bad in ({"count": 0}, {"count": 501}, {"sites": "not a site!"}, {"sites": "any,a.com"}, {"what": ""},
+                    {"also": "everything"}):
+            self.assertIn("error", self.ask_batch(**bad), bad)
+        d = own.state(self.a)
+        d["sites"]["mail.google.com"] = "never"
+        own._wj(self.sd / own.STATE, d)
+        self.assertIn("said never", self.ask_batch()["error"])
+
+    def test_classes(self):
+        c = own.batch_class
+        self.assertEqual(c("it may send or publish something", "send"), "send")
+        self.assertEqual(c("it may delete something", "cancel subscription"), "cancel")
+        self.assertEqual(c("it may pay or buy", "cancel my order"), "cancel")
+        self.assertEqual(c("it may pay or buy", "place order"), "payment")
+        self.assertEqual(c("it may change account or security settings", "change password"), "account")
+        self.assertEqual(c("it changes a payment or account page", "reason"), "other")
+        self.assertEqual(c("it fills a password, code or card field", "card"), "account")
+        self.assertEqual(c("this link may sign out, delete, pay, send or change settings", "/logout"), "account")
+        self.assertEqual(c("this link may sign out, delete, pay, send or change settings", "/account/cancel"), "cancel")
+        self.assertEqual(c("Turtle asks before pressing a button it does not know is harmless", "compose"), "other")
+        self.assertEqual(c("pressing Enter or another key can send a form", ""), "send")
+
+
+if __name__ == "__main__":
+    unittest.main()

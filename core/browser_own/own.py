@@ -13,7 +13,12 @@ The broker holds every gate (harness, never prompt text; SW-11):
   2. the token belongs to a turn that is running now;
   3. the site is allowed (Always, or once for this turn); otherwise the call pauses with an ask for the person;
   4. a risky step (payment/checkout, send/post/publish, delete, account or security settings, password/code fields,
-     file upload; unsure = risky) needs the person's one-use yes (owner_seal grant "browser_risky");
+     file upload; unsure = risky) needs the person's one-use yes (owner_seal grant "browser_risky"), OR falls inside a
+     batch job the person approved once for this task (0.2.2, owner 2026-12-27: "When you want to do a batch job ...
+     you accept the whole batch job"): named sites (or any site), up to N actions; sending, posting, submitting,
+     deleting, cancelling and other buttons then run without a per-click yes, each logged and counted; paying/buying,
+     passwords/security settings and file uploads still ask per click unless the approval names them; the batch ends
+     with the task and on Stop;
   5. every call is written to the activity log; the first page read puts the member in safe mode (core/turtle/taint).
 Nothing here reads cookies, saved passwords or history: the extension has no permission for them.
 
@@ -22,6 +27,8 @@ Session verbs (one JSON line out, like `organism browser`):
   organism browser own read URL [--max-chars N]
   organism browser own step '<step json>' [--tab ID]     (steps as integrations/browser/lib/steps.mjs)
   organism browser own tabs | close [--tab ID]
+  organism browser own batch --what "send the 24 emails in leads.csv" --sites mail.google.com --count 24
+                             [--source leads.csv] [--also payment,account,upload]     (--sites any: sites found on the way)
 """
 from __future__ import annotations
 
@@ -237,6 +244,129 @@ def site_of(url: str) -> str | None:
     return u.hostname.lower().rstrip(".")
 
 
+# ------------------------------------------------------------------ batch jobs (0.2.2)
+BATCH_MAX = 500
+BATCH_EXTRA = ("payment", "account", "upload")     # covered only when the approval names them
+BATCH_COUNTED = ("send", "delete", "cancel", "payment", "upload")
+CANCEL_WORDS = (r"\b(cancel|unsubscribe|opt ?out|end (my |your |the )?(membership|plan|subscription|trial)|"
+                r"turn off (auto-?renew(al)?|renewal)|stop (my |your |the )?(subscription|membership|plan|renewal)|"
+                r"don'?t renew|do not renew|k(ü|ue)ndigen|annuler|cancelar|r(é|e)silier)")
+STRONG_PAY = r"\b(pay|buy|purchase|upgrade|checkout|check out|add to cart|place order|card number|cvv|cvc|subscribe now)\b"
+SECURITY_WORDS = (r"\b(password|passcode|2fa|two-factor|security|recovery|sign out of all|change email|api key|"
+                  r"token|permissions?)\b")
+
+
+def batch_class(why: str, words: str = "") -> str:
+    """What kind of risky step this is, for a batch approval: send | delete | cancel | other (covered by every batch),
+    payment | account | upload (covered only when named). Unsure between a covered and a named-only kind = named-only.
+    why = the gate's reason; words = the element's own words (or the address of a goto)."""
+    w, t = (why or "").lower(), (words or "").lower()
+    if "send data in the address" in w:                   # safe-mode page address with a query: the batch's own site
+        return "other"
+    if "password, code or card" in w:
+        return "account"
+    if w.startswith("this address may do something") or w.startswith("this link may sign out"):
+        if re.search(CANCEL_WORDS, t):                      # a page address or link: judged by its own words
+            return "cancel"
+        if re.search(r"log-?out|sign-?out|password|security", t):
+            return "account"
+        if re.search(r"pay|purchase|checkout|transfer|withdraw", t):
+            return "payment"
+        if re.search(r"delete|remove", t):
+            return "delete"
+        return "other"
+    if "upload" in w:
+        return "upload"
+    if re.search(CANCEL_WORDS, t) and not re.search(STRONG_PAY, t) and not re.search(SECURITY_WORDS, t):
+        return "cancel"
+    if re.search(SECURITY_WORDS, t) or "account or security settings" in w or re.search(r"sign ?out|log ?out", t):
+        return "account"
+    if re.search(STRONG_PAY, t) or re.search(RISKY_WORDS["payment"], t) or w == "it may pay or buy" \
+            or "sign out, delete, pay" in w:
+        return "payment"
+    if "delete" in w:
+        return "delete"
+    if re.search(r"send|publish|form|enter|confirm|save", w):
+        return "send"
+    return "other"
+
+
+def batch_spec(body: dict) -> dict:
+    """A task's batch request, checked: what (plain words), sites (host names, or ["any"]), count, source, also."""
+    what = " ".join(str(body.get("what") or "").split())[:300]
+    if len(what) < 3:
+        raise ValueError("say in plain words what the batch job does (--what)")
+    raw = body.get("sites")
+    raw = raw.split(",") if isinstance(raw, str) else raw
+    if not isinstance(raw, list) or not raw:
+        raise ValueError("name the site(s) the batch works on (--sites a.com,b.com) or --sites any")
+    sites = sorted({str(x).strip().lower().rstrip(".") for x in raw if str(x).strip()})
+    if sites != ["any"]:
+        if "any" in sites or len(sites) > 10:
+            raise ValueError("--sites: up to 10 site names, or any")
+        for x in sites:
+            if not re.fullmatch(r"[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*", x) or \
+                    site_of("https://" + x + "/") != x:
+                raise ValueError(f"not a site name: {x[:60]}")
+    try:
+        count = int(body.get("count"))
+    except (TypeError, ValueError):
+        raise ValueError(f"--count: how many actions, 1 to {BATCH_MAX}") from None
+    if not 1 <= count <= BATCH_MAX:
+        raise ValueError(f"--count: how many actions, 1 to {BATCH_MAX}")
+    also = body.get("also") or []
+    also = also.split(",") if isinstance(also, str) else also
+    also = sorted({str(x).strip().lower() for x in also if str(x).strip()}) if isinstance(also, list) else []
+    if any(x not in BATCH_EXTRA for x in also):
+        raise ValueError("--also: payment, account, upload")
+    source = " ".join(str(body.get("source") or "").split())[:200]
+    return {"what": what, "sites": sites, "count": count, "source": source, "also": also}
+
+
+def batch_details(spec: dict) -> str:
+    """The lines the person reads before approving (plain words, all of the scope)."""
+    where = "any site it finds for this job" if spec["sites"] == ["any"] else ", ".join(spec["sites"])
+    lines = [f"Where: {where}.",
+             f"Up to {spec['count']} actions (send, post, submit, delete, cancel) without asking each time; "
+             "every step is logged."]
+    if spec.get("source"):
+        lines.append(f"Works from: {spec['source']}.")
+    named = {"payment": "paying or buying", "account": "passwords, codes and security settings",
+             "upload": "uploading files"}
+    if spec["also"]:
+        lines.append("Also allowed without asking: " + ", ".join(named[x] for x in spec["also"]) + ".")
+    left = [named[x] for x in BATCH_EXTRA if x not in spec["also"]]
+    if left:
+        lines.append("Still asks you each time for: " + ", ".join(left) + ".")
+    lines.append("It ends when this task ends, or when you press Stop.")
+    return " ".join(lines)
+
+
+def batch_of(root: Path, turn: str) -> dict | None:
+    b = state(root).get("batches", {}).get(turn)
+    return b if isinstance(b, dict) else None
+
+
+def batch_covers(root: Path, turn: str, site: str, why: str, words: str) -> tuple[bool, str]:
+    """(covered, note). Covered steps on a counted kind use one of the batch's actions (persisted)."""
+    d = state(root)
+    b = d.get("batches", {}).get(turn)
+    if not isinstance(b, dict):
+        return False, ""
+    if b["sites"] != ["any"] and site not in b["sites"]:
+        return False, ""
+    cls = batch_class(why, words)
+    if cls in BATCH_EXTRA and cls not in b.get("also", []):
+        return False, ""
+    if cls in BATCH_COUNTED:
+        if int(b.get("used", 0)) >= int(b["count"]):
+            return False, f" (the approved batch of {b['count']} is used up)"
+        b["used"] = int(b.get("used", 0)) + 1
+        _wj(_sd(root) / STATE, d)
+        return True, f"batch {cls} {b['used']}/{b['count']}"
+    return True, f"batch {cls}"
+
+
 # ------------------------------------------------------------------ private state
 def _sd(root: Path) -> Path:
     import slot
@@ -261,6 +391,7 @@ def state(root: Path) -> dict:
     d.setdefault("sites", {})        # host -> "always" | "never"
     d.setdefault("once", {})         # host -> turn id (allowed for that turn only)
     d.setdefault("asks", {})         # ask id -> {kind, site, step, url, member, turn, at, answer?}
+    d.setdefault("batches", {})      # turn -> approved batch job {what, sites, count, used, source, also, at, member}
     return d
 
 
@@ -297,6 +428,9 @@ def revoke_turn(root: Path, turn: str) -> None:
     p = _sd(root) / TOKENS
     d = _rj(p, {})
     _wj(p, {k: v for k, v in d.items() if isinstance(v, dict) and v.get("turn") != turn})
+    st = state(root)
+    if st["batches"].pop(turn, None) is not None:          # a batch ends with its task
+        _wj(_sd(root) / STATE, st)
 
 
 def who(root: Path, token: str) -> dict | None:
@@ -347,20 +481,48 @@ def gate_site(root: Path, member: str, turn: str, url: str, tainted: bool = Fals
     rule = d["sites"].get(site)
     if rule == "never":
         raise PermissionError(f"the person said never for {site}")
-    if rule != "always" and d["once"].get(site) != turn:
+    b = d["batches"].get(turn)
+    if rule != "always" and d["once"].get(site) != turn and not (
+            isinstance(b, dict) and (b.get("sites") == ["any"] or site in (b.get("sites") or []))):
         raise Paused(f"Turtle asks the person before it opens {site}", _ask(root, "site", site, member, turn, url))
     return site
 
 
 def need_yes(root: Path, member: str, turn: str, why: str | None, site: str, step: dict, url: str,
-             fingerprint: str = "", what: str = "", typed: str = "") -> None:
+             fingerprint: str = "", what: str = "", typed: str = "", words: str = "") -> None:
     if not why:
         return
+    ok, note = batch_covers(root, turn, site, why, words or what or url)
+    if ok:
+        log(root, member=member, site=site, action="batch: " + (what or ("open " + url[:150]))[:150], result=note)
+        return
+    why = why + note
     import owner_seal
     if not owner_seal.require(root, "browser_risky", risky_subject(site, step, url, fingerprint)):
         raise Paused(f"waiting for the person's yes: {why}",
                      _ask(root, "risky", site, member, turn, url, step, why, fingerprint,
                           what or ("open " + url[:150]), typed))
+
+
+def batch_request(root: Path, member: str, turn: str, body: dict) -> dict:
+    """A task asks for one approval of its whole batch job (the person answers in the app). Returns the approved batch,
+    or raises Paused (waiting) / PermissionError / ValueError. A second, different request replaces nothing: it asks
+    again, and the newer approval replaces the older one for this task."""
+    if not enabled(root):
+        raise PermissionError("the person has not switched on 'Use your own browser' (Settings > What Turtle can do)")
+    d = state(root)
+    if d.get("stopped"):
+        raise PermissionError("the person pressed Stop: Turtle does not use the browser until they resume it")
+    spec = batch_spec(body)
+    never = [x for x in spec["sites"] if d["sites"].get(x) == "never"]
+    if never:
+        raise PermissionError("the person said never for " + ", ".join(never))
+    b = d["batches"].get(turn)
+    if isinstance(b, dict) and all(b.get(k) == spec[k] for k in ("what", "sites", "count", "source", "also")):
+        return {"approved": True, **{k: b.get(k) for k in ("what", "sites", "count", "used", "source", "also")}}
+    raise Paused("waiting for the person to approve the batch job",
+                 _ask(root, "batch", ",".join(spec["sites"]), member, turn, "", {"batch": spec},
+                      "it is a batch job", "", "do a batch job: " + spec["what"], batch_details(spec)))
 
 
 def answer(root: Path, ask_id: str, choice: str) -> dict:
@@ -381,6 +543,12 @@ def answer(root: Path, ask_id: str, choice: str) -> dict:
             d["sites"][a["site"]] = "never"
         else:
             raise ValueError("site answers: once | always | never")
+    elif a["kind"] == "batch":
+        if choice == "yes":
+            spec = (a.get("step") or {}).get("batch") or {}
+            d["batches"][a["turn"]] = {**spec, "used": 0, "at": time.time(), "member": a.get("member")}
+        elif choice != "no":
+            raise ValueError("batch answers: yes | no")
     else:
         if choice == "yes":
             owner_seal.grant(root, "browser_risky", risky_subject(a["site"], a["step"], a["url"],
@@ -639,9 +807,19 @@ class Broker:
             d = state(self.root)
             return {"ok": True, "enabled": enabled(self.root), "connected": self.link.connected(),
                     "stopped": bool(d.get("stopped")),
-                    "sites": {"allowed": sorted(k for k, v in d["sites"].items() if v == "always")}}
+                    "sites": {"allowed": sorted(k for k, v in d["sites"].items() if v == "always")},
+                    "batch": d["batches"].get(turn)}
+        if verb == "batch":
+            try:
+                b = batch_request(self.root, member, turn, body)
+            except Paused as p:
+                log(self.root, member=member, site="", action="batch ask", result="paused: " + p.why)
+                return {"ok": False, "paused": {"why": p.why, "ask_id": p.ask_id}}
+            except (PermissionError, ValueError) as e:
+                return {"ok": False, "error": str(e)}
+            return {"ok": True, "batch": b}
         if verb not in ("read", "step", "tabs", "close"):
-            return {"ok": False, "error": "verbs: status, read, step, tabs, close"}
+            return {"ok": False, "error": "verbs: status, read, step, tabs, close, batch"}
         try:
             max_chars = max(100, min(200000, int(body.get("max_chars") or 40000)))
         except (TypeError, ValueError, OverflowError):
@@ -670,7 +848,7 @@ class Broker:
                     why0 = why0 or "a helper in safe mode would send data in the address"
                 self._sensed("action", member, turn, site_of(url) or "", "open " + url[:150], why0)
                 site = gate_site(self.root, member, turn, url, tainted)
-                need_yes(self.root, member, turn, why0, site, step or {"read": url}, url)
+                need_yes(self.root, member, turn, why0, site, step or {"read": url}, url, words=url)
                 if verb == "read":
                     r = self.link.call({"cmd": "read", "url": url, "site": site, "tab": body.get("tab"),
                                         "max_chars": max_chars})
@@ -708,7 +886,9 @@ class Broker:
                 self._sensed("action", member, turn, site, _step_words(step), why)
                 need_yes(self.root, member, turn, why, site, step, url, str(el.get("fingerprint") or ""),
                          what=_what(el) if kind != "press" else f"press {step.get('press')}",
-                         typed=_typed(kind, step, el))
+                         typed=_typed(kind, step, el),
+                         words=" ".join(str(el.get(k) or "") for k in ("visible_text", "aria", "text", "name", "id",
+                                                                         "href")) if kind != "press" else "")
                 r = self.link.call({"cmd": "act", "step": step, "site": site, "fingerprint": el.get("fingerprint"),
                                     "tab": body.get("tab")})
             if r.get("ok") and r.get("landed") and r.get("landed") != site_of(url):
@@ -757,6 +937,9 @@ def app_state(root: Path) -> dict:
     return {"enabled": enabled(root), "stopped": bool(d.get("stopped")), "connected": fresh and bool(beat.get("connected")),
             "driving": int(beat.get("driving") or 0) if fresh else 0, "asks": asks,
             "sites": {k: v for k, v in d["sites"].items()}, "activity": rows[::-1],
+            "batches": [{"what": str(b.get("what") or "")[:300], "sites": list(b.get("sites") or [])[:10],
+                         "count": int(b.get("count") or 0), "used": int(b.get("used") or 0)}
+                        for b in d["batches"].values() if isinstance(b, dict)],
             "extension_id": (HERE / "extension" / "ID").read_text().strip(),
             "extension_folder": str(_ext_folder())}
 
@@ -786,6 +969,7 @@ def owner_cli(argv: list[str]) -> int:
             d["stop_at"] = time.time()
             d["stopped"] = True
             d["once"] = {}
+            d["batches"] = {}                              # every approved batch job ends
             _wj(_sd(root) / STATE, d)
             _wj(_sd(root) / TOKENS, {})                    # every running task loses its key at once
             log(root, member="you", site="", action="stop", result="asked")
@@ -846,8 +1030,11 @@ def cli(argv: list[str]) -> int:
         body["tab"] = opt("--tab")
     elif verb in ("close", "tabs"):
         body["tab"] = opt("--tab")
+    elif verb == "batch":
+        body.update(what=opt("--what"), sites=opt("--sites"), count=opt("--count"), source=opt("--source"),
+                    also=opt("--also"))
     elif verb != "status":
-        print(json.dumps({"ok": False, "error": "verbs: status, read, step, tabs, close"}))
+        print(json.dumps({"ok": False, "error": "verbs: status, read, step, tabs, close, batch"}))
         return 2
     if not url.startswith("http://127.0.0.1:"):
         print(json.dumps({"ok": False, "error": "the browser broker must be on this Mac's loopback"}))
