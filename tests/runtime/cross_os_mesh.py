@@ -170,8 +170,9 @@ def wait_artifact(name: str, dest: Path, minutes: float):
             data = api(f"actions/artifacts/{hit[0]['id']}/zip", raw=True)
             dest.mkdir(parents=True, exist_ok=True)
             with zipfile.ZipFile(io.BytesIO(data)) as z:
-                for m in z.namelist():
-                    if "/" in m or "\\" in m or m.startswith("."):
+                for m in z.namelist():             # plain relative names only (sub-folders allowed)
+                    parts = m.replace("\\", "/").split("/")
+                    if m.startswith(("/", "\\")) or ":" in m or any(p in ("", ".", "..") for p in parts[:-1]):
                         raise SystemExit(f"unexpected name in {name}: {m}")
                 z.extractall(dest)
             print(f"{name}: arrived after waiting; files {sorted(os.listdir(dest))}")
