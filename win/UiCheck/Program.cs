@@ -1152,7 +1152,7 @@ if (sw != null)
         const string refusedWords = "Refused on this PC: work in your own browser must run with its internet off, which needs the one-time administrator step when you install Turtle, so Turtle does not use your browser here.";
         var obSwitch = Wait(() => ById(sw, "own-browser-switch"), 5);
         var obRefused = Wait(() => ById(sw, "own-browser-refused") is { } x && x.Nm().Length > 0 ? x : null, 5);
-        bool obLater = (ById(sw, "own-browser-later")?.Nm() ?? "").StartsWith("To allow it, run the installer again", StringComparison.Ordinal);
+        bool obLater = (ById(sw, "own-browser-later")?.Nm() ?? "").StartsWith("To allow it, run \"Install Coherent Turtle\" again", StringComparison.Ordinal);
         bool obReadCaps = WaitRan(4, "turtle", "capabilities", "--json");
         bool obSwitchOff = obSwitch?.Patterns.Toggle.PatternOrDefault?.ToggleState.ValueOrDefault == ToggleState.Off;
         obSwitch?.Click(true);

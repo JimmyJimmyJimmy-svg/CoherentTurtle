@@ -214,7 +214,8 @@ public static class SafetyWindows
     /// reached, the person's Documents and Turtle's private files refused; plan s10 net-lock records).
     public const string OfflineReady = "Tasks that must run with their internet off (a helper in safe mode, or work in "
         + "your own browser) run as a separate hidden Windows account, \"Coherent Turtle tasks\", that cannot reach "
-        + "the internet or open your files; Turtle lets it into your turtle's folder and the folders you add.";
+        + "the internet or your local network and cannot open the files in your user folder; Turtle lets it into your "
+        + "turtle's folder and the folders you add.";
 
     /// The stated limit of that account (Windows' name lookups run on its behalf; owner wall 2026-12-27).
     public const string NameLookups = "Such a task can still look up web addresses by name, because Windows does those "
@@ -247,7 +248,7 @@ public static class SafetyWindows
     public const string OtherPrograms = "A task can connect to some other programs running on this PC that accept "
         + "connections from anyone on it.";
 
-    public const string Network = "Tasks can reach the internet and this PC's network.";
+    public const string Network = "Other tasks can reach the internet and this PC's network.";
 
     /// In the order shown under Heading.
     public static string[] Lines(bool offlineReady) => offlineReady

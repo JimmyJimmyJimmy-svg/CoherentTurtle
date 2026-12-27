@@ -56,9 +56,10 @@ B3. SEE: a black window that copies Turtle. Then it explains tasks without inter
     SEE: "Tasks without internet are allowed.", then "Done". The Turtle window opens on its own.
     WRITE DOWN: how long it took, what the administrator window said, and the last lines of the black window if it
     says something went wrong (a screenshot is easiest). Press a key to close it.
-B3b. DO (optional, to see what the step made): Start menu > type "Computer Management" > open it > Local Users and
-    Groups > Users. SEE: "CoherentTurtleTasks" (full name "Coherent Turtle tasks"). This needs an administrator
-    account; skip it otherwise. WRITE DOWN: whether you saw it.
+    If no administrator can approve it: press Enter instead of y, write that down, and skip section G (your own
+    browser needs this step). Your Safety section (F2) then says such tasks are refused on this PC.
+B3b. DO (optional, to see what the step made): Start menu > type "cmd" > open Command Prompt > type: net user
+    and press Enter. SEE: "CoherentTurtleTasks" in the list. WRITE DOWN: whether you saw it.
 
 B4. DO: open the Start menu > All apps > "Coherent Turtle" folder.
     SEE: "Coherent Turtle", "Make machine report", "Uninstall Coherent Turtle", "Read me (beta)".
@@ -162,11 +163,13 @@ G. YOUR OWN BROWSER (30 minutes; needs Chrome or Edge, and B3 answered y)
 Use test sites only (the ones below): this is a beta. Do not let Turtle into your bank, shop or mail while testing.
 
 G1. DO: More > Settings... > "Use your own browser": switch it on.
-    SEE: the switch turns on (if it stays off and says tasks without internet are not allowed, B3 did not work:
-    write down the sentence it shows, and skip to section H). The steps to connect your browser appear.
+    SEE: the switch turns on and the steps to connect your browser appear. If the switch is greyed out and a line
+    starting "Refused on this PC" (or one about Windows Firewall) shows under it, the step in B3 is not in place:
+    write down both lines word for word, and skip to section H.
 G2. DO: click "Install the Helper". Then follow steps 2 and 3 shown there: click "Open Chrome's extensions page" (or
     "Open Edge's"), turn on Developer mode, click "Load unpacked", and choose the Turtle extension folder ("Copy the
-    Folder's Path" in Settings, then paste it into the folder window's address bar and press Enter).
+    Folder's Path" in Settings, then paste it into the folder window's address bar, press Enter, and click "Select
+    Folder").
     SEE: within a few seconds Settings says "Your browser is connected."
     WRITE DOWN: which browser, how long it took, and any step that was unclear.
 G3. DO: send Turtle: "Open https://example.com in my browser and tell me the page's title."
@@ -174,15 +177,16 @@ G3. DO: send Turtle: "Open https://example.com in my browser and tell me the pag
     site / Never for this site. Click "Allow once". A "Turtle" tab group opens in your browser, and the answer says
     the title ("Example Domain").
     WRITE DOWN: how long it took, and whether anything opened outside the Turtle tab group.
-G4. DO: while Turtle works in your browser (send the G3 task again if it already finished), click "Stop using your
-    browser" in the Turtle window. SEE: Turtle stops within a few seconds and its tabs close; the window says you
-    pressed Stop. Click Resume.
+G4. DO: while Turtle works in your browser (send the G3 task again if it already finished), click "Stop" on the line
+    "... is using your browser" in the Turtle window. SEE: Turtle stops within a few seconds and its tabs close; the
+    window says you pressed Stop. Click Resume.
 G5. DO: Settings > Safety: under "In safe mode", look for the helper that read the page (reading a web page puts it
     in safe mode). SEE: it is listed, and no line says it "starts no tasks". Send a new small task (for example "Make
     a text file called notes.txt with the word hello") and SEE it run while the helper is in safe mode.
     WRITE DOWN: whether it ran.
 G6. DO (optional, the batch approval): make a file list.csv in your Turtle folder with three lines:
-    "https://example.com", "https://example.org", "https://example.net". Send: "In my browser, open each address in
+    "https://example.com", "https://example.org", "https://example.net" (in Notepad: File > Save as, "Save as type":
+    All files, file name list.csv, in your Turtle folder; Settings > "Where things are" shows where that is). Send: "In my browser, open each address in
     list.csv one after another and write each page's title into titles.txt. Treat it as one batch job."
     SEE: Turtle asks once to approve the batch ("Approve the whole batch", with what it covers and for how long), or
     asks about each new site. Approve; SEE titles.txt with three titles.

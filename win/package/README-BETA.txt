@@ -18,6 +18,8 @@ WHAT YOU NEED
   Turtle run tasks without internet (see TASKS WITHOUT INTERNET below). Everything else needs no administrator
   rights.
 - Free disk space for the AI model Turtle downloads during setup (10 to 30 GB, depending on the model).
+- Your own PC, not a work or school PC managed by an organisation: such PCs can set rules that Turtle's step for
+  tasks without internet cannot see, so it could look in place while it does not work.
 
 
 INSTALL
@@ -28,12 +30,13 @@ INSTALL
    - "Windows protected your PC": click "More info", then "Run anyway".
    - "Open File - Security Warning": click "Run".
 4. A black window shows what the installer does. It copies Turtle to your user folder
-   (AppData\Local\Programs\Coherent Turtle), adds "Coherent Turtle" to the Start menu and starts it.
+   (AppData\Local\Programs\Coherent Turtle) and adds "Coherent Turtle" to the Start menu.
    Turtle cannot run from Downloads, Desktop or Documents, because those folders are closed to Turtle's tasks.
 5. It then asks once: "Allow tasks without internet now?". Type y and press Enter to allow it; Windows asks for
    administrator permission (on a standard account, an administrator types their password). Press Enter alone for
-   "not now". See TASKS WITHOUT INTERNET below.
-6. You can delete the zip and the extracted folder afterwards.
+   "not now". See TASKS WITHOUT INTERNET below. Then Turtle starts.
+6. Keep the extracted folder if you may want to allow tasks without internet later (the installer runs from
+   there). Otherwise you can delete the zip and the extracted folder.
 
 If Smart App Control is On (Windows Security > App & browser control > Smart App Control), Windows blocks unsigned
 programs completely and there is no "Run anyway". This build will not run on that PC until we sign it. Please do not
@@ -44,16 +47,18 @@ WHAT TO KNOW ABOUT SAFETY ON WINDOWS
 ------------------------------------
 Turtle runs each task closed off: a task can change only its own folder and the folders you add, and cannot read your
 Documents, Desktop, Downloads, browsers, mail, the passwords Windows saves for you, or Turtle's own keys. On Windows
-this test build has these limits, which we tell you about plainly rather than hide. Turtle shows the same words in
-Settings > Safety, under "What tasks can reach on Windows".
+this test build has these limits, which we tell you about plainly rather than hide. Turtle shows them in Settings >
+Safety, under "What tasks can reach on Windows" (only the lines that apply to your PC).
 
 - Tasks can read your Windows user settings, as tasks on a Mac can read your shell settings: your environment
   variables (also keys set with setx), the lists of files and folders you opened recently, and settings other
   programs keep there, which for a few programs include saved passwords.
   Do not keep secret keys in environment variables while you test.
 - Tasks that must run with their internet off (a helper in safe mode, or work in your own browser) run as a
-  separate hidden Windows account, "Coherent Turtle tasks", that cannot reach the internet or open your files;
-  Turtle lets it into your turtle's folder and the folders you add.
+  separate hidden Windows account, "Coherent Turtle tasks", that cannot reach the internet or your local network
+  and cannot open the files in your user folder; Turtle lets it into your turtle's folder and the folders you add.
+  Like any Windows user, it can still read what is open to every user of this PC (for example other drives,
+  C:\Users\Public and USB sticks).
   Such a task can still look up web addresses by name, because Windows does those lookups for it, which a task
   could misuse to send a little information out.
   If you did not allow tasks without internet at install, these tasks are refused on this PC instead: they do not
@@ -69,23 +74,30 @@ Settings > Safety, under "What tasks can reach on Windows".
   Please do not test on such a PC.
 - USB sticks and memory cards formatted FAT or exFAT cannot hold access rules, so tasks can write to them.
 - A task can connect to some other programs running on this PC that accept connections from anyone on it.
-- Tasks can reach the internet and this PC's network.
+- Other tasks can reach the internet and this PC's network.
 
 
 TASKS WITHOUT INTERNET (NEW IN THIS BUILD)
 -----------------------------------------
 Some tasks must run with their internet off: a helper in safe mode after it read something another turtle sent,
-and work in your own browser (so nothing a task reads in your signed-in pages can be sent out by it). On a Mac,
+and work in your own browser (so a task cannot send what it reads in your signed-in pages over the internet; see
+the name-lookup limit above). On a Mac,
 Turtle does this without asking. On Windows it needs one step with administrator rights, which the installer offers
 once:
 - Turtle makes a hidden Windows account used only for those tasks ("Coherent Turtle tasks", user name
-  CoherentTurtleTasks). It is not on the sign-in screen, but you will see it in Computer Management > Local Users
-  and Groups. Its password is random and kept in your Windows Credential Manager; nobody signs in with it.
+  CoherentTurtleTasks). It is not on the sign-in screen; to see it, open Command Prompt and type: net user
+  (Windows Pro also lists it in Computer Management > Local Users and Groups). Its password is random and kept in
+  your Windows Credential Manager; nobody signs in with it. When the first such task runs, Windows makes a profile
+  folder for it, C:\Users\CoherentTurtleTasks.
 - Turtle adds one Windows Firewall rule, "Coherent Turtle: tasks without internet", that blocks that account's
   internet. Turtle's own services on this PC (the model, your browser's link to Turtle) stay reachable.
-- Keep Windows Firewall on: if it is off, Turtle refuses these tasks and says so in Settings.
+- Keep Windows Firewall on: if it is off, Turtle refuses these tasks and says so in Settings. Some antivirus
+  programs turn Windows Firewall off and use their own; on such a PC these tasks stay refused.
 - Without this step, these tasks are refused on this PC, and "Use your own browser" cannot be switched on.
-  To allow it later, run "Install Coherent Turtle" again and answer y.
+  To allow it later, run "Install Coherent Turtle" again from the extracted folder: answer y to replace Turtle
+  (this stops Turtle and any task it is running), then y to allow tasks without internet.
+- One account serves everyone on this PC: if a second Windows user installs Turtle and allows this too, it is the
+  same account, and uninstalling for one user (and removing the account) turns these tasks off for the other.
 - Uninstall asks whether to remove the account and the rule (one more administrator prompt). If you keep them,
   they stay and are unused.
 

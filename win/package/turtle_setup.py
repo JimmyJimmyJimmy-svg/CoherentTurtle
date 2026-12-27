@@ -57,8 +57,8 @@ OFFLINE_WORDS = (
     "Some tasks must run with their internet off: a helper in safe mode after reading something another turtle sent, "
     "and work in your own browser. On Windows that needs one step with administrator rights: Turtle makes a hidden "
     "Windows account for those tasks only (\"Coherent Turtle tasks\", not on the sign-in screen) and a firewall rule "
-    "that blocks its internet. Tasks under that account cannot open your files at all; Turtle lets them into your "
-    "turtle's folder and the folders you add. They can still look up web addresses by name, because Windows does those "
+    "that blocks its internet. Tasks under that account cannot reach the internet or your local network and cannot "
+    "open the files in your user folder; Turtle lets them into your turtle's folder and the folders you add. They can still look up web addresses by name, because Windows does those "
     "lookups for them. Windows asks for administrator permission once. Without it, such tasks are refused.")
 INSTALL_MARK = "INSTALLED.json"         # written by install into the folder it installs to (reviews m2, m5)
 SNAPSHOT_KEYS = APP + " snapshot keys/"  # + the Turtle folder's id (win/TurtleCore/Snapshots.cs DnaRules.KeysService)
@@ -261,8 +261,8 @@ def uninstall(ops, install: Path, yes: bool = False) -> int:
                 say("The tasks account and its firewall rule are removed.")
             else:
                 problems.append(f"The hidden Windows account \"Coherent Turtle tasks\" is still there ({why}); it is not "
-                                "used once Turtle is gone. To remove it later: run Uninstall again, or Computer "
-                                "Management > Local Users and Groups as an administrator.")
+                                "used once Turtle is gone. To remove it later: run Uninstall again, or, as an "
+                                "administrator, Command Prompt: net user CoherentTurtleTasks /delete")
         else:
             say("The tasks account is kept (unused without Turtle).")
 

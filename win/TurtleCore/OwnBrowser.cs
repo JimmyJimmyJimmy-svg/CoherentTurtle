@@ -338,12 +338,13 @@ public sealed record OfflineTasks(bool Ready, string Why)
 
     public static OfflineTasks? Parse(string text) => From(MJ.Parse(text) as JsonObject);
 
-    public const string NotSetUp = "To allow it, run the installer again and say yes when it asks about tasks without "
-        + "internet (Windows asks once for administrator permission).";
+    public const string NotSetUp = "To allow it, run \"Install Coherent Turtle\" again from the folder you extracted: "
+        + "answer y to replace Turtle, then y to allow tasks without internet (Windows asks once for administrator permission).";
     public const string FirewallOff = "Windows Firewall is off for a network type on this PC, so Turtle cannot keep "
-        + "such tasks off the internet: turn the firewall back on in Windows Security.";
-    public const string Changed = "The installer's step for tasks without internet is not complete on this PC: run the "
-        + "installer again and say yes when it asks about tasks without internet.";
+        + "such tasks off the internet: turn it back on in Windows Security (if your antivirus manages the firewall, "
+        + "Turtle cannot do this on this PC).";
+    public const string Changed = "The installer's step for tasks without internet is not complete on this PC: run "
+        + "\"Install Coherent Turtle\" again, answer y to replace Turtle, then y to allow tasks without internet.";
 
     /// The toolkit's reason (English, from winlocked.status) as one plain sentence for the person.
     public static string Plain(OfflineTasks? t)
