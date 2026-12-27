@@ -29,6 +29,7 @@ import zlib
 from pathlib import Path
 
 KIT = Path(__file__).resolve().parents[2]
+LINGER_S = 180
 sys.path[:0] = [str(KIT / "core" / "mesh"), str(KIT / "core" / "turtle")]
 
 
@@ -89,6 +90,7 @@ def exchange(work: Path, out: Path, minutes: float):
     t_end = time.time() + minutes * 60
     sent = False
     link = None
+    done_at = 0.0
 
     def note(k, v):
         if k not in res["checks"]:
@@ -121,8 +123,12 @@ def exchange(work: Path, out: Path, minutes: float):
             if outs and outs[0].get("state") == "delivered":
                 note("share_delivered", "the other turtle confirmed")
             if all(k in res["checks"] for k in ("pong", "message_in", "share_in", "share_delivered")):
-                break
+                done_at = done_at or time.time()
+                if time.time() - done_at > LINGER_S:     # keep answering: the other side may still be waiting
+                    break
         time.sleep(10)
+    if t_end <= time.time() and done_at:
+        res["log"].append("time ran out while lingering for the other side (own checks passed)")
     need = ("linked", "sent", "pong", "message_in", "share_in", "share_delivered")
     res["missing"] = [k for k in need if k not in res["checks"]]
     res["ok"] = not res["missing"]

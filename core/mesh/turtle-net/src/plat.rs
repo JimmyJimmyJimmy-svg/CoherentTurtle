@@ -68,6 +68,9 @@ mod imp {
         pub async fn accept(&mut self) -> Result<Stream, String> {
             self.listener.accept().await.map(|(s, _)| s).map_err(|e| e.to_string())
         }
+
+        /// After an accept error: nothing to rebuild for a Unix listener.
+        pub fn recover(&mut self) {}
     }
 }
 
@@ -115,8 +118,13 @@ mod imp {
     }
 
     impl Marker {
+        /// Gone or naming another pipe: stop. Any other read error (a virus scanner holding the file a moment) is
+        /// not a reason to stop (W7 r1).
         pub fn still_ours(&self) -> bool {
-            std::fs::read_to_string(&self.path).map(|s| s.trim() == self.name).unwrap_or(false)
+            match std::fs::read_to_string(&self.path) {
+                Ok(s) => s.trim() == self.name,
+                Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+            }
         }
     }
 
@@ -164,6 +172,14 @@ mod imp {
             self.next.connect().await.map_err(|e| format!("control pipe: {e}"))?;
             let fresh = instance(&self.name, self.sd, false).map_err(|e| format!("control pipe: {e}"))?;
             Ok(std::mem::replace(&mut self.next, fresh))
+        }
+
+        /// After an accept error (a client that closed before we answered: ERROR_NO_DATA): drop the waiting instance
+        /// and wait on a new one. If none can be made now, the next accept tries again.
+        pub fn recover(&mut self) {
+            if let Ok(fresh) = instance(&self.name, self.sd, false) {
+                self.next = fresh;
+            }
         }
     }
 

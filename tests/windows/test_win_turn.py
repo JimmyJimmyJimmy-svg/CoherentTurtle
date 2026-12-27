@@ -414,7 +414,11 @@ class KeysOutOfReach(unittest.TestCase):
             with self.assertRaises(OSError):                               # a wrong server pid is refused
                 winpipe.ask(name, b'{"op": "status"}\n', 10, up["pid"] + 4)
             self.oid = "w7-" + os.urandom(3).hex()
-            res = self.probe({"pipe_refused": [name]}, [])
+            (nd / "transport.key").exists() or self.fail("turtle-net made no transport key")
+            res = self.probe({"pipe_refused": [name],
+                              "read_refused": [str(nd / "transport.key"), str(nd / "turtle-net.pid")]}, [])
+            for p, v in res["read_refused"].items():                       # the mesh's network key and files
+                self.assertTrue(v.startswith("refused"), (p, v))
             print("\nW7 control pipe from a turn: " + json.dumps(res["pipe_refused"]), file=sys.stderr)
             self.assertEqual(len(res["pipe_refused"]), 2, res)
             for k, v in res["pipe_refused"].items():

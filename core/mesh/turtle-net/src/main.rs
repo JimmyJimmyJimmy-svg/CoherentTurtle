@@ -179,7 +179,19 @@ pub fn plain_name(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 64
         && !s.starts_with('.')
+        && !s.ends_with('.') // W7: Windows drops a trailing dot ("a." would name "a"); the toolkit never writes one
+        && !windows_device(s)
         && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.')
+}
+
+/// W7: names Windows keeps for devices (CON, NUL, COM1, aux.txt, ...) are refused on every OS, so a Mac peer cannot
+/// list a file a Windows turtle could never write (both sides decide the same).
+fn windows_device(s: &str) -> bool {
+    let stem = s.split('.').next().unwrap_or("").to_ascii_uppercase();
+    matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
+        || ((stem.starts_with("COM") || stem.starts_with("LPT"))
+            && stem.len() == 4
+            && stem.as_bytes()[3].is_ascii_digit())
 }
 
 /// A folder prefix from the config: one or two plain steps, ending in '/'.
@@ -914,7 +926,16 @@ async fn run(args: Vec<String>) -> Result<(), String> {
         });
     }
     loop {
-        let stream = ctl.accept().await?;
+        // a client that gave up (or was refused for a wrong pid) before we answered must not end turtle-net (W7 r1)
+        let stream = match ctl.accept().await {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("turtle-net: control channel: {e}");
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                ctl.recover();
+                continue;
+            }
+        };
         let (ep, sh) = (ep.clone(), sh.clone());
         tokio::spawn(async move {
             let (r, mut w) = tokio::io::split(stream);
@@ -986,6 +1007,16 @@ mod tests {
 
     fn u(s: &str) -> RelayUrl {
         s.parse().unwrap()
+    }
+
+    #[test]
+    fn windows_device_names_are_not_plain() {
+        for bad in ["CON", "nul", "aux.txt", "COM1", "lpt9.msg", "a.", "x.msg."] {
+            assert!(!plain_name(bad), "{bad}");
+        }
+        for good in ["0000000001.msg", "COM10", "console", "con-1", "a.c", "comet"] {
+            assert!(plain_name(good), "{good}");
+        }
     }
 
     #[test]

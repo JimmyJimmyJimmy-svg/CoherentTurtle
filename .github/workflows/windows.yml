@@ -83,7 +83,39 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit 1 }
           "TURTLE_NET_BIN=$t\debug\turtle-net.exe" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
+      # W7 gate: the mesh suites on Windows, everything on loopback (test_mesh3: projects and pings over turtle-net;
+      # test_share_020: sharing over folder links and turtle-net; test_mesh/test_mesh2: links, pings, messages).
+      # Before the other gates (they take ~20 min); full logs in the artifact windows-w7-mesh.
+      - name: W7 mesh suites on Windows (gate)
+        env:
+          TURTLE_NET_BIND: "127.0.0.1:0"
+        run: |
+          $fail = 0
+          $d = Join-Path $env:RUNNER_TEMP "w7"
+          New-Item -ItemType Directory -Force $d | Out-Null
+          foreach ($t in @('test_mesh.py', 'test_mesh2.py', 'test_mesh3.py', 'test_share_020.py')) {
+            Write-Host "== $t"
+            & $env:PINNED_PY -B -u "tests/runtime/$t" -v *> "$d/$t.log"
+            $rc = $LASTEXITCODE
+            Select-String -Path "$d/$t.log" -Pattern '^(Ran |OK|FAILED|FAIL:|ERROR:)' | ForEach-Object { $_.Line }
+            if ($rc -ne 0) {
+              $fail = 1
+              Write-Host "FAILED: $t"
+              Get-Content "$d/$t.log" | Select-String -Pattern '^(FAIL|ERROR):' -Context 0,25 | ForEach-Object { $_.Line; $_.Context.PostContext }
+            }
+          }
+          exit $fail
+
+      - name: Upload W7 mesh logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-w7-mesh
+          path: ${{ runner.temp }}/w7
+          if-no-files-found: ignore
+
       - name: Windows gates (tests/windows/test_*.py must pass)
+        if: success() || failure()     # also when the W7 mesh step above failed
         env:
           W3_OUT: ${{ runner.temp }}/w3.json
           W4_OUT: ${{ runner.temp }}/w4
@@ -99,21 +131,6 @@ jobs:
             '```json' | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
             Get-Content $env:W3_OUT | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
             '```' | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
-          }
-          exit $fail
-
-      # W7 gate: the mesh suites on Windows, everything on loopback (test_mesh3: projects and pings over turtle-net;
-      # test_share_020: sharing over folder links and turtle-net; test_mesh/test_mesh2: links, pings, messages)
-      - name: W7 mesh suites on Windows (gate)
-        if: success() || failure()
-        env:
-          TURTLE_NET_BIND: "127.0.0.1:0"
-        run: |
-          $fail = 0
-          foreach ($t in @('test_mesh.py', 'test_mesh2.py', 'test_mesh3.py', 'test_share_020.py')) {
-            Write-Host "== $t"
-            & $env:PINNED_PY -B -u "tests/runtime/$t" 2>&1 | Select-Object -Last 60
-            if ($LASTEXITCODE -ne 0) { $fail = 1; Write-Host "FAILED: $t" }
           }
           exit $fail
 
@@ -427,7 +444,7 @@ jobs:
       - name: Presenter parity with Apple Foundation (TurtleCore only)
         run: |
           sw_vers; swift --version
-          swift test --package-path mac --filter PresenterParityTests 2>&1 | tail -40
+          swift test --package-path mac --filter 'PresenterParityTests|MeshParityTests' 2>&1 | tail -40
           exit ${PIPESTATUS[0]}
 
   # W7 cross-OS: a Windows turtle and a Mac turtle link through the turtle relay (core/mesh/relay_default.json) in one

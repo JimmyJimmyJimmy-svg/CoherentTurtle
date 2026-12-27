@@ -803,6 +803,10 @@ HAVE_NET = BIN.is_file() and subprocess.run([str(BIN), "relay"], capture_output=
                                             text=True).stderr.find("--http") >= 0
 
 
+if os.environ.get("CI") and os.environ.get("TURTLE_NET_BIN") and not HAVE_NET:
+    raise SystemExit(f"TURTLE_NET_BIN={BIN} is set on CI but is not a turtle-net with the relay feature")
+
+
 @unittest.skipUnless(HAVE_NET, "needs turtle-net built with the relay feature (TURTLE_NET_BIN)")
 class Internet(Base):
     def setUp(self):

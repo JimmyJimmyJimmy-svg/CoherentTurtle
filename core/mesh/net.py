@@ -127,7 +127,8 @@ def pipe_sddl() -> str:
     TURNS_SID; they also run at Low integrity, below the pipe's default label), then SYSTEM and this account only."""
     import winacl                  # noqa: E402  (lib/win, Windows only)
     import winjail                 # noqa: E402
-    return f"D:P(D;;GA;;;{winacl.TURNS_SID})(A;;GA;;;SY)(A;;GA;;;{winjail.user_sid()})"
+    # S: Medium no-write-up AND no-read-up: no Low-integrity process (a turn or anything else) opens it at all
+    return f"D:P(D;;GA;;;{winacl.TURNS_SID})(A;;GA;;;SY)(A;;GA;;;{winjail.user_sid()})S:(ML;;NWNR;;;ME)"
 
 
 def _ask_pipe(req: dict, timeout) -> bytes:

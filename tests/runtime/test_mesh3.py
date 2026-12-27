@@ -29,6 +29,8 @@ BIN = Path(os.environ.get("TURTLE_NET_BIN") or KIT / "core" / "mesh" / "turtle-n
 REMOTE = os.environ.get("TURTLE_NET_TEST_RELAY", "").strip()
 HAVE = BIN.is_file() and (bool(REMOTE) or
                           subprocess.run([str(BIN), "relay"], capture_output=True, text=True).stderr.find("--http") >= 0)
+if os.environ.get("CI") and os.environ.get("TURTLE_NET_BIN") and not HAVE:
+    raise SystemExit(f"TURTLE_NET_BIN={BIN} is set on CI but is not a turtle-net with the relay feature")
 LOCAL_ONLY = unittest.skipIf(bool(REMOTE), "needs a relay process on this machine")
 
 

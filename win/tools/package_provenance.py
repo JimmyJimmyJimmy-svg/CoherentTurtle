@@ -345,6 +345,8 @@ def check(pkg: Path, repo: Path, publish: Path, nuget: Path | None, dotnet: Path
         if why:
             bad.append(f"{rel}: {why} (entry {e['path']}, check {c})")
         report[rel] = {"entry": e["path"], "check": c, "sha256": sha.get(rel), **origin}
+    if mp.TURTLE_NET not in present:                   # W7: a package without the mesh's helper cannot mesh
+        bad.append(f"{mp.TURTLE_NET}: missing (make_package.py --turtle-net)")
     for i, e in enumerate(entries):
         if not used[i]:
             bad.append(f"STALE entry {e.get('path')}: matches no file")
