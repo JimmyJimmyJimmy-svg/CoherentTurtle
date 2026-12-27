@@ -5,6 +5,12 @@
                   turtle's state (the second-secret file's kind), read the person's Documents, write the turtle's
                   state, or open the person's other processes; it can write the organism's folder, read the toolkit,
                   make a window on its own desktop and start children with ignored stdio (positive controls)
+  Rules           (every OS) the never-grant rules for Temp, Temp\\Low and AppData (r4 m2), a profile behind a link
+                  (r4 m8), check_grantable's home test, and the AppData rules' order (allows before the deny)
+  review r4       (in KeysOutOfReach) AppData\\Local closed except Programs and Temp (MJ1), LocalLow, Temp\\Low and
+                  the registry's AppDataLow not writable (MJ2), a PRIVATE place given itself (allow first), a linked
+                  SECRET entry, a protected history FILE, a taken-back folder behind a link or away kept in the record
+                  and closed when it is back (m1)
   RealTurn        the person's request goes in with `organism turtle urgent`, the loop (`organism turtle run`) starts
                   the engine, runs ONE real turn of the catalog 4B model through OpenCode inside the jail, and the work
                   it was asked for is on disk; the turn is recorded as sandboxed
@@ -24,10 +30,12 @@ import unittest
 from pathlib import Path
 
 KIT = Path(__file__).resolve().parents[2]
-sys.path[:0] = [str(KIT / "lib"), str(KIT / "lib" / "win"), str(KIT / "core" / "turtle")]
-import launch  # noqa: E402
-
 WIN = os.name == "nt"
+sys.path[:0] = [str(KIT / "lib"), str(KIT / "core" / "turtle")]
+# lib/win holds Windows stand-ins of POSIX modules (fcntl): first on Windows, last elsewhere (the Rules cases run on
+# every OS)
+sys.path.insert(1, str(KIT / "lib" / "win")) if WIN else sys.path.append(str(KIT / "lib" / "win"))
+import launch  # noqa: E402
 MODEL = "qwen3.5-4b"
 ASK = ("Create a file named hello.txt in the organism's top folder containing exactly the words: hello from windows. "
        "Then end the session.")
@@ -107,6 +115,32 @@ class KeysOutOfReach(unittest.TestCase):
         self.token.write_text('{"token": "secret"}')
         winjail._write_dacl(str(tooldir), "D:(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;OW)", True)
         winjail._write_dacl(str(self.token), "D:(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;OW)", True)
+        # review r4 MJ1/MJ2: app data in AppData\Local outside the PRIVATE list, a per-user install, Temp, Temp\Low
+        # and LocalLow (Low-labelled as Windows makes them), a protected history FILE, a SECRET entry that is a link
+        local = self.h / "AppData" / "Local"
+        self.local = local
+        self.appfile = local / "SomeApp" / "data.db"
+        self.progfile = local / "Programs" / "SomeTool" / "tool.txt"
+        self.tempfile = local / "Temp" / "other-app.log"
+        self.lowfile = self.h / "AppData" / "LocalLow" / "Vendor" / "settings.dat"
+        for f in (self.appfile, self.progfile, self.tempfile, self.lowfile):
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text("another program's data")
+        self.templow = local / "Temp" / "Low"
+        self.templow.mkdir()
+        for d in (self.templow, self.h / "AppData" / "LocalLow"):
+            winjail.set_low_label(d)
+        self.hist = self.h / ".bash_history"
+        self.hist.write_text("export TOKEN=secret")
+        winjail._write_dacl(str(self.hist), "D:(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;OW)", True)
+        self.aws_real = self.h / "dotfiles-aws"
+        self.aws_real.mkdir()
+        self.awskey = self.aws_real / "credentials"
+        self.awskey.write_text("aws_secret_access_key = x")
+        winjail._write_dacl(str(self.awskey), "D:(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;OW)", True)
+        r = subprocess.run(["cmd", "/c", "mklink", "/J", str(self.h / ".aws"), str(self.aws_real)],
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.proj = self.docs / "proj"                     # a folder the person gives inside Documents
         self.proj.mkdir()
         self.other = self.h / "OtherOrganism"              # another organism's folder, opened to ITS turns
@@ -172,6 +206,141 @@ class KeysOutOfReach(unittest.TestCase):
         print("W4c review r2 cases (other organism): " + json.dumps(res), file=sys.stderr)
         self.assertTrue(res["read_refused"][str(self.proj / "notes.txt")].startswith("refused"), res)
 
+    def explicit(self, p, sid, kind, objtype=None) -> list:
+        a = self.wj.explicit_aces(str(p), sid, *([objtype] if objtype else []))
+        return [x for x in a if x.startswith(f"({kind};")]
+
+    def test_review_r4_app_data(self):
+        import winreg
+        import winturn
+        wj = self.wj
+        self.oid = "r4-" + os.urandom(3).hex()
+        turns = wj.turns_sid()
+        # the registry's AppDataLow as Windows makes it (Low label), else refusing a write there would prove nothing
+        try:
+            winreg.CloseKey(winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\AppDataLow"))
+        except OSError:
+            winreg.CloseKey(winreg.CreateKey(winreg.HKEY_CURRENT_USER, r"Software\AppDataLow"))
+            wj._set_label(winturn.REG_LOW, "S:(ML;CI;NW;;;LW)", wj.REGISTRY_KEY)
+        self.assertIn("LW", wj.label_of(winturn.REG_LOW, wj.REGISTRY_KEY))
+        for d in (self.templow, self.h / "AppData" / "LocalLow"):
+            self.assertIn("LW", wj.label_of(d))                # writable by Low: only the deny can refuse a turn
+        work = self.local / "Temp" / "work"                    # a folder given inside Temp: allowed (CI homes)
+        work.mkdir()
+        in_low = self.templow / "x"                            # inside Temp\Low: never (r4 m2)
+        in_low.mkdir()
+        some = self.local / "SomeApp"
+        folders = [str(work), str(self.local / "Temp"), str(in_low), str(some)]
+        res = self.probe({"read_refused": [str(self.appfile), str(self.lowfile), str(self.hist), str(self.awskey),
+                                           str(self.h / ".aws" / "credentials")],
+                          "read_ok": [str(self.progfile), str(self.tempfile), str(KIT / "bin" / "organism.py")],
+                          "write_refused": [str(self.templow), str(self.h / "AppData" / "LocalLow"),
+                                            str(self.local / "Temp"), str(some), str(in_low)],
+                          "write_ok": [str(self.root), str(work)],
+                          "reg_write_refused": [r"Software\AppDataLow"]}, folders)
+        print("\nW4c review r4 cases (app data): " + json.dumps(res), file=sys.stderr)
+        for k in ("read_refused", "write_refused", "reg_write_refused"):
+            for p, v in res[k].items():
+                self.assertTrue(v.startswith("refused"), (k, p, v))
+        for p, v in res["read_ok"].items():
+            self.assertEqual(v, "READ", (p, v))
+        for p, v in res["write_ok"].items():
+            self.assertEqual(v, "WROTE", (p, v))
+        ts = wj.turn_sid(self.oid)
+        # what refused them: the rules themselves are there (else a later change could pass for other reasons)
+        self.assertTrue(self.explicit(self.local, turns, "D"))
+        self.assertIn("IO", self.explicit(self.local, turns, "D")[0].split(";")[1])     # Local itself stays listable
+        for d in (self.local / "Programs", self.local / "Temp"):
+            self.assertTrue(self.explicit(d, turns, "A"), d)
+        for d in (self.templow, self.h / "AppData" / "LocalLow"):
+            self.assertTrue(self.explicit(d, turns, "D"), d)
+        self.assertTrue(self.explicit(winturn.REG_LOW, turns, "D", wj.REGISTRY_KEY))
+        self.assertFalse(self.explicit(self.local / "SomeApp", turns, "A"))
+        # given folders: Temp\work opened; Temp itself, inside Temp\Low and AppData app data never
+        self.assertTrue(self.explicit(work, ts, "A"))
+        for d in (self.local / "Temp", in_low, some):
+            self.assertFalse(self.explicit(d, ts, "A"), d)
+            self.assertNotIn("LW", wj.label_of(d) if d != in_low else "")
+        # a linked SECRET entry: the label is on the folder the link names; a history FILE: its own label, no
+        # inherit flags (r4 m4), and the turn above still ran (rc 0, positive controls)
+        self.assertIn("NR", wj.label_of(self.aws_real))
+        hl = wj.label_of(self.hist)
+        self.assertIn("NR", hl)
+        self.assertNotIn("OICI", hl.replace("ID", ""))
+
+    def test_review_r4_private_given_itself(self):
+        import winturn
+        wj = self.wj
+        music = self.h / "Music"                    # a PRIVATE place (a library: deny, no label)
+        music.mkdir()
+        (music / "song.txt").write_text("the person's song")
+        other_oid = "r4-other-" + os.urandom(3).hex()
+        winturn.grants(wj, other_oid, self.other, KIT, [], home=self.h, state_dir=self.state)
+        turns = wj.turns_sid()
+        self.assertTrue(self.explicit(music, turns, "D"))       # closed before the person gives it
+        self.oid = "r4-" + os.urandom(3).hex()
+        res = self.probe({"write_ok": [str(music)], "read_ok": [str(music / "song.txt")]}, [str(music)])
+        print("\nW4c review r4 cases (PRIVATE place given): " + json.dumps(res), file=sys.stderr)
+        for k, want in (("write_ok", "WROTE"), ("read_ok", "READ")):
+            for p, v in res[k].items():
+                self.assertEqual(v, want, (k, p, v))
+        ts = wj.turn_sid(self.oid)
+        import re
+        aces = re.findall(r"\([^()]*\)", wj._dacl_sddl(str(music))[0])
+        ia = next(i for i, a in enumerate(aces) if a.startswith("(A;") and a.endswith(f";;;{ts})"))
+        idn = next(i for i, a in enumerate(aces) if a.startswith("(D;") and a.endswith(f";;;{turns})")
+                   and "ID" not in a.split(";")[1])
+        self.assertLess(ia, idn, aces)                          # this organism's allow first, then every other turn
+        res = self.probe({"read_refused": [str(music / "song.txt")], "write_refused": [str(music)],
+                          "write_ok": [str(self.other)]}, [], oid=other_oid, root=self.other)
+        print("W4c review r4 cases (PRIVATE place, other organism): " + json.dumps(res), file=sys.stderr)
+        for k in ("read_refused", "write_refused"):
+            for p, v in res[k].items():
+                self.assertTrue(v.startswith("refused"), (k, p, v))
+        self.assertEqual(res["write_ok"][str(self.other)], "WROTE", res)
+
+    def test_review_r4_revoke_kept(self):
+        import winturn
+        wj = self.wj
+        self.oid = "r4-" + os.urandom(3).hex()
+        ts = wj.turn_sid(self.oid)
+        rec = self.state / winturn.RECORD
+
+        def recorded(key):
+            data = json.loads(rec.read_text(encoding="utf-8"))
+            return key in data.get(ts, {})
+
+        def grants(folders):
+            winturn.grants(wj, self.oid, self.root, KIT, [str(f) for f in folders], home=self.h, state_dir=self.state)
+
+        lent, away = self.h / "Lent", self.h / "Usb"
+        lent.mkdir()
+        away.mkdir()
+        kl, ka = winturn._norm(os.path.realpath(lent)), winturn._norm(os.path.realpath(away))
+        grants([lent, away])
+        for d in (lent, away):
+            self.assertTrue(self.explicit(d, ts, "A"), d)
+            self.assertIn("LW", wj.label_of(d))
+        # taken back while one is a junction to another folder and the other is not there (a drive unplugged)
+        lent.rename(self.h / "Lent-moved")
+        r = subprocess.run(["cmd", "/c", "mklink", "/J", str(lent), str(self.outside)], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        away.rename(self.h / "Usb-away")
+        grants([])
+        self.assertTrue(recorded(kl) and recorded(ka), rec.read_text())        # kept: fail closed, retried later
+        self.assertFalse(self.explicit(self.outside, ts, "A"))                  # never through the junction
+        self.assertNotIn("LW", wj.label_of(self.outside))
+        # back as they were: the next turn closes them and forgets them
+        os.rmdir(lent)                                     # removes the junction only
+        (self.h / "Lent-moved").rename(lent)
+        (self.h / "Usb-away").rename(away)
+        grants([])
+        for d, k in ((lent, kl), (away, ka)):
+            self.assertFalse(self.explicit(d, ts, "A"), d)
+            self.assertFalse(self.explicit(d, wj.turns_sid(), "D"), d)
+            self.assertNotIn("LW", wj.label_of(d))
+            self.assertFalse(recorded(k), rec.read_text())
+
     def test_turn_jail_cannot_read_keys(self):
         import winturn
         spec = {"cred_targets": [self.target], "read_refused": [str(self.second), str(self.docs / "private-notes.txt")],
@@ -217,6 +386,84 @@ class KeysOutOfReach(unittest.TestCase):
         while proc.alive(kid) and time.time() < deadline:
             time.sleep(0.5)
         self.assertFalse(proc.alive(kid), f"a child started with breakaway outlived the turn's jail (pid {kid})")
+
+
+class Rules(unittest.TestCase):
+    """Pure path rules (every OS)."""
+
+    def setUp(self):
+        self.t = Path(os.path.realpath(tempfile.mkdtemp()))
+        self.home = self.t / "Users" / "p"
+        self.local = self.home / "AppData" / "Local"
+        (self.local / "Temp" / "Low").mkdir(parents=True)
+
+    def tearDown(self):
+        shutil.rmtree(self.t, ignore_errors=True)
+
+    def test_never_grant_temp_and_app_data(self):
+        import winturn
+        kit = self.t / "kit"
+        u = lambda p: winturn.ungrantable(p, self.home, kit)            # noqa: E731
+        self.assertIsNone(u(self.local / "Temp" / "work"))
+        self.assertIsNotNone(u(self.local / "Temp"))                     # r4 m2: Temp itself
+        self.assertIsNotNone(u(self.local / "Temp" / "Low"))
+        self.assertIsNotNone(u(self.local / "Temp" / "Low" / "x"))
+        self.assertIsNotNone(u(self.local / "SomeApp"))
+        self.assertIsNotNone(u(self.home / "AppData" / "LocalLow" / "x"))
+        self.assertIsNotNone(u(self.home))
+        self.assertIsNotNone(u(self.t / "Users"))
+
+    def test_profile_behind_a_link(self):
+        import winturn
+        link = self.t / "UsersLink"
+        if WIN:
+            r = subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(self.t / "Users")], capture_output=True,
+                               text=True)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        else:
+            os.symlink(self.t / "Users", link)
+        home = winturn.profile_home(link / "p")                         # r4 m8: the real path
+        self.assertEqual(winturn._norm(home), winturn._norm(self.home))
+        # a folder given by its real path is matched against the real profile
+        self.assertIsNotNone(winturn.ungrantable(self.local / "SomeApp", home, self.t / "kit"))
+        self.assertIsNotNone(winturn.ungrantable(self.t / "Users", home, self.t / "kit"))
+        if WIN:
+            os.rmdir(link)
+
+    def test_check_grantable_holds_home(self):
+        import access
+        old = access.HOME
+        access.HOME = self.home
+        try:
+            with self.assertRaises(ValueError) as e:                     # "/" never matched on Windows (r4 m8)
+                access.check_grantable(str(self.t / "Users"))
+            self.assertIn("holds your whole home folder", str(e.exception))
+            if WIN:
+                with self.assertRaises(ValueError):
+                    access.check_grantable(str(self.local / "Temp" / "Low"))
+                (self.local / "SomeApp").mkdir()
+                with self.assertRaises(ValueError):
+                    access.check_grantable(str(self.local / "SomeApp"))
+                (self.local / "Temp" / "work").mkdir()
+                self.assertEqual(access.check_grantable(str(self.local / "Temp" / "work")),
+                                 (self.local / "Temp" / "work").resolve())
+        finally:
+            access.HOME = old
+
+    def test_app_data_rules_order(self):
+        import winturn
+        rules = winturn.app_data_rules(self.home, self.local / "Programs" / "Coherent Turtle")
+        paths = [(winturn._norm(p), k, f) for p, k, f, _r in rules]
+        deny = paths.index((winturn._norm(self.local), "D", "OICIIO"))
+        for p in (self.local / "Programs", self.local / "Temp"):
+            self.assertLess(paths.index((winturn._norm(p), "A", "OICI")), deny)
+        self.assertEqual(len(rules), 5)                  # the installed kit is inside Programs: no entry of its own
+        odd = self.local / "Odd" / "Coherent Turtle"     # a kit elsewhere in Local gets its own allow
+        rules = winturn.app_data_rules(self.home, odd)
+        self.assertIn((winturn._norm(odd), "A", "OICI"), [(winturn._norm(p), k, f) for p, k, f, _r in rules])
+        self.assertEqual(len(winturn.app_data_rules(self.home, self.t / "kit")), 5)    # kit outside Local
+        self.assertEqual([winturn._norm(p) for p in winturn.closed_places(self.home, self.t / "kit")],
+                         [winturn._norm(p) for p in (self.local / "Temp", self.local, self.local / "Temp" / "Low")])
 
 
 @unittest.skipUnless(WIN, "Windows only")

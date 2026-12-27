@@ -9,7 +9,9 @@ private places and Turtle's keys. How (measured on GitHub's Windows runners, run
            private list of Turtle's and every PRIVATE place below denies TURNS_SID (a folder the person added inside
            one gets its organism's allow first); except the libraries and app containers they also carry a Medium
            no-read-up label, which reaches protected-list items. Credential Manager refuses the turn (no user SID in its token). Another organism's
-           folder: its turns' allow, then a full deny for every turn.
+           folder: its turns' allow, then a full deny for every turn. AppData/Local as a whole is denied to turns
+           except Programs (installs, Turtle's own) and Temp (read only); LocalLow is denied; Temp/Low and the
+           registry's AppDataLow are closed to their writes (app_data_rules).
   other    the person's processes (medium) cannot be opened; own window station and desktop; a job that ends with the
            runner (kill on close), no breakaway out of it.
 The agent's shell is busybox-w32 (Git for Windows' bash cannot run confined; it stays for the toolkit's own scripts,
@@ -19,6 +21,13 @@ NOT isolated: the network (that needs admin). So a turn that must be network-loc
 items, the person's own browser) is REFUSED on Windows with a plain sentence (owner, 2026-12-26: accepted for the
 beta; the next build adds one admin prompt for a firewall rule). Also open (owner accepted, said in Safety + README):
 environment variables (incl. keys set with setx) and the recent-documents list are readable by tasks.
+
+Limits (said in Safety + README): items with a protected list of their own, or an explicit entry for one of the
+person's groups, inside AppData/Local (outside the labelled places), the libraries, an organism folder or a given
+folder can be read by path by tasks (only a label reaches them, and a label cannot be put there without breaking Store
+apps, Low programs or the turn itself). Folders redirected to a network share (enterprise folder redirection of
+Documents, Desktop or AppData/Roaming) are not closed: the file server checks the person's network logon and never sees
+a task's restrictions, so a task can read and write there as the person (review r4 MJ3, not fixed).
 
   start(root, state_dir, kit, org_id, cmd, env, folders, internet) -> Turn   (Popen-like: pid, stdout, poll, wait, kill)
 """
@@ -65,6 +74,57 @@ KNOWN = {"Desktop": "B4BFCC3A-DB2C-424C-B029-7FE99A87C641", "Documents": "FDD39A
          "Pictures": "33E28130-4E1E-4676-835A-98395C3BC3BB", "Videos": "18989B1D-99B5-455B-841C-AB7C74E4DDFC"}
 RECORD = "win-turn-grants.json"      # in the turtle's state folder: what Turtle opened, so it can close it again
 
+# AppData outside the PRIVATE list (review r4 MJ1, MJ2). AppData\Local as a whole is closed to every turn: a deny of
+# TURNS_SID on what is inside (inherit-only: Local itself stays listable, so a path through it still resolves; Bun's
+# realpath reads the attributes of every folder on the way). An explicit allow sorts before an inherited deny, so the
+# places a turn needs get an explicit read + run allow for TURNS_SID:
+#   Programs   per-user installs: Turtle's own (the installer puts the app, kit and tools in Programs\Coherent
+#              Turtle) and others (python.org Python, VS Code): program files, like /Applications that a Mac turn may
+#              read and run; a turn's PATH names only the kit's tools and System32
+#   Temp       the agent's own TEMP is inside the organism, but an organism (or a folder the person gives) may sit
+#              in Temp and every folder on its path must resolve; the Mac turn may even write its per-user temp. Temp
+#              stays readable as before; writing there is closed (Medium, and the inherited deny)
+#   the kit    only if it is in Local but not inside Programs or Temp (a non-standard install)
+# Not opened: Microsoft\WindowsApps (app execution aliases; not on a turn's PATH, nothing a turn needs).
+# Write-closed for turns (they carry a Low label, so a Low turn could change other programs' data there and use them
+# as a channel between organisms): LocalLow (closed to read too: it is app data like Local), Temp\Low, and the
+# registry key HKCU\Software\AppDataLow (write only; reading HKCU is an accepted limit).
+READ_RUN = "0x1200a9"          # FILE_GENERIC_READ | FILE_GENERIC_EXECUTE
+WRITE_BITS = "0xd0156"         # write data, append, write EA, delete child, write attributes, DELETE, WRITE_DAC, OWNER
+REG_LOW = r"CURRENT_USER\Software\AppDataLow"
+REG_WRITE = "0xd0026"          # KEY_SET_VALUE, KEY_CREATE_SUB_KEY, KEY_CREATE_LINK, DELETE, WRITE_DAC, WRITE_OWNER
+
+
+def app_data_rules(home: Path, kit: Path) -> list[tuple[Path, str, str, str]]:
+    """What Turtle writes for TURNS_SID in AppData outside the PRIVATE list, in the order it is written (the allows
+    before the deny they must come before): [(folder, "A"|"D", SDDL flags, rights)]."""
+    local = Path(home) / "AppData" / "Local"
+    opened = [local / "Programs", local / "Temp"]
+    if _inside(kit, local) and not any(_inside(kit, o) for o in opened):
+        opened.append(Path(kit))
+    return ([(o, "A", "OICI", READ_RUN) for o in opened]
+            + [(local, "D", "OICIIO", "FA"), (local / "Temp" / "Low", "D", "OICI", WRITE_BITS),
+               (Path(home) / "AppData" / "LocalLow", "D", "OICI", "FA")])
+
+
+def closed_places(home: Path, kit: Path) -> list[Path]:
+    """The folders of app_data_rules that exist (uninstall and the machine report's self-check undo them)."""
+    out: list = []
+    for p, _k, _f, _r in app_data_rules(home, kit):
+        if os.path.isdir(p) and not _is_link(p) and _norm(p) not in {_norm(x) for x in out}:
+            out.append(p)
+    return out
+
+
+def _is_link(p) -> bool:
+    return os.path.islink(p) or getattr(os.path, "isjunction", lambda _x: False)(str(p))
+
+
+def profile_home(home: Path | None = None) -> Path:
+    """The person's profile folder by its real path (review r4 m8: a profile moved behind a junction, C:\\Users ->
+    D:\\Users, must still match the never-grant rules, which compare real paths)."""
+    return Path(os.path.realpath(home or os.environ.get("USERPROFILE") or Path.home()))
+
 
 def _known_folder(guid: str) -> Path | None:
     import ctypes
@@ -102,7 +162,7 @@ def private_dirs(home: Path, real_profile: bool) -> list[tuple[Path, bool]]:
         out += [(k, False) for k in (_known_folder(g) for g in KNOWN.values()) if k]
     res: list = []
     for p, lab in out:
-        if os.path.islink(p) or getattr(os.path, "isjunction", lambda _x: False)(str(p)):
+        if _is_link(p):
             p = Path(os.path.realpath(p))
         if os.path.exists(p) and _norm(p) not in {_norm(x) for x, _l in res}:
             res.append((p, lab))
@@ -115,6 +175,8 @@ def _put_allow_first(wj, d: Path, ts: str, all_turns: str) -> None:
     import re
     sddl = wj._dacl_sddl(str(d))[0]
     aces = re.findall(r"\([^()]*\)", sddl)
+    if "".join(aces) != sddl[sddl.find("("):] and "(" in sddl:       # never act on a list not fully understood (m9)
+        raise OSError(f"access list of {d} has entries Turtle cannot edit safely")
     first_d = next((i for i, a in enumerate(aces) if a.startswith("(D;") and a.endswith(f";;;{all_turns})")
                     and "ID" not in a.split(";")[1]), None)
     first_a = next((i for i, a in enumerate(aces) if a.startswith("(A;") and a.endswith(f";;;{ts})")
@@ -138,7 +200,12 @@ def ungrantable(p: Path, home: Path, kit: Path) -> str | None:
             return "a Windows or program folder"
     if _inside(home / "AppData", p):
         return "a folder holding your programs' data"
-    if _inside(p, home / "AppData") and not _inside(p, home / "AppData" / "Local" / "Temp"):
+    temp = home / "AppData" / "Local" / "Temp"
+    if _norm(p) == _norm(temp) or _inside(p, temp / "Low"):
+        # Temp itself: the grant would be inherited by every folder made there later, installers' too; Temp\Low:
+        # every Low program may write its parent (review r4 m2)
+        return "your temporary folder or its Low folder"
+    if _inside(p, home / "AppData") and not _inside(p, temp):
         return "inside your programs' data"            # LocalLow is writable by every turn (review r3)
     if _inside(kit, p) or _inside(p, kit):
         return "Turtle's own program folder"
@@ -158,11 +225,12 @@ def grants(wj, org_id: str, root: Path, kit: Path, folders: list[str], home: Pat
     opened earlier and is no longer given. Writes are opened by an explicit allow for this organism's turn SID followed
     at once by a write-deny for every turn (TURNS_SID): another organism's turn is stopped there (review W4c-3 B1).
     PRIVATE places get a deny for every turn (a folder given inside one gets its organism's allow first) and, except
-    libraries and app containers, a Medium no-read-up label. Returns (turn SID, TURNS_SID)."""
+    libraries and app containers, a Medium no-read-up label; AppData outside them is closed by close_app_data.
+    Returns (turn SID, TURNS_SID)."""
     ts, all_turns = wj.turn_sid(org_id), wj.turns_sid()
     real = home is None
-    home = Path(home or os.environ.get("USERPROFILE") or Path.home())
-    why = ungrantable(Path(os.path.realpath(root)), home, kit)
+    home = profile_home(home)
+    why = ungrantable(Path(os.path.realpath(root)), home, kit) or _low_parent(wj, Path(os.path.realpath(root)))
     if why:
         raise PermissionError(f"Turtle's folder {root} is {why}; tasks cannot run there on Windows.")
     given = [Path(os.path.realpath(root))]
@@ -171,8 +239,10 @@ def grants(wj, org_id: str, root: Path, kit: Path, folders: list[str], home: Pat
             continue
         rp = Path(os.path.realpath(f))
         why = ungrantable(rp, home, kit)
-        if not why and (os.path.islink(f) or getattr(os.path, "isjunction", lambda _x: False)(f)):
+        if not why and _is_link(f):
             why = "a link to another folder"
+        if not why:
+            why = _low_parent(wj, rp)
         if not why and any(_inside(rp, g) or _inside(g, rp) for g in given):
             # a folder inside the organism (or inside another given one) could be swapped by a task for a link to
             # anywhere before the next turn opens it (review r2 N1); it is already open through the outer one
@@ -201,9 +271,16 @@ def grants(wj, org_id: str, root: Path, kit: Path, folders: list[str], home: Pat
             wj.set_low_label(g)                      # also overrides a PRIVATE folder's label above it
         _GRANTED.add(key)
     for key in old:                                 # opened before, not given any more: closed again
-        if key in now or not os.path.isdir(key) or os.path.islink(key) \
-                or getattr(os.path, "isjunction", lambda _x: False)(key) or _norm(os.path.realpath(key)) != key:
-            continue                                # never act through a link a task may have put there (r3)
+        if key in now:
+            continue
+        if not os.path.isdir(key) or _is_link(key) or _norm(os.path.realpath(key)) != key:
+            # never act through a link a task may have put there (r3); a folder that is away (a USB drive) or behind
+            # a link keeps its record, so it is closed when it is back (review r4 m1: forgetting it left it open)
+            now[key] = old[key]
+            what = "is not there now" if not os.path.lexists(key) else "is a link now (Turtle never acts through one)"
+            print(f"winturn: {key} was taken back from tasks but {what}; it stays recorded and is closed when it "
+                  "can be", file=sys.stderr, flush=True)
+            continue
         wj.remove_aces(key, ts)
         wj.remove_aces(key, all_turns, "D")
         wj.set_medium_label(key)            # inside a PRIVATE place it is closed again by what it inherits
@@ -227,7 +304,59 @@ def grants(wj, org_id: str, root: Path, kit: Path, folders: list[str], home: Pat
         tmp = rec_path.with_name(rec_path.name + ".tmp")
         tmp.write_text(json.dumps(rec), encoding="utf-8")
         os.replace(tmp, rec_path)
+    close_app_data(wj, home, kit, all_turns)        # after the record: a refusal here never loses a grant made above
     return ts, all_turns
+
+
+def forget_app_data() -> None:
+    """Make the next grants() in this process write the AppData rules again (after something removed them)."""
+    for k in [k for k in _GRANTED if isinstance(k, tuple) and k[0] in ("appdata", "reg")]:
+        _GRANTED.discard(k)
+
+
+def _low_parent(wj, p: Path) -> str | None:
+    """A folder whose parent carries a Low label can be swapped by a Low program (a turn) for a link between turns
+    (review r4 m2); it is never opened."""
+    parent = p.parent
+    if parent == p:
+        return None
+    try:
+        lab = wj.label_of(parent)
+    except OSError as e:
+        return f"in a folder whose label could not be read ({e})"
+    return "in a folder every task (or any Low program) can write" if ";LW)" in lab else None
+
+
+def close_app_data(wj, home: Path, kit: Path, all_turns: str) -> None:
+    """Close AppData/Local (except what a turn needs), LocalLow and Temp/Low to turns, and the registry's
+    AppDataLow to their writes (app_data_rules). Fails closed like the PRIVATE places: a deny that is not on the
+    folder (or key) itself refuses the turn."""
+    for p, kind, flags, rights in app_data_rules(home, kit):
+        key = ("appdata", _norm(p), kind)
+        if key in _GRANTED or not os.path.isdir(p) or _is_link(p):
+            continue
+        try:
+            wj.add_ace(p, all_turns, rights, deny=kind == "D", flags=flags)
+        except OSError as e:
+            if not any(a.startswith(f"({kind};") for a in wj.explicit_aces(p, all_turns)):
+                raise PermissionError(f"{p} could not be closed to tasks ({e}); the task was not started.")
+            print(f"winturn: changing {p} for tasks was not complete: {e}", file=sys.stderr, flush=True)
+        _GRANTED.add(key)
+    key = ("reg", REG_LOW)
+    if key in _GRANTED:
+        return
+    try:
+        wj.add_ace(REG_LOW, all_turns, REG_WRITE, deny=True, flags="CI", objtype=wj.REGISTRY_KEY)
+    except OSError as e:
+        if getattr(e, "winerror", None) == 2 or (e.args and e.args[0] == 2):
+            _GRANTED.add(key)                       # no AppDataLow key on this account: nothing to close
+            return
+        if not any(a.startswith("(D;") for a in wj.explicit_aces(REG_LOW, all_turns, wj.REGISTRY_KEY)):
+            raise PermissionError(f"the registry's AppDataLow could not be closed to tasks ({e}); the task was not "
+                                  "started.")
+        print(f"winturn: closing the registry's AppDataLow to tasks was not complete: {e}", file=sys.stderr,
+              flush=True)
+    _GRANTED.add(key)
 
 
 class Turn:

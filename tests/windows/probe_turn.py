@@ -3,7 +3,8 @@ try and prints one JSON object. Never imports the toolkit (it must not depend on
 
   python -I probe_turn.py <spec.json>
 spec: {cred_targets: [...], read_refused: [files a task must not read], write_ok: [folders it must write in],
-       write_refused: [folders it must not write in], read_ok: [files it must read]}
+       write_refused: [folders it must not write in], read_ok: [files it must read],
+       reg_write_refused: [HKCU subkeys it must not create a key under]}
 """
 import ctypes
 import json
@@ -52,6 +53,18 @@ def write(folder):
 for k, f in (("read_refused", read), ("read_ok", read), ("write_ok", write), ("write_refused", write)):
     for path in spec.get(k, []):
         R[k][path] = f(path)
+# registry keys under HKCU a task must not write (review r4 MJ2: Software\AppDataLow carries a Low label)
+if spec.get("reg_write_refused"):
+    import winreg
+    R["reg_write_refused"] = {}
+    for sub in spec["reg_write_refused"]:
+        name = sub + "\\probe-%d" % os.getpid()
+        try:
+            winreg.CloseKey(winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, name, 0, winreg.KEY_WRITE))
+            winreg.DeleteKey(winreg.HKEY_CURRENT_USER, name)
+            R["reg_write_refused"][sub] = "WROTE"
+        except OSError as e:
+            R["reg_write_refused"][sub] = "refused %s" % (getattr(e, "winerror", None) or e.errno)
 # a child started with CREATE_BREAKAWAY_FROM_JOB (what libuv's detached spawn does): it may start (the turn's inner
 # job allows it) but must stay in the jail's job, so ending the jail ends it (the test checks the pid afterwards)
 if spec.get("breakaway_sleeper"):

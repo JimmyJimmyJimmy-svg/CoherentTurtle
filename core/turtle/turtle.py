@@ -5360,8 +5360,9 @@ def _win_uninstall(a: list[str]) -> int:
         print(f"turtle: not uninstalled: {' and '.join(dict.fromkeys(busy))} is running. Quit Coherent Turtle (or end "
               "`organism turtle run`), then run this again.", file=sys.stderr)
         return 2
-    home = Path(os.environ.get("USERPROFILE") or Path.home())
-    r = winundo.uninstall(base, winturn.private_dirs(home, True), wj.turn_sid, wj.turns_sid())
+    home = winturn.profile_home()
+    places = winturn.private_dirs(home, True) + [(p, False) for p in winturn.closed_places(home, KIT)]
+    r = winundo.uninstall(base, places, wj.turn_sid, wj.turns_sid(), keys=[winturn.REG_LOW])
     if "--json" in a:
         print(json.dumps(r, indent=1))
     else:

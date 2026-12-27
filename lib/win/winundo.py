@@ -8,7 +8,11 @@ What Turtle adds (core/turtle/winturn.py grants(), lib/win/winjail.py):
                    right after it an explicit deny of every turn (TURNS_SID), and a Low label (ML;OICI;NW;;;LW).
                    Recorded in the turtle's state folder (win-turn-grants.json: {turn SID: {folder: []}}).
   PRIVATE places   an explicit inheritable deny of every turn (TURNS_SID); except libraries and app containers also a
-                   Medium no-read-up label (ML;OICI;NRNW;;;ME).
+                   Medium no-read-up label (ML;OICI;NRNW;;;ME), on a file entry (ML;;NRNW;;;ME).
+  AppData          (winturn.app_data_rules) AppData/Local: an inherit-only deny of every turn; Local/Programs,
+                   Local/Temp (and the kit if it is elsewhere in Local): an explicit read + run allow for every turn;
+                   LocalLow and Temp/Low: an explicit deny of every turn. Registry HKCU/Software/AppDataLow: a deny of
+                   every turn's writes (container-inherit). Found by winturn.closed_places, removed like the others.
 Removal rules (never touch what Turtle did not add):
   - only EXPLICIT entries are removed (inherited ones go with their parent's); only entries naming a SID known to be
     Turtle's: TURNS_SID, every turn SID in a record, the turn SID of every organism with turtle state on this PC;
@@ -26,7 +30,8 @@ import os
 import re
 
 ACE = re.compile(r"\([^()]*\)")
-PRIVATE_LABEL = "(ML;OICI;NRNW;;;ME)"        # winjail.set_private_label
+PRIVATE_LABEL = "(ML;OICI;NRNW;;;ME)"        # winjail.set_private_label (a folder)
+PRIVATE_FILE_LABEL = "(ML;;NRNW;;;ME)"       # winjail.set_private_label (a file: no inherit flags)
 LOW_LABEL = "(ML;OICI;NW;;;LW)"              # winjail.set_low_label (inherit=True)
 _RIGHTS = re.compile(r"[A-Z]{2}")
 
@@ -93,7 +98,7 @@ def label_kind(label_sddl: str) -> str | None:
     if len(aces) != 1:
         return None
     a = _norm_label_ace(aces[0])
-    if a == _norm_label_ace(PRIVATE_LABEL):
+    if a in (_norm_label_ace(PRIVATE_LABEL), _norm_label_ace(PRIVATE_FILE_LABEL)):
         return "private"
     if a == _norm_label_ace(LOW_LABEL):
         return "low"
@@ -182,11 +187,37 @@ SID_RE = re.compile(r"^S-1-9(-\d+){1,8}$")
 RECORD = "win-turn-grants.json"          # core/turtle/winturn.py RECORD
 
 
-def uninstall(state_base, places: list, turn_sid_fn, turns_sid: str, depth: int = 2, cap: int = 5000) -> dict:
+def undo_key(name: str, turns_sid: str) -> dict:
+    """Remove Turtle's explicit entries for every turn (TURNS_SID) from a registry key ("CURRENT_USER\\Software\\...").
+    Only TURNS_SID: Turtle names no other SID on a key."""
+    import winjail as wj
+    out: dict = {"path": "HKEY_" + name, "removed": [], "label": None, "left": []}
+    try:
+        sddl, protected = wj._dacl_sddl(name, wj.REGISTRY_KEY)
+    except OSError as e:
+        if (e.args and e.args[0] == 2) or getattr(e, "winerror", None) == 2:
+            out["skipped"] = "gone"
+        else:
+            out["error"] = str(e)
+        return out
+    try:
+        new, removed, left = plan_dacl(sddl, {turns_sid}, turns_sid)
+        out["left"] = left
+        if new is not None:
+            wj._write_dacl(name, new, protected, wj.REGISTRY_KEY)
+            out["removed"] = removed
+    except (OSError, ValueError) as e:
+        out["error"] = str(e)
+    return out
+
+
+def uninstall(state_base, places: list, turn_sid_fn, turns_sid: str, depth: int = 2, cap: int = 5000,
+              keys: list | tuple = ()) -> dict:
     """Remove every entry and label Turtle added on this PC for this person: first the folders in each organism's
-    record (state_base/<org id>/turtle/win-turn-grants.json), then the PRIVATE places (`places`: [(folder, _)], as
-    winturn.private_dirs gives them) and the folders below them down to `depth` levels (a folder given inside one
-    whose record was lost). Records whose folders were all undone are deleted. Returns what was done."""
+    record (state_base/<org id>/turtle/win-turn-grants.json), then the PRIVATE places and the AppData places
+    (`places`: [(folder, _)], as winturn.private_dirs and closed_places give them) and the folders below them down to
+    `depth` levels (a folder given inside one whose record was lost), then the registry `keys` (winturn.REG_LOW).
+    Records whose folders were all undone are deleted. Returns what was done."""
     import json
     from pathlib import Path
     base = Path(state_base)
@@ -246,4 +277,7 @@ def uninstall(state_base, places: list, turn_sid_fn, turns_sid: str, depth: int 
         for sd in subs:
             res["scanned"] += 1
             note(undo_item(sd, known, turns_sid, {"low"}))
+    for k in keys:
+        res["scanned"] += 1
+        note(undo_key(k, turns_sid))
     return res

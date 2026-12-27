@@ -10,7 +10,8 @@
               Then the real command, as the installer's "Uninstall Coherent Turtle.cmd" runs it. Afterwards no
               Turtle SID and no Turtle label remain on any of them, the folders' other entries (including another
               program's S-1-9 entry) and labels are exactly as before, the junction's target is untouched, and the
-              command said what it removed.
+              command said what it removed. Also (review r4) AppData\\Local's deny, the Programs and Temp allows,
+              LocalLow and Temp\\Low's denies, a history file's label and the registry AppDataLow entry.
 """
 from __future__ import annotations
 
@@ -82,6 +83,8 @@ class Plan(unittest.TestCase):
         self.assertIsNone(U.label_kind("S:(ML;;NW;;;LW)"))                       # not inheritable: not Turtle's
         self.assertIsNone(U.label_kind("S:(ML;OICI;NRNWNX;;;ME)"))
         self.assertIsNone(U.label_kind("S:(ML;OICI;NW;;;HI)"))
+        self.assertEqual(U.label_kind("S:(ML;;NRNW;;;ME)"), "private")             # a file entry's (review r4 m4)
+        self.assertIsNone(U.label_kind("S:(ML;;NR;;;ME)"))
 
     def test_subdirs_never_follow_links(self):
         d = Path(tempfile.mkdtemp())
@@ -126,6 +129,16 @@ class Uninstall(unittest.TestCase):
         self.key.write_text("PRIVATE KEY")
         winjail._write_dacl(str(self.key), "D:(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;OW)", True)   # protected list
         (h / "AppData" / "Roaming" / "sometool").mkdir(parents=True)
+        # review r4: AppData\Local closed except Programs and Temp, LocalLow and Temp\Low write-closed, a history file
+        self.local = h / "AppData" / "Local"
+        for d in ("SomeApp", "Programs/SomeTool", "Temp/Low", "Temp/x"):
+            (self.local / d).mkdir(parents=True)
+        (h / "AppData" / "LocalLow").mkdir()
+        for d in (self.local / "Temp" / "Low", h / "AppData" / "LocalLow"):
+            winjail.set_low_label(d)
+        self.hist = h / ".bash_history"
+        self.hist.write_text("history")
+        winjail._write_dacl(str(self.hist), "D:(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;OW)", True)
         self.root, self.given, self.proj = h / "Turtle", h / "Given", self.docs / "proj"
         self.root2, self.proj2 = h / "Second", self.docs / "proj2"
         self.root3, self.given3, self.target = h / "Third", h / "Given3", h / "JunctionTarget"
@@ -135,7 +148,10 @@ class Uninstall(unittest.TestCase):
         winjail.add_ace(self.docs, OTHER, "FR")
         self.watch = [self.docs, self.docs / "notes.txt", self.ssh, self.ssh / "inner", self.key,
                       h / "AppData" / "Roaming", h / "AppData" / "Roaming" / "sometool", self.root, self.given,
-                      self.proj, self.root2, self.proj2, self.root3, self.target]
+                      self.proj, self.root2, self.proj2, self.root3, self.target, self.local,
+                      self.local / "SomeApp", self.local / "Programs", self.local / "Programs" / "SomeTool",
+                      self.local / "Temp", self.local / "Temp" / "x", self.local / "Temp" / "Low",
+                      h / "AppData" / "LocalLow", self.hist]
         self.before = {str(p): self.state(p) for p in self.watch}
 
     def tearDown(self):
@@ -163,6 +179,12 @@ class Uninstall(unittest.TestCase):
         self.assertTrue(wj.names_sid(self.docs, turns))
         self.assertIn("NR", wj.label_of(self.ssh))
         self.assertIn("NR", wj.label_of(self.key))                  # the label reached the protected key
+        self.assertIn("NR", wj.label_of(self.hist))                 # a file entry's own label
+        for d, kind in ((self.local, "D"), (self.local / "Programs", "A"), (self.local / "Temp", "A"),
+                        (self.local / "Temp" / "Low", "D"), (self.h / "AppData" / "LocalLow", "D")):
+            self.assertTrue([a for a in wj.explicit_aces(d, turns) if a.startswith(f"({kind};")], d)
+        self.assertTrue(wj.names_sid(self.local / "SomeApp", turns))   # inherited from Local
+        reg_closed = wj.names_sid(wt.REG_LOW, turns, wj.REGISTRY_KEY)
         self.assertTrue(wj.names_sid(self.given, wj.turn_sid(o1)))
         self.assertIn("LW", wj.label_of(self.proj))
         self.assertTrue(wj.names_sid(self.proj2, wj.turn_sid(o2)))
@@ -190,15 +212,22 @@ class Uninstall(unittest.TestCase):
         known = {turns, wj.turn_sid(o1), wj.turn_sid(o2), wj.turn_sid(o3)}
         for p in self.watch:
             for sid in known:
-                self.assertFalse(wj.names_sid(p, sid), (str(p), sid))
+                # explicit entries: the test home lies in the runner's Temp, which a real turn earlier in this job may
+                # have opened (r4: AppData\Local closed, Temp read-allowed); what it inherits from there is not this
+                # uninstall's, and the equality with the state before (below) covers inherited entries
+                self.assertFalse(wj.explicit_aces(p, sid), (str(p), sid))
             lab = wj.label_of(p)
             self.assertIsNone(U.label_kind(lab), (str(p), lab))
             self.assertNotIn("NR", lab, str(p))
             self.assertEqual(self.state(p), self.before[str(p)], f"{p}: entries or label changed")
+        # the registry's AppDataLow: Turtle's entry gone, nothing else changed (other gates may have closed it before)
+        if reg_closed:
+            self.assertFalse(wj.explicit_aces(wt.REG_LOW, turns, wj.REGISTRY_KEY))
+            self.assertTrue(any(x["path"].endswith("AppDataLow") for x in res["changed"]), res["changed"])
         # another program's S-1-9 entry: kept, and reported
         self.assertTrue(wj.names_sid(self.docs, OTHER))
-        self.assertTrue(any(os.path.normcase(x["path"]) == os.path.normcase(str(self.docs)) for x in res["left"]),
-                        res["left"])
+        rdocs = os.path.normcase(os.path.realpath(self.docs))
+        self.assertTrue(any(os.path.normcase(os.path.realpath(x["path"])) == rdocs for x in res["left"]), res["left"])
         # the junction: skipped and said; its target untouched (checked above); the record that names it is kept
         self.assertTrue(any(os.path.normcase(x["path"]) == os.path.normcase(str(self.given3))
                             and "link" in x["skipped"] for x in res["skipped"]), res["skipped"])
@@ -206,8 +235,11 @@ class Uninstall(unittest.TestCase):
         self.assertFalse((sd1 / wt.RECORD).exists())                # all its folders undone: record removed
         self.assertEqual(res["errors"], [])
         said = {os.path.normcase(x["path"]) for x in res["changed"]}
-        for p in (self.docs, self.ssh, self.root, self.given, self.proj, self.proj2):
-            self.assertIn(os.path.normcase(str(p)), said)
+        for p in (self.docs, self.ssh, self.root, self.given, self.proj, self.proj2, self.local,
+                  self.local / "Programs", self.local / "Temp", self.local / "Temp" / "Low",
+                  self.h / "AppData" / "LocalLow", self.hist):
+            self.assertIn(os.path.normcase(os.path.realpath(p)), {os.path.normcase(os.path.realpath(x))
+                                                                    for x in said}, p)
         # the words a person reads
         r = subprocess.run(organism(KIT) + ["turtle", "uninstall"], env=env, cwd=str(self.h), capture_output=True,
                            text=True, timeout=600, stdin=subprocess.DEVNULL)

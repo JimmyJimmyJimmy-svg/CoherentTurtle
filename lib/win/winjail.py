@@ -963,9 +963,12 @@ def turns_sid() -> str:
     return winacl.TURNS_SID
 
 
-def _dacl_sddl(path: str) -> tuple[str, bool]:
+FILE_OBJECT, REGISTRY_KEY = 1, 4      # SE_OBJECT_TYPE: a file or folder; a registry key ("CURRENT_USER\\Software\\..")
+
+
+def _dacl_sddl(path: str, objtype: int = FILE_OBJECT) -> tuple[str, bool]:
     psd, pdacl = ctypes.c_void_p(), ctypes.c_void_p()
-    st = GetNamedSecurityInfoW(path, 1, DACL_INFO, None, None, ctypes.byref(pdacl), None, ctypes.byref(psd))
+    st = GetNamedSecurityInfoW(path, objtype, DACL_INFO, None, None, ctypes.byref(pdacl), None, ctypes.byref(psd))
     if st:
         raise OSError(st, f"read access list of {path}", None, st)
     try:
@@ -982,37 +985,48 @@ def _dacl_sddl(path: str) -> tuple[str, bool]:
         LocalFree(psd)
 
 
-def names_sid(path: str | os.PathLike, sid: str) -> bool:
+def names_sid(path: str | os.PathLike, sid: str, objtype: int = FILE_OBJECT) -> bool:
     """True if the item's own access list names sid (explicitly or inherited)."""
-    return f";;;{sid})" in _dacl_sddl(str(path))[0]
+    return f";;;{sid})" in _dacl_sddl(str(path), objtype)[0]
 
 
-def remove_aces(path: str | os.PathLike, sid: str, kind: str | None = None, rights: str | None = None) -> bool:
+def explicit_aces(path: str | os.PathLike, sid: str, objtype: int = FILE_OBJECT) -> list[str]:
+    """The item's EXPLICIT entries naming sid, in list order (SDDL)."""
+    import re
+    return [a for a in re.findall(r"\([^()]*\)", _dacl_sddl(str(path), objtype)[0])
+            if a.endswith(f";;;{sid})") and "ID" not in a.split(";")[1]]
+
+
+def remove_aces(path: str | os.PathLike, sid: str, kind: str | None = None, rights: str | None = None,
+                objtype: int = FILE_OBJECT) -> bool:
     """Remove the EXPLICIT entries naming sid (of kind "A"/"D", or both; with these rights, or any) from an item's
-    list; True if any was."""
+    list; True if any was. Refuses (OSError) a list this simple parser does not fully cover, like add_ace (a
+    conditional entry has nested parentheses: rewriting it would drop or break it; review r4 m9)."""
     import re
     p = str(path)
-    sddl, protected = _dacl_sddl(p)
+    sddl, protected = _dacl_sddl(p, objtype)
     head = sddl[:sddl.find("(")] if "(" in sddl else sddl
     aces = re.findall(r"\([^()]*\)", sddl[len(head):])
+    if "".join(aces) != sddl[len(head):]:
+        raise OSError(f"access list of {p} has entries Turtle cannot edit safely")
     keep = [a for a in aces if not (a.endswith(f";;;{sid})") and "ID" not in a.split(";")[1]
                                     and (kind is None or a[1:].split(";")[0] == kind)
                                     and (rights is None or a.split(";")[2].lower() == rights.lower()))]
     if len(keep) == len(aces):
         return False
-    _write_dacl(p, head + "".join(keep), protected)
+    _write_dacl(p, head + "".join(keep), protected, objtype)
     return True
 
 
-def _write_dacl(p: str, sddl: str, protected: bool) -> None:
+def _write_dacl(p: str, sddl: str, protected: bool, objtype: int = FILE_OBJECT) -> None:
     sd = ctypes.c_void_p()
     if not ConvertSDDL(sddl, 1, ctypes.byref(sd), None):
         raise _err(f"access list for {p}")
     try:
         present, dacl, dflt = wintypes.BOOL(), ctypes.c_void_p(), wintypes.BOOL()
         GetSecurityDescriptorDacl(sd, ctypes.byref(present), ctypes.byref(dacl), ctypes.byref(dflt))
-        st = SetNamedSecurityInfoW(p, 1, DACL_INFO | (PROTECTED_DACL if protected else UNPROTECTED_DACL), None, None,
-                                   dacl, None)
+        st = SetNamedSecurityInfoW(p, objtype, DACL_INFO | (PROTECTED_DACL if protected else UNPROTECTED_DACL), None,
+                                   None, dacl, None)
         if st:
             raise OSError(st, f"write access list of {p}", None, st)
     finally:
@@ -1020,14 +1034,16 @@ def _write_dacl(p: str, sddl: str, protected: bool) -> None:
 
 
 def add_ace(path: str | os.PathLike, sid: str, rights: str, inherit: bool = True, deny: bool = False,
-            after: str | None = None, first: bool = False) -> bool:
+            after: str | None = None, first: bool = False, flags: str | None = None,
+            objtype: int = FILE_OBJECT) -> bool:
     """Add an allow entry for sid through the security API (icacls cannot name an S-1-9 SID). inherit: folders and
-    files below get it too (private items keep their protected lists: they take no inherited entries). The entry goes
-    after the explicit deny entries (canonical order) and the list keeps its protected/unprotected state. Returns
-    False if the list already names sid (nothing written)."""
+    files below get it too (private items keep their protected lists: they take no inherited entries); flags, if
+    given, are the entry's own SDDL flags instead (e.g. "OICIIO": only what is inside, not the item itself; "CI" for
+    a registry key). The entry goes after the explicit deny entries (canonical order) and the list keeps its
+    protected/unprotected state. Returns False if the list already names sid (nothing written)."""
     import re
     p = str(path)
-    sddl, protected = _dacl_sddl(p)
+    sddl, protected = _dacl_sddl(p, objtype)
     kind = "D" if deny else "A"
     # already there: an EXPLICIT entry of the same kind for sid (an inherited one, e.g. a deny from a PRIVATE folder
     # above a folder the person granted, does not count; run 52020270542)
@@ -1050,8 +1066,9 @@ def add_ace(path: str | os.PathLike, sid: str, rights: str, inherit: bool = True
                 break
     elif deny:
         n = 0
-    aces.insert(n, f"({'D' if deny else 'A'};{'OICI' if inherit else ''};{rights};;;{sid})")
-    _write_dacl(p, head + "".join(aces), protected)
+    fl = flags if flags is not None else ("OICI" if inherit else "")
+    aces.insert(n, f"({'D' if deny else 'A'};{fl};{rights};;;{sid})")
+    _write_dacl(p, head + "".join(aces), protected, objtype)
     return True
 
 
@@ -1095,10 +1112,10 @@ def own_sids() -> list[str]:
         winjobs.CloseHandle(tok)
 
 
-def label_of(path: str | os.PathLike) -> str:
+def label_of(path: str | os.PathLike, objtype: int = FILE_OBJECT) -> str:
     """The item's own mandatory label entry in SDDL ('' if none)."""
     psd = ctypes.c_void_p()
-    st = GetNamedSecurityInfoW(str(path), 1, LABEL_INFO, None, None, None, None, ctypes.byref(psd))
+    st = GetNamedSecurityInfoW(str(path), objtype, LABEL_INFO, None, None, None, None, ctypes.byref(psd))
     if st:
         raise OSError(st, f"read label of {path}", None, st)
     try:
@@ -1106,7 +1123,10 @@ def label_of(path: str | os.PathLike) -> str:
         if not SDtoSDDL(psd, 1, LABEL_INFO, ctypes.byref(s), None):
             raise _err("label to text")
         try:
-            return s.value or ""
+            # a SACL with control flags but no entry ("S:AINO_ACCESS_CONTROL", what clearing a label leaves; CI run
+            # 52034841684) has no label: '' as for an item that never had one
+            v = s.value or ""
+            return v if "(" in v else ""
         finally:
             LocalFree(s)
     finally:
@@ -1116,8 +1136,9 @@ def label_of(path: str | os.PathLike) -> str:
 def set_private_label(path: str | os.PathLike) -> None:
     """Medium + NO READ UP + no write up, carried to what is inside: a Low turn can neither read nor write anything
     below. A label travels in the SACL, so it reaches items whose access list is protected (review W4c-3 B2: a deny
-    entry did not, and a turn keeps bypass-traverse)."""
-    _set_label(path, "S:(ML;OICI;NRNW;;;ME)")
+    entry did not, and a turn keeps bypass-traverse). A file (a history file, .netrc) gets the same label without the
+    inherit flags, which only folders carry (review r4 m4)."""
+    _set_label(path, "S:(ML;OICI;NRNW;;;ME)" if os.path.isdir(path) else "S:(ML;;NRNW;;;ME)")
 
 
 def set_medium_label(path: str | os.PathLike) -> None:
@@ -1131,14 +1152,14 @@ def set_low_label(path: str | os.PathLike, inherit: bool = True) -> None:
     _set_label(path, f"S:(ML;{'OICI' if inherit else ''};NW;;;LW)")
 
 
-def _set_label(path, sddl: str) -> None:
+def _set_label(path, sddl: str, objtype: int = FILE_OBJECT) -> None:
     sd = ctypes.c_void_p()
     if not ConvertSDDL(sddl, 1, ctypes.byref(sd), None):
         raise _err("label")
     try:
         present, sacl, dflt = wintypes.BOOL(), ctypes.c_void_p(), wintypes.BOOL()
         GetSecurityDescriptorSacl(sd, ctypes.byref(present), ctypes.byref(sacl), ctypes.byref(dflt))
-        st = SetNamedSecurityInfoW(str(path), 1, LABEL_INFO, None, None, None, sacl)
+        st = SetNamedSecurityInfoW(str(path), objtype, LABEL_INFO, None, None, None, sacl)
         if st:
             raise OSError(st, f"label {path}", None, st)
     finally:

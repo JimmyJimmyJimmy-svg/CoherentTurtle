@@ -89,10 +89,17 @@ def check_grantable(raw: str, org_root: Path | None = None) -> Path:
         raise ValueError(f"{raw} is a file, not a folder; choose the folder that holds it")
     home = HOME.resolve()
     fold = (lambda x: str(x).casefold()) if sys.platform == "darwin" else str     # APFS: names match in any case
+    if os.name == "nt":                                                              # NTFS too
+        fold = (lambda x: os.path.normcase(str(x)))      # noqa: E731
     if r == home:
         raise ValueError("your whole home folder is too much; choose the folder Turtle should work in")
-    if fold(home).startswith(fold(r).rstrip("/") + "/"):
+    if any(fold(a) == fold(r) for a in home.parents):     # by path parts: "/" never matched on Windows (r4 m8)
         raise ValueError(f"{r} holds your whole home folder; choose the folder Turtle should work in")
+    if os.name == "nt":            # the Windows never-grant rules (drives, Windows/program folders, AppData, Start
+        import winturn             # menu, Turtle's own folder), the same the turn's grants apply
+        why = winturn.ungrantable(r, home, Path(__file__).resolve().parents[2])
+        if why:
+            raise ValueError(f"{r} is {why}; Turtle cannot be given it")
     try:
         rel = Path(fold(r)).relative_to(fold(home))
     except ValueError:

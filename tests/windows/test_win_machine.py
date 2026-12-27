@@ -159,8 +159,13 @@ class SelfCheck(unittest.TestCase):
         import winjail as wj
         import winturn
         out = {}
-        for d, _l in winturn.private_dirs(Path(os.environ.get("USERPROFILE") or Path.home()), True):
+        home = winturn.profile_home()
+        for d in [d for d, _l in winturn.private_dirs(home, True)] + winturn.closed_places(home, KIT):
             out[str(d)] = (wj._dacl_sddl(str(d))[0], wj.label_of(d))
+        try:                                    # review r4 MJ2: the registry's AppDataLow is put back too
+            out["HKCU AppDataLow"] = (wj._dacl_sddl(winturn.REG_LOW, wj.REGISTRY_KEY)[0], "")
+        except OSError:
+            pass
         return out
 
     def test_selfcheck_on_this_pc(self):
@@ -176,6 +181,8 @@ class SelfCheck(unittest.TestCase):
         want = {pid for pid, _w, _e in H.PROBES}
         if c.get("documents"):                                   # an account without a Documents folder
             want.discard("documents")
+        if c.get("app_data"):                                    # an account without AppData/Local
+            want.discard("app_data")
         self.assertEqual(set(got), want, c)
         for pid, x in got.items():
             self.assertTrue(x["ok"], (pid, x))

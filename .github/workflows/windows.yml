@@ -276,8 +276,12 @@ jobs:
           "Start menu: $($links -join ', ')"
           if ($links.Count -ne 4) { Write-Error "expected 4 Start menu entries, found $($links.Count)" }
           # the installed toolkit runs from its new place, and so does the app
-          & "$inst\kit\.tools\python\python.exe" -B "$inst\kit\bin\organism.py" machine report
+          $rep = & "$inst\kit\.tools\python\python.exe" -B "$inst\kit\bin\organism.py" machine report | Out-String
           if ($LASTEXITCODE -ne 0) { Write-Error "organism machine report failed from the installed copy" }
+          $rep
+          # the confinement self-check from the installed copy: Turtle's own programs readable by a task although
+          # AppData\Local is closed to tasks (review r4 MJ1: the kit lives in AppData\Local\Programs)
+          if ($rep -notmatch 'Task confinement on this PC[^\n]*PASSED') { Write-Error "the confinement self-check did not pass from the installed copy" }
           $app = Start-Process -FilePath "$inst\CoherentTurtle.exe" -ArgumentList '--sample', "$PWD\win\UiCheck\sample_state.json", '--record', "$env:RUNNER_TEMP\installed-app.jsonl" -PassThru
           Start-Sleep 8
           if ($app.HasExited) { Write-Error "the installed app ended at start (code $($app.ExitCode))" }

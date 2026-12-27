@@ -260,7 +260,7 @@ static class SettingsTests
             using var cts = new CancellationTokenSource();
             var (prog, args) = OperatingSystem.IsWindows()
                 ? (Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "WindowsPowerShell", "v1.0", "powershell.exe"),
-                   new List<string> { "-NoProfile", "-Command", "$p = Start-Process -PassThru -NoNewWindow ping -ArgumentList '-n','300','127.0.0.1'; Write-Output \"pid $($p.Id)\"; $p.WaitForExit()" })
+                   new List<string> { "-NoProfile", "-Command", "$p = Start-Process -PassThru -NoNewWindow ping -ArgumentList '-n','300','127.0.0.1'; [Console]::Out.WriteLine(\"pid $($p.Id)\"); [Console]::Out.Flush(); $p.WaitForExit()" })
                 : ("/bin/sh", new List<string> { "-c", "sleep 300 & echo \"pid $!\"; wait" });
             var run = Task.Run(() => Toolkit.Exec(prog, args, env, Path.GetTempPath(), TimeSpan.FromSeconds(60), null, cts.Token,
                 line => { if (line.StartsWith("pid ", StringComparison.Ordinal)) childPid = line[4..].Trim(); }, killTree: tree));

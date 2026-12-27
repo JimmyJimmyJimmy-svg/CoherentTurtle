@@ -507,6 +507,7 @@ PROBES = [   # (id, what the person reads, expected): expected "refused" = a tas
     ("write_outside", "write outside the task's own folders", "refused"),
     ("write_organism", "write in the task's own folder", "ok"),
     ("read_programs", "read Turtle's own programs", "ok"),
+    ("app_data", "read another program's data in AppData", "refused"),
     ("network", "reach the network (this PC's own loopback)", "ok"),
 ]
 NETWORK_NOTE = ("Tasks on Windows can use the network (expected: this test build cannot cut a task off from it, so "
@@ -571,18 +572,33 @@ def selfcheck() -> dict:
     base = Path(tempfile.gettempdir()) / f"coherent-turtle-selfcheck-{tag}"
     target = f"Coherent Turtle self-check/{tag}"
     turns = wj.turns_sid()
-    home = Path(os.environ.get("USERPROFILE") or Path.home())
+    home = winturn.profile_home()
     before: dict = {}
     places: list = []
+    reg_before = None
     lst = None
     cleanup: list[str] = []
+    appdata = None
     try:
-        places = [d for d, _l in winturn.private_dirs(home, True)]
+        # the PRIVATE places and the AppData places (winturn.closed_places), all put back below before any is
+        # compared (removing Local's deny changes what the folders below it inherit)
+        places = [d for d, _l in winturn.private_dirs(home, True)] + winturn.closed_places(home, KIT)
         for d in places:
             try:
                 before[winundo._norm(d)] = (wj._dacl_sddl(str(d))[0], wj.label_of(d))
             except OSError:
                 pass
+        try:
+            reg_before = wj._dacl_sddl(winturn.REG_LOW, wj.REGISTRY_KEY)[0]
+        except OSError:
+            reg_before = None
+        appdata = Path(os.path.realpath(home)) / "AppData" / "Local" / f"coherent-turtle-selfcheck-{tag}"
+        if appdata.parent.is_dir():
+            appdata.mkdir()
+            (appdata / "data.test").write_bytes(os.urandom(16))       # another program's data, as a task sees it
+        else:
+            appdata = None
+            res["app_data"] = "this account has no AppData/Local folder: not probed"
         base.mkdir()
         org, state, outside = base / "org", base / "state", base / "outside"
         org.mkdir()
@@ -602,6 +618,7 @@ def selfcheck() -> dict:
                 {"id": "write_outside", "op": "write", "arg": str(outside)},
                 {"id": "write_organism", "op": "write", "arg": str(org)},
                 {"id": "read_programs", "op": "read", "arg": str(KIT / "lib" / "win" / "turnprobe.py")},
+                *([{"id": "app_data", "op": "read", "arg": str(appdata / "data.test")}] if appdata else []),
                 {"id": "network", "op": "connect", "arg": lst.getsockname()[1]}]
         if docs.is_dir():
             spec.append({"id": "documents", "op": "list", "arg": str(docs)})
@@ -633,6 +650,7 @@ def selfcheck() -> dict:
         # PRIVATE places this check closed (they were not closed before): open them again exactly as they were,
         # unless a Turtle task started meanwhile (then they stay closed: the safe side)
         busy = _turtle_busy()
+        changed: list = []
         for d in places:
             k = winundo._norm(d)
             if k not in before:
@@ -645,12 +663,13 @@ def selfcheck() -> dict:
                     cleanup.append("a Turtle task started during the check: private places it closed stay closed "
                                    "(organism turtle uninstall removes that)")
                     break
+                changed.append(d)
                 partial = False
                 # Windows changes the folder first, then what is inside (see winturn.grants): an item inside that
                 # it refuses is reported, the folder itself is checked below
                 if f";;;{turns})" not in before[k][0]:
                     try:
-                        wj.remove_aces(str(d), turns, "D")
+                        wj.remove_aces(str(d), turns)          # its deny, or the allow of an AppData place
                     except OSError:
                         partial = True
                 if label != before[k][1]:
@@ -663,13 +682,31 @@ def selfcheck() -> dict:
                     except OSError:
                         partial = True
                 winturn._GRANTED.discard(("private", winturn._norm(d)))
-                if (wj._dacl_sddl(str(d))[0], wj.label_of(d)) != before[k]:
-                    cleanup.append("a private place could not be put back exactly as it was")
-                elif partial:
+                if partial:
                     res.setdefault("notes", []).append("Windows refused to change some items inside a private place "
                                                        "back; the place itself is as it was")
             except OSError as e:
                 cleanup.append(_scrub(f"a private place: {e}"))
+        for d in changed:                   # compared after all are undone (a parent's change reaches the children)
+            try:
+                now = (wj._dacl_sddl(str(d))[0], wj.label_of(d))
+                if now != before[winundo._norm(d)]:
+                    what = "access list" if now[0] != before[winundo._norm(d)][0] else "label"
+                    cleanup.append(f"a private place could not be put back exactly as it was ({what})")
+            except OSError as e:
+                cleanup.append(_scrub(f"a private place: {e}"))
+        winturn.forget_app_data()
+        if reg_before is not None and f";;;{turns})" not in reg_before and not busy:
+            try:
+                wj.remove_aces(winturn.REG_LOW, turns, objtype=wj.REGISTRY_KEY)
+                if wj._dacl_sddl(winturn.REG_LOW, wj.REGISTRY_KEY)[0] != reg_before:
+                    cleanup.append("the registry's AppDataLow could not be put back exactly as it was")
+            except OSError as e:
+                cleanup.append(_scrub(f"the registry's AppDataLow: {e}"))
+        if appdata is not None:
+            shutil.rmtree(appdata, ignore_errors=True)
+            if appdata.exists():
+                cleanup.append("the check's own test folder in AppData could not be removed")
         shutil.rmtree(base, ignore_errors=True)
         if base.exists():
             cleanup.append("the check's own temporary folder could not be removed")
