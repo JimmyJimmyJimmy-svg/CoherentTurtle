@@ -242,7 +242,7 @@ jobs:
     env:
       DOTNET_CLI_TELEMETRY_OPTOUT: "1"
       DOTNET_NOLOGO: "1"
-      TEST_BUILD_LABEL: win-test.1     # the test build's name: <app version>-win-test.N (win/tools/make_package.py)
+      TEST_BUILD_LABEL: win-test.2     # the test build's name: <app version>-win-test.N (win/tools/make_package.py)
     steps:
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@v4

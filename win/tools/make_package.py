@@ -48,7 +48,7 @@ PLACED = {
     "Uninstall Coherent Turtle.cmd": "win/package/Uninstall Coherent Turtle.cmd",
     "Make machine report.cmd": "win/package/Make machine report.cmd",
     "README-BETA.txt": "win/package/README-BETA.txt",
-    "TESTER_CHECKLIST.txt": "docs/windows/TESTER_CHECKLIST_win-test.1.md",
+    "TESTER_CHECKLIST.txt": "docs/windows/TESTER_CHECKLIST_win-test.2.md",
 }
 MANIFEST = "PACKAGE.json"
 TURTLE_NET = "kit/bin/turtle-net.exe"                   # W7: core/mesh/net.py looks for it there

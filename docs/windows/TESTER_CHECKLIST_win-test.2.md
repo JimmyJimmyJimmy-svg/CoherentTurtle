@@ -1,4 +1,4 @@
-COHERENT TURTLE FOR WINDOWS - TESTER CHECKLIST (test build 0.2.1-win-test.1)
+COHERENT TURTLE FOR WINDOWS - TESTER CHECKLIST (test build 0.2.2-win-test.2)
 =============================================================================
 
 Thank you for testing. Your PC is the first real Windows PC Turtle runs on: what you write down tells us how well
@@ -31,7 +31,8 @@ A6. Smart App Control: Windows Security > App & browser control > Smart App Cont
     Evaluation. If it is On, this test build cannot run on this PC: stop here and tell us (please do not turn it off
     just for this test).
 A7. Is your Windows account an administrator? Settings > Accounts > Your info: "Administrator" or "Standard user".
-A8. Do you have a Mac, or another PC with Turtle, to try connecting turtles later? (Optional; not in this build.)
+A8. Do you have a Mac with Coherent Turtle 0.2.2 (or a second PC with this build)? Then you can also do section G,
+    connecting the two turtles. (Optional.)
 
 
 B. INSTALL (10 minutes)
@@ -93,7 +94,7 @@ D2. DO: read it. It should hold no user name, no computer name, no file names an
     anything personal, tell us and do not send it.
     WRITE DOWN: the line "Task confinement on this PC": PASSED or FAILED, and any line marked FAIL. (The report has
     no speed numbers yet: you write down the speed yourself in step E3.)
-D3. DO: keep the file; you send it at the end (step G).
+D3. DO: keep the file; you send it at the end (step H).
 
 
 E. FIRST REAL TASKS (30 to 60 minutes, mostly waiting)
@@ -122,9 +123,9 @@ E5. DO: on a running task click "Stop Task". Then click Pause at the bottom of t
 F. A FEW CHECKS (10 minutes)
 ----------------------------
 F1. DO: open Settings (the "..." More button at the bottom of the window > Settings...) and look through every
-    section. Buttons for things this build does not have (connecting turtles, saving a copy for another PC, your own
-    browser, pictures, updates, Start Fresh, choosing a model file, online models) must say they come in a later
-    test build, not do nothing.
+    section. Buttons for things this build does not have (saving a copy for another PC, your own browser, pictures,
+    updates, Start Fresh, choosing a model file, online models) must say they come in a later test build, or why
+    they are refused on Windows, not do nothing.
     WRITE DOWN: any button that did nothing, or any wording you did not understand.
 F2. DO: open More > Settings... and scroll to the "Safety" section. SEE: under "What tasks can reach on Windows", the same
     sentences as in README-BETA, among them: "Tasks can read your Windows user settings, as tasks on a Mac can read
@@ -142,7 +143,28 @@ F4. DO (optional, at the very end, only if you do not want to keep Turtle): Star
     says the same after the restart, stop and send us the text of that window (Turtle stays installed meanwhile).
 
 
-G. SEND IT BACK
+G. CONNECT WITH A MAC (optional, 20 minutes; needs a Mac with Coherent Turtle 0.2.2 and a second person or device)
+-------------------------------------------------------------------------------------------------------------------
+Both turtles need their model set up (section C). Write down how long each step took and anything that looked odd.
+
+G1. DO (on the PC): click the Mesh button under the turtle's name > "New Connection...". If Turtle asks first, read
+    what connecting means and agree. Click "Join".
+G2. DO (on the Mac): in the Turtle window, the mesh menu > "New Connection..." > "Invite". SEE: a code such as
+    "472-amber-falcon". Type it into the PC's Join box (or send it to yourself) and press Join on the PC.
+    SEE: after a short while the Mac turtle is listed under Mesh on the PC, and the PC turtle on the Mac.
+    WRITE DOWN: how long it took from Join until both showed each other.
+G3. DO (on the PC): Mesh > next to the Mac turtle, "Ping". SEE: a few seconds later, hovering over the Mac turtle's
+    line (or its "..." menu) says "Last answered" with the time.
+G4. DO (on the PC): Mesh > next to the Mac turtle, "Message...". Type a short message and press Send.
+    On the Mac (0.2.2), open Settings > Turtle mesh > the "..." next to the PC turtle > "Send Message..." to read it
+    and answer. SEE: on the PC, the Mesh button shows a number for the new message; open Message... to read it.
+G5. DO (on the PC): Artifacts > a finished file (for example groceries.txt) > "Share" > choose the Mac turtle >
+    read what will be removed from the copy > Send. SEE (on the Mac): Artifacts > "Shared with me" shows it.
+G6. DO (on the Mac): share a file to the PC the same way. SEE (on the PC): Artifacts > the menu > "Shared with me".
+    WRITE DOWN: whether each step worked, how long it took, and what any message said.
+
+
+H. SEND IT BACK
 ---------------
 Send us, in one message (email or chat, the way you got this build):
 1. Your notes for A1-A8 and every step above.

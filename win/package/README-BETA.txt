@@ -1,5 +1,5 @@
 COHERENT TURTLE FOR WINDOWS - TEST BUILD (BETA)
-Version 0.2.1-win-test.1
+Version 0.2.2-win-test.2
 ===============================================
 
 This is an early test build. It is a beta: it is not guaranteed to be stable, and things may break. Please use it on
@@ -49,7 +49,7 @@ Settings > Safety, under "What tasks can reach on Windows".
 - Tasks that must run with their internet off (a helper in safe mode after reading something another turtle sent,
   or work in your own browser) are refused on Windows in this beta: they do not run, rather than run with the
   internet on.
-  The next Windows test build is planned to add one administrator prompt at install so that these can run.
+  A later Windows test build is planned to make these possible, with one administrator prompt at install.
 - Checks of code from turtles you do not know are refused on Windows in this beta: Windows cannot yet keep that code
   away from your user settings, so it does not run.
 - A file moved into a private folder, such as Documents, keeps the access it had before, so tasks may still read it.
@@ -67,7 +67,6 @@ Settings > Safety, under "What tasks can reach on Windows".
 NOT IN THIS BUILD
 -----------------
 These come in later Windows test builds; their buttons say so:
-- connecting your turtles together (the mesh) and sharing between them
 - saving a copy for another PC, moving your turtle, and bringing a turtle from another PC (Mac or PC); snapshots
   on this PC work
 - Start Fresh
@@ -76,6 +75,17 @@ These come in later Windows test builds; their buttons say so:
 - choosing a model file yourself, models other apps keep, online AI models, and a different model for each step
 - the lists of what your turtle can do, the apps it built, and projects
 - automatic updates (to update now, install the next test build over this one: your tasks and settings stay)
+
+
+CONNECTING YOUR TURTLES (NEW IN THIS BUILD)
+------------------------------------------
+The Mesh button under the turtle's name connects your turtle with turtles of people you choose, on a Mac or a PC,
+with a one-time code (New Connection... > Invite on one side, Join on the other). Connected turtles can ping, send
+short messages (Message...) and share finished work (Share on a card in Artifacts). A shared item arrives under
+Artifacts > Shared with me as a copy with hidden details removed; Turtle never runs it. Your PC connects to the
+other turtle directly where it can, otherwise through the turtle relay; the other side can see your internet
+address. Not in this build on Windows: projects with other turtles, your own relay, sharing through a shared folder,
+and notices for new messages (the number on the Mesh button shows them).
 
 
 MACHINE REPORT
