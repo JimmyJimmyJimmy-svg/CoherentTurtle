@@ -874,11 +874,12 @@ if (ww != null)
     Rec("Safety: Dismiss all names how many it dismisses", ById(tw, "safety-dismiss-all").Nm() == "Dismiss all 5 alerts", $"\"{ById(tw, "safety-dismiss-all").Nm()}\"");
 
     // the Windows sentences, under their heading (the README quotes the same words)
-    var sfWinTexts = Enumerable.Range(0, 7).Select(i => Find(tw, $"safety-windows-{i}").Nm()).ToList();
-    bool sfReg = sfWinTexts.Any(t => t.Contains("environment variables") && t.Contains("setx") && t.Contains("recent-documents"));
+    var sfWinTexts = Enumerable.Range(0, 9).Select(i => Find(tw, $"safety-windows-{i}").Nm()).ToList();
+    bool sfReg = sfWinTexts.Any(t => t.Contains("environment variables") && t.Contains("setx") && t.Contains("opened recently"));
     bool sfOffline = sfWinTexts.Any(t => t.Contains("refused on Windows in this beta") && t.Contains("safe mode"));
     bool sfLimits = sfWinTexts.Any(t => t.Contains("FAT or exFAT")) && sfWinTexts.Any(t => t.Contains("moved into a private folder"))
-        && sfWinTexts.Any(t => t.Contains("exact path")) && sfWinTexts.Any(t => t.Contains("reach the internet"));
+        && sfWinTexts.Any(t => t.Contains("exact path")) && sfWinTexts.Any(t => t.Contains("reach the internet"))
+        && sfWinTexts.Any(t => t.Contains("network drive")) && sfWinTexts.Any(t => t.Contains("connect to some other programs"));
     Rec("Safety: \"What tasks can reach on Windows\" says the registry, the refused offline turns and the known limits",
         Find(tw, "safety-windows").Nm() == "What tasks can reach on Windows" && sfReg && sfOffline && sfLimits,
         $"heading \"{Find(tw, "safety-windows").Nm()}\", registry {sfReg}, offline {sfOffline}, limits {sfLimits}");

@@ -1,5 +1,5 @@
-COHERENT TURTLE FOR WINDOWS - TESTER CHECKLIST (test build win-test.1)
-=====================================================================
+COHERENT TURTLE FOR WINDOWS - TESTER CHECKLIST (test build 0.2.1-win-test.1)
+=============================================================================
 
 Thank you for testing. Your PC is the first real Windows PC Turtle runs on: what you write down tells us how well
 Turtle works on PCs like yours. Plan about 2 hours, most of it waiting while Turtle downloads a model or works.
@@ -20,7 +20,8 @@ These are the 8 questions we ask every tester. Write the answers down as step A1
 A1. Windows edition and version: Settings > System > About, under "Windows specifications": for example
     "Windows 11 Pro, 24H2, OS build 26100.2605".
 A2. Graphics card, exactly: Settings > System > About > Device specifications does not show it; open Task Manager
-    (Ctrl + Shift + Esc) > Performance > GPU, the name at the top right (for example "NVIDIA GeForce RTX 4060 Ti").
+    (Ctrl + Shift + Esc) > Performance > GPU, the name at the top right (for example "NVIDIA GeForce RTX 4060 Ti"),
+    and the "Dedicated GPU memory" shown under the graphs (for example 16.0 GB).
     If there are two GPUs (GPU 0 and GPU 1), write down both: your PC also has built-in graphics.
 A3. Graphics driver version: in Task Manager > Performance > GPU, "Driver version" (also shown in NVIDIA App, AMD
     Software or Intel Arc Control).
@@ -36,7 +37,8 @@ A8. Do you have a Mac, or another PC with Turtle, to try connecting turtles late
 B. INSTALL (10 minutes)
 -----------------------
 B1. DO: right-click the zip file > Extract All > Extract. Open the extracted folder.
-    SEE: "Install Coherent Turtle", "README-BETA.txt", "TESTER_CHECKLIST.txt" and a folder "Coherent Turtle".
+    SEE: "Install Coherent Turtle", "README-BETA", "TESTER_CHECKLIST" and a folder "Coherent Turtle" (Windows may
+    show the names with ".txt" or ".cmd" at the end; both are fine).
     WRITE DOWN: anything Windows said while extracting.
 
 B2. DO: double-click "Install Coherent Turtle".
@@ -54,34 +56,40 @@ B4. DO: open the Start menu > All apps > "Coherent Turtle" folder.
 
 C. SETUP (20 to 60 minutes, mostly the download)
 ------------------------------------------------
-C1. DO: in the Turtle window, start setup.
-    SEE: before anything is downloaded, Turtle checks your PC and gives an honest verdict, one of: works well /
-    works, but slowly / will not give good results, with the reason. Most PC types say "not yet tested": that is
-    expected, your PC is how we test them.
-    WRITE DOWN: the verdict, word for word, and what it says about your graphics card and memory.
+C1. SEE: the Welcome page in the Turtle window. Before anything is downloaded, Turtle checks your PC; the box
+    "This PC: ..." gives the verdict with its reason. In this build most Windows PCs say "Not yet tested": that is
+    expected, your PC is how we test them. A PC with little memory and no graphics card Turtle can use says "Will not
+    give good results". If it says "Fix this first", it names a driver to install: install it, click Check Again, and
+    write that down too.
+    WRITE DOWN: the verdict, word for word, and what it says about your graphics card and memory. Then click
+    Continue (or "Continue Anyway").
 
-C2. DO: look at the model Turtle suggests for your PC, and choose it (or another if you prefer).
-    WRITE DOWN: which model it suggested and which one you chose, and its size.
+C2. DO: look at the model under "Recommended for this PC" and click "Download and Use" (or click "Show Other Models
+    That Fit This PC" and pick another).
+    WRITE DOWN: which model it suggested, which one you chose, and its download size.
 
 C3. DO: let the download and the first start of the model finish.
     SEE: progress with a percentage, never a spinner with no information for minutes.
     WRITE DOWN: how long the download took, how long "loading the model" took, and any step that looked stuck
     (with a screenshot).
 
-C4. SEE: setup ends, the window shows Turtle is ready. A small turtle sits near the clock (click ^ if you do not
-    see it; Windows sometimes hides new icons there).
+C4. SEE: "Almost done": you may give your turtle a name, and choose whether it starts when you sign in (leave that
+    on for step F3). Click Finish. Then "<name> is ready": click "Open <name>". A small turtle sits in the taskbar
+    near the clock (click ^ if you do not see it; Windows puts new icons there).
     WRITE DOWN: anything confusing in setup, in your own words.
 
 
 D. THE MACHINE REPORT (5 minutes)
 ---------------------------------
-D1. DO: in Turtle: Settings > About this PC > Make report. (If that is not there, or the app does not start:
-    Start menu > Coherent Turtle > "Make machine report".)
-    SEE: a report in plain words. It ends with the check that Turtle's task protection works on your account.
-    The Start menu way saves "Coherent Turtle machine report.txt" on your Desktop and opens it in Notepad.
-D2. DO: read it. It must hold no user name, no computer name, no file names and no serial numbers. If you see
+D1. DO: Start menu > All apps > Coherent Turtle > "Make machine report". A black window says "Making the machine
+    report"; wait (up to a few minutes).
+    SEE: Notepad opens "Coherent Turtle machine report.txt" (also saved on your Desktop). It starts with the verdict
+    for your PC and ends with "Task confinement on this PC": the check that Turtle's task protection works on your
+    account. Press a key to close the black window.
+D2. DO: read it. It should hold no user name, no computer name, no file names and no serial numbers. If you see
     anything personal, tell us and do not send it.
-    WRITE DOWN: the protection check's result (passed / failed) and the speed numbers if it shows them.
+    WRITE DOWN: the line "Task confinement on this PC": PASSED or FAILED, and any line marked FAIL. (The report has
+    no speed numbers yet: you write down the speed yourself in step E3.)
 D3. DO: keep the file; you send it at the end (step G).
 
 
@@ -103,32 +111,37 @@ E4. DO: send a small real task of your own, something you would actually use (fo
     website about my favourite recipe" or "Sort the lines of this list ..."). Let it finish.
     WRITE DOWN: the task, how long it took, and whether the result was good: good / usable with fixes / poor.
 
-E5. DO: click Stop on a running task, and Pause and Resume in Turtle.
+E5. DO: on a running task click "Stop Task". Then click Pause at the bottom of the window, and Resume.
     SEE: each does what it says within a few seconds.
     WRITE DOWN: anything that did not.
 
 
 F. A FEW CHECKS (10 minutes)
 ----------------------------
-F1. DO: Settings: look through every section. Buttons for things this build does not have (connecting turtles,
-    backups, your own browser, pictures, updates) must say they come in a later test build, not do nothing.
+F1. DO: open Settings (the "..." More button at the bottom of the window > Settings...) and look through every
+    section. Buttons for things this build does not have (connecting turtles, saving a copy for another PC, your own
+    browser, pictures, updates, Start Fresh, choosing a model file, online models) must say they come in a later
+    test build, not do nothing.
     WRITE DOWN: any button that did nothing, or any wording you did not understand.
-F2. DO: open Safety. SEE: a plain sentence that tasks on Windows can read environment variables and your recent
-    documents list. WRITE DOWN: whether it was clear to you.
-F3. DO: restart the PC (if "Start at sign-in" is on in Settings). SEE: the turtle is back near the clock after you
-    sign in. WRITE DOWN: whether it came back.
+F2. DO: click the "Safety" button under your turtle's name. SEE: under "What tasks can reach on Windows", the same
+    sentences as in README-BETA, among them: "Tasks can read your Windows user settings, as tasks on a Mac can read
+    your shell settings: your environment variables (also keys set with setx), the lists of files and folders you
+    opened recently, and settings other programs keep there, which for a few programs include saved passwords."
+    WRITE DOWN: whether each sentence was clear to you.
+F3. DO: if "Start <name> when I sign in" is on (Settings > Background), restart the PC. SEE: the turtle is back near
+    the clock after you sign in. WRITE DOWN: whether it came back.
 F4. DO (optional, at the very end, only if you do not want to keep Turtle): Start menu > Coherent Turtle >
     "Uninstall Coherent Turtle". SEE: it asks before removing anything, asks before deleting the downloaded models,
     and never deletes your Turtle folder unless you type DELETE. WRITE DOWN: anything left behind (Start menu entry,
-    the turtle near the clock, the folder AppData\Local\Programs\Coherent Turtle).
+    the turtle near the clock, the folder Coherent Turtle in %LOCALAPPDATA%\Programs). To check the folder: type
+    %LOCALAPPDATA%\Programs in the File Explorer address bar and press Enter.
 
 
 G. SEND IT BACK
 ---------------
 Send us, in one message (email or chat, the way you got this build):
 1. Your notes for A1-A8 and every step above.
-2. The machine report file ("Coherent Turtle machine report.txt" from your Desktop, or the text from Settings >
-   About this PC).
+2. The machine report file ("Coherent Turtle machine report.txt" from your Desktop).
 3. Screenshots of anything that went wrong.
 4. If Turtle crashed: the file AppData\Local\Coherent Turtle\logs\crash.log in your user folder, if it exists
    (type %LOCALAPPDATA%\Coherent Turtle\logs in the File Explorer address bar to find it). It may show your

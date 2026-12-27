@@ -7,7 +7,7 @@
   "git-copy": "a file `dotnet publish` copies from the repository (`from`, {name} = the file's own name): equal to the tracked file and to the published file",
   "make_ico": "built by win/tools/make_ico.py from `from` (tracked PNGs): rebuilt by the gate and compared",
   "build": "built by `dotnet publish win/CoherentTurtle` at the package's commit in this job: equal to the published file",
-  "nuget": "equal to the published file and to a file of a NuGet package restored for this build (id, version, NuGet's contentHash recorded) or of an SDK pack of the pinned .NET SDK",
+  "nuget": "equal to the published file and to a file of a NuGet package restored for this build (id, version, NuGet's contentHash recorded), to a member of an archive inside such a package that the build unpacks (package_provenance.py NESTED: the Windows App SDK framework MSIX; archive path and member recorded), or to a file of an SDK pack of the pinned .NET SDK",
   "manifest": "PACKAGE.json itself: lists exactly the other files with their sha256"
  },
  "entries": [
@@ -68,7 +68,7 @@
   {"path": "TurtleCore.dll", "check": "build", "authority": "owner", "source": "plan section 3 W6 (TurtleCore: the app's decisions, shared parity cases with the Mac)", "why": "the app's decisions"},
   {"path": "TurtleCore.pdb", "check": "build", "authority": "function", "source": "dotnet publish default", "why": "readable crash reports from testers"},
   {"path": "*", "check": "nuget", "authority": "function",
-   "source": "win/CoherentTurtle/CoherentTurtle.csproj: SelfContained + WindowsAppSDKSelfContained (unpackaged, no admin: owner D5 withdrawn, plan section 10); Microsoft.WindowsAppSDK 1.8.260921001, System.Drawing.Common 10.0.16, .NET SDK 10.0.405 (windows.yml)",
+   "source": "win/CoherentTurtle/CoherentTurtle.csproj: SelfContained + WindowsAppSDKSelfContained (unpackaged, no admin: owner D5 withdrawn, plan section 10); Microsoft.WindowsAppSDK 1.8.260921001, System.Drawing.Common 10.0.16, .NET SDK 10.0.405 (windows.yml); the Windows App SDK runtime files (e.g. Microsoft.UI.winmd, Microsoft.Internal.FrameworkUdk.dll, WindowsAppRuntime.*) come from tools/MSIX/win10-x64/Microsoft.WindowsAppRuntime.1.8.msix in Microsoft.WindowsAppSDK.Runtime, which Microsoft.WindowsAppSDK.Base's SelfContained.targets unzips into the app",
    "why": "the .NET runtime and the Windows App SDK the app runs on, so the PC needs nothing installed"}
  ]
 }

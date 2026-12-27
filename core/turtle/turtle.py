@@ -5341,31 +5341,96 @@ def main(argv: list[str]) -> int:
     return 2
 
 
+def _win_end(pid: int) -> None:
+    """End a process and, if it leads a Turtle process group (started with start_new_session: lib/win winjobs), every
+    process in that group."""
+    try:
+        if proc.pgid(pid) == pid:
+            os.killpg(pid, signal.SIGKILL)
+            return
+    except OSError:
+        pass
+    try:
+        os.kill(pid, signal.SIGKILL)
+    except OSError:
+        pass
+
+
+def _win_stop_all(base: Path) -> list[int]:
+    """Stop Turtle on this PC before its access entries are removed (review B1: a loop left running would close the
+    private places again, and keeps its own memory of what it closed): the app of this install (it restarts the
+    loop), every organism's loop (the holder of its loop.lock, or its heartbeat's pid, when it is `turtle run`) and
+    every task (a process carrying the turn marker; ending a turn's runner also ends its jail). Returns the pids
+    ended."""
+    import winundo
+    me = os.getpid()
+    ended: list[int] = []
+    app = os.path.normcase(str(KIT.parent / "CoherentTurtle.exe"))
+    for n in proc.pids():
+        if n != me and os.path.normcase(proc.exe(n) or "") == app:
+            _win_end(n)
+            ended.append(n)
+    if base.is_dir():
+        for d in base.iterdir():
+            lock = d / "turtle" / "loop.lock"
+            if not d.is_dir() or not slotmod.flock_held(lock):
+                continue
+            cand = set(_fd_holders(lock))
+            hb = rj(d / "turtle" / "heartbeat.json", {})
+            if isinstance(hb.get("pid"), int):
+                cand.add(hb["pid"])
+            for n in sorted(cand):
+                av = proc.argv(n) or []
+                if n == me or "turtle" not in av or "run" not in av:      # only `organism turtle run` itself
+                    continue
+                _win_end(n)
+                ended.append(n)
+    for n in winundo.task_pids():
+        _win_end(n)
+        ended.append(n)
+    return ended
+
+
 def _win_uninstall(a: list[str]) -> int:
-    """`organism turtle uninstall` on Windows (plan W9; lib/win/winundo.py): refuse while Turtle runs (a running loop
-    would keep its own memory of what it closed and could start a task with the private places open again), then
-    remove what Turtle added, from its records and by scanning the PRIVATE places, and say what was removed."""
+    """`organism turtle uninstall` on Windows (plan W9; lib/win/winundo.py). Needs no organism. First stops every
+    Turtle loop and task on this PC (review B1), then puts back what an unfinished machine-report self-check changed
+    (review M3), then removes what Turtle added, from its records and by scanning the PRIVATE places and the Turtle
+    folders (%USERPROFILE%\\Turtle*, and each --org <folder>), and says what was removed. Exit 0 = everything Turtle
+    added is gone; 1 = something could not be removed (listed); 2 = Turtle could not be stopped (nothing removed)."""
     import winturn
     import winjail as wj
     import winundo
     base = slotmod.state_base()
-    busy = []
-    if base.is_dir():
-        for d in base.iterdir():
-            if d.is_dir() and slotmod.flock_held(d / "turtle" / "loop.lock"):
-                busy.append("a Turtle loop")
-    me = os.getpid()
-    for n in proc.pids():
-        if n != me and f"{slotmod.MARK}=".encode() in (proc.environ(n) or b""):
-            busy.append("a Turtle task")
-            break
+    busy = winundo.running(base)
+    ended: list[int] = []
+    t_end = time.time() + 30
+    while busy and time.time() < t_end:
+        ended += _win_stop_all(base)
+        time.sleep(1)
+        busy = winundo.running(base)
     if busy:
-        print(f"turtle: not uninstalled: {' and '.join(dict.fromkeys(busy))} is running. Quit Coherent Turtle (or end "
-              "`organism turtle run`), then run this again.", file=sys.stderr)
+        print(f"turtle: not uninstalled: {' and '.join(dict.fromkeys(busy))} is still running and could not be "
+              "stopped. Quit Coherent Turtle (or end `organism turtle run`), then run this again.", file=sys.stderr)
         return 2
+    if ended:
+        print(f"turtle: stopped Turtle first ({len(set(ended))} program{'s' if len(set(ended)) != 1 else ''})")
+    turns = wj.turns_sid()
+    replay = winundo.replay_selfcheck(base, turns)
     home = winturn.profile_home()
     places = winturn.private_dirs(home, True) + [(p, False) for p in winturn.closed_places(home, KIT)]
-    r = winundo.uninstall(base, places, wj.turn_sid, wj.turns_sid(), keys=[winturn.REG_LOW])
+    roots = sorted(x for x in home.glob("Turtle*") if x.is_dir() and not winundo.is_link(x))
+    roots += [Path(a[i + 1]) for i, x in enumerate(a) if x == "--org" and i + 1 < len(a)]
+    r = winundo.uninstall(base, places, wj.turn_sid, turns, keys=[winturn.REG_LOW], roots=roots)
+    # what could not be removed: errors, items behind a link (their record is kept), the self-check's leftovers,
+    # and a loop that started again meanwhile (it would close the private places again)
+    left = [f"{c['path']}: {c['error']}" for c in r["errors"]]
+    left += [f"{c['path']}: {c['skipped']}" for c in r["skipped"]]
+    left += [f"machine-report check: {x}" for x in (replay or {}).get("problems", [])]
+    again = winundo.running(base)
+    if again:
+        left.append(f"{' and '.join(dict.fromkeys(again))} started again during uninstall; run this again after "
+                    "quitting Coherent Turtle")
+    r["not_removed"] = left
     if "--json" in a:
         print(json.dumps(r, indent=1))
     else:
@@ -5373,18 +5438,16 @@ def _win_uninstall(a: list[str]) -> int:
             what = [f"{len(c['removed'])} access entr{'y' if len(c['removed']) == 1 else 'ies'}"] if c["removed"] else []
             what += [f"its {c['label']} label"] if c["label"] else []
             print(f"turtle: removed {' and '.join(what)} from {c['path']}")
-        for c in r["skipped"]:
-            print(f"turtle: left {c['path']} alone: {c['skipped']}")
         for c in r["left"]:
             print(f"turtle: {c['path']} has {len(c['entries'])} entr{'y' if len(c['entries']) == 1 else 'ies'} for an id "
                   "Turtle does not recognise as its own; not changed")
-        for c in r["errors"]:
-            print(f"turtle: could not change {c['path']}: {c['error']}", file=sys.stderr)
         if r["capped"]:
             print("turtle: very many folders inside your private places: the deepest were not scanned")
         print(f"turtle: uninstall done: {len(r['changed'])} folder(s) changed, {r['scanned']} private place(s) and "
-              f"folders in them checked{', ' + str(len(r['errors'])) + ' could not be changed' if r['errors'] else ''}.")
-    return 1 if r["errors"] else 0
+              f"folders in them checked{', ' + str(len(left)) + ' could not be removed' if left else ''}.")
+    for x in left:
+        print(f"turtle: NOT removed: {x}", file=sys.stderr)
+    return 1 if left else 0
 
 
 if __name__ == "__main__":

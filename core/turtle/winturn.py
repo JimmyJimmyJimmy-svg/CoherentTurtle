@@ -46,6 +46,7 @@ if str(WIN) not in sys.path:
     sys.path.append(str(WIN))
 
 _GRANTED: set = set()          # (path, sid) done by this process: each access list is read once per folder per loop
+_NO_REPLAY = False             # set by the machine report's self-check while it runs (its own journal is not replayed)
 
 NET_LOCKED_REFUSAL = ("Not started: this task must run offline (safe mode or your own browser), and this Windows beta "
                       "cannot turn a task's internet off yet. Clear safe mode in Safety, or run it on a Mac.")
@@ -214,7 +215,8 @@ def ungrantable(p: Path, home: Path, kit: Path) -> str | None:
 
 def _load(rec: Path) -> dict:
     try:
-        return json.loads(rec.read_text(encoding="utf-8"))
+        v = json.loads(rec.read_text(encoding="utf-8"))
+        return v if isinstance(v, dict) else {}
     except (OSError, ValueError):
         return {}
 
@@ -257,12 +259,41 @@ def grants(wj, org_id: str, root: Path, kit: Path, folders: list[str], home: Pat
         if (d, _lab) not in privs:
             _put_allow_first(wj, d, ts, all_turns)  # a PRIVATE place the person gave: its old deny must not come first
     rec_path = Path(state_dir) / RECORD if state_dir else None
+    if rec_path and not _NO_REPLAY:
+        _replay_selfcheck(wj, Path(state_dir), all_turns)
+    import winundo
     rec = _load(rec_path) if rec_path else {}
     old = rec.get(ts, {})
+    old = old if isinstance(old, dict) else {}
     now: dict = {}
     for g in given:
         key = _norm(g)
-        now[key] = []
+        flags = [x for x in old.get(key) or [] if isinstance(x, str)] if isinstance(old.get(key), list) else []
+        if key not in _GRANTED and key not in old and "had_low" not in flags and _own_low(wj, g) \
+                and not wj.explicit_aces(g, all_turns):
+            flags.append("had_low")         # its own Low label before Turtle ever opened it: uninstall keeps it (m3)
+        now[key] = flags
+    revoke = [k for k in old if k not in now and os.path.isdir(k) and not _is_link(k)
+              and _norm(os.path.realpath(k)) == k]
+    priv_rec = rec.get("_private") if isinstance(rec.get("_private"), dict) else {}
+    for d, secret in privs:
+        k = _norm(d)
+        if ("private", k) in _GRANTED or k in priv_rec:
+            continue
+        had = (secret and not wj.explicit_aces(d, all_turns)
+               and winundo.label_kind(wj.label_of(d)) == "private")
+        priv_rec[k] = ["had_label"] if had else []
+    if rec_path:
+        # the record first, as intent (review M5): a grant refused half-way, or this process killed, still leaves
+        # every folder Turtle is about to change in the record, so uninstall undoes it (fail closed)
+        rec[ts] = {**old, **now}
+        rec["_private"] = priv_rec
+        if revoke:
+            rv = rec.get("_revoked") if isinstance(rec.get("_revoked"), dict) else {}
+            rec["_revoked"] = {**rv, **{k: [] for k in revoke}}
+        winundo.write_durable(rec_path, rec)
+    for g in given:
+        key = _norm(g)
         if key in _GRANTED:
             continue
         wj.add_ace(g, ts, wj.MODIFY)
@@ -301,11 +332,34 @@ def grants(wj, org_id: str, root: Path, kit: Path, folders: list[str], home: Pat
         _GRANTED.add(key)
     if rec_path:
         rec[ts] = now
-        tmp = rec_path.with_name(rec_path.name + ".tmp")
-        tmp.write_text(json.dumps(rec), encoding="utf-8")
-        os.replace(tmp, rec_path)
+        winundo.write_durable(rec_path, rec)
     close_app_data(wj, home, kit, all_turns)        # after the record: a refusal here never loses a grant made above
     return ts, all_turns
+
+
+def _own_low(wj, p) -> bool:
+    """The item's own (explicit, not inherited) label is a Low one."""
+    import re
+    return any(a.endswith(";;;LW)") and "ID" not in a.split(";")[1]
+               for a in re.findall(r"\([^()]*\)", wj.label_of(p) or ""))
+
+
+def _replay_selfcheck(wj, state_dir: Path, all_turns: str) -> None:
+    """A machine-report self-check that was killed left its undo journal (lib/win/winundo.py JOURNAL): put the places
+    it changed back before this turn closes them itself (review M3). Not while another organism's loop runs: its
+    turns may rely on what is closed now (then it is left for the self-check or uninstall)."""
+    import winundo
+    base = Path(state_dir).parent.parent             # state_base()/<org id>/turtle
+    if not winundo.journal_path(base).is_file():
+        return
+    if winundo.running(base, exclude_state=state_dir, tasks=False):
+        return
+    r = winundo.replay_selfcheck(base, all_turns)
+    for k in [k for k in _GRANTED if isinstance(k, tuple)]:
+        _GRANTED.discard(k)                         # what it opened again is closed again below
+    for x in (r or {}).get("problems", []):
+        print(f"winturn: putting back what an unfinished machine-report check changed: {x}", file=sys.stderr,
+              flush=True)
 
 
 def forget_app_data() -> None:

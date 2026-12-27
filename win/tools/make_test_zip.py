@@ -3,12 +3,15 @@ GitHub (one read-only token) and writes two files into a folder on this machine.
 
   GITHUB_TOKEN=<read-only token> python3 -I win/tools/make_test_zip.py --repo OWNER/NAME --run <windows run id> --out DIR
   GITHUB_TOKEN=... python3 -I win/tools/make_test_zip.py --repo OWNER/NAME --commit <sha> --out DIR   (newest green run)
-  python3 -I win/tools/make_test_zip.py --artifact-zip <downloaded windows-test-build.zip> --out DIR    (no network)
-  python win/tools/make_test_zip.py --package-dir <install folder> --out DIR    (CI: the same zip, to test unzip+install)
+  python3 -I win/tools/make_test_zip.py --unchecked --artifact-zip <downloaded windows-test-build.zip> --out DIR
+  python win/tools/make_test_zip.py --unchecked --package-dir <install folder> --out DIR    (CI: unzip+install test)
 
-Refuses unless the run's `app` job succeeded (its provenance gate and install test passed). The artifact
-`windows-test-build` is downloaded and unpacked into a new empty folder (nothing in it is run); every file is checked
-against its PACKAGE.json (exact file list + sha256, the run's commit). Then it writes into DIR:
+A tester zip comes only from a GREEN run (review M6): a completed `windows` run of a push to branch win-022 whose
+`app` job (build, UI check, provenance gate, install test) AND `baseline` job succeeded for that same commit, with the
+baseline's "Windows gates" step (every tests/windows/test_*.py) and "W3 confine attack (gate)" step green. The artifact
+`windows-test-build` of that run is downloaded and unpacked into a new empty folder (nothing in it is run); every file
+is checked against its PACKAGE.json (exact file list + sha256, the run's commit). --artifact-zip and --package-dir
+check no run, so they need --unchecked, and their zip is named ...-UNCHECKED.zip (never for testers). Writes into DIR:
 
   CoherentTurtle-<version>-x64.zip   Install Coherent Turtle.cmd, README-BETA.txt, TESTER_CHECKLIST.txt at the top,
                                      the install folder as "Coherent Turtle/" (version from PACKAGE.json, e.g.
@@ -34,6 +37,10 @@ from pathlib import Path, PurePosixPath
 
 ARTIFACT = "windows-test-build"
 WORKFLOW = "windows"
+BRANCH = "win-022"                       # the Windows work branch (windows.yml: on push)
+JOBS = ("app", "baseline")              # both must be green for the run's commit
+GATE_STEPS = {"baseline": ("Windows gates", "W3 confine attack (gate)")}    # step names start with these; must pass
+UNCHECKED = "-UNCHECKED"
 TOP = "Coherent Turtle"
 # zip root -> the file of the install folder it is a copy of
 AT_TOP = {"Install Coherent Turtle.cmd": "setup/Install Coherent Turtle.cmd",
@@ -74,33 +81,77 @@ class GitHub:
             shutil.copyfileobj(r, out, 1 << 20)
 
 
+def run_problems(run: dict, jobs: list[dict]) -> list[str]:
+    """Why this run may not give a tester zip (empty: it may). Pure: run and jobs as GitHub's REST API returns them."""
+    bad = []
+    if run.get("name") != WORKFLOW:
+        bad.append(f"it is a {run.get('name')!r} run, not {WORKFLOW}")
+    if run.get("event") != "push":
+        bad.append(f"it was started by {run.get('event')!r}, not by a push")
+    if run.get("head_branch") != BRANCH:
+        bad.append(f"it ran on branch {run.get('head_branch')!r}, not {BRANCH}")
+    if run.get("status") != "completed":
+        bad.append(f"it has not finished (status {run.get('status')!r})")
+    sha = run.get("head_sha")
+    for name in JOBS:
+        js = [j for j in jobs if j.get("name") == name]
+        if len(js) != 1:
+            bad.append(f"it has {len(js)} {name!r} jobs (expected 1)")
+            continue
+        j = js[0]
+        if j.get("conclusion") != "success":
+            bad.append(f"its {name} job did not succeed ({j.get('conclusion')})")
+        if j.get("head_sha") != sha:
+            bad.append(f"its {name} job built {j.get('head_sha')}, not the run's commit {sha}")
+        steps = j.get("steps") or []
+        for want in GATE_STEPS.get(name, ()):
+            st = [x for x in steps if str(x.get("name", "")).startswith(want)]
+            if len(st) != 1 or st[0].get("conclusion") != "success":
+                bad.append(f"its {name} job's step {want!r} did not pass "
+                           f"({st[0].get('conclusion') if len(st) == 1 else f'{len(st)} such steps'})")
+    return bad
+
+
+def jobs_of(gh: GitHub, run: dict) -> list[dict]:
+    return gh.get(f"/actions/runs/{int(run['id'])}/jobs?filter=latest&per_page=100")["jobs"]
+
+
 def find_run(gh: GitHub, run: str | None, commit: str | None) -> dict:
     if run:
-        return gh.get(f"/actions/runs/{int(run)}")
+        r = gh.get(f"/actions/runs/{int(run)}")
+        bad = run_problems(r, jobs_of(gh, r))
+        if bad:
+            raise SystemExit(f"run {r.get('id')} is not a green {BRANCH} build, no test zip from it: " + "; ".join(bad))
+        return r
     if not re.fullmatch(r"[0-9a-f]{7,40}", commit or ""):
         raise SystemExit("--commit must be a commit sha")
-    runs = gh.get(f"/actions/runs?head_sha={commit}&per_page=50")["workflow_runs"] if len(commit) == 40 else \
-        gh.get("/actions/runs?per_page=50")["workflow_runs"]
-    runs = [r for r in runs if r["name"] == WORKFLOW and r["head_sha"].startswith(commit)]
+    q = f"/actions/runs?branch={BRANCH}&event=push&status=completed&per_page=100"
+    runs = gh.get(q + (f"&head_sha={commit}" if len(commit) == 40 else ""))["workflow_runs"]
+    runs = [r for r in runs if r.get("name") == WORKFLOW and r.get("head_sha", "").startswith(commit)]
     if not runs:
-        raise SystemExit(f"no {WORKFLOW} run for commit {commit}")
-    return sorted(runs, key=lambda r: r["created_at"])[-1]
+        raise SystemExit(f"no finished {WORKFLOW} run of a push to {BRANCH} for commit {commit}")
+    why = []
+    for r in sorted(runs, key=lambda r: r["created_at"], reverse=True):      # the newest green one
+        bad = run_problems(r, jobs_of(gh, r))
+        if not bad:
+            return r
+        why.append(f"run {r['id']}: " + "; ".join(bad))
+    raise SystemExit(f"no green {WORKFLOW} run for commit {commit}: " + " | ".join(why))
 
 
 def fetch_artifact(gh: GitHub, run: dict, dest: Path) -> None:
-    if run.get("name") != WORKFLOW:
-        raise SystemExit(f"run {run['id']} is a {run.get('name')} run, not {WORKFLOW}")
-    jobs = gh.get(f"/actions/runs/{run['id']}/jobs?per_page=100")["jobs"]
-    app = [j for j in jobs if j["name"] == "app"]
-    if not app or app[0]["conclusion"] != "success":
-        raise SystemExit(f"run {run['id']}: the app job did not succeed "
-                         f"({app[0]['conclusion'] if app else 'no app job'}); no test zip from a red build")
+    bad = run_problems(run, jobs_of(gh, run))         # again, right before the download
+    if bad:
+        raise SystemExit(f"run {run['id']}: no test zip from it: " + "; ".join(bad))
     arts = gh.get(f"/actions/runs/{run['id']}/artifacts?per_page=100")["artifacts"]
     a = next((x for x in arts if x["name"] == ARTIFACT), None)
     if not a:
         raise SystemExit(f"run {run['id']} has no {ARTIFACT} artifact")
     if a.get("expired"):
         raise SystemExit(f"run {run['id']}: the {ARTIFACT} artifact has expired")
+    wr = a.get("workflow_run") or {}
+    if wr.get("head_sha") not in (None, run["head_sha"]):
+        raise SystemExit(f"run {run['id']}: the {ARTIFACT} artifact is from commit {wr.get('head_sha')}")
     print(f"downloading {ARTIFACT} of run {run['id']} ({a['size_in_bytes'] / 1e6:.0f} MB, commit {run['head_sha'][:12]})")
     gh.download(a["archive_download_url"], dest)
 
@@ -160,8 +211,8 @@ def verify(pkg: Path, commit: str | None) -> dict:
     return man
 
 
-def write_zip(pkg: Path, man: dict, out_dir: Path) -> tuple[Path, str]:
-    name = f"CoherentTurtle-{man['version']}-x64.zip"
+def write_zip(pkg: Path, man: dict, out_dir: Path, unchecked: bool = False) -> tuple[Path, str]:
+    name = f"CoherentTurtle-{man['version']}-x64{UNCHECKED if unchecked else ''}.zip"
     zp, sp = out_dir / name, out_dir / (name + ".sha256")
     for p in (zp, sp):
         if p.exists():
@@ -200,14 +251,22 @@ def main(argv: list[str]) -> int:
     g.add_argument("--commit")
     g.add_argument("--artifact-zip", type=Path)
     g.add_argument("--package-dir", type=Path)
+    ap.add_argument("--unchecked", action="store_true",
+                    help="required with --artifact-zip / --package-dir (no run is checked); the zip is named -UNCHECKED")
     a = ap.parse_args(argv)
+    local = bool(a.artifact_zip or a.package_dir)
+    if local != a.unchecked:
+        raise SystemExit("--artifact-zip and --package-dir check no CI run: they need --unchecked (and make an "
+                         "-UNCHECKED zip, never for testers)" if local else
+                         "--unchecked is only for --artifact-zip / --package-dir")
     with tempfile.TemporaryDirectory(prefix="turtle-test-zip-") as td:
         td = Path(td)
         commit = None
         if a.package_dir:
             man = verify(a.package_dir.resolve(), None)
-            zp, h = write_zip(a.package_dir.resolve(), man, a.out.expanduser().resolve())
-            print(json.dumps({"zip": str(zp), "sha256": h, "bytes": zp.stat().st_size, "version": man["version"]}))
+            zp, h = write_zip(a.package_dir.resolve(), man, a.out.expanduser().resolve(), unchecked=True)
+            print(json.dumps({"zip": str(zp), "sha256": h, "bytes": zp.stat().st_size, "version": man["version"],
+                              "unchecked": True}))
             return 0
         if a.artifact_zip:
             art = a.artifact_zip
@@ -223,9 +282,10 @@ def main(argv: list[str]) -> int:
         pkg = td / "pkg"
         safe_extract(art, pkg)
         man = verify(pkg, commit)
-        zp, h = write_zip(pkg, man, a.out.expanduser().resolve())
+        zp, h = write_zip(pkg, man, a.out.expanduser().resolve(), unchecked=local)
         print(json.dumps({"zip": str(zp), "sha256": h, "bytes": zp.stat().st_size, "version": man["version"],
-                          "commit": man["commit"], "files": len(man["files"])}, indent=1))
+                          "commit": man["commit"], "files": len(man["files"]), "unchecked": local,
+                          **({} if local else {"run": run["id"]})}, indent=1))
     return 0
 
 

@@ -445,9 +445,10 @@ internal sealed class SettingsWindow : Window
               + "then setup starts as on a new PC, and that setup comes with it."
             : $"Moves {name}'s folder, tasks and history into one backup folder (nothing is deleted), then setup starts "
               + "as on a new PC. On Windows it comes in a later Windows test build.";
-        removeText.Text = $"{name} stops when you quit it. To remove Coherent Turtle, quit it from More > Quit Coherent "
-            + "Turtle, then run \"Uninstall Coherent Turtle.cmd\" in the folder Turtle was unzipped to"
-            + (uninstallScript != null ? $" ({System.IO.Path.GetDirectoryName(uninstallScript)})." : ".");
+        removeText.Text = $"{name} stops when you quit it. To remove Coherent Turtle: Start menu > Coherent Turtle > "
+            + "\"Uninstall Coherent Turtle\""
+            + (uninstallScript != null ? $" (it is also in {System.IO.Path.GetDirectoryName(uninstallScript)})" : "")
+            + ". It stops Turtle first and asks before it deletes anything of yours.";
         Show(removeBox, removeOpen);
         Show(removeShow, !removeOpen);
     }

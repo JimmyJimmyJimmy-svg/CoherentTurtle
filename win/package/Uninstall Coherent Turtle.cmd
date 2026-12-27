@@ -8,12 +8,15 @@ set "TT_PY=%TT_DIR%\kit\.tools\python\python.exe"
 set "TT_PAUSE=1"
 echo %* | find /i "--yes" >nul && set "TT_PAUSE="
 if not exist "%TT_PY%" (
-  echo This folder does not look like Coherent Turtle: %TT_DIR%
+  echo Coherent Turtle's own programs are missing from this folder: %TT_DIR%
+  echo Install the test build again ^(Install Coherent Turtle from the zip^), then run Uninstall Coherent Turtle again.
   if defined TT_PAUSE pause
   exit /b 1
 )
 "%TT_PY%" -I -X utf8 -B "%TT_DIR%\setup\turtle_setup.py" uninstall "%TT_DIR%" %*
 set "TT_RC=%ERRORLEVEL%"
+rem Not 0: nothing more is removed and the install folder is KEPT (2 cancelled; 1 not the installed copy, e.g. the
+rem unzipped download; 3 Turtle's access settings could not all be removed: its toolkit must stay to try again).
 if not "%TT_RC%"=="0" (
   if defined TT_PAUSE pause
   exit /b %TT_RC%

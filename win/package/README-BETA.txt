@@ -1,4 +1,5 @@
 COHERENT TURTLE FOR WINDOWS - TEST BUILD (BETA)
+Version 0.2.1-win-test.1
 ===============================================
 
 This is an early test build. It is a beta: it is not guaranteed to be stable, and things may break. Please use it on
@@ -37,52 +38,71 @@ turn Smart App Control off just for this test: tell us instead. Signed builds co
 WHAT TO KNOW ABOUT SAFETY ON WINDOWS
 ------------------------------------
 Turtle runs each task closed off: a task can change only its own folder and the folders you add, and cannot read your
-Documents, Desktop, Downloads, browsers, mail, saved passwords or Turtle's own keys. On Windows this test build has
-these limits, which we will tell you about plainly rather than hide:
+Documents, Desktop, Downloads, browsers, mail, the passwords Windows saves for you, or Turtle's own keys. On Windows
+this test build has these limits, which we tell you about plainly rather than hide. Turtle shows the same words when
+you click "Safety", under "What tasks can reach on Windows".
 
-- Tasks can read your environment variables, including keys you saved with "setx", and Windows' list of your recent
-  documents (the same as tasks can read your shell settings on a Mac). Do not keep secret keys in environment
-  variables while you test.
-- A task's internet access is not switched off. So anything that needs a task to run offline is refused in this
-  build, with a message: safe mode after Turtle reads items it received, your own browser, and checks of code from
-  strangers. The next working build adds one administrator prompt at install that makes this possible.
-- USB sticks and other drives formatted as FAT or exFAT have no access protection, so tasks can write to them.
-- A file you move (not copy) into a protected folder such as Documents keeps the access it had before.
-- Files inside your Documents, Pictures, Music, Downloads or Desktop folders (and the other folders Windows makes
-  for you) that have their own special access settings can be read by a task that knows their exact path.
+- Tasks can read your Windows user settings, as tasks on a Mac can read your shell settings: your environment
+  variables (also keys set with setx), the lists of files and folders you opened recently, and settings other
+  programs keep there, which for a few programs include saved passwords.
+  Do not keep secret keys in environment variables while you test.
+- Tasks that must run with their internet off (a helper in safe mode after reading something another turtle sent,
+  or work in your own browser) are refused on Windows in this beta: they do not run, rather than run with the
+  internet on.
+  The next Windows test build is planned to add one administrator prompt at install so that these can run.
+- Checks of code from turtles you do not know are refused on Windows in this beta: Windows cannot yet keep that code
+  away from your user settings, so it does not run.
+- A file moved into a private folder, such as Documents, keeps the access it had before, so tasks may still read it.
+- A file with access settings of its own, set by another program, can still be read by a task that knows its exact
+  path if it is in Documents, Desktop, Downloads, Pictures, Music, Videos, OneDrive or another folder Windows makes
+  for you, in your app data folder (AppData\Local), or in a folder another turtle on this PC uses.
+- If Windows keeps your Documents, Desktop or app data on a network drive (some work and school PCs do), tasks can
+  read and change them there, because the network drive does not see Turtle's limits.
+  Please do not test on such a PC.
+- USB sticks and memory cards formatted FAT or exFAT cannot hold access rules, so tasks can write to them.
+- A task can connect to some other programs running on this PC that accept connections from anyone on it.
+- Tasks can reach the internet and this PC's network.
 
 
 NOT IN THIS BUILD
 -----------------
-These come in later test builds; their buttons say so:
+These come in later Windows test builds; their buttons say so:
 - connecting your turtles together (the mesh) and sharing between them
-- backups, and moving Turtle between a Mac and this PC
+- saving a copy for another PC, moving your turtle, and bringing a turtle from another PC (Mac or PC); snapshots
+  on this PC work
+- Start Fresh
 - your own browser for tasks
 - pictures made by Turtle
-- automatic updates (install the next test build over this one: your tasks and settings stay)
+- choosing a model file yourself, models other apps keep, online AI models, and a different model for each step
+- the lists of what your turtle can do, the apps it built, and projects
+- automatic updates (to update now, install the next test build over this one: your tasks and settings stay)
 
 
 MACHINE REPORT
 --------------
-The report tells us your graphics card, memory, processor and how fast the AI model runs on your PC, plus a check
-that Turtle's task protection works on your account. It holds no user name, no computer name, no file names and no
-serial numbers. Read it before you send it.
-- In Turtle: Settings > About this PC > Make report, or
-- Start menu > Coherent Turtle > "Make machine report". It saves "Coherent Turtle machine report.txt" on your
-  Desktop and opens it in Notepad.
+The report tells us your Windows version, graphics card, memory and processor, which engine Turtle picked, and
+whether Turtle's task protection works on your account. It does not measure speed yet: how fast the model runs on
+your PC is something you write down yourself (checklist step E3). It should hold no user name, no computer name, no
+file names and no serial numbers. Read it before you send it, and remove anything personal you see.
+- Start menu > Coherent Turtle > "Make machine report". It takes up to a few minutes, then saves
+  "Coherent Turtle machine report.txt" on your Desktop and opens it in Notepad.
 Send the file back the way the checklist says.
 
 
 UNINSTALL
 ---------
-Start menu > Coherent Turtle > "Uninstall Coherent Turtle" (or double-click "Uninstall Coherent Turtle" in
-AppData\Local\Programs\Coherent Turtle). It stops Turtle and removes the app, its start at sign-in, its saved keys and
-the access settings it put on your folders. It asks before it deletes the downloaded AI models, and it never deletes
-your Turtle folder (your tasks and their results) unless you type DELETE when asked.
+Start menu > Coherent Turtle > "Uninstall Coherent Turtle" (or type %LOCALAPPDATA%\Programs\Coherent Turtle in the
+File Explorer address bar, press Enter and double-click "Uninstall Coherent Turtle" there). It stops Turtle and
+removes the app, its start at sign-in and the access settings it put on your folders. The keys of your snapshots
+stay while your Turtle folder stays (without them the snapshots could not be opened again). It asks before
+it deletes the downloaded AI models, and it never deletes your Turtle folder (your tasks and their results) unless
+you type DELETE when asked (then the snapshot keys go too). If Uninstall cannot undo everything, it stops,
+keeps the app and tells you to restart the PC and run it again. Your Turtle folder is the folder "Turtle" in your user folder
+(C:\Users\<your name>\Turtle, or Turtle-2 if that name was taken); Settings > "Where things are" shows it.
 
 
 OPEN SOURCE
 -----------
 Turtle includes other open-source programs, each listed with its licence in kit\THIRD_PARTY.md inside the install
 folder. Git for Windows and BusyBox are included as separate programs under the GPL-2.0; their source code is offered
-on request for three years, as that file says.
+on request for three years, as that file says. To ask for it, write to the person who sent you this build.

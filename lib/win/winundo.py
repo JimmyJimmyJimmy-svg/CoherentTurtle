@@ -6,9 +6,16 @@ what it did.
 What Turtle adds (core/turtle/winturn.py grants(), lib/win/winjail.py):
   given folders    (the organism's folder, folders the person added) an explicit allow for the organism's turn SID,
                    right after it an explicit deny of every turn (TURNS_SID), and a Low label (ML;OICI;NW;;;LW).
-                   Recorded in the turtle's state folder (win-turn-grants.json: {turn SID: {folder: []}}).
+                   Recorded in the turtle's state folder (win-turn-grants.json: {turn SID: {folder: [flags]}})
+                   BEFORE any change (review M5: a refused grant still leaves its record). Flag "had_low": the folder
+                   carried its own Low label before Turtle, so uninstall leaves it (review m3).
   PRIVATE places   an explicit inheritable deny of every turn (TURNS_SID); except libraries and app containers also a
-                   Medium no-read-up label (ML;OICI;NRNW;;;ME), on a file entry (ML;;NRNW;;;ME).
+                   Medium no-read-up label (ML;OICI;NRNW;;;ME), on a file entry (ML;;NRNW;;;ME). Each place closed is
+                   also recorded ("_private": {place: [flags]}), so a place that is no longer on the list (a known
+                   folder moved after it was closed, an older build's list) is still undone (review m4); flag
+                   "had_label": it carried exactly that label before Turtle, so uninstall keeps it (review m3).
+  taken back       a given folder taken back gets an explicit Medium label (winturn.grants); recorded ("_revoked")
+                   and removed by uninstall when it is still exactly that label (review m3).
   AppData          (winturn.app_data_rules) AppData/Local: an inherit-only deny of every turn; Local/Programs,
                    Local/Temp (and the kit if it is elsewhere in Local): an explicit read + run allow for every turn;
                    LocalLow and Temp/Low: an explicit deny of every turn. Registry HKCU/Software/AppDataLow: a deny of
@@ -22,6 +29,10 @@ Removal rules (never touch what Turtle did not add):
     on a PRIVATE place; low: on a folder Turtle opened). Removing it lets the folder take what its parent gives again.
   - never through a link: an item that is a link or junction, or whose real path differs from the path recorded, is
     skipped and reported.
+The machine report's self-check (hwcheck.selfcheck) writes a journal of the places' state BEFORE it changes any
+(JOURNAL, in the state folder), and removes it when it has put everything back. A journal left behind (the check was
+killed: console closed, time limit, power) is replayed at the next self-check, the next loop start (winturn.grants)
+and by uninstall (review M3): replay_selfcheck().
 The SDDL parsing is plain Python (tested on every OS); the security calls run on Windows only.
 """
 from __future__ import annotations
@@ -33,6 +44,8 @@ ACE = re.compile(r"\([^()]*\)")
 PRIVATE_LABEL = "(ML;OICI;NRNW;;;ME)"        # winjail.set_private_label (a folder)
 PRIVATE_FILE_LABEL = "(ML;;NRNW;;;ME)"       # winjail.set_private_label (a file: no inherit flags)
 LOW_LABEL = "(ML;OICI;NW;;;LW)"              # winjail.set_low_label (inherit=True)
+MEDIUM_LABEL = "(ML;OICI;NW;;;ME)"           # winjail.set_medium_label (a folder taken back from tasks)
+JOURNAL = "selfcheck-undo.json"              # in the state base (organism_state/..): the self-check's undo journal
 _RIGHTS = re.compile(r"[A-Z]{2}")
 
 
@@ -107,6 +120,50 @@ def label_kind(label_sddl: str) -> str | None:
 
 def _norm(p) -> str:
     return os.path.normcase(os.path.abspath(str(p))).rstrip("\\/")
+
+
+def is_medium_label(label_sddl: str) -> bool:
+    """The item's own label is exactly the Medium one winturn writes on a folder taken back from tasks."""
+    aces = [a for a in ACE.findall(label_sddl or "") if _explicit(a) and a.startswith("(ML;")]
+    return len(aces) == 1 and _norm_label_ace(aces[0]) == _norm_label_ace(MEDIUM_LABEL)
+
+
+def write_durable(path, obj) -> None:
+    """Write JSON so that it is on disk before the caller goes on (a temporary file, flushed to disk, then renamed
+    over the old one): a record written before a change survives the process being killed right after."""
+    import json
+    from pathlib import Path
+    path = Path(path)
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(json.dumps(obj))
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+
+
+def read_json(path) -> dict:
+    import json
+    try:
+        with open(path, encoding="utf-8") as f:
+            v = json.load(f)
+        return v if isinstance(v, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def record_sections(rec: dict) -> tuple[dict, dict, dict]:
+    """(given folders {folder: flags} over every turn SID, closed PRIVATE places {place: flags}, taken back
+    {folder: flags}) of one record; anything malformed is ignored."""
+    def flat(v) -> dict:
+        return {k: (f if isinstance(f, list) else []) for k, f in v.items() if isinstance(k, str)} \
+            if isinstance(v, dict) else {}
+    given: dict = {}
+    for ts, folders in rec.items():
+        if isinstance(ts, str) and SID_RE.match(ts):
+            for k, f in flat(folders).items():
+                given.setdefault(k, set()).update(x for x in f if isinstance(x, str))
+    return ({k: sorted(v) for k, v in given.items()}, flat(rec.get("_private")), flat(rec.get("_revoked")))
 
 
 def is_link(p) -> bool:
@@ -212,13 +269,15 @@ def undo_key(name: str, turns_sid: str) -> dict:
 
 
 def uninstall(state_base, places: list, turn_sid_fn, turns_sid: str, depth: int = 2, cap: int = 5000,
-              keys: list | tuple = ()) -> dict:
+              keys: list | tuple = (), roots: list | tuple = ()) -> dict:
     """Remove every entry and label Turtle added on this PC for this person: first the folders in each organism's
     record (state_base/<org id>/turtle/win-turn-grants.json), then the PRIVATE places and the AppData places
-    (`places`: [(folder, _)], as winturn.private_dirs and closed_places give them) and the folders below them down to
-    `depth` levels (a folder given inside one whose record was lost), then the registry `keys` (winturn.REG_LOW).
-    Records whose folders were all undone are deleted. Returns what was done."""
-    import json
+    (`places`: [(folder, _)], as winturn.private_dirs and closed_places give them) plus every place a record says was
+    closed, and the folders below them down to `depth` levels (a folder given inside one whose record was lost), then
+    the organisms' own folders (`roots`: %USERPROFILE%\\Turtle*, the app's folder; review M5: a grant refused before
+    its record was written in an older build), then the registry `keys` (winturn.REG_LOW).
+    Labels a record says were there before Turtle are kept (review m3). Records whose folders were all undone are
+    deleted. Returns what was done."""
     from pathlib import Path
     base = Path(state_base)
     known = {turns_sid}
@@ -231,15 +290,18 @@ def uninstall(state_base, places: list, turn_sid_fn, turns_sid: str, depth: int 
             rp = d / "turtle" / RECORD
             if not rp.is_file():
                 continue
-            try:
-                rec = json.loads(rp.read_text(encoding="utf-8"))
-                rec = rec if isinstance(rec, dict) else {}
-            except (OSError, ValueError):
-                rec = {}
+            rec = read_json(rp)
             recs.append((rp, rec))
             known |= {k for k in rec if isinstance(k, str) and SID_RE.match(k)}
     res: dict = {"changed": [], "skipped": [], "errors": [], "left": [], "records_removed": 0, "scanned": 0,
                  "capped": False}
+    keep_low, keep_private, recorded_private, revoked = set(), set(), [], []
+    for _rp, rec in recs:
+        given, priv, rev = record_sections(rec)
+        keep_low |= {_norm(k) for k, f in given.items() if "had_low" in f}
+        keep_private |= {_norm(k) for k, f in priv.items() if "had_label" in f}
+        recorded_private += list(priv)
+        revoked += list(rev)
 
     def note(r: dict) -> bool:
         if r.get("error"):
@@ -252,13 +314,17 @@ def uninstall(state_base, places: list, turn_sid_fn, turns_sid: str, depth: int 
             res["left"].append({"path": r["path"], "entries": r["left"]})
         return not r.get("error") and r.get("skipped") in (None, "gone")
 
+    def low(p) -> set:
+        return set() if _norm(p) in keep_low else {"low"}
+
     for rp, rec in recs:
         ok = True
-        for ts, folders in rec.items():
-            if not isinstance(folders, dict):
-                continue
-            for f in folders:
-                ok = note(undo_item(f, known, turns_sid, {"low", "low!"}, expect_real=f)) and ok
+        given, priv, rev = record_sections(rec)
+        for f, flags in given.items():
+            labels = set() if "had_low" in flags else {"low", "low!"}
+            ok = note(undo_item(f, known, turns_sid, labels, expect_real=f)) and ok
+        for f in rev:
+            ok = note(undo_revoked(f)) and ok
         if ok:
             try:
                 rp.unlink()
@@ -266,18 +332,201 @@ def uninstall(state_base, places: list, turn_sid_fn, turns_sid: str, depth: int 
             except OSError as e:
                 res["errors"].append({"path": str(rp), "error": str(e)})
     seen = set()
-    for place, _secret in places:
+    for place in [p for p, _s in places] + recorded_private:
         if _norm(place) in seen:
             continue
         seen.add(_norm(place))
         res["scanned"] += 1
-        note(undo_item(place, known, turns_sid, {"private"}))
+        # a recorded place is undone only where it is now (never through a link put there since)
+        note(undo_item(place, known, turns_sid, set() if _norm(place) in keep_private else {"private"}))
         subs, capped = subdirs(place, depth, cap)
         res["capped"] = res["capped"] or capped
         for sd in subs:
             res["scanned"] += 1
-            note(undo_item(sd, known, turns_sid, {"low"}))
+            note(undo_item(sd, known, turns_sid, low(sd)))
+    for r in roots:
+        if _norm(r) in seen or not os.path.isdir(r):
+            continue
+        seen.add(_norm(r))
+        res["scanned"] += 1
+        note(undo_item(r, known, turns_sid, low(r)))
     for k in keys:
         res["scanned"] += 1
         note(undo_key(k, turns_sid))
     return res
+
+
+def undo_revoked(path) -> dict:
+    """A folder taken back from tasks: its explicit Medium label (winturn.grants) is removed if it is still exactly
+    that one, so it takes what its parent gives again (inside a PRIVATE place: that place's no-read-up label)."""
+    import winjail as wj
+    p = str(path)
+    out: dict = {"path": p, "removed": [], "label": None, "left": []}
+    if not os.path.lexists(p):
+        out["skipped"] = "gone"
+        return out
+    if is_link(p) or _norm(os.path.realpath(p)) != _norm(p):
+        out["skipped"] = "a link (Turtle never changes anything through a link)"
+        return out
+    try:
+        if is_medium_label(wj.label_of(p)):
+            clear_label(p)
+            out["label"] = "medium"
+    except OSError as e:
+        out["error"] = str(e)
+    return out
+
+
+# ------------------------------------------------------------------ is Turtle running (uninstall, self-check, replay)
+def running(state_base, exclude_state=None, tasks: bool = True) -> list[str]:
+    """What of Turtle runs on this PC now: "a Turtle loop" (a held loop.lock of any organism, except the state folder
+    `exclude_state`: the caller's own) and, if `tasks`, "a Turtle task" (a process carrying the turn marker; a turn's
+    own runner carries it too, so a turn asks about loops only). Windows and POSIX."""
+    from pathlib import Path
+    import slot
+    out = []
+    base = Path(state_base)
+    ex = _norm(exclude_state) if exclude_state else None
+    if base.is_dir():
+        for d in base.iterdir():
+            sd = d / "turtle"
+            if d.is_dir() and _norm(sd) != ex and slot.flock_held(sd / "loop.lock"):
+                out.append("a Turtle loop")
+                break
+    if tasks and task_pids():
+        out.append("a Turtle task")
+    return out
+
+
+def task_pids() -> list[int]:
+    """Processes carrying a turn marker (any organism), except this one and Windows' console hosts (which copy the
+    environment of the program they serve: slot.marked)."""
+    import organism_proc as proc
+    me = os.getpid()
+    conhost = os.path.normcase(os.path.join(os.environ.get("SYSTEMROOT", r"C:\Windows"), "System32", "conhost.exe")) \
+        if os.name == "nt" else None
+    out = []
+    for n in proc.pids():
+        if n == me:
+            continue
+        env = proc.environ(n) or b""
+        if b"ORGANISM_TURN=" not in env:
+            continue
+        if conhost and os.path.normcase(proc.exe(n) or "") == conhost:
+            continue
+        if any(kv.startswith(b"ORGANISM_TURN=") for kv in env.split(b"\0")) and proc.state(n) != "Z":
+            out.append(n)
+    return out
+
+
+# ------------------------------------------------------------------ the self-check's undo journal (review M3)
+def journal_path(state_base):
+    from pathlib import Path
+    return Path(state_base) / JOURNAL
+
+
+def restore_selfcheck(j: dict, turns_sid: str) -> tuple[list[str], list[str]]:
+    """Put back the places of a self-check journal exactly as they were: on each place whose state before had no
+    entry for every turn (TURNS_SID), remove the explicit TURNS_SID entries and put its own label back; then compare
+    (after all are undone: a parent's change reaches its children). Also the registry's AppDataLow. Returns
+    (problems, notes): problems = what could not be put back (words without paths)."""
+    import winjail as wj
+    problems: list[str] = []
+    notes: list[str] = []
+    changed = []
+    for ent in j.get("places") or []:
+        try:
+            path, dacl0, label0 = ent
+        except (TypeError, ValueError):
+            continue
+        if not os.path.isdir(path) and not os.path.isfile(path) or is_link(path):
+            continue
+        try:
+            dacl, label = wj._dacl_sddl(str(path))[0], wj.label_of(path)
+        except OSError as e:
+            problems.append(f"a private place: {e}")
+            continue
+        if (dacl, label) == (dacl0, label0):
+            continue
+        changed.append(ent)
+        partial = False
+        if f";;;{turns_sid})" not in dacl0:
+            try:
+                wj.remove_aces(str(path), turns_sid)          # its deny, or the allow of an AppData place
+            except OSError:
+                partial = True
+        if label != label0:
+            try:
+                own = [x for x in ACE.findall(label0 or "") if _explicit(x)]
+                if own:
+                    wj._set_label(str(path), "S:" + "".join(own))
+                else:
+                    clear_label(path)
+            except OSError:
+                partial = True
+        if partial:
+            notes.append("Windows refused to change some items inside a private place back; the place itself is as "
+                         "it was")
+    for path, dacl0, label0 in changed:
+        try:
+            now = (wj._dacl_sddl(str(path))[0], wj.label_of(path))
+            if now != (dacl0, label0):
+                what = "access list" if now[0] != dacl0 else "label"
+                problems.append(f"a private place could not be put back exactly as it was ({what})")
+        except OSError as e:
+            problems.append(f"a private place: {e}")
+    reg0 = j.get("reg_before")
+    if isinstance(reg0, str) and f";;;{turns_sid})" not in reg0 and j.get("reg_key"):
+        try:
+            if wj._dacl_sddl(j["reg_key"], wj.REGISTRY_KEY)[0] != reg0:
+                wj.remove_aces(j["reg_key"], turns_sid, objtype=wj.REGISTRY_KEY)
+                if wj._dacl_sddl(j["reg_key"], wj.REGISTRY_KEY)[0] != reg0:
+                    problems.append("the registry's AppDataLow could not be put back exactly as it was")
+        except OSError as e:
+            problems.append(f"the registry's AppDataLow: {e}")
+    return problems, notes
+
+
+def cleanup_selfcheck(j: dict) -> list[str]:
+    """Remove the self-check's own test key and folders (named in the journal). Returns what could not be."""
+    import shutil
+    problems = []
+    if j.get("cred"):
+        try:
+            import winsecret
+            winsecret.cred_delete(j["cred"])
+        except OSError as e:
+            if getattr(e, "winerror", None) != 1168 and not (e.args and e.args[0] == 1168):    # not found: fine
+                problems.append(f"test key: {e}")
+    for f, what in ((j.get("appdata"), "the check's own test folder in AppData"),
+                    (j.get("base"), "the check's own temporary folder")):
+        if f and os.path.lexists(f) and not is_link(f):
+            shutil.rmtree(f, ignore_errors=True)
+            if os.path.exists(f):
+                problems.append(f"{what} could not be removed")
+    return problems
+
+
+def replay_selfcheck(state_base, turns_sid: str) -> dict | None:
+    """A journal left by a self-check that did not finish: put everything back and remove it. Claimed first (renamed),
+    so two processes never replay it at once. If something could not be put back the journal is kept for the next
+    try. None = there was none; else {"problems": [...], "notes": [...]}."""
+    jp = journal_path(state_base)
+    if not jp.is_file():
+        return None
+    mine = jp.with_name(f"{jp.name}.{os.getpid()}.replay")
+    try:
+        os.replace(jp, mine)
+    except OSError:
+        return None                                       # another process claimed it
+    j = read_json(mine)
+    problems, notes = restore_selfcheck(j, j.get("turns") or turns_sid)
+    problems += cleanup_selfcheck(j)
+    try:
+        if problems:
+            os.replace(mine, jp)                          # kept: tried again next time
+        else:
+            mine.unlink()
+    except OSError as e:
+        problems.append(f"the self-check's undo record: {e}")
+    return {"problems": problems, "notes": notes}

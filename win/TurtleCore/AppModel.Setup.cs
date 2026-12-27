@@ -110,7 +110,8 @@ public sealed partial class AppModel
     /// A turtle folder inside Documents, Desktop, Downloads, OneDrive, ...: tasks could never use it (winturn PRIVATE).
     bool PrivateProblem(string dir)
     {
-        if (Preview || SetupPlaces.InsidePrivate(dir, SetupPlaces.PrivatePlaces()) is not string inside) return false;
+        // by real paths: a junction in the user folder that points into Documents is inside Documents (review m7)
+        if (Preview || SetupPlaces.InsidePrivate(SetupPlaces.RealPath(dir), SetupPlaces.PrivatePlaces()) is not string inside) return false;
         Step = SetupStep.Failed($"The Turtle folder {dir} is inside {inside}, which Windows keeps closed to Turtle's tasks, so "
                                 + "Turtle could not work there. Move the folder into your user folder (for example "
                                 + @"C:\Users\<you>\Turtle), then click Try Again.");

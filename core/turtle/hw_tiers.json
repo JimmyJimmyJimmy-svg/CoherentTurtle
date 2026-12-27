@@ -47,7 +47,7 @@
   },
   {
    "id": "gpu-16",
-   "label": "a 16 GB graphics card (the design median: e.g. RTX 4060 Ti 16 GB, 4070 Ti Super, RX 7800 XT)",
+   "label": "a 16 GB graphics card (for example RTX 4060 Ti 16 GB, RTX 4070 Ti Super, RX 7800 XT)",
    "match": {
     "vram_min_mb": 14000,
     "vram_max_mb": 17999

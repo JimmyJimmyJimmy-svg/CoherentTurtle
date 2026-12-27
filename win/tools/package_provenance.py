@@ -4,7 +4,8 @@
          [--nuget <global-packages folder>] [--dotnet-root <SDK folder>] [--report <out.json>]
 
 Reads win/package/provenance.json (the release's provenance.yaml shape + a `check` per entry; see its "checks") and
-proves each file's bytes as its entry says. Exit 1 with one line per problem; the report lists, per file, the entry
+proves each file's bytes as its entry says (NuGet files also inside the archives a package carries and the build
+unpacks: NESTED). Exit 1 with one line per problem; the report lists, per file, the entry
 and what it was proven against (git blob, NuGet package id/version/contentHash, lock pin). Standard library only.
 """
 from __future__ import annotations
@@ -49,12 +50,33 @@ def matches(rel: str, pat: str) -> bool:
     return rel == pat or fnmatch.fnmatchcase(rel, pat) or (pat.endswith("/**") and rel.startswith(pat[:-2]))
 
 
+# Archives inside a restored NuGet package whose files the build copies out (by package id, then the archive's path in
+# the package, case-insensitive fnmatch). The Windows App SDK 1.8 self-contained build unzips the framework MSIX of
+# Microsoft.WindowsAppSDK.Runtime (which sets MicrosoftWindowsAppSDKPackageDir) and copies its *.dll, *.winmd, *.png,
+# *.mui, *.xbf ... next to the app: Microsoft.WindowsAppSDK.Base, build/Microsoft.WindowsAppSDK.SelfContained.targets,
+# targets ExtractMicrosoftWindowsAppSDKMsixFiles (Unzip of tools\Msix\win10-$(NativePlatform)\
+# Microsoft.WindowsAppRuntime.?.?.Msix) and AddMicrosoftWindowsAppSDKPayloadFilesFromMsix. Run 52037756187: 9 such
+# files (Microsoft.UI.winmd, Microsoft.Internal.FrameworkUdk.dll, WindowsAppRuntime.png, ...) exist only there.
+# Only these archives are opened (read, never unpacked); the app is built for x64 only (windows.yml -r win-x64).
+NESTED = (
+    ("microsoft.windowsappsdk.runtime", "tools/msix/win10-x64/microsoft.windowsappruntime.?.?.msix"),
+    ("microsoft.windowsappsdk.runtime", "tools/msix/win10-x64/microsoft.windowsappruntime.?.?-*.msix"),
+)
+
+
+def nested(pkg_id: str, rel: str) -> bool:
+    r = rel.lower()
+    return any(pkg_id.lower() == i and fnmatch.fnmatchcase(r, pat) for i, pat in NESTED)
+
+
 class Upstream:
-    """Files of the NuGet packages restored for this build and of the SDK's packs, found by name + size first, then
-    by sha256 (only candidates are hashed)."""
+    """Files of the NuGet packages restored for this build (and of the archives NESTED in them that the build unpacks)
+    and of the SDK's packs, found by name + size first, then by sha256 (only candidates are hashed). A file equal to
+    several sources keeps them all: the first is the one the build copies (a NESTED archive's member before the same
+    bytes elsewhere), the rest are listed as `also_equal_to`."""
 
     def __init__(self, nuget: Path | None, dotnet: Path | None, want: dict[tuple[str, int], set[str]]):
-        self.by_sha: dict[str, dict] = {}
+        self.found: dict[str, list[dict]] = {}
         roots = []
         if nuget and nuget.is_dir():
             for idd in nuget.iterdir():
@@ -79,6 +101,10 @@ class Upstream:
             for dp, _dns, fns in os.walk(root):
                 for fn in fns:
                     p = Path(dp) / fn
+                    rel = p.relative_to(root).as_posix()
+                    if origin["kind"] == "nuget" and nested(origin["id"], rel):
+                        self._archive(p, dict(origin, kind="nuget-archive", archive=rel), want)
+                        continue
                     try:
                         size = p.stat().st_size
                     except OSError:
@@ -86,8 +112,42 @@ class Upstream:
                     if (fn.lower(), size) not in want:
                         continue
                     h = mp.sha256(p)
-                    if h in want[(fn.lower(), size)] and h not in self.by_sha:
-                        self.by_sha[h] = dict(origin, file=p.relative_to(root).as_posix())
+                    if h in want[(fn.lower(), size)]:
+                        self.found.setdefault(h, []).append(dict(origin, file=rel))
+
+    def _archive(self, p: Path, origin: dict, want: dict[tuple[str, int], set[str]]) -> None:
+        import hashlib
+        import urllib.parse
+        import zipfile
+        try:
+            z = zipfile.ZipFile(p)
+        except (OSError, zipfile.BadZipFile) as e:
+            raise SystemExit(f"{origin['id']}/{origin['version']}/{origin['archive']}: not a readable archive ({e})")
+        with z:
+            for info in z.infolist():
+                if info.is_dir():
+                    continue
+                name = urllib.parse.unquote(info.filename.rsplit("/", 1)[-1])     # OPC part names are %-encoded
+                key = (name.lower(), info.file_size)
+                if key not in want:
+                    continue
+                h = hashlib.sha256()
+                with z.open(info) as f:
+                    for chunk in iter(lambda: f.read(1 << 20), b""):
+                        h.update(chunk)
+                d = h.hexdigest()
+                if d in want[key]:
+                    self.found.setdefault(d, []).insert(0, dict(origin, file=urllib.parse.unquote(info.filename)))
+
+    def origin(self, sha: str) -> dict | None:
+        o = self.found.get(sha)
+        if not o:
+            return None
+        r = dict(o[0])
+        if len(o) > 1:
+            r["also_equal_to"] = [f"{x['id']}/{x['version']}/" + (f"{x['archive']}!" if x.get("archive") else "")
+                                  + x["file"] for x in o[1:]]
+        return r
 
 
 def tool_problems(pkg: Path, man_files: dict[str, dict]) -> list[str]:
@@ -262,9 +322,9 @@ def check(pkg: Path, repo: Path, publish: Path, nuget: Path | None, dotnet: Path
             origin = {"build": f"dotnet publish win/CoherentTurtle at {commit[:12]}"}
         elif c == "nuget":
             why = pub_ok(rel)
-            o = up.by_sha.get(sha.get(rel, "")) if up else None
+            o = up.origin(sha.get(rel, "")) if up else None
             if not why and not o:
-                why = "not byte-equal to any file of the restored NuGet packages or SDK packs (a build output? list it by name with check build)"
+                why = ("not byte-equal to any file of the restored NuGet packages, the archives NESTED in them, or the SDK packs (a build output? list it by name with check build)")
             origin = o or {}
         elif c == "manifest":
             why = None if rel == mp.MANIFEST else "only PACKAGE.json is the manifest"

@@ -195,31 +195,50 @@ public static class SafetyWindows
 {
     public const string Heading = "What tasks can reach on Windows";
 
-    /// Owner-accepted: must appear in Safety and the README.
-    public const string Registry = "Tasks can read this PC's environment variables, including keys set with setx, "
-        + "and the recent-documents list, as tasks on a Mac can read the shell settings.";
+    /// Owner-accepted: must appear in Safety and the README. A task's token passes the access lists of the person's
+    /// whole user registry (HKCU), not only Environment and RecentDocs (review text r1 MJ3); "registry" is not a word
+    /// a person reads here, so it is "your Windows user settings".
+    public const string Registry = "Tasks can read your Windows user settings, as tasks on a Mac can read your shell "
+        + "settings: your environment variables (also keys set with setx), the lists of files and folders you opened "
+        + "recently, and settings other programs keep there, which for a few programs include saved passwords.";
 
     /// Turns that must run with the internet off (safe mode, your own browser) are refused, never run with it on.
     public const string Offline = "Tasks that must run with their internet off (a helper in safe mode after reading "
         + "something another turtle sent, or work in your own browser) are refused on Windows in this beta: they do not "
         + "run, rather than run with the internet on.";
 
-    public const string StrangerCode = "Checks of code from turtles you do not know are refused on Windows in this beta "
-        + "for the same reason: that code does not run.";
+    /// The check's own confinement has no network; its self-test finds the user registry readable and fails closed
+    /// (confine_attack KNOWN_OPEN, plan s10 W3d).
+    public const string StrangerCode = "Checks of code from turtles you do not know are refused on Windows in this beta: "
+        + "Windows cannot yet keep that code away from your user settings, so it does not run.";
 
     public const string MovedFiles = "A file moved into a private folder, such as Documents, keeps the access it had "
         + "before, so tasks may still read it.";
 
-    public const string LockedFiles = "Inside Documents, Pictures and the other library folders, a file whose own access "
-        + "was locked down by another program can be read by a task that knows its exact path.";
+    /// winturn.py limits: protected-list items in the unlabelled known folders (NO_LABEL), in AppData\Local outside the
+    /// labelled places, and in another organism's or a given folder (r4 m3).
+    public const string LockedFiles = "A file with access settings of its own, set by another program, can still be read "
+        + "by a task that knows its exact path if it is in Documents, Desktop, Downloads, Pictures, Music, Videos, OneDrive "
+        + "or another folder Windows makes for you, in your app data folder (AppData\\Local), or in a folder another turtle "
+        + "on this PC uses.";
+
+    /// Folder redirection to a file server: the server checks the person's network logon (review r4 MJ3, not fixed).
+    public const string NetworkFolders = "If Windows keeps your Documents, Desktop or app data on a network drive (some "
+        + "work and school PCs do), tasks can read and change them there, because the network drive does not see "
+        + "Turtle's limits.";
 
     public const string Removable = "USB sticks and memory cards formatted FAT or exFAT cannot hold access rules, so "
         + "tasks can write to them.";
 
+    /// Other programs' named pipes with the default access list (plan s10 known limits).
+    public const string OtherPrograms = "A task can connect to some other programs running on this PC that accept "
+        + "connections from anyone on it.";
+
     public const string Network = "Tasks can reach the internet and this PC's network.";
 
     /// In the order shown under Heading.
-    public static readonly string[] All = { Registry, Offline, StrangerCode, MovedFiles, LockedFiles, Removable, Network };
+    public static readonly string[] All = { Registry, Offline, StrangerCode, MovedFiles, LockedFiles, NetworkFolders, Removable,
+        OtherPrograms, Network };
 
     /// The safe-mode part of Safety, on Windows.
     public const string SafeModeLine = "On this PC a helper in safe mode starts no tasks until you clear safe mode: "

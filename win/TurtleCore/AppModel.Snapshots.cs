@@ -18,6 +18,10 @@ public sealed partial class AppModel
     /// A snapshot to point at (from a safety alert).
     public string? DnaHighlight { get; private set; }
     DateTimeOffset? dnaAutoTried;
+    /// One snapshot action at a time (the hourly one, the buttons, Restore, the password): keys are read or made, and the
+    /// stored sequence number updated, by one of them only (review m1: two could each make keys, the second set
+    /// replacing the first, and the seq could go down). The Mac gets this from its main actor.
+    readonly SemaphoreSlim dnaGate = new(1, 1);
     readonly DateTimeOffset dnaStarted = DateTimeOffset.UtcNow;
     Dna? sampleDna;
     string? samplePassword;
@@ -82,7 +86,8 @@ public sealed partial class AppModel
     }
 
     /// One `turtle dna` command: keys on stdin line 1, the secret on the next line. After an answer that carries a
-    /// sequence number the highest one seen is kept with the keys.
+    /// sequence number the highest one seen is kept with the keys (never lower than what is stored now). Called inside
+    /// dnaGate.
     public async Task<DnaOutcome> DnaRun(IReadOnlyList<string>? args, (string Org, DnaKeys Keys)? keys,
                                          IReadOnlyDictionary<string, string>? secret, TimeSpan? timeout = null)
     {
@@ -96,7 +101,13 @@ public sealed partial class AppModel
         if (keys is (string org, DnaKeys k) && o.Answer is DnaAnswer a)
         {
             var store = SnapshotKeys;
-            await Task.Run(() => DnaKeyStore.NoteSeq(store, org, k, a));
+            await Task.Run(() =>
+            {
+                // the stored keys may carry a higher seq than the copy this command started with: never go below it
+                var cur = DnaKeyStore.Get(store, org);
+                var basis = cur != null && cur with { Seq = k.Seq } == k && cur.Seq > k.Seq ? cur : k;
+                DnaKeyStore.NoteSeq(store, org, basis, a);
+            });
         }
         return o;
     }
@@ -114,26 +125,34 @@ public sealed partial class AppModel
         await DnaAuto();
     }
 
+    /// The hourly snapshot: skipped (tried again at the next hour) while another snapshot action runs.
     public async Task DnaAuto()
     {
-        if (await DnaKeysFor(quiet: true) is not { } k) return;
-        var o = await DnaRun(DnaRules.AutoArgs, k, null);
+        if (DnaBusy != null || !await dnaGate.WaitAsync(0)) return;
+        DnaOutcome o;
+        try
+        {
+            if (await DnaKeysFor(quiet: true) is not { } k) return;
+            o = await DnaRun(DnaRules.AutoArgs, k, null);
+        }
+        finally { dnaGate.Release(); }
         if (o.Answer?.Taken == true) await Refresh();
     }
 
     public async Task DnaTakeSnapshot()
     {
         if (DnaBusy != null) return;
-        if (await DnaKeysFor() is not { } k) return;
-        DnaBusy = "take";
-        Fire();
+        await dnaGate.WaitAsync();
         try
         {
+            if (await DnaKeysFor() is not { } k) return;
+            DnaBusy = "take";
+            Fire();
             var o = await DnaRun(DnaRules.SnapshotArgs, k, null);
             if (o.Answer is DnaAnswer a) DnaSay("Snapshot taken" + (DnaRules.FilesWords(a.Files) is string f ? $": {f}." : "."));
             else DnaSay("That didn't work: " + o.Message, error: true);
         }
-        finally { DnaBusy = null; }
+        finally { DnaBusy = null; dnaGate.Release(); }
         await Refresh();
     }
 
@@ -141,6 +160,7 @@ public sealed partial class AppModel
     public async Task DnaPutBackHeld()
     {
         if (DnaBusy != null) return;
+        await dnaGate.WaitAsync();
         DnaBusy = "held";
         Fire();
         try
@@ -149,21 +169,22 @@ public sealed partial class AppModel
             if (o.Answer != null) DnaSay("Put back. Turtle is still paused: resume it when you are ready.");
             else DnaSay("That didn't work: " + o.Message, error: true);
         }
-        finally { DnaBusy = null; }
+        finally { DnaBusy = null; dnaGate.Release(); }
         await Refresh();
     }
 
     public async Task<DnaOutcome> DnaRestore(DnaSnapshot s, string? password, bool olderOk)
     {
-        if (await DnaKeysFor() is not { } k) return KeysProblem;
-        DnaBusy = s.Id;
-        Fire();
+        await dnaGate.WaitAsync();
         DnaOutcome o;
         try
         {
+            if (await DnaKeysFor() is not { } k) return KeysProblem;
+            DnaBusy = s.Id;
+            Fire();
             o = await DnaRun(DnaRules.RestoreArgs(s.Id, olderOk), k, DnaRules.OpenSecret("password", password), TimeSpan.FromSeconds(600));
         }
-        finally { DnaBusy = null; }
+        finally { DnaBusy = null; dnaGate.Release(); }
         if (o.Answer is DnaAnswer a)
         {
             DnaHighlight = null;
@@ -176,12 +197,16 @@ public sealed partial class AppModel
 
     public async Task<DnaOutcome> DnaPassword(DnaSecretPurpose action, IReadOnlyDictionary<string, string> secret)
     {
-        if (await DnaKeysFor() is not { } k) return KeysProblem;
-        DnaBusy = "password";
-        Fire();
+        await dnaGate.WaitAsync();
         DnaOutcome o;
-        try { o = await DnaRun(DnaRules.PasswordArgs(action), k, secret, TimeSpan.FromSeconds(600)); }
-        finally { DnaBusy = null; }
+        try
+        {
+            if (await DnaKeysFor() is not { } k) return KeysProblem;
+            DnaBusy = "password";
+            Fire();
+            o = await DnaRun(DnaRules.PasswordArgs(action), k, secret, TimeSpan.FromSeconds(600));
+        }
+        finally { DnaBusy = null; dnaGate.Release(); }
         if (o.Answer != null)
         {
             DnaSay(action switch

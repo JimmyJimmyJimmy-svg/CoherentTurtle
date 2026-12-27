@@ -110,6 +110,21 @@ class Fixture:
         (pk / "runtimes/win-x64/native/Microsoft.UI.Xaml.dll").write_bytes(b"winui bytes")
         (pk / "runtimes/win-x64/native/en-us").mkdir()
         (pk / "runtimes/win-x64/native/en-us/Microsoft.ui.xaml.dll.mui").write_bytes(b"mui bytes")
+        (pk / "runtimes-framework/win-x64/native").mkdir(parents=True)
+        (pk / "runtimes-framework/win-x64/native/Microsoft.Internal.FrameworkUdk.dll").write_bytes(b"udk bytes")
+        # Microsoft.WindowsAppSDK.Runtime: the framework MSIX the self-contained build unzips (package_provenance NESTED)
+        rt = n / "microsoft.windowsappsdk.runtime" / "1.8.1"
+        (rt / "tools/MSIX/win10-x64").mkdir(parents=True)
+        (rt / "tools/MSIX/win10-arm64").mkdir(parents=True)
+        (rt / ".nupkg.metadata").write_text(json.dumps({"version": 2, "contentHash": "rt=", "source": "nuget.org"}))
+        with zipfile.ZipFile(rt / "tools/MSIX/win10-x64/Microsoft.WindowsAppRuntime.1.8.msix", "w") as z:
+            z.writestr("Microsoft.UI.winmd", b"framework winmd")
+            z.writestr("Microsoft.Internal.FrameworkUdk.dll", b"udk bytes")       # the same bytes also in winui
+            z.writestr("AppxManifest.xml", b"<Package/>")
+        with zipfile.ZipFile(rt / "tools/MSIX/win10-arm64/Microsoft.WindowsAppRuntime.1.8.msix", "w") as z:
+            z.writestr("Arm.only.dll", b"arm bytes")                             # not the archive the build unzips
+        for name, data in (("Microsoft.UI.winmd", b"framework winmd"), ("Microsoft.Internal.FrameworkUdk.dll", b"udk bytes")):
+            (p / name).write_bytes(data)
         d = self.dotnet = td / "dotnet"
         rp = d / "packs" / "Microsoft.NETCore.App.Runtime.win-x64" / "10.0.1" / "runtimes/win-x64/native"
         rp.mkdir(parents=True)
@@ -176,6 +191,15 @@ class PackageTests(unittest.TestCase):
         self.assertEqual(rep["Microsoft.UI.Xaml.dll"]["id"], "microsoft.windowsappsdk.winui")
         self.assertEqual(rep["Microsoft.UI.Xaml.dll"]["contentHash"], "abc=")
         self.assertEqual(rep["coreclr.dll"]["kind"], "sdk-pack")
+        # a member of the framework MSIX inside Microsoft.WindowsAppSDK.Runtime (run 52037756187's 9 files)
+        w = rep["Microsoft.UI.winmd"]
+        self.assertEqual((w["kind"], w["id"], w["version"], w["archive"], w["file"], w["contentHash"]),
+                         ("nuget-archive", "microsoft.windowsappsdk.runtime", "1.8.1",
+                          "tools/MSIX/win10-x64/Microsoft.WindowsAppRuntime.1.8.msix", "Microsoft.UI.winmd", "rt="))
+        u = rep["Microsoft.Internal.FrameworkUdk.dll"]             # the archive the build copies from comes first
+        self.assertEqual(u["kind"], "nuget-archive")
+        self.assertEqual(u["also_equal_to"], ["microsoft.windowsappsdk.winui/1.8.0/runtimes-framework/win-x64/native/"
+                                              "Microsoft.Internal.FrameworkUdk.dll"])
         self.assertEqual(rep["kit/bin/organism.py"]["check"], "git")
         self.assertEqual(rep["kit/.tools/git/bin/bash.exe"]["pin"], SHA_GIT)
 
@@ -186,6 +210,14 @@ class PackageTests(unittest.TestCase):
         bad = self.f.gate(pkg)
         self.assertTrue(any(b.startswith("stray.dll:") and "not listed in" in b for b in bad), bad)
         self.assertTrue(any("stray.dll" in b and "NuGet" in b for b in bad), bad)
+        # bytes only inside an archive the build does not unzip (the arm64 MSIX): untraced
+        (self.f.publish / "stray.dll").unlink()
+        (self.f.publish / "Arm.only.dll").write_bytes(b"arm bytes")
+        shutil.rmtree(pkg)
+        pkg = self.f.package()
+        bad = self.f.gate(pkg)
+        self.assertTrue(any(b.startswith("Arm.only.dll:") and "NuGet" in b for b in bad), bad)
+        (self.f.publish / "Arm.only.dll").unlink()
         pkg2 = self.f.package("pkg2")
         (pkg2 / "kit/bin/organism.py").write_bytes(b"print('changed')\n")
         bad = self.f.gate(pkg2)
@@ -252,8 +284,17 @@ class PackageTests(unittest.TestCase):
                 if p.is_file():
                     z.write(p, p.relative_to(pkg).as_posix())
         out = self.f.td / "out"
-        self.assertEqual(mz.main(["--artifact-zip", str(art), "--out", str(out)]), 0)
-        zp = out / "CoherentTurtle-0.2.1-win-test.1-x64.zip"
+        with self.assertRaises(SystemExit) as c:                # review M6: no run checked -> only when said so
+            mz.main(["--artifact-zip", str(art), "--out", str(out)])
+        self.assertIn("--unchecked", str(c.exception))
+        with self.assertRaises(SystemExit):
+            mz.main(["--package-dir", str(pkg), "--out", str(out)])
+        with self.assertRaises(SystemExit):
+            mz.main(["--run", "1", "--unchecked", "--out", str(out)])
+        self.assertFalse(out.exists())
+        self.assertEqual(mz.main(["--artifact-zip", str(art), "--unchecked", "--out", str(out)]), 0)
+        zp = out / "CoherentTurtle-0.2.1-win-test.1-x64-UNCHECKED.zip"
+        self.assertEqual(sorted(x.name for x in out.iterdir()), [zp.name, zp.name + ".sha256"])
         line = (out / (zp.name + ".sha256")).read_text()
         self.assertEqual(line, f"{mp.sha256(zp)}  {zp.name}\n")
         with zipfile.ZipFile(zp) as z:
@@ -265,21 +306,83 @@ class PackageTests(unittest.TestCase):
             self.assertEqual(z.read("Install Coherent Turtle.cmd"),
                              (REPO / "win/package/Install Coherent Turtle.cmd").read_bytes())
         with self.assertRaises(SystemExit):                     # never overwrites
-            mz.main(["--artifact-zip", str(art), "--out", str(out)])
+            mz.main(["--artifact-zip", str(art), "--unchecked", "--out", str(out)])
         # a changed file in the artifact is refused
         bad = self.f.td / "bad.zip"
         with zipfile.ZipFile(art) as zi, zipfile.ZipFile(bad, "w") as zo:
             for n in zi.namelist():
                 zo.writestr(n, b"tampered" if n == "kit/bin/organism.py" else zi.read(n))
         with self.assertRaises(SystemExit) as c:
-            mz.main(["--artifact-zip", str(bad), "--out", str(self.f.td / "out2")])
+            mz.main(["--artifact-zip", str(bad), "--unchecked", "--out", str(self.f.td / "out2")])
         self.assertIn("sha256", str(c.exception))
         evil = self.f.td / "evil.zip"
         with zipfile.ZipFile(evil, "w") as z:
             z.writestr("../escape.txt", b"x")
         with self.assertRaises(SystemExit) as c:
-            mz.main(["--artifact-zip", str(evil), "--out", str(self.f.td / "out3")])
+            mz.main(["--artifact-zip", str(evil), "--unchecked", "--out", str(self.f.td / "out3")])
         self.assertIn("unsafe", str(c.exception))
+
+
+class RunCheckTests(unittest.TestCase):
+    """make_test_zip.py: a tester zip only from a green push run of win-022 (review M6)."""
+
+    SHA = "f" * 40
+
+    def run_(self, **k):
+        r = {"id": 7, "name": "windows", "event": "push", "head_branch": "win-022", "status": "completed",
+             "conclusion": "success", "head_sha": self.SHA}
+        r.update(k)
+        return r
+
+    def jobs(self, app="success", base="success", gates="success", attack="success", sha=None):
+        st = [{"name": "Windows gates (tests/windows/test_*.py must pass)", "conclusion": gates},
+              {"name": "W3 confine attack (gate)", "conclusion": attack},
+              {"name": "W0 baseline (measurement; records failures, does not gate on them)", "conclusion": "skipped"}]
+        return [{"name": "app", "conclusion": app, "head_sha": sha or self.SHA, "steps": []},
+                {"name": "baseline", "conclusion": base, "head_sha": self.SHA, "steps": st},
+                {"name": "mac-parity", "conclusion": "skipped", "head_sha": self.SHA, "steps": []}]
+
+    def test_green(self):
+        self.assertEqual(mz.run_problems(self.run_(), self.jobs()), [])
+
+    def test_refusals(self):
+        for run, jobs, word in ((self.run_(event="workflow_dispatch"), self.jobs(), "push"),
+                                (self.run_(head_branch="main"), self.jobs(), "branch"),
+                                (self.run_(status="in_progress"), self.jobs(), "finished"),
+                                (self.run_(name="mac-app"), self.jobs(), "windows"),
+                                (self.run_(), self.jobs(base="failure"), "baseline job"),
+                                (self.run_(), self.jobs(app="cancelled"), "app job"),
+                                (self.run_(), self.jobs(gates="failure"), "Windows gates"),
+                                (self.run_(), self.jobs(attack="skipped"), "W3 confine attack"),
+                                (self.run_(), self.jobs(sha="e" * 40), "not the run's commit"),
+                                (self.run_(), [j for j in self.jobs() if j["name"] != "baseline"], "baseline")):
+            bad = mz.run_problems(run, jobs)
+            self.assertTrue(bad and any(word in b for b in bad), (word, bad))
+
+    def test_find_run_picks_the_newest_green(self):
+        class GH:
+            def __init__(s, runs, jobs):
+                s.runs, s.jobsd, s.asked = runs, jobs, []
+
+            def get(s, path):
+                s.asked.append(path)
+                if path.startswith("/actions/runs?"):
+                    return {"workflow_runs": s.runs}
+                rid = int(path.split("/")[3].split("?")[0])
+                if path.endswith("/jobs?filter=latest&per_page=100"):
+                    return {"jobs": s.jobsd[rid]}
+                return next(r for r in s.runs if r["id"] == rid)
+        old = self.run_(id=1, created_at="2026-12-27T01:00:00Z")
+        new_red = self.run_(id=2, created_at="2026-12-27T02:00:00Z")
+        gh = GH([old, new_red], {1: self.jobs(), 2: self.jobs(gates="failure")})
+        self.assertEqual(mz.find_run(gh, None, self.SHA)["id"], 1)
+        self.assertIn("branch=win-022&event=push", gh.asked[0])
+        with self.assertRaises(SystemExit) as c:
+            mz.find_run(gh, "2", None)
+        self.assertIn("Windows gates", str(c.exception))
+        gh = GH([new_red], {2: self.jobs(gates="failure")})
+        with self.assertRaises(SystemExit):
+            mz.find_run(gh, None, self.SHA)
 
 
 class FakeOps:
@@ -292,11 +395,13 @@ class FakeOps:
         self.killed: list[int] = []
         self.procs: list[tuple[int, str]] = []
         self.reg = {(ts.RUN_KEY, ts.RUN_VALUE): "x", (ts.APPROVED_KEY, ts.RUN_VALUE): "y", (ts.RUN_KEY, "Other"): "z"}
-        self.cred = {("Coherent Turtle", 1), ("Coherent Turtle router/openai", 1), ("Other app", 1)}
+        self.cred = {("Coherent Turtle", 1), ("Coherent Turtle router/openai", 1), ("Other app", 1),
+                     ("Coherent Turtle snapshot keys/t-mine", 1), ("Coherent Turtle snapshot keys/t-other", 1)}
         self.recycled: list[Path] = []
         self.links: list[tuple] = []
         self.started: list[Path] = []
         self.run_code = 0
+        self.codes: dict[tuple, int] = {}             # per command, e.g. ("turtle", "uninstall"): 1
         for d in ("home", "local", "menu", "programs", "desktop"):
             (td / d).mkdir(exist_ok=True)
 
@@ -317,7 +422,10 @@ class FakeOps:
 
     def run(self, argv, timeout):
         self.ran.append(argv[3:])
-        return self.run_code, "machine facts\n" if "machine" in argv else "ok\n"
+        code = self.codes.get(tuple(argv[3:5]), self.run_code)
+        if tuple(argv[3:5]) == ("turtle", "uninstall") and code:
+            return code, "turtle: could not change C:\\x: access denied\n"
+        return code, "machine facts\n" if "machine" in argv else "ok\n"
 
     def start(self, exe): self.started.append(exe)
     def open_text(self, p): pass
@@ -397,13 +505,35 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(ts.install(o3, self.payload), 2)               # Enter = keep the installed one
         self.assertEqual(ts.install(FakeOps(self.td), to), 1)           # never into itself
 
+    def test_install_to_only_an_installed_copy(self):
+        # review m5: --to an existing folder is replaced only when it is an installed copy of Turtle
+        theirs = self.td / "Theirs"
+        theirs.mkdir()
+        (theirs / "their-file.txt").write_text("not Turtle's")
+        o = FakeOps(self.td, answers=["y"])
+        self.assertEqual(ts.install(o, self.payload, to=theirs, start=False, shortcuts=False), 1)
+        self.assertEqual((theirs / "their-file.txt").read_text(), "not Turtle's")
+        self.assertEqual(sorted(x.name for x in theirs.iterdir()), ["their-file.txt"])
+        mine = self.td / "Mine"
+        self.assertEqual(ts.install(FakeOps(self.td), self.payload, to=mine, start=False, shortcuts=False), 0)
+        self.assertIsNotNone(ts.install_mark(mine))
+        (mine / "old-only.txt").write_text("x")
+        o = FakeOps(self.td, answers=["y"])
+        self.assertEqual(ts.install(o, self.payload, to=mine, start=False, shortcuts=False), 0)
+        self.assertFalse((mine / "old-only.txt").exists())
+        moved = self.td / "Moved"                       # a copy of an installed folder is not that install
+        shutil.copytree(mine, moved)
+        self.assertIsNone(ts.install_mark(moved))
+        self.assertEqual(ts.install(FakeOps(self.td, answers=["y"]), self.payload, to=moved, start=False,
+                                    shortcuts=False), 1)
+
     def _installed(self, created_by_app=True):
         o = FakeOps(self.td)
         ts.install(o, self.payload, start=False, shortcuts=True)
         to = self.td / "programs" / ts.APP
         org = self.td / "home" / "Turtle"
         (org / ".organism").mkdir(parents=True, exist_ok=True)
-        (org / ".organism/organism.json").write_text("{}")
+        (org / ".organism/organism.json").write_text(json.dumps({"id": "t-mine"}))
         (org / "task.txt").write_text("my work")
         rec = self.td / "local" / ts.APP / "app.json"
         rec.parent.mkdir(parents=True, exist_ok=True)
@@ -412,6 +542,9 @@ class SetupTests(unittest.TestCase):
         models.mkdir(parents=True, exist_ok=True)
         (models / "m.gguf").write_bytes(b"0" * 1000)
         return to, org, models
+
+    SNAP_MINE = ("Coherent Turtle snapshot keys/t-mine", 1)
+    SNAP_OTHER = ("Coherent Turtle snapshot keys/t-other", 1)
 
     def test_uninstall_cancel(self):
         to, org, _m = self._installed()
@@ -426,9 +559,11 @@ class SetupTests(unittest.TestCase):
         o.procs = [(20, str(to / ts.EXE)), (21, str(to / "kit/.tools/opencode/opencode.exe")), (22, r"C:\elsewhere.exe")]
         self.assertEqual(ts.uninstall(o, to, yes=True), 0)
         self.assertEqual(o.killed, [20, 21])          # the app first, then what the toolkit left running from here
-        self.assertEqual(o.ran, [["model", "stop"], ["turtle", "uninstall", "--org", str(org)]])
+        self.assertEqual(o.ran, [["model", "stop"], ["turtle", "uninstall"]])
         self.assertEqual(o.reg, {(ts.RUN_KEY, "Other"): "z"})
-        self.assertEqual(o.cred, {("Other app", 1)})
+        # review M2: the snapshot keys stay while their Turtle folder (and its snapshots) is kept
+        self.assertEqual(o.cred, {("Other app", 1), self.SNAP_MINE, self.SNAP_OTHER})
+        self.assertTrue(any("Snapshot keys kept" in x for x in o.said), o.said)
         self.assertTrue((org / "task.txt").is_file())
         self.assertTrue((models / "m.gguf").is_file())
         self.assertFalse((self.td / "menu" / ts.APP).exists())
@@ -441,11 +576,14 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(ts.uninstall(o, to), 0)
         self.assertFalse(models.exists())
         self.assertTrue((org / "task.txt").is_file())
+        self.assertIn(self.SNAP_MINE, o.cred)                # folder kept: its snapshot keys kept
+        self.assertTrue(any("Credential Manager) are kept with it" in x for x in o.said), o.said)
         to, org, models = self._installed()
         o = FakeOps(self.td, answers=["y", "", ts.DELETE_WORD])
         self.assertEqual(ts.uninstall(o, to), 0)
         self.assertTrue((models / "m.gguf").is_file())
         self.assertFalse(org.exists())
+        self.assertEqual(o.cred, {("Other app", 1), self.SNAP_OTHER})   # only the deleted folder's keys went
 
     def test_uninstall_never_offers_a_folder_the_app_did_not_make(self):
         to, org, _m = self._installed(created_by_app=False)
@@ -453,13 +591,71 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(ts.uninstall(o, to), 0)
         self.assertTrue(org.is_dir())
         self.assertFalse(any("DELETE" in s for s in o.said))
+        self.assertIn(self.SNAP_MINE, o.cred)
 
-    def test_uninstall_reports_a_failed_toolkit_step(self):
-        to, _org, _m = self._installed()
+    def test_uninstall_without_app_record_or_turtle_folder(self):
+        # review M1: the toolkit's uninstall runs whatever app.json says and whether or not the Turtle folder exists
+        to, org, _m = self._installed()
+        (self.td / "local" / ts.APP / "app.json").unlink()
         o = FakeOps(self.td)
-        o.run_code = 1
         self.assertEqual(ts.uninstall(o, to, yes=True), 0)
-        self.assertTrue(any(s.startswith("Note: Turtle's background start") for s in o.said), o.said)
+        self.assertIn(["turtle", "uninstall"], o.ran)
+        to, org, _m = self._installed()
+        (self.td / "local" / ts.APP / "app.json").write_text("{damaged")
+        o = FakeOps(self.td)
+        self.assertEqual(ts.uninstall(o, to, yes=True), 0)
+        self.assertIn(["turtle", "uninstall"], o.ran)
+        to, org, _m = self._installed()
+        shutil.rmtree(org)
+        o = FakeOps(self.td)
+        self.assertEqual(ts.uninstall(o, to, yes=True), 0)
+        self.assertEqual(o.ran, [["model", "stop"], ["turtle", "uninstall"]])
+
+    def test_uninstall_stops_when_turtle_cannot_remove_everything(self):
+        # review B1: the toolkit is the only thing that can remove Turtle's access settings: it must stay
+        to, org, models = self._installed()
+        o = FakeOps(self.td, answers=["y", "y", ts.DELETE_WORD])
+        o.codes[("turtle", "uninstall")] = 2
+        o.procs = [(20, str(to / ts.EXE))]
+        self.assertEqual(ts.uninstall(o, to), 3)
+        self.assertEqual(o.ran, [["model", "stop"], ["turtle", "uninstall"]])
+        self.assertEqual(o.killed, [20])
+        self.assertTrue(any("restart this PC" in x for x in o.said), o.said)
+        self.assertTrue(any("NOT removed" in x for x in o.said), o.said)
+        self.assertNotIn((ts.RUN_KEY, ts.RUN_VALUE), o.reg)        # a restart starts nothing of Turtle
+        self.assertIn(("Coherent Turtle router/openai", 1), o.cred)
+        self.assertIn(self.SNAP_MINE, o.cred)
+        self.assertTrue((self.td / "menu" / ts.APP).is_dir())       # Uninstall stays in the Start menu
+        self.assertTrue((self.td / "local" / ts.APP / "app.json").is_file())
+        self.assertTrue((org / "task.txt").is_file() and (models / "m.gguf").is_file())
+        self.assertEqual(o.recycled, [])
+        self.assertTrue((to / "kit/bin/organism.py").is_file())
+        o.codes[("turtle", "uninstall")] = 124                     # no answer in time: the same
+        self.assertEqual(ts.uninstall(o, to), 3)
+
+    def test_uninstall_from_the_download_refused(self):
+        # review m2: the unzipped folder's Uninstall never acts on (or under) the installed copy
+        to, org, _m = self._installed()
+        o = FakeOps(self.td, answers=["y"])
+        o.procs = [(20, str(to / ts.EXE))]
+        self.assertEqual(ts.uninstall(o, self.payload), 1)
+        self.assertEqual((o.ran, o.killed), ([], []))
+        self.assertIn((ts.RUN_KEY, ts.RUN_VALUE), o.reg)
+        self.assertEqual(len(o.cred), 5)
+        self.assertTrue(any("not the installed one" in x and str(to) in x for x in o.said), o.said)
+        shutil.rmtree(to)                                           # nothing installed: still nothing done
+        o = FakeOps(self.td, answers=["y"])
+        self.assertEqual(ts.uninstall(o, self.payload), 1)
+        self.assertEqual(o.ran, [])
+
+    def test_uninstall_without_toolkit_changes_nothing(self):
+        to, org, _m = self._installed()
+        shutil.rmtree(to / "kit" / "bin")
+        o = FakeOps(self.td, answers=["y"])
+        self.assertEqual(ts.uninstall(o, to), 1)
+        self.assertEqual(o.ran, [])
+        self.assertIn((ts.RUN_KEY, ts.RUN_VALUE), o.reg)
+        self.assertTrue(any("Install this test build again" in x for x in o.said), o.said)
 
     def test_report(self):
         o = FakeOps(self.td)
@@ -524,5 +720,177 @@ class RealWindowsTests(unittest.TestCase):
         self.assertFalse(self.ops.native_arm64())
 
 
+# ------------------------------------------------------------------ CI end-to-end helper (windows.yml, job app)
+# python -B test_package.py e2e prepare --kit <installed kit> --state <out.json> --org <new> --org2 <new> --given <new>
+#     Two real Turtle folders made with the installed toolkit (organism init, turtle on). For each, a real confined
+#     command runs exactly as a task's turn is confined (winturn.probe_in_turn_jail: the turn token, its grants, the
+#     person's PRIVATE places and AppData closed on this account); the first also gets a given folder. Checks that
+#     they really are closed. Then the first folder's loop is started as the app starts it (`organism turtle ensure`)
+#     and a marked task process (ORGANISM_TURN=<id>/...) is left running, both from the installed copy. The second
+#     folder is NOT in app.json (review M1: uninstall must not depend on it). A snapshot key of the first folder is
+#     saved (review M2: it must survive an uninstall that keeps the folder). What it made goes into --state.
+# python -B test_package.py e2e check --kit <a toolkit that stays> --state <json>
+#     After "Uninstall Coherent Turtle": no loop lock held, the task process gone, no access entry for Turtle's ids
+#     and no Turtle label on any place recorded (PRIVATE places, AppData places, both Turtle folders, the given
+#     folder) or on HKCU\Software\AppDataLow, no Coherent Turtle saved key left except the kept folder's snapshot
+#     key, the Turtle folders still there. Exit 1 with one line per problem. Removes its snapshot key at the end.
+def _e2e_paths(kit: Path) -> None:
+    for sub in ("core/turtle", "lib", "lib/win"):
+        sys.path.insert(0, str(kit / sub))
+
+
+def _e2e_env() -> dict:
+    env = {k: v for k, v in os.environ.items() if not k.startswith("ORGANISM_")}
+    env.update(PYTHONDONTWRITEBYTECODE="1", PYTHONUTF8="1")
+    return env
+
+
+def e2e_prepare(kit: Path, state: Path, org1: Path, org2: Path, given: Path) -> int:
+    _e2e_paths(kit)
+    import launch
+    import slot
+    import winjail as wj
+    import winsecret
+    import winturn
+    import winundo
+    env = _e2e_env()
+    org = launch.organism(kit)
+
+    def run(args, cwd, extra=None, timeout=600):
+        r = subprocess.run(org + args, cwd=str(cwd), env={**env, **(extra or {})}, capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=timeout, stdin=subprocess.DEVNULL)
+        print(f"$ organism {' '.join(args)} -> {r.returncode}\n{(r.stdout + r.stderr)[-1500:]}", flush=True)
+        if r.returncode != 0:
+            raise SystemExit(f"e2e prepare: organism {' '.join(args)} failed ({r.returncode})")
+        return r
+    given.mkdir(parents=True)
+    (given / "given.txt").write_text("a folder the person gave Turtle")
+    out = {"kit": str(kit), "orgs": [], "given": str(given), "turns_sid": wj.turns_sid()}
+    for root, folders in ((org1, [str(given)]), (org2, [])):
+        run(["init", str(root), "--name", "Turtle", "--binder", "Do what the owner asks."], root.parent)
+        run(["turtle", "on", "--local"], root, {"ORGANISM_ROOT": str(root)})
+        oid, sd = slot.org_id(root), slot.state_dir(root)
+        winturn._GRANTED.clear()                 # each Turtle folder as its own loop process would
+        rc, said = winturn.probe_in_turn_jail(root, sd, kit, oid, [str(kit / ".tools" / "python" / "python.exe"),
+                                                                   "-I", "-S", "-c", "print('confined ok')"], folders)
+        print(f"confined command for {root.name}: {rc} {said.strip()[-300:]}", flush=True)
+        if rc != 0 or "confined ok" not in said:
+            raise SystemExit(f"e2e prepare: the confined command did not run for {root}")
+        out["orgs"].append({"root": str(root), "id": oid, "sid": wj.turn_sid(oid), "state_dir": str(sd)})
+    home = winturn.profile_home()
+    places = [str(d) for d, _l in winturn.private_dirs(home, True)] + [str(d) for d in winturn.closed_places(home, kit)]
+    out["places"] = places                       # may keep Windows' own Low label (LocalLow, Temp\\Low), not Turtle's
+    out["given_folders"] = [str(org1), str(org2), str(given)]   # had no label before: must have none after
+    turns = out["turns_sid"]
+    docs = winturn._known_folder(winturn.KNOWN["Documents"]) or home / "Documents"
+    roaming = home / "AppData" / "Roaming"
+    bad = []
+    if not wj.explicit_aces(docs, turns):
+        bad.append(f"Documents is not closed to tasks ({docs})")
+    if roaming.is_dir() and "NR" not in wj.label_of(roaming):
+        bad.append("AppData\\Roaming has no no-read-up label")
+    if not wj.explicit_aces(home / "AppData" / "Local", turns):
+        bad.append("AppData\\Local has no deny for tasks")
+    for p in (org1, given):
+        if winundo.label_kind(wj.label_of(p)) != "low":
+            bad.append(f"{p} has no Low label")
+    if bad:                                      # else the uninstall check below would prove nothing
+        raise SystemExit("e2e prepare: the turn's grants did not close what they should: " + "; ".join(bad))
+    o1 = out["orgs"][0]
+    snap = "Coherent Turtle snapshot keys/" + o1["id"]
+    winsecret.cred_put(snap, b"e2e snapshot keys")
+    out["snapshot_key"] = snap
+    # the loop, started as the app starts it, and a task process
+    run(["turtle", "ensure"], org1, {"ORGANISM_ROOT": str(org1)})
+    lock = Path(o1["state_dir"]) / "loop.lock"
+    t0, held_since = time.time(), None
+    while time.time() - t0 < 180:
+        if slot.flock_held(lock):
+            held_since = held_since or time.time()
+            if time.time() - held_since >= 10:
+                break
+        else:
+            held_since = None
+        time.sleep(1)
+    else:
+        log = org1 / "logs" / "turtle.log"
+        raise SystemExit("e2e prepare: the loop did not start and stay up; its log:\n"
+                         + (log.read_text(errors="replace")[-3000:] if log.is_file() else "(none)"))
+    task = subprocess.Popen([str(kit / ".tools" / "python" / "python.exe"), "-I", "-c", "import time; time.sleep(1800)"],
+                            cwd=str(org1), env={**env, slot.MARK: f"{o1['id']}/e2e-task"},
+                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                            creationflags=0x00000008 | 0x00000200)      # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+    out["task_pid"] = task.pid
+    state.write_text(json.dumps(out, indent=1), encoding="utf-8")
+    print(f"e2e prepare: 2 Turtle folders, PRIVATE places closed, loop running, task process {task.pid}", flush=True)
+    return 0
+
+
+def e2e_check(kit: Path, state: Path) -> int:
+    _e2e_paths(kit)
+    import slot
+    import winjail as wj
+    import winproc
+    import winsecret
+    import winturn
+    import winundo
+    st = json.loads(state.read_text(encoding="utf-8"))
+    turns = st["turns_sid"]
+    known = {turns} | {o["sid"] for o in st["orgs"]}
+    bad = []
+    for o in st["orgs"]:
+        if slot.flock_held(Path(o["state_dir"]) / "loop.lock"):
+            bad.append(f"a Turtle loop still runs for {o['root']}")
+        if not Path(o["root"], ".organism", "organism.json").is_file():
+            bad.append(f"the Turtle folder {o['root']} was touched")
+    if st["task_pid"] in winproc.snapshot():
+        bad.append(f"the Turtle task process {st['task_pid']} still runs")
+    n = 0
+    for p, given in [(x, False) for x in st["places"]] + [(x, True) for x in st["given_folders"]]:
+        if not os.path.exists(p) or winundo.is_link(p):
+            continue
+        n += 1
+        for sid in known:
+            if wj.explicit_aces(p, sid):
+                bad.append(f"{p}: still has Turtle's access entries for {sid}: {wj.explicit_aces(p, sid)}")
+        lab = wj.label_of(p)
+        kind = winundo.label_kind(lab)
+        if kind == "private" or (given and kind):
+            bad.append(f"{p}: still has Turtle's {kind} label ({lab})")
+    try:
+        if wj.explicit_aces(winturn.REG_LOW, turns, wj.REGISTRY_KEY):
+            bad.append("HKCU\\Software\\AppDataLow still has Turtle's entry")
+    except OSError:
+        pass
+    left = [t for t, _ty in ts.WinOps(kit).creds(ts.CRED_FILTER)]
+    for t in left:
+        if t != st["snapshot_key"] and t.startswith(ts.APP):
+            bad.append(f"saved key {t!r} is still there")
+    if st["snapshot_key"] not in left:
+        bad.append("the kept Turtle folder's snapshot key was deleted (review M2)")
+    winsecret.cred_delete(st["snapshot_key"])
+    for b in bad:
+        print("FAIL: " + b, flush=True)
+    print(f"e2e check: {n} places checked, {len(bad)} problem(s)", flush=True)
+    return 1 if bad else 0
+
+
+def e2e_main(argv: list[str]) -> int:
+    import argparse
+    ap = argparse.ArgumentParser(prog="test_package.py e2e")
+    ap.add_argument("what", choices=("prepare", "check"))
+    ap.add_argument("--kit", required=True, type=Path)
+    ap.add_argument("--state", required=True, type=Path)
+    ap.add_argument("--org", type=Path)
+    ap.add_argument("--org2", type=Path)
+    ap.add_argument("--given", type=Path)
+    a = ap.parse_args(argv)
+    if a.what == "prepare":
+        return e2e_prepare(a.kit.resolve(), a.state, a.org, a.org2, a.given)
+    return e2e_check(a.kit.resolve(), a.state)
+
+
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["e2e"]:
+        sys.exit(e2e_main(sys.argv[2:]))
     unittest.main(verbosity=2)

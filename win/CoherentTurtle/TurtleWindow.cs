@@ -578,8 +578,8 @@ internal sealed partial class TurtleWindow : Window
         safety.Click += (_, _) => m.ToggleSafety();
         placesRow.Children.Add(safety);
 
-        // the mesh (turtle-net on Windows is stage W7): the control is where the Mac has it, and says so when used
-        var mesh = Btn("Mesh", "mesh", () => m.Say("Turtle mesh on Windows comes in a later test build (stage W7)."),
+        // the mesh (turtle-net on Windows is stage W7; the window does not say stage names): the control is where the Mac has it, and says so when used
+        var mesh = Btn("Mesh", "mesh", () => m.Say("Connecting your turtles (the mesh) comes in a later Windows test build."),
                        help: "Turtle mesh");
         dynamicTop.Children.Clear();
         dynamicTop.Children.Add(Row(8, mesh));
@@ -1247,7 +1247,7 @@ internal sealed partial class TurtleWindow : Window
 
         // Share (visible, never hidden; off with its reason) and More (everything it can do)
         var why = ArtifactText.ShareOffWhy(a);
-        var share = Btn("Share", "share-" + a.Id, () => m.Say("Sharing with your other turtles comes with the turtle mesh in a later Windows test build (stage W7)."),
+        var share = Btn("Share", "share-" + a.Id, () => m.Say("Sharing with your other turtles comes with the mesh in a later Windows test build."),
             help: why ?? "Share it with a turtle you are linked with");
         share.IsEnabled = why == null;
         AutomationProperties.SetName(share, "Share: " + title);
@@ -1478,7 +1478,7 @@ internal sealed partial class TurtleWindow : Window
         }
         Item("Settings...", "more-settings", () => OpenSettings(SettingsFocus.None));
         Item("Advanced...", "more-advanced", () => _ = m.OpenAdvanced());
-        Item("Check for Updates...", "more-updates", () => m.Say("Updates on Windows come with the installer (stage W9)."));
+        Item("Check for Updates...", "more-updates", () => m.Say("Automatic updates come in a later Windows test build. To update now, install the next test build over this one: your tasks and settings stay."));
         more.Items.Add(new MenuFlyoutSeparator());
         Item("Quit Coherent Turtle", "more-quit", m.Quit);
         var moreBtn = new Button

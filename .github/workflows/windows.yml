@@ -245,33 +245,35 @@ jobs:
           & $env:PKG_PY -B win/tools/test_package.py
           if ($LASTEXITCODE -ne 0) { exit 1 }
 
-      # as a tester does it: the zip the box would make, unzipped, "Install Coherent Turtle", the installed toolkit and
-      # app start, then "Uninstall Coherent Turtle" removes the app, its sign-in start, its saved keys, the Start menu
-      # folder and the install folder, stops what ran from it, and keeps the Turtle folder (unattended = keep)
+      # as a tester does it: the zip the box would make (here -UNCHECKED: no run to check yet), unzipped, "Install
+      # Coherent Turtle", the installed toolkit and app start; then, as on a PC in use (review B1/M1/M2), two real
+      # Turtle folders whose turns closed the person's PRIVATE places, a running loop and task, one folder unknown to
+      # app.json; the downloaded copy's Uninstall must refuse (review m2); "Uninstall Coherent Turtle" must stop the
+      # loop and task, leave NOTHING of Turtle's on any folder, remove the app, its sign-in start, its saved keys (not
+      # the kept folder's snapshot key), the Start menu folder and the install folder, and keep the Turtle folders
+      # (unattended = keep)
       - name: Test build - zip, unzip, install, run, uninstall on this runner
         env:
           PYTHONUTF8: "1"
         run: |
           $ErrorActionPreference = 'Stop'
-          python -B win/tools/make_test_zip.py --package-dir "$env:RUNNER_TEMP/pkg" --out "$env:RUNNER_TEMP/zip"
+          python -B win/tools/make_test_zip.py --unchecked --package-dir "$env:RUNNER_TEMP/pkg" --out "$env:RUNNER_TEMP/zip"
           if ($LASTEXITCODE -ne 0) { exit 1 }
           $zip = Get-ChildItem "$env:RUNNER_TEMP/zip/*.zip" | Select-Object -First 1
+          if ($zip.Name -notmatch '-UNCHECKED\.zip$') { Write-Error "a zip from --package-dir must be marked UNCHECKED: $($zip.Name)" }
           "zip: $($zip.Name) $([math]::Round($zip.Length / 1MB)) MB" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
           Expand-Archive -LiteralPath $zip.FullName -DestinationPath "$env:RUNNER_TEMP/unzipped"
-          # what the app and a tester leave behind: start at sign-in, saved keys (and someone else's key), a Turtle folder
+          # what the app and a tester leave behind: start at sign-in, saved keys (and someone else's key)
           $run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
           Set-ItemProperty -Path $run -Name 'Coherent Turtle' -Value '"C:\x\CoherentTurtle.exe" --background'
           & $env:PKG_PY -B -c "import sys; sys.path.insert(0, r'$env:RUNNER_TEMP\pkg\kit\lib\win'); import winsecret; winsecret.cred_put('Coherent Turtle w9b-e2e', b'bait'); winsecret.cred_put('Coherent Turtle router/w9b-e2e', b'bait')"
           cmdkey /generic:"Other app w9b-e2e" /user:someone /pass:keep-me | Out-Null
-          $org = "$env:RUNNER_TEMP/MyTurtle"; New-Item -ItemType Directory -Force $org | Out-Null; Set-Content "$org/my-work.txt" 'keep'
-          New-Item -ItemType Directory -Force "$env:LOCALAPPDATA/Coherent Turtle" | Out-Null
-          @{ organismPath = $org; createdByApp = $true } | ConvertTo-Json | Set-Content "$env:LOCALAPPDATA/Coherent Turtle/app.json"
 
           & "$env:RUNNER_TEMP/unzipped/Install Coherent Turtle.cmd" --yes --no-start
           if ($LASTEXITCODE -ne 0) { Write-Error "install failed ($LASTEXITCODE)" }
           $inst = Join-Path $env:LOCALAPPDATA 'Programs\Coherent Turtle'
           $menu = Join-Path ([Environment]::GetFolderPath('Programs')) 'Coherent Turtle'
-          foreach ($f in 'CoherentTurtle.exe', 'kit\bin\organism.py', 'Uninstall Coherent Turtle.cmd', 'PACKAGE.json') { if (-not (Test-Path (Join-Path $inst $f))) { Write-Error "installed copy has no $f" } }
+          foreach ($f in 'CoherentTurtle.exe', 'kit\bin\organism.py', 'Uninstall Coherent Turtle.cmd', 'PACKAGE.json', 'INSTALLED.json') { if (-not (Test-Path (Join-Path $inst $f))) { Write-Error "installed copy has no $f" } }
           $links = (Get-ChildItem $menu -Filter *.lnk).Name | Sort-Object
           "Start menu: $($links -join ', ')"
           if ($links.Count -ne 4) { Write-Error "expected 4 Start menu entries, found $($links.Count)" }
@@ -285,8 +287,24 @@ jobs:
           $app = Start-Process -FilePath "$inst\CoherentTurtle.exe" -ArgumentList '--sample', "$PWD\win\UiCheck\sample_state.json", '--record', "$env:RUNNER_TEMP\installed-app.jsonl" -PassThru
           Start-Sleep 8
           if ($app.HasExited) { Write-Error "the installed app ended at start (code $($app.ExitCode))" }
-          # something still running from the install folder (the uninstaller must stop it)
+          # something else still running from the install folder (the uninstaller must stop it)
           $sleeper = Start-Process -FilePath "$inst\kit\.tools\python\python.exe" -ArgumentList '-c', '"import time; time.sleep(600)"' -PassThru -WindowStyle Hidden
+          # a PC in use: two Turtle folders made and confined by the installed toolkit, a loop and a task running
+          $org = "$env:RUNNER_TEMP\MyTurtle"; $e2e = "$env:RUNNER_TEMP\e2e-state.json"
+          & "$inst\kit\.tools\python\python.exe" -B win/tools/test_package.py e2e prepare --kit "$inst\kit" --state $e2e --org $org --org2 "$env:RUNNER_TEMP\SecondTurtle" --given "$env:RUNNER_TEMP\GivenFolder"
+          if ($LASTEXITCODE -ne 0) { Write-Error "e2e prepare failed ($LASTEXITCODE)" }
+          Set-Content "$org/my-work.txt" 'keep'
+          New-Item -ItemType Directory -Force "$env:LOCALAPPDATA/Coherent Turtle" | Out-Null
+          @{ organismPath = $org; createdByApp = $true } | ConvertTo-Json | Set-Content "$env:LOCALAPPDATA/Coherent Turtle/app.json"
+
+          # review m2: the downloaded copy's Uninstall refuses and changes nothing
+          & "$env:RUNNER_TEMP/unzipped/Coherent Turtle/Uninstall Coherent Turtle.cmd" --yes
+          $rc = $LASTEXITCODE
+          if ($rc -ne 1) { Write-Error "the downloaded copy's Uninstall did not refuse (exit $rc)" }
+          if (-not (Test-Path "$inst\kit\bin\organism.py")) { Write-Error "the downloaded copy's Uninstall touched the installed copy" }
+          if (-not (Test-Path "$env:RUNNER_TEMP/unzipped/Coherent Turtle/kit")) { Write-Error "the downloaded copy's Uninstall deleted its own folder" }
+          if ((Get-ItemProperty $run).PSObject.Properties.Name -notcontains 'Coherent Turtle') { Write-Error "the downloaded copy's Uninstall removed the sign-in start" }
+          if ($app.HasExited) { Write-Error "the downloaded copy's Uninstall stopped the installed app" }
 
           & "$inst\Uninstall Coherent Turtle.cmd" --yes
           Start-Sleep 3
@@ -297,13 +315,15 @@ jobs:
           if (Get-Process -Id $app.Id -ErrorAction SilentlyContinue) { $bad += 'the app still runs' }
           if (Get-Process -Id $sleeper.Id -ErrorAction SilentlyContinue) { $bad += 'a program from the install folder still runs' }
           $creds = cmdkey /list | Out-String
-          if ($creds -match 'Coherent Turtle') { $bad += 'a Coherent Turtle saved key is still there' }
           if ($creds -notmatch 'Other app w9b-e2e') { $bad += "someone else's saved key was removed" }
           if (-not (Test-Path "$org/my-work.txt")) { $bad += 'the Turtle folder was touched' }
           if (Test-Path "$env:LOCALAPPDATA/Coherent Turtle") { $bad += "the app's settings folder is still there" }
           cmdkey /delete:"Other app w9b-e2e" | Out-Null
+          # nothing of Turtle's left: loops, tasks, access entries and labels, saved keys (but the snapshot key)
+          & $env:PKG_PY -B win/tools/test_package.py e2e check --kit "$env:RUNNER_TEMP\pkg\kit" --state $e2e
+          if ($LASTEXITCODE -ne 0) { $bad += 'something of Turtle is left after uninstall (e2e check above)' }
           if ($bad) { $bad | ForEach-Object { Write-Host "FAIL: $_" }; exit 1 }
-          "install + uninstall on the runner: ok" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          "install + uninstall on the runner (loop, task, closed places, downloaded-copy refusal): ok" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
 
       - name: Upload test build provenance report
         if: success() || failure()

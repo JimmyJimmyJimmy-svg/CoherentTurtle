@@ -86,7 +86,7 @@ public sealed record SetupGate(bool Checking, bool CanContinue, string ContinueL
 public static class SetupText
 {
     public const string Welcome = "Turtle works for you in the background, one task at a time, with an AI model that runs on this PC. "
-        + "Nothing you write leaves your PC unless you connect an online AI yourself.";
+        + "What you write goes to that model, not to an online AI, unless you connect one yourself; tasks can still use the internet.";
     public const string Checking = "Checking this PC...";
     public const string Binder = "Do what the owner asks, one task at a time, and keep the work in this folder.";
     public const string LaterBring = "Bringing a turtle from another computer comes in a later Windows test build.";
@@ -153,7 +153,8 @@ public static class SetupText
 }
 
 /// Where a new turtle's folder goes, and the turtle folders already on this PC. Windows keeps tasks out of Desktop,
-/// Documents, Downloads, OneDrive and the other private places (core/turtle/winturn.py PRIVATE), so the folder is
+/// Documents, Downloads, OneDrive and the other private places (core/turtle/winturn.py PRIVATE, the same list as
+/// PrivateNames), so the folder is
 /// %USERPROFILE%\Turtle (or Turtle-2 ... when taken), as ~/Turtle on the Mac; never inside one of those places.
 public static class SetupPlaces
 {
@@ -171,7 +172,8 @@ public static class SetupPlaces
         return Path.Combine(home, $"Turtle-{DateTimeOffset.UtcNow.ToUnixTimeSeconds()}");
     }
 
-    /// The private place `path` is in (null when none): tasks can never use a turtle folder there.
+    /// The private place `path` is in (null when none): tasks can never use a turtle folder there. Compares text: give it
+    /// real paths (RealPath, PrivatePlaces) so a link or junction cannot hide a private place (review m7).
     public static string? InsidePrivate(string path, IEnumerable<string> privatePlaces)
     {
         static string N(string p) => p.Replace('/', '\\').TrimEnd('\\');
@@ -186,26 +188,85 @@ public static class SetupPlaces
         return null;
     }
 
-    /// This person's private places Windows names (Desktop, Documents, Downloads, Music, Pictures, Videos, OneDrive).
-    public static List<string> PrivatePlaces()
+    /// The toolkit's list of private places, relative to the user folder: exactly core/turtle/winturn.py PRIVATE and
+    /// PRIVATE_GLOBS (SetupTests compares them, so the two never drift apart; review m7).
+    public static readonly string[] PrivateNames =
+    {
+        "Desktop", "Documents", "Downloads", "Music", "Pictures", "Videos", "Favorites", "Contacts", "Links",
+        "Saved Games", "Searches", "OneDrive", ".ssh", ".gnupg", ".aws", ".config", ".docker", ".kube", ".azure",
+        ".netrc", ".git-credentials", ".npmrc", ".pypirc", ".bash_history", ".python_history", ".psql_history",
+        ".mysql_history", "AppData/Roaming", "AppData/Local/Google", "AppData/Local/Microsoft/Edge",
+        "AppData/Local/BraveSoftware", "AppData/Local/Mozilla", "AppData/Local/Microsoft/Credentials",
+        "AppData/Local/Microsoft/Vault", "AppData/Local/Microsoft/Outlook", "AppData/Local/Packages",
+        "AppData/Local/Microsoft/TokenBroker", "AppData/Local/Microsoft/IdentityCache",
+        "AppData/Local/Microsoft/OneAuth", "AppData/Local/.IdentityService", "AppData/Local/Microsoft/Windows/INetCookies",
+        "AppData/Local/Microsoft/Windows/WebCache", "AppData/Local/Microsoft/Teams",
+    };
+    public static readonly string[] PrivateGlobs = { "OneDrive - *" };
+
+    /// This person's private places by their real paths: the toolkit's list (PrivateNames, PrivateGlobs) in the user
+    /// folder, the whole AppData (the toolkit never gives a task a folder there either), and the known folders and
+    /// OneDrive folders wherever Windows has moved them. home: the user folder (tests); default this account's.
+    public static List<string> PrivatePlaces(string? home = null, bool knownFolders = true)
     {
         var list = new List<string>();
-        foreach (var f in new[] { Environment.SpecialFolder.DesktopDirectory, Environment.SpecialFolder.MyDocuments,
-                                  Environment.SpecialFolder.MyMusic, Environment.SpecialFolder.MyPictures, Environment.SpecialFolder.MyVideos })
-        {
-            var p = Environment.GetFolderPath(f);
-            if (!string.IsNullOrEmpty(p)) list.Add(p);
-        }
-        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        home ??= Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         if (!string.IsNullOrEmpty(home))
         {
-            list.Add(Path.Combine(home, "Downloads"));
-            list.Add(Path.Combine(home, "OneDrive"));
+            foreach (var n in PrivateNames) list.Add(Path.Combine(home, n.Replace('/', Path.DirectorySeparatorChar)));
             list.Add(Path.Combine(home, "AppData"));
+            foreach (var g in PrivateGlobs)
+            {
+                try { if (Directory.Exists(home)) list.AddRange(Directory.EnumerateDirectories(home, g)); }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+            }
         }
-        foreach (var v in new[] { "OneDrive", "OneDriveConsumer", "OneDriveCommercial" })
-            if (Environment.GetEnvironmentVariable(v) is { Length: > 0 } od) list.Add(od);
-        return list;
+        if (knownFolders)
+        {
+            foreach (var f in new[] { Environment.SpecialFolder.DesktopDirectory, Environment.SpecialFolder.MyDocuments,
+                                      Environment.SpecialFolder.MyMusic, Environment.SpecialFolder.MyPictures, Environment.SpecialFolder.MyVideos })
+            {
+                var p = Environment.GetFolderPath(f);
+                if (!string.IsNullOrEmpty(p)) list.Add(p);
+            }
+            foreach (var v in new[] { "OneDrive", "OneDriveConsumer", "OneDriveCommercial" })
+                if (Environment.GetEnvironmentVariable(v) is { Length: > 0 } od) list.Add(od);
+        }
+        var real = new List<string>();
+        foreach (var p in list)
+        {
+            var r = RealPath(p);
+            if (!real.Any(x => string.Equals(x, r, StringComparison.OrdinalIgnoreCase))) real.Add(r);
+        }
+        return real;
+    }
+
+    /// The path with every link and junction on the way followed to where it really is (the part that does not exist
+    /// yet is kept as written), as the toolkit compares (os.path.realpath).
+    public static string RealPath(string path, int depth = 0)
+    {
+        string full;
+        try { full = Path.GetFullPath(path); }
+        catch (Exception e) when (e is ArgumentException or NotSupportedException or PathTooLongException) { return path; }
+        if (depth > 32) return full;
+        var root = Path.GetPathRoot(full) ?? "";
+        var parts = full.Substring(root.Length).Split(new[] { '\\', '/' }, StringSplitOptions.RemoveEmptyEntries);
+        var cur = root;
+        for (int i = 0; i < parts.Length; i++)
+        {
+            var next = Path.Combine(cur, parts[i]);
+            try
+            {
+                FileSystemInfo fi = Directory.Exists(next) ? new DirectoryInfo(next) : new FileInfo(next);
+                if (!fi.Exists && fi.LinkTarget == null)
+                    return Path.Combine(new[] { next }.Concat(parts.Skip(i + 1)).ToArray());
+                if (fi.LinkTarget != null && fi.ResolveLinkTarget(true) is FileSystemInfo t)
+                    next = RealPath(t.FullName, depth + 1);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+            cur = next;
+        }
+        return cur;
     }
 
     /// Turtle folders already on this PC: the one this app used before (unless it is the half-made one setup carries

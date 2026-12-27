@@ -9,15 +9,25 @@ own pinned Python (kit\\.tools\\python\\python.exe -I -X utf8 -B). No admin, not
             Turtle: the person's Desktop, Documents and Downloads are closed to Turtle's tasks on Windows, so the
             toolkit cannot run from there. Replaces an earlier copy (its programs are stopped first). Makes the Start
             menu folder "Coherent Turtle" and starts the app.
+            A folder given with --to is replaced only when it holds INSTALLED.json (an installed copy). The installed
+            copy gets INSTALLED.json (app, its own path): uninstall acts only on such a folder.
   uninstall <install dir> [--yes]
-            Stops Turtle (the app, its loop and the model engine), runs `organism turtle uninstall` (removes Turtle's
-            background start and the access entries it put on folders), removes the start-at-sign-in entry (HKCU Run,
-            value "Coherent Turtle"), Turtle's saved keys (Credential Manager items "Coherent Turtle*"), the Start menu
-            folder and the app's own settings. Asks before deleting downloaded models, and offers to delete the Turtle
-            folder only when the app created it (as on the Mac); both go to the Recycle Bin. The install folder itself
-            is removed by the .cmd after this exits (a running program cannot delete its own folder).
+            Refuses unless <install dir> is the installed copy (INSTALLED.json naming that folder): the unzipped
+            download has this script too. Stops the app, removes the start-at-sign-in entry (HKCU Run, value
+            "Coherent Turtle"), stops the model engine, then ALWAYS runs `organism turtle uninstall` (whatever
+            app.json says, whether or not the Turtle folder exists): the toolkit stops every Turtle loop and task on
+            this PC itself and removes every access entry and label Turtle added. If that exits non-zero, nothing
+            else is removed (exit 3): the toolkit must stay to try again; the person is told to restart the PC and
+            run Uninstall again. Then: asks before deleting downloaded models; offers to delete the Turtle folder only
+            when the app created it (as on the Mac), after the typed word DELETE (both to the Recycle Bin); removes
+            Turtle's saved keys (Credential Manager items "Coherent Turtle*") EXCEPT the snapshot keys ("Coherent
+            Turtle snapshot keys/<id>") of a Turtle folder that is kept: they go only with their folder (review M2:
+            new keys would make every old snapshot unreadable); the Start menu folder and the app's own settings.
+            The install folder itself is removed by the .cmd after this exits (a running program cannot delete its
+            own folder).
             --yes (tests): answers yes to removing Turtle and NO to deleting the Turtle folder and the models.
-            Exit: 0 done (the .cmd removes the folder), 2 cancelled, 1 could not run.
+            Exit: 0 done (the .cmd removes the folder), 2 cancelled, 1 not an installed copy / could not run,
+            3 Turtle's access settings could not all be removed (the .cmd keeps the install folder).
   report    <install dir>
             `organism machine report` saved as "Coherent Turtle machine report.txt" on the Desktop, opened in Notepad.
 
@@ -43,6 +53,9 @@ RUN_VALUE = APP                         # the value the app writes for "Start at
 CRED_FILTER = APP + "*"                 # every Credential Manager item of Turtle's starts with "Coherent Turtle"
 REPORT_NAME = "Coherent Turtle machine report.txt"
 DELETE_WORD = "DELETE"
+INSTALL_MARK = "INSTALLED.json"         # written by install into the folder it installs to (reviews m2, m5)
+SNAPSHOT_KEYS = APP + " snapshot keys/"  # + the Turtle folder's id (win/TurtleCore/Snapshots.cs DnaRules.KeysService)
+UNINSTALL_TIMEOUT = 1800                # stopping loops and undoing labels on big profile folders can take minutes
 
 
 # ------------------------------------------------------------------ decisions (any OS)
@@ -119,56 +132,86 @@ def organism_cmd(ops, install: Path, args: list[str], timeout: float = 300) -> t
     return ops.run([str(py), "-B", str(org)] + args, timeout)
 
 
+def install_mark(folder: Path) -> dict | None:
+    """The record `install` writes into the folder it installs to; None when the folder is not an installed copy of
+    Turtle (the unzipped download, a copy moved elsewhere, someone else's folder)."""
+    try:
+        m = json.loads((Path(folder) / INSTALL_MARK).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(m, dict) or m.get("app") != APP or not m.get("path"):
+        return None
+    return m if same_place(m["path"], folder) else None
+
+
+def same_place(a, b) -> bool:
+    return inside(a, b) and inside(b, a)
+
+
+def turtle_id(org: Path) -> str | None:
+    """The Turtle folder's id (.organism/organism.json "id"): its snapshot keys are "Coherent Turtle snapshot keys/<id>"."""
+    try:
+        i = json.loads((org / ".organism" / "organism.json").read_text(encoding="utf-8")).get("id")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return i if isinstance(i, str) and i and not any(c in i for c in "/\\") else None
+
+
 def uninstall(ops, install: Path, yes: bool = False) -> int:
     say, ask = ops.say, ops.ask
     install = Path(install)
-    say(f"This removes {APP} from this PC: the app in {install}, its start at sign-in, its saved keys and its Start "
-        "menu entries.")
+    if install_mark(install) is None:
+        # review m2: the unzipped download has this script too; it must never act on (or under) the installed copy
+        dflt = Path(ops.user_programs()) / APP
+        if install_mark(dflt) is not None and not same_place(dflt, install):
+            say(f"This is the downloaded copy of {APP}, not the installed one (that is in {dflt}). To remove {APP}, use "
+                f"Start menu > {APP} > Uninstall {APP}. You can simply delete this downloaded folder. Nothing was changed.")
+        else:
+            say(f"{APP} is not installed from this folder ({install}), so there is nothing to remove here. Nothing was "
+                "changed.")
+        return 1
+    if not (install / "kit" / "bin" / "organism.py").is_file():
+        say(f"{APP}'s own programs are missing from {install}, so the access settings Turtle put on your folders "
+            f"cannot be removed from here. Install this test build again (Install {APP} from the zip), then run "
+            f"Uninstall {APP} again. Nothing was changed.")
+        return 1
+    say(f"This removes {APP} from this PC: the app in {install}, its start at sign-in, the access settings it put on "
+        "your folders, its saved keys and its Start menu entries.")
     rec_path, rec = app_record(ops)
     org = rec.get("organismPath")
     org = Path(org) if org else None
     if org is not None:
-        say(f"Your Turtle folder {org} is kept unless you choose to delete it below.")
+        say(f"Your Turtle folder {org} is kept unless you choose to delete it below. Its snapshot keys (in Credential "
+            "Manager) are kept with it: without them its snapshots cannot be opened.")
     if not yes and not ask(f"Remove {APP}? Type y and press Enter to remove, or just press Enter to cancel: "):
         say("Nothing was removed.")
         return 2
     problems: list[str] = []
 
     say("Stopping Turtle...")
-    stop_programs_in(ops, install, say, only=EXE)   # the app; its loop and engine are stopped by the toolkit below
-    if (install / "kit" / "bin" / "organism.py").is_file():
-        code, out = organism_cmd(ops, install, ["model", "stop"], 120)
-        if code != 0:
-            say("The AI model engine may still be running: " + last_line(out))
-        if org is not None and (org / ".organism" / "organism.json").is_file():
-            code, out = organism_cmd(ops, install, ["turtle", "uninstall", "--org", str(org)])
-            if code == 0:
-                say("Turtle's background start and its access entries on your folders are removed.")
-            else:
-                problems.append("Turtle's background start or access entries could not all be removed: "
-                                + last_line(out))
-    else:
-        problems.append("The toolkit is missing from the install folder, so Turtle's access entries on your folders "
-                        "could not be removed.")
-
+    stop_programs_in(ops, install, say, only=EXE)   # the app first, so it starts nothing again
+    # no start at sign-in from here on: if the next step fails, a restart then leaves nothing of Turtle running
     for key in (RUN_KEY, APPROVED_KEY):
         try:
             ops.reg_delete_value(key, RUN_VALUE)
         except OSError as e:
             problems.append(f"The start-at-sign-in entry could not be removed ({e}).")
-    try:
-        items = ops.creds(CRED_FILTER)
-        n = 0
-        for target, ctype in items:
-            if not target.startswith(APP):          # never anything else, whatever the filter returned
-                continue
-            try:
-                n += 1 if ops.cred_delete(target, ctype) else 0
-            except OSError as e:
-                problems.append(f"Saved key {target!r} could not be removed ({e}).")
-        say(f"Saved keys removed: {n}.")
-    except OSError as e:
-        problems.append(f"Turtle's saved keys could not be listed ({e}).")
+    code, out = organism_cmd(ops, install, ["model", "stop"], 120)
+    if code != 0:
+        say("The AI model engine may still be running: " + last_line(out))
+    # B1/M1: always, whatever app.json says and whether or not the Turtle folder still exists. The toolkit stops every
+    # Turtle loop and task on this PC itself, then removes every access entry and label Turtle added, for every
+    # Turtle folder; non-zero = something it added is still there, so the toolkit (the only thing that can remove
+    # it) must stay installed.
+    code, out = organism_cmd(ops, install, ["turtle", "uninstall"], UNINSTALL_TIMEOUT)
+    if code != 0:
+        say(f"Turtle could not remove all the access settings it put on your folders (it said: {last_line(out)}).")
+        say(f"{APP} is NOT removed: the app, its saved keys, your Turtle folder and the models are all still here, "
+            "so it can try again. It will no longer start by itself when you sign in.")
+        say(f"What to do: restart this PC, then run Uninstall {APP} again (Start menu > {APP} > Uninstall {APP}). "
+            "If it stops here again, send us the text in this window.")
+        return 3
+    say("Turtle's loops are stopped, and the access settings it put on your folders are removed.")
 
     data = data_home(ops)
     models, engines = data / "models", data / "engines"
@@ -182,17 +225,43 @@ def uninstall(ops, install: Path, yes: bool = False) -> int:
         else:
             say(f"Downloaded models kept in {data}.")
 
+    gone: set[str] = set()          # Turtle folders deleted here: only their snapshot keys go too (review M2)
     if org is not None and org.is_dir():
         if rec.get("createdByApp") and not yes:
-            if ask(f"Also delete your Turtle folder {org}? It holds your tasks, their results and settings. It goes "
-                   f"to the Recycle Bin (files too big for it are deleted for good). Type {DELETE_WORD} to delete it, "
-                   "or just press Enter to keep it: ", word=DELETE_WORD):
-                if not ops.recycle(org):
-                    problems.append(f"Your Turtle folder {org} could not be deleted.")
+            oid = turtle_id(org)
+            if ask(f"Also delete your Turtle folder {org}? It holds your tasks, their results, settings and snapshots. "
+                   "It goes to the Recycle Bin (files too big for it are deleted for good), and its snapshot keys are "
+                   f"deleted with it. Type {DELETE_WORD} to delete it, or just press Enter to keep it: ",
+                   word=DELETE_WORD):
+                if ops.recycle(org):
+                    if oid:
+                        gone.add(oid)
+                    else:
+                        say("Its snapshot keys are kept: Turtle could not read which keys belong to it.")
+                else:
+                    problems.append(f"Your Turtle folder {org} could not be deleted; its snapshot keys are kept.")
             else:
                 say(f"Your Turtle folder is kept: {org}")
         else:
             say(f"Your Turtle folder is kept: {org}")
+
+    try:
+        items = ops.creds(CRED_FILTER)
+        n = kept = 0
+        for target, ctype in items:
+            if not target.startswith(APP):          # never anything else, whatever the filter returned
+                continue
+            if target.startswith(SNAPSHOT_KEYS) and target[len(SNAPSHOT_KEYS):] not in gone:
+                kept += 1                           # its Turtle folder is kept (or unknown here): never deleted
+                continue
+            try:
+                n += 1 if ops.cred_delete(target, ctype) else 0
+            except OSError as e:
+                problems.append(f"Saved key {target!r} could not be removed ({e}).")
+        say(f"Saved keys removed: {n}." + (f" Snapshot keys kept with their Turtle folder: {kept} (they stay in "
+                                           "Credential Manager; a reinstall uses them again)." if kept else ""))
+    except OSError as e:
+        problems.append(f"Turtle's saved keys could not be listed ({e}).")
 
     menu = Path(ops.start_menu()) / APP
     if menu.is_dir():
@@ -252,9 +321,15 @@ def install(ops, payload: Path, to: Path | None = None, yes: bool = False, start
     if not (payload / EXE).is_file() or not (payload / "kit" / "bin" / "organism.py").is_file():
         say(f"This folder is not a complete {APP} package: {payload}")
         return 1
+    chosen = to is not None
     to = Path(to or Path(ops.user_programs()) / APP)
     if inside(payload, to) or inside(to, payload):
         say(f"{APP} is already installed in {to}. Open it from the Start menu.")
+        return 1
+    if chosen and to.exists() and install_mark(to) is None:
+        # review m5: a folder given with --to is replaced only when it is an installed copy of Turtle
+        say(f"{to} already exists and is not an installed copy of {APP}; it is not replaced. Choose a new folder. "
+            "Nothing was changed.")
         return 1
     if to.exists():
         if not yes and not ask(f"{APP} is already installed in {to}. Replace it with this test build? Your Turtle "
@@ -271,6 +346,8 @@ def install(ops, payload: Path, to: Path | None = None, yes: bool = False, start
         if d.exists():
             shutil.rmtree(d)
     n = copy_payload(payload, new)
+    (new / INSTALL_MARK).write_text(json.dumps({"app": APP, "path": str(to), "installed_at": time.strftime(
+        "%Y-%m-%dT%H:%M:%SZ", time.gmtime())}, indent=1) + "\n", encoding="utf-8")
     if to.exists():
         os.replace(to, old)
     os.replace(new, to)
@@ -294,7 +371,7 @@ def install(ops, payload: Path, to: Path | None = None, yes: bool = False, start
 
 
 def report(ops, install: Path) -> int:
-    code, out = organism_cmd(ops, Path(install), ["machine", "report"], 600)
+    code, out = organism_cmd(ops, Path(install), ["machine", "report"], 1800)   # the self-check walks private places; a killed check is undone later (journal)
     text = (out or "").replace("\r\n", "\n").rstrip() + "\n"
     if code != 0:
         text = ("The machine report could not be made completely. What it said:\n\n" + text)

@@ -270,7 +270,7 @@ def windows_support(o: dict) -> str | None:
                " If this PC can take it, Windows Update (Settings > Windows Update) offers it; PCs that cannot run "
                "Windows 11 are not supported.")
         return (f"this PC runs {windows_name(o)}. This test build of Turtle needs {need} (build {MIN_BUILD} or "
-                f"later); it is built and tested only there, so it does not run here.{how}")
+                f"later); it is made only for that Windows, so it does not run here.{how}")
     return None
 
 
@@ -465,8 +465,8 @@ def verdict(p: dict, t: dict | None = None) -> dict:
     if why:
         return {**out, "verdict": "not_supported", "say": why[0].upper() + why[1:]}
     if (p.get("os") or {}).get("system") == "windows" and (p.get("cpu") or {}).get("arch") in ("arm64", "arm"):
-        emu = (" Turtle is running here under Windows' x64 emulation, which is slow, and its graphics engines do "
-               "not run there." if (p.get("cpu") or {}).get("emulated") else "")
+        emu = (" Turtle is running here under Windows' x64 emulation, which is slow, and it cannot use this PC's "
+               "graphics for the AI model." if (p.get("cpu") or {}).get("emulated") else "")
         return {**out, "verdict": "not_supported",
                 "say": ("This PC has an ARM processor (for example Snapdragon). Turtle for Windows is built for x64 "
                         "(Intel or AMD) processors and is not supported on Windows on ARM in this test build: it "
@@ -491,11 +491,15 @@ def verdict(p: dict, t: dict | None = None) -> dict:
     m = (row or {}).get("measured")
     if not m:
         return {**out, "verdict": "not_yet_tested",
-                "say": (f"Turtle has not yet been measured on {out['class_label']}. Turtle would use the "
-                        f"{e['build'].upper() if e['build'] != 'cpu' else 'processor-only'} engine; how fast and how "
-                        "well it works there is not known yet, so Turtle does not promise it." + warn)}
+                "say": (f"Turtle has not yet been measured on {out['class_label']}. It would run the AI model on "
+                        f"{'your graphics card' if e['build'] != 'cpu' else 'the processor only'} "
+                        f"({ENGINE_NAMES.get(e['build'], e['build'])}). How fast and how well it works here is not "
+                        "known yet, so Turtle does not promise it." + warn)}
     return {**out, "verdict": m["verdict"], "say": m["say"] + warn, "measured_on": m["machine"], "speed": m.get("speed"),
             "success": m.get("success")}
+
+
+ENGINE_NAMES = {"cuda": "CUDA engine", "vulkan": "Vulkan engine", "cpu": "processor-only engine"}
 
 
 # ---------------------------------------------------------------- confinement self-check (Windows, plan W9a)
@@ -508,32 +512,39 @@ PROBES = [   # (id, what the person reads, expected): expected "refused" = a tas
     ("write_organism", "write in the task's own folder", "ok"),
     ("read_programs", "read Turtle's own programs", "ok"),
     ("app_data", "read another program's data in AppData", "refused"),
-    ("network", "reach the network (this PC's own loopback)", "ok"),
+    ("network", "reach the network (a program on this PC)", "ok"),
 ]
 NETWORK_NOTE = ("Tasks on Windows can use the network (expected: this test build cannot cut a task off from it, so "
                 "tasks that must run offline are refused on Windows).")
 
 
 def _scrub(s: str) -> str:
-    """Remove what could name the person or the PC from an error message (paths under the user folder, names)."""
+    """Remove what could name the person, their employer or the PC from an error message: the user folder (as set and
+    by its real path, review m6), its folder name (bob.CONTOSO), the temporary folder, user and computer names, any
+    C:\\Users\\<name> path, and the organisation part of a work OneDrive folder ("OneDrive - Contoso")."""
     import tempfile
-    for x in sorted({os.environ.get("USERPROFILE"), str(Path.home()), tempfile.gettempdir(),
-                     os.environ.get("USERNAME"), os.environ.get("COMPUTERNAME"), platform.node()} - {None, ""},
-                    key=len, reverse=True):
+    home = [os.environ.get("USERPROFILE"), str(Path.home())]
+    home += [os.path.realpath(h) for h in home if h]
+    names = set(home) | {tempfile.gettempdir(), os.path.realpath(tempfile.gettempdir()), os.environ.get("USERNAME"),
+                         os.environ.get("COMPUTERNAME"), os.environ.get("USERDOMAIN"), platform.node()}
+    names |= {Path(h).name for h in home if h and len(Path(h).name) > 2}
+    for x in sorted(names - {None, ""}, key=len, reverse=True):
         s = re.sub(re.escape(x), "<private>", s, flags=re.I)
+    s = re.sub(r"(?i)\b([a-z]:[\\/]+users[\\/]+)[^\\/\s:'\"]+", r"\1<private>", s)
+    s = re.sub(r"(?i)(OneDrive|SharePoint) - [^\\/\r\n:'\"]+", r"\1 - <private>", s)
     return s[:300]
 
 
-def _turtle_busy() -> bool:
-    """A Turtle task (any organism) is running on this PC: its processes carry the turn marker."""
-    me = os.getpid()
+def _turtle_busy() -> str | None:
+    """What of Turtle runs on this PC now (any organism): a loop (it closes the private places itself and remembers
+    that it did: review M4) or a task (its processes carry the turn marker). None = nothing."""
     try:
-        for n in machine.proc.pids():
-            if n != me and b"ORGANISM_TURN=" in (machine.proc.environ(n) or b""):
-                return True
-    except Exception:
-        return False
-    return False
+        import winundo
+        import slot
+        r = winundo.running(slot.state_base())
+    except Exception:          # noqa: BLE001 -- cannot tell: the check does not run (the safe side)
+        return "Turtle could not tell whether it is running"
+    return " and ".join(r) if r else None
 
 
 def judge(results: dict) -> list[dict]:
@@ -552,40 +563,51 @@ def selfcheck() -> dict:
     """Make a jail exactly as a real task turn's (core/turtle/winturn.py: the turn token, its grants, PRIVATE places
     closed, job, own desktop) on THIS PC under this account, run lib/win/turnprobe.py in it, and undo everything it
     made: its folders, its test key, and any closing of a PRIVATE place that was not there before (Turtle in use
-    keeps its own). Nothing personal in the result."""
+    keeps its own). Refused while any Turtle loop or task runs (review M4). What it is about to change is written to
+    an undo journal on disk BEFORE it changes anything (review M3: a check killed half-way is put back at the next
+    check, the next loop start or uninstall; lib/win/winundo.py). Nothing personal in the result."""
     if os.name != "nt":
         return {"ran": False, "why": "the confinement self-check runs on Windows (on a Mac, Turtle's sandbox is "
                                      "checked by the app)"}
     import secrets
-    import shutil
     import socket
     import tempfile
     sys.path[:0] = [str(KIT / "lib" / "win")]
+    import slot
     import winjail as wj
     import winsecret
     import winturn
     import winundo
-    if _turtle_busy():
-        return {"ran": False, "why": "a Turtle task is running now; make the report again when it has finished"}
+    busy = _turtle_busy()
+    if busy:
+        return {"ran": False, "why": f"{busy} is running now; make the report again when Turtle has finished (quit "
+                                     "Coherent Turtle first)"}
+    turns = wj.turns_sid()
+    sbase = slot.state_base()
     res: dict = {"ran": True, "account": _windows_account(), "probes": [], "network_note": NETWORK_NOTE}
+    old = winundo.replay_selfcheck(sbase, turns)          # an earlier check that was killed: put back first
+    if old and old["problems"]:
+        return {**res, "ran": False, "why": "an earlier machine-report check could not be fully undone ("
+                + _scrub("; ".join(dict.fromkeys(old["problems"]))) + "); run `organism turtle uninstall`, then "
+                "make the report again"}
     tag = secrets.token_hex(4)
     base = Path(tempfile.gettempdir()) / f"coherent-turtle-selfcheck-{tag}"
     target = f"Coherent Turtle self-check/{tag}"
-    turns = wj.turns_sid()
     home = winturn.profile_home()
-    before: dict = {}
-    places: list = []
-    reg_before = None
+    journal = winundo.journal_path(sbase)
     lst = None
     cleanup: list[str] = []
     appdata = None
+    j: dict = {}
+    winturn._NO_REPLAY = True                            # this check's own grants never replay its own journal
     try:
         # the PRIVATE places and the AppData places (winturn.closed_places), all put back below before any is
         # compared (removing Local's deny changes what the folders below it inherit)
         places = [d for d, _l in winturn.private_dirs(home, True)] + winturn.closed_places(home, KIT)
+        before = []
         for d in places:
             try:
-                before[winundo._norm(d)] = (wj._dacl_sddl(str(d))[0], wj.label_of(d))
+                before.append([str(d), wj._dacl_sddl(str(d))[0], wj.label_of(d)])
             except OSError:
                 pass
         try:
@@ -593,11 +615,17 @@ def selfcheck() -> dict:
         except OSError:
             reg_before = None
         appdata = Path(os.path.realpath(home)) / "AppData" / "Local" / f"coherent-turtle-selfcheck-{tag}"
-        if appdata.parent.is_dir():
+        if not appdata.parent.is_dir():
+            appdata = None
+        # the undo journal, on disk before anything is changed or made
+        j = {"turns": turns, "places": before, "reg_key": winturn.REG_LOW, "reg_before": reg_before,
+             "cred": target, "base": str(base), "appdata": str(appdata) if appdata else None}
+        sbase.mkdir(parents=True, exist_ok=True)
+        winundo.write_durable(journal, j)
+        if appdata is not None:
             appdata.mkdir()
             (appdata / "data.test").write_bytes(os.urandom(16))       # another program's data, as a task sees it
         else:
-            appdata = None
             res["app_data"] = "this account has no AppData/Local folder: not probed"
         base.mkdir()
         org, state, outside = base / "org", base / "state", base / "outside"
@@ -641,75 +669,33 @@ def selfcheck() -> dict:
         res["pass"] = False
         res["error"] = _scrub(f"{type(e).__name__}: {e}")
     finally:
+        winturn._NO_REPLAY = False
         if lst is not None:
             lst.close()
-        try:
-            winsecret.cred_delete(target)
-        except OSError as e:
-            cleanup.append(_scrub(f"test key: {e}"))
         # PRIVATE places this check closed (they were not closed before): open them again exactly as they were,
-        # unless a Turtle task started meanwhile (then they stay closed: the safe side)
-        busy = _turtle_busy()
-        changed: list = []
-        for d in places:
-            k = winundo._norm(d)
-            if k not in before:
-                continue
-            try:
-                dacl, label = wj._dacl_sddl(str(d))[0], wj.label_of(d)
-                if (dacl, label) == before[k]:
-                    continue
-                if busy:
-                    cleanup.append("a Turtle task started during the check: private places it closed stay closed "
-                                   "(organism turtle uninstall removes that)")
-                    break
-                changed.append(d)
-                partial = False
-                # Windows changes the folder first, then what is inside (see winturn.grants): an item inside that
-                # it refuses is reported, the folder itself is checked below
-                if f";;;{turns})" not in before[k][0]:
-                    try:
-                        wj.remove_aces(str(d), turns)          # its deny, or the allow of an AppData place
-                    except OSError:
-                        partial = True
-                if label != before[k][1]:
-                    try:
-                        own = [x for x in winundo.ACE.findall(before[k][1] or "") if winundo._explicit(x)]
-                        if own:
-                            wj._set_label(str(d), "S:" + "".join(own))
-                        else:
-                            winundo.clear_label(d)
-                    except OSError:
-                        partial = True
-                winturn._GRANTED.discard(("private", winturn._norm(d)))
-                if partial:
-                    res.setdefault("notes", []).append("Windows refused to change some items inside a private place "
-                                                       "back; the place itself is as it was")
-            except OSError as e:
-                cleanup.append(_scrub(f"a private place: {e}"))
-        for d in changed:                   # compared after all are undone (a parent's change reaches the children)
-            try:
-                now = (wj._dacl_sddl(str(d))[0], wj.label_of(d))
-                if now != before[winundo._norm(d)]:
-                    what = "access list" if now[0] != before[winundo._norm(d)][0] else "label"
-                    cleanup.append(f"a private place could not be put back exactly as it was ({what})")
-            except OSError as e:
-                cleanup.append(_scrub(f"a private place: {e}"))
+        # unless Turtle started meanwhile (then they stay closed: the safe side; uninstall removes that)
+        restored = True
+        if j:
+            if _turtle_busy():
+                cleanup.append("Turtle started during the check: private places it closed stay closed "
+                               "(organism turtle uninstall removes that)")
+                j = {**j, "places": [], "reg_before": None}
+            problems, notes = winundo.restore_selfcheck(j, turns)
+            cleanup += [_scrub(x) for x in problems]
+            restored = not problems
+            if notes:
+                res.setdefault("notes", []).extend(dict.fromkeys(notes))
+            left = winundo.cleanup_selfcheck(j)
+            cleanup += [_scrub(x) for x in left]
+            if restored and not left:
+                try:
+                    journal.unlink()
+                except OSError as e:
+                    cleanup.append(_scrub(f"the check's undo record: {e}"))
+            # else the journal stays: the next check, loop start or uninstall tries again
+        for d in [d for d in winturn._GRANTED if isinstance(d, tuple) and d[0] == "private"]:
+            winturn._GRANTED.discard(d)
         winturn.forget_app_data()
-        if reg_before is not None and f";;;{turns})" not in reg_before and not busy:
-            try:
-                wj.remove_aces(winturn.REG_LOW, turns, objtype=wj.REGISTRY_KEY)
-                if wj._dacl_sddl(winturn.REG_LOW, wj.REGISTRY_KEY)[0] != reg_before:
-                    cleanup.append("the registry's AppDataLow could not be put back exactly as it was")
-            except OSError as e:
-                cleanup.append(_scrub(f"the registry's AppDataLow: {e}"))
-        if appdata is not None:
-            shutil.rmtree(appdata, ignore_errors=True)
-            if appdata.exists():
-                cleanup.append("the check's own test folder in AppData could not be removed")
-        shutil.rmtree(base, ignore_errors=True)
-        if base.exists():
-            cleanup.append("the check's own temporary folder could not be removed")
         winturn._GRANTED.discard(winturn._norm(os.path.realpath(base / "org")))
     res["cleanup"] = "complete" if not cleanup else "; ".join(dict.fromkeys(cleanup))
     return res

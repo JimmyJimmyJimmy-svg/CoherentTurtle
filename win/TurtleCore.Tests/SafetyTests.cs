@@ -185,12 +185,17 @@ static class SafetyTests
               && new[] { SafetyButton.PutBack, SafetyButton.PauseMember("x"), SafetyButton.PauseLink("y"), SafetyButton.ThatWasMe, SafetyButton.Dismiss }.All(b => SafetyWindows.Refused(b) == null),
               "windows: only Stop using your browser (a network-locked turn) is refused");
         check(SafetyWindows.StopBrowserRefused.StartsWith("Refused on Windows in this beta"), "windows: the refusal says so");
-        check(SafetyWindows.Registry.Contains("environment variables") && SafetyWindows.Registry.Contains("setx") && SafetyWindows.Registry.Contains("recent-documents"),
+        check(SafetyWindows.Registry.Contains("environment variables") && SafetyWindows.Registry.Contains("setx") && SafetyWindows.Registry.Contains("opened recently")
+              && SafetyWindows.Registry.Contains("Windows user settings") && SafetyWindows.Registry.Contains("saved passwords"),
               "windows: the registry sentence (owner-accepted)");
         check(SafetyWindows.Offline.Contains("refused on Windows in this beta") && SafetyWindows.Offline.Contains("safe mode") && SafetyWindows.Offline.Contains("your own browser")
-              && SafetyWindows.StrangerCode.Contains("refused on Windows"), "windows: offline turns and stranger-code checks refused");
-        check(SafetyWindows.All.Length == 7 && SafetyWindows.All.Contains(SafetyWindows.MovedFiles) && SafetyWindows.All.Contains(SafetyWindows.LockedFiles)
-              && SafetyWindows.All.Contains(SafetyWindows.Removable) && SafetyWindows.All.Contains(SafetyWindows.Network) && SafetyWindows.Removable.Contains("FAT or exFAT"),
+              && SafetyWindows.StrangerCode.Contains("refused on Windows") && SafetyWindows.StrangerCode.Contains("user settings")
+              && !SafetyWindows.StrangerCode.Contains("same reason"), "windows: offline turns and stranger-code checks refused (each with its own reason)");
+        check(SafetyWindows.All.Length == 9 && SafetyWindows.All.Distinct().Count() == 9 && SafetyWindows.All.Contains(SafetyWindows.MovedFiles) && SafetyWindows.All.Contains(SafetyWindows.LockedFiles)
+              && SafetyWindows.All.Contains(SafetyWindows.Removable) && SafetyWindows.All.Contains(SafetyWindows.Network) && SafetyWindows.Removable.Contains("FAT or exFAT")
+              && SafetyWindows.All.Contains(SafetyWindows.NetworkFolders) && SafetyWindows.NetworkFolders.Contains("network drive")
+              && SafetyWindows.All.Contains(SafetyWindows.OtherPrograms)
+              && SafetyWindows.LockedFiles.Contains("exact path") && SafetyWindows.LockedFiles.Contains(@"AppData\Local") && SafetyWindows.LockedFiles.Contains("another turtle"),
               "windows: the measured limits are all listed");
         check(SafetyWindows.All.All(t => t.Count(ch => ch == '.') <= 1 && t.EndsWith('.')), "windows: one sentence each");
 

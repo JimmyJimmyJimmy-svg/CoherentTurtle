@@ -294,6 +294,32 @@ static class SnapshotsTests
         W(m2.DnaTakeSnapshot());
         check(m2.Toolkit.Ran.Count == 0 && m2.DnaNoteIsError, "no store: nothing runs");
 
+        // ---- review m1: one snapshot action at a time; keys made once; the stored seq never goes down
+        var m3 = AppModel.Sample(sampleFile, null);
+        m3.LoadSampleSnapshots(sampleFile);
+        var slow = new SlowStore();
+        m3.SnapshotKeys = slow;
+        var auto = m3.DnaAuto();                   // the hourly one starts first (its store reads are slow)
+        var take = m3.DnaTakeSnapshot();           // the button meanwhile
+        var pw = m3.DnaPassword(DnaSecretPurpose.Set, DnaRules.SetSecret("sample-pw", "sample-pw", Sentence));
+        Task.WhenAll(auto, take, pw).GetAwaiter().GetResult();
+        check(slow.Boxes.Count == 1, $"m1: concurrent snapshot actions make the keys once ({slow.Boxes.Count} sets made)");
+        check(slow.MaxConcurrent == 1, $"m1: the key store is used by one action at a time ({slow.MaxConcurrent} at once)");
+        check(slow.Seqs.Zip(slow.Seqs.Skip(1)).All(x => x.Second >= x.First), $"m1: seq kept never goes down ({string.Join(",", slow.Seqs)})");
+        // an action that started with an older copy of the keys never lowers what is stored
+        var cur3 = DnaKeyStore.Get(slow, "sample-turtle")!;
+        DnaKeyStore.Put(slow, "sample-turtle", cur3 with { Seq = 100 });
+        _ = R(m3.DnaRun(DnaRules.SnapshotArgs, ("sample-turtle", cur3 with { Seq = 1 }), null));
+        check(DnaKeyStore.Get(slow, "sample-turtle")?.Seq == 100, $"m1: a stale copy (seq 1) never lowers the stored seq 100 ({DnaKeyStore.Get(slow, "sample-turtle")?.Seq})");
+        // the hourly one skips while a button's action runs (it does not wait or make keys)
+        slow.Hold = true;
+        var t2 = m3.DnaTakeSnapshot();
+        int before3 = m3.Toolkit.Ran.Count;
+        W(m3.DnaAuto());
+        check(m3.Toolkit.Ran.Count == before3, "m1: the hourly snapshot is skipped while another snapshot action runs");
+        slow.Hold = false;
+        W(t2);
+
         // the window's place: Show/Close and the highlight from a safety alert
         m.ShowSnapshots("000003-20261226T120000Z");
         check(m.SnapshotsShown && !m.SafetyShown && m.DnaHighlight == "000003-20261226T120000Z", "show snapshots with a highlight");
@@ -306,4 +332,36 @@ static class SnapshotsTests
             check(File.ReadAllText(dnaPy).Contains($"SENTENCE = \"{Sentence}\""), "the sample's sentence is the toolkit's");
         _ = JsonSerializer.Serialize(m.Dna);          // the window serialises it for its redraw key: must not throw
     }
+}
+
+/// A key store whose reads take time (so two actions would overlap) and that records what was kept.
+sealed class SlowStore : IKeyStore
+{
+    readonly MemoryKeyStore inner = new();
+    int inside;
+    public int MaxConcurrent;
+    public volatile bool Hold;
+    public readonly HashSet<string> Boxes = new();
+    public readonly List<int> Seqs = new();
+
+    T In<T>(Func<T> f)
+    {
+        var n = Interlocked.Increment(ref inside);
+        lock (Seqs) MaxConcurrent = Math.Max(MaxConcurrent, n);
+        try
+        {
+            Thread.Sleep(40);
+            while (Hold) Thread.Sleep(10);
+            return f();
+        }
+        finally { Interlocked.Decrement(ref inside); }
+    }
+
+    public bool? Has(string service, string account) => In(() => inner.Has(service, account));
+    public byte[]? Get(string service, string account) => In(() => inner.Get(service, account));
+    public bool Put(string service, string account, byte[] value) => In(() =>
+    {
+        if (DnaKeys.Decode(value) is DnaKeys k) lock (Seqs) { Boxes.Add(k.Box); Seqs.Add(k.Seq); }
+        return inner.Put(service, account, value);
+    });
 }

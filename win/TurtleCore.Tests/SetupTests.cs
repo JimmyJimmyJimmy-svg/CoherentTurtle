@@ -80,6 +80,61 @@ static class SetupTests
               "existing: the half-made folder setup carries on with is not offered, no repeats");
         check(SetupPlaces.Existing(home, null, null, _ => false).Count == 0, "existing: none on a new PC");
 
+        // ---- review m7: the same private list as the toolkit, compared by real paths (a junction cannot hide one)
+        var wt = File.ReadAllText(Path.Combine(root, "core", "turtle", "winturn.py"));
+        static List<string> PyList(string src, string name)
+        {
+            var m = System.Text.RegularExpressions.Regex.Match(src, "^" + name + @" = \[(.*?)\]", System.Text.RegularExpressions.RegexOptions.Multiline | System.Text.RegularExpressions.RegexOptions.Singleline);
+            return m.Success ? System.Text.RegularExpressions.Regex.Matches(m.Groups[1].Value, "\"([^\"]*)\"").Select(x => x.Groups[1].Value).ToList() : new();
+        }
+        var pyPrivate = PyList(wt, "PRIVATE");
+        check(pyPrivate.Count > 30 && pyPrivate.SequenceEqual(SetupPlaces.PrivateNames),
+              $"private list = winturn.PRIVATE ({pyPrivate.Count} there, {SetupPlaces.PrivateNames.Length} here)");
+        check(PyList(wt, "PRIVATE_GLOBS").SequenceEqual(SetupPlaces.PrivateGlobs), "private globs = winturn.PRIVATE_GLOBS");
+        check(SetupText.Welcome == "Turtle works for you in the background, one task at a time, with an AI model that runs on this PC. "
+              + "What you write goes to that model, not to an online AI, unless you connect one yourself; tasks can still use the internet.",
+              "welcome: the review's words (m16: tasks can use the internet)");
+        var th = Path.Combine(Path.GetTempPath(), "ct-m7-" + Guid.NewGuid().ToString("N")[..8]);
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(th, "Documents", "inner"));
+            Directory.CreateDirectory(Path.Combine(th, ".ssh"));
+            Directory.CreateDirectory(Path.Combine(th, "OneDrive - Example Org"));
+            Directory.CreateDirectory(Path.Combine(th, "Plain"));
+            var link = Path.Combine(th, "Turtle");
+            if (OperatingSystem.IsWindows())
+            {
+                var mk = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd.exe",
+                    $"/c mklink /J \"{link}\" \"{Path.Combine(th, "Documents", "inner")}\"") { UseShellExecute = false, CreateNoWindow = true })!;
+                mk.WaitForExit();
+            }
+            else Directory.CreateSymbolicLink(link, Path.Combine(th, "Documents", "inner"));
+            var places = SetupPlaces.PrivatePlaces(th, knownFolders: false);
+            check(Directory.Exists(link) && new DirectoryInfo(link).LinkTarget != null, "m7: the test junction exists");
+            check(SetupPlaces.InsidePrivate(SetupPlaces.RealPath(link), places) is string inDocs
+                  && inDocs.EndsWith("Documents", StringComparison.OrdinalIgnoreCase),
+                  "m7: a folder that is a junction into Documents is inside Documents");
+            check(SetupPlaces.InsidePrivate(SetupPlaces.RealPath(Path.Combine(link, "not-yet")), places) != null,
+                  "m7: a new folder below that junction is inside Documents too");
+            check(SetupPlaces.InsidePrivate(SetupPlaces.RealPath(Path.Combine(th, "Plain", "Turtle")), places) == null,
+                  "m7: a plain folder in the user folder is not inside a private place");
+            check(SetupPlaces.InsidePrivate(SetupPlaces.RealPath(Path.Combine(th, ".ssh", "Turtle")), places) != null
+                  && SetupPlaces.InsidePrivate(SetupPlaces.RealPath(Path.Combine(th, "OneDrive - Example Org", "T")), places) != null
+                  && SetupPlaces.InsidePrivate(SetupPlaces.RealPath(Path.Combine(th, "Saved Games", "T")), places) != null
+                  && SetupPlaces.InsidePrivate(SetupPlaces.RealPath(Path.Combine(th, "AppData", "Local", "T")), places) != null,
+                  "m7: .ssh, a work OneDrive, Saved Games and AppData are private places (the toolkit's list)");
+        }
+        finally
+        {
+            try
+            {
+                var link = new DirectoryInfo(Path.Combine(th, "Turtle"));
+                if (link.LinkTarget != null) link.Delete();            // the link only, never what it points to
+                Directory.Delete(th, true);
+            }
+            catch (IOException) { }
+        }
+
         // ---- keeping the loop alive (no Windows service: the app runs `turtle ensure`)
         var t0 = new DateTime(2026, 12, 27, 10, 0, 0, DateTimeKind.Utc);
         var running = new AppState { Mode = "turtle", LoopRunning = true };
