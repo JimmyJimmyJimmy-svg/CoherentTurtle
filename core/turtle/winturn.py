@@ -6,9 +6,10 @@ private places and Turtle's keys. How (measured on GitHub's Windows runners, run
   writes   the turn's integrity is Low; it writes only where Turtle put a low label: the organism's folder and the
            folders the person added (grants(); the agent's home, data and TEMP live inside the organism)
   reads    the turn's token is restricted to the person's groups + Administrators + the turn SID + TURNS_SID; every
-           private list of Turtle's denies TURNS_SID; the PRIVATE places below carry a Medium no-read-up label (a
-           folder the person added inside one gets its own Low label). Credential Manager refuses the turn (no user
-           SID in its token). Writes into another organism's folder: its turns' allow, then a write-deny for all turns.
+           private list of Turtle's and every PRIVATE place below denies TURNS_SID (a folder the person added inside
+           one gets its organism's allow first); SECRET places also carry a Medium no-read-up label, which reaches
+           protected-list keys. Credential Manager refuses the turn (no user SID in its token). Another organism's
+           folder: its turns' allow, then a full deny for every turn.
   other    the person's processes (medium) cannot be opened; own window station and desktop; a job that ends with the
            runner (kill on close), no breakaway out of it.
 The agent's shell is busybox-w32 (Git for Windows' bash cannot run confined; it stays for the toolkit's own scripts,
@@ -54,10 +55,17 @@ PRIVATE = ["Desktop", "Documents", "Downloads", "Music", "Pictures", "Videos", "
            "AppData/Local/Microsoft/OneAuth", "AppData/Local/.IdentityService", "AppData/Local/Microsoft/Windows/INetCookies",
            "AppData/Local/Microsoft/Windows/WebCache", "AppData/Local/Microsoft/Teams"]
 PRIVATE_GLOBS = ["OneDrive - *"]
+# PRIVATE places that hold secrets (keys, tokens, credential caches): besides the deny entry they get a Medium
+# no-read-up label, which also reaches items whose own list is protected (a deny entry does not: review W4c-3 B2).
+# Never on the person's libraries or app containers: Store apps run Low and must keep reading Pictures, Music, ...
+# (review r2 N3).
+SECRET = {".ssh", ".gnupg", ".aws", ".config", ".docker", ".kube", ".azure", ".netrc", ".git-credentials", ".npmrc",
+          ".pypirc", "AppData/Local/Microsoft/Credentials", "AppData/Local/Microsoft/Vault",
+          "AppData/Local/Microsoft/TokenBroker", "AppData/Local/Microsoft/IdentityCache",
+          "AppData/Local/Microsoft/OneAuth", "AppData/Local/.IdentityService"}
 KNOWN = {"Desktop": "B4BFCC3A-DB2C-424C-B029-7FE99A87C641", "Documents": "FDD39AD0-238F-46AF-ADB4-6C85480369C7",
          "Downloads": "374DE290-123F-4565-9164-39C4925E467B", "Music": "4BD8D571-6D19-48D3-BE97-422220080E43",
          "Pictures": "33E28130-4E1E-4676-835A-98395C3BC3BB", "Videos": "18989B1D-99B5-455B-841C-AB7C74E4DDFC"}
-WRITE_BITS = "0xd0156"               # write data/append/EA/attributes, delete (child), change list or owner
 RECORD = "win-turn-grants.json"      # in the turtle's state folder: what Turtle opened, so it can close it again
 
 
@@ -135,21 +143,30 @@ def grants(wj, org_id: str, root: Path, kit: Path, folders: list[str], home: Pat
     """Open what a turn of this organism may write, close the person's PRIVATE places, and close again what Turtle
     opened earlier and is no longer given. Writes are opened by an explicit allow for this organism's turn SID followed
     at once by a write-deny for every turn (TURNS_SID): another organism's turn is stopped there (review W4c-3 B1).
-    PRIVATE places get a Medium no-read-up label (a Low turn reads nothing below; a folder given inside one gets its
-    own Low label, which overrides it). Returns (turn SID, TURNS_SID)."""
+    PRIVATE places get a deny for every turn (a folder given inside one gets its organism's allow first); the SECRET
+    ones also a Medium no-read-up label. Returns (turn SID, TURNS_SID)."""
     ts, all_turns = wj.turn_sid(org_id), wj.turns_sid()
     real = home is None
     home = Path(home or os.environ.get("USERPROFILE") or Path.home())
-    why = ungrantable(root, home, kit)
+    why = ungrantable(Path(os.path.realpath(root)), home, kit)
     if why:
         raise PermissionError(f"Turtle's folder {root} is {why}; tasks cannot run there on Windows.")
-    given = [root]
+    given = [Path(os.path.realpath(root))]
     for f in folders:
-        if os.path.isdir(f):
-            if ungrantable(Path(f), home, kit):
-                print(f"winturn: {f} not opened to tasks ({ungrantable(Path(f), home, kit)})", file=sys.stderr)
-            else:
-                given.append(Path(f))
+        if not os.path.isdir(f):
+            continue
+        real = Path(os.path.realpath(f))
+        why = ungrantable(real, home, kit)
+        if not why and (os.path.islink(f) or getattr(os.path, "isjunction", lambda _x: False)(f)):
+            why = "a link to another folder"
+        if not why and any(_inside(real, g) or _inside(g, real) for g in given):
+            # a folder inside the organism (or inside another given one) could be swapped by a task for a link to
+            # anywhere before the next turn opens it (review r2 N1); it is already open through the outer one
+            why = "inside or around a folder already given"
+        if why:
+            print(f"winturn: {f} not opened to tasks ({why})", file=sys.stderr)
+        else:
+            given.append(real)
     privs = [d for d in private_dirs(home, real) if not any(_norm(d) == _norm(g) for g in given)]
     rec_path = Path(state_dir) / RECORD if state_dir else None
     rec = _load(rec_path) if rec_path else {}
@@ -161,7 +178,7 @@ def grants(wj, org_id: str, root: Path, kit: Path, folders: list[str], home: Pat
         if key in _GRANTED:
             continue
         wj.add_ace(g, ts, wj.MODIFY)
-        wj.add_ace(g, all_turns, WRITE_BITS, deny=True, after=ts)
+        wj.add_ace(g, all_turns, "FA", deny=True, after=ts)     # every other organism's turn: nothing (r2 N2)
         if "LW" not in wj.label_of(g):
             wj.set_low_label(g)                      # also overrides a PRIVATE folder's label above it
         _GRANTED.add(key)
@@ -170,21 +187,20 @@ def grants(wj, org_id: str, root: Path, kit: Path, folders: list[str], home: Pat
             continue
         wj.remove_aces(key, ts)
         wj.remove_aces(key, all_turns, "D")
-        if any(_inside(key, d) for d in privs):
-            wj.set_private_label(key)
-        else:
-            wj.set_medium_label(key)
+        wj.set_medium_label(key)            # inside a PRIVATE place it is closed again by the deny it inherits
         _GRANTED.discard(key)
     for d in privs:
         key = ("private", _norm(d))
         if key in _GRANTED:
             continue
+        secret = any(_norm(d) == _norm(home / x) for x in SECRET)
         try:
-            if "NR" not in wj.label_of(d):
+            wj.add_ace(d, all_turns, "FA", inherit=os.path.isdir(d), deny=True)
+            if secret and "NR" not in wj.label_of(d):
                 wj.set_private_label(d)
         except OSError as e:
-            # Windows labels the folder itself first, then what is inside; an item with a label of its own keeps it
-            if "NR" not in wj.label_of(d):
+            # Windows changes the folder itself first, then what is inside; an item it cannot change keeps its list
+            if not wj.names_sid(d, all_turns) or (secret and "NR" not in wj.label_of(d)):
                 raise PermissionError(f"{d} could not be closed to tasks ({e}); the task was not started.")
             print(f"winturn: closing {d} to tasks was not complete: {e}", file=sys.stderr, flush=True)
         _GRANTED.add(key)

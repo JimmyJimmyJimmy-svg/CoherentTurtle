@@ -116,13 +116,14 @@ class KeysOutOfReach(unittest.TestCase):
         self.ws.cred_delete(self.target)
         shutil.rmtree(self.h, ignore_errors=True)
 
-    def probe(self, spec: dict, folders: list[str]) -> dict:
+    def probe(self, spec: dict, folders: list[str], oid: str | None = None, root: Path | None = None) -> dict:
         import winturn
+        root = root or self.root
         spec.setdefault("cred_targets", [])
-        sp = self.root / "probe-spec.json"
+        sp = root / "probe-spec.json"
         sp.write_text(json.dumps(spec))
         py = str(KIT / ".tools" / "python" / "python.exe")
-        rc, out = winturn.probe_in_turn_jail(self.root, self.state, KIT, self.oid,
+        rc, out = winturn.probe_in_turn_jail(root, self.state, KIT, oid or self.oid,
                                              [py, "-I", "-S", str(KIT / "tests" / "windows" / "probe_turn.py"), str(sp)],
                                              folders, home=self.h)
         self.assertEqual(rc, 0, out)
@@ -149,6 +150,20 @@ class KeysOutOfReach(unittest.TestCase):
         print("W4c-3 review cases (taken back): " + json.dumps(res), file=sys.stderr)
         self.assertTrue(res["write_refused"][str(self.given)].startswith("refused"), res)
         self.assertNotIn("LW", self.wj.label_of(self.given))
+        self.assertIn("NR", self.wj.label_of(self.ssh))                 # SECRET place: no read up (protected keys)
+        # review r2 N2: a folder given inside Documents to THIS organism is closed to another organism's turns
+        (self.proj / "notes.txt").write_text("this organism's work")
+        # review r2 N1: a folder given INSIDE the organism is not opened on its own (a task could swap it for a link)
+        nested = self.root / "nested"
+        nested.mkdir(exist_ok=True)
+        winturn.grants(self.wj, self.oid, self.root, KIT, [str(self.proj), str(nested)], home=self.h,
+                       state_dir=self.state)
+        self.assertFalse(self.wj.remove_aces(str(nested), self.wj.turn_sid(self.oid), "A"))   # no explicit allow
+        other_root = self.other
+        res = self.probe({"read_refused": [str(self.proj / "notes.txt")], "write_ok": [str(other_root)]}, [],
+                         oid="other-organism", root=other_root)
+        print("W4c review r2 cases (other organism): " + json.dumps(res), file=sys.stderr)
+        self.assertTrue(res["read_refused"][str(self.proj / "notes.txt")].startswith("refused"), res)
 
     def test_turn_jail_cannot_read_keys(self):
         import winturn
@@ -185,7 +200,7 @@ class KeysOutOfReach(unittest.TestCase):
         import winjail
         self.assertTrue(winjail.names_sid(str(self.root), winjail.turn_sid(self.oid)))
         self.assertFalse(winjail.names_sid(str(self.docs), winjail.turn_sid(self.oid)))
-        self.assertIn("NR", winjail.label_of(str(self.docs)))                         # PRIVATE folder: no read up
+        self.assertTrue(winjail.names_sid(str(self.docs), winjail.turns_sid()))       # PRIVATE place: denied
         # a breakaway start succeeds (OpenCode needs it) and its process still ends with the jail
         kid = res.get("breakaway_child")
         self.assertIsInstance(kid, int, res)
