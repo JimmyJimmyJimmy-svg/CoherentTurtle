@@ -115,7 +115,8 @@ def main() -> int:
     py = sys.executable
     try:
         r = subprocess.run(["net", "user", USER, pw, "/add", "/active:yes", "/expires:never",
-                            "/comment:Coherent Turtle measurement"], capture_output=True, text=True, timeout=120)
+                            "/comment:Coherent Turtle measurement"], capture_output=True, text=True, timeout=120,
+                           input="Y\n")             # net user asks before taking a password longer than 14 characters
         out["make_account"] = (r.stdout + r.stderr).strip()[-300:] + "\n" + ps(
             f"(New-Object System.Security.Principal.NTAccount('{USER}'))"
             ".Translate([System.Security.Principal.SecurityIdentifier]).Value")
