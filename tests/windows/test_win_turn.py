@@ -629,9 +629,26 @@ class RealTurn(unittest.TestCase):
 
 
 def file_owner(p: Path) -> str:
-    r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command",
-                        f"(Get-Acl -LiteralPath '{str(p)}').Owner"], capture_output=True, text=True, timeout=60)
-    return r.stdout.strip()
+    """The owner SID of a file (Get-Acl through PowerShell printed nothing for these files on the runner)."""
+    import ctypes
+    from ctypes import wintypes
+    adv = ctypes.WinDLL("advapi32", use_last_error=True)
+    k32 = ctypes.WinDLL("kernel32")
+    k32.LocalFree.argtypes = [ctypes.c_void_p]
+    psid, psd = ctypes.c_void_p(), ctypes.c_void_p()
+    rc = adv.GetNamedSecurityInfoW(ctypes.c_wchar_p(str(p)), 1, 1, ctypes.byref(psid), None, None, None,
+                                   ctypes.byref(psd))          # SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION
+    if rc:
+        return f"(error {rc})"
+    try:
+        s = wintypes.LPWSTR()
+        if not adv.ConvertSidToStringSidW(psid, ctypes.byref(s)):
+            return "(error converting)"
+        v = s.value
+        k32.LocalFree(ctypes.cast(s, ctypes.c_void_p))
+        return v
+    finally:
+        k32.LocalFree(psd)
 
 
 class TasksAccount:
@@ -698,9 +715,9 @@ class RealTurnOffline(TasksAccount, RealTurn):
                               f"{self.session_tail()}")
         self.assertIn("hello from windows", hits[0].read_text(errors="replace").lower())
         owner = file_owner(hits[0])
-        print(f"W8 offline turn: hello.txt owner = {owner}", file=sys.stderr)
-        self.assertTrue(owner.lower().endswith("\\" + self.wl.ACCOUNT.lower()),
-                        f"hello.txt was not written by the tasks account (owner {owner!r}): the turn did not run as it")
+        print(f"W8 offline turn: hello.txt owner = {owner} (tasks account {self.wl.account_sid()})", file=sys.stderr)
+        self.assertEqual(owner, self.wl.account_sid(),
+                         "hello.txt was not written by the tasks account: the turn did not run as it")
 
     def test_refused_without_the_account(self):
         """Fail closed: with the admin step undone, a safe-mode turn is refused with the plain sentence."""
@@ -836,7 +853,7 @@ class RealTurnBrowser(TasksAccount, RealTurn):
                               f"{self.session_tail()}")
         self.assertIn("local news", hits[0].read_text(errors="replace").lower())
         owner = file_owner(hits[0])
-        self.assertTrue(owner.lower().endswith("\\" + self.wl.ACCOUNT.lower()), f"page.txt owner {owner!r}")
+        self.assertEqual(owner, self.wl.account_sid(), "page.txt was not written by the tasks account")
 
 
 if __name__ == "__main__":

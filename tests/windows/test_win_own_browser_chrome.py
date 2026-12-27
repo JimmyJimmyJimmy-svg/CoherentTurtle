@@ -277,6 +277,16 @@ class RealChromeWindows(BrowserCase):
         self.assertTrue(self.b.link.call({"cmd": "stop"}).get("stopped"))
         self.assertEqual(self.call(verb="tabs").get("tabs"), [])
 
+    def test_6_first_read_in_a_new_tab_is_the_page(self):
+        """After Stop closed Turtle's tabs, the next read opens a new tab: it must return the page on the first try
+        (run 52126915833: the old blank tab read 'complete' before the navigation began -> 'moved')."""
+        self.allow_site()
+        self.b.link.call({"cmd": "stop"})
+        self.assertEqual(self.call(verb="tabs").get("tabs"), [])
+        r = self.call(verb="read", url=self.base + "/shop")
+        self.assertTrue(r.get("ok"), r)
+        self.assertEqual(r.get("title"), "Shop", r)
+
 
 def edge_exe() -> str:
     for base in (os.environ.get("ProgramFiles(x86)"), os.environ.get("ProgramFiles"), os.environ.get("LOCALAPPDATA")):
