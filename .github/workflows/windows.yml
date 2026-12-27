@@ -158,6 +158,32 @@ jobs:
           }
           exit 0
 
+      # the firewall rule keyed to the turn's SIDs did not stop a turn (run 52099122471): measure a separate Windows
+      # account for network-locked tasks instead (made by the install's admin step; here the runner is elevated)
+      - name: Net-lock separate-account measurement (not a gate)
+        if: success() || failure()
+        env:
+          NETLOCK_ACCOUNT_OUT: ${{ runner.temp }}/netlock_account.json
+        run: |
+          & $env:PINNED_PY -B tests/windows/measure_netlock_account.py
+          if (Test-Path $env:NETLOCK_ACCOUNT_OUT) {
+            "### Net-lock separate-account measurement" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+            '```json' | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+            Get-Content $env:NETLOCK_ACCOUNT_OUT | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+            '```' | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          }
+          exit 0
+
+      - name: Upload net-lock measurements
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-netlock
+          path: |
+            ${{ runner.temp }}/netlock.json
+            ${{ runner.temp }}/netlock_account.json
+          if-no-files-found: ignore
+
       - name: W1 environment-read measurement (not a gate; test_win_jobs flake)
         if: success() || failure()
         continue-on-error: true

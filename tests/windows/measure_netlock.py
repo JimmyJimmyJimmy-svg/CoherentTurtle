@@ -78,4 +78,4 @@ class NetLock(T.KeysOutOfReach):
 
 
 if __name__ == "__main__":
-    unittest.main(argv=[sys.argv[0], "NetLock", "-v"])
+    unittest.main(argv=[sys.argv[0], "NetLock.test_measure", "-v"])   # not the inherited gate tests
