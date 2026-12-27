@@ -785,9 +785,11 @@ def pair(root: Path, d: dict) -> dict:
     if not re.fullmatch(r"[A-Z0-9]{8,32}", code):
         raise Refused("the pairing code is 8-32 letters and numbers")
     body: dict = {"code": code}
-    for k in ("modelUrl", "modelKey", "modelName", "contextTokens"):
-        if d.get(k) is not None:
-            body[k] = d[k]
+    if d.get("share_model", True) is not False:
+        try:
+            body.update(share_model(root))
+        except (Exception, SystemExit) as e:          # noqa: BLE001 -- pairing still works; One says it has no model
+            log(root, member="you", tool="", kind="pair", result="Turtle's model not offered to One: " + str(e)[:120])
     try:
         st, out = call_one("POST", "/api/core/turtle/_/pair", "", body, timeout=20)
     except Refused as e:                               # One closed or restarting: the pairing in One is still open
@@ -808,6 +810,27 @@ def pair(root: Path, d: dict) -> dict:
             "keys": {"one_agent": agent, "one_app": app}}
 
 
+def share_model(root: Path) -> dict:
+    """T4: One's AI teammates think with Turtle's model (owner D-T4/D-T5): an OUTSIDE app in Turtle's app runtime
+    (core/runtime/runtime.py), text only, on its own 127.0.0.1 port with its own access code. The code goes to One in
+    the pairing call only (One keeps it in its Keychain); Turtle keeps it where it keeps every app's code (private
+    state, denied to tasks). Kept across the pairing polls; unpair removes it (a new pairing gets a new code). Only a
+    model on this Mac is offered: a paid model would be refused by the runtime anyway (no silent cloud use)."""
+    sys.path.insert(0, str(KIT / "core" / "runtime"))
+    import runtime
+    be = runtime.text_backend(root)
+    if be.get("why") or not be.get("local"):
+        return {}
+    row, code = runtime.register_outside(root, "one")
+    runtime.ensure(root)
+    runtime.kick(root)
+    out = {"modelUrl": f"http://127.0.0.1:{row['port']}", "modelKey": code, "modelName": str(be.get("model") or "turtle")}
+    ctx = runtime.model_limits(root).get("context_tokens")
+    if ctx:
+        out["contextTokens"] = int(ctx)
+    return out
+
+
 def unpair(root: Path, d: dict) -> dict:
     app = str(d.get("app_token") or "")
     st = state(root)
@@ -822,6 +845,12 @@ def unpair(root: Path, d: dict) -> dict:
     with _lock(root):
         _wj(_sd(root) / STATE, {"paired": False, "on": False})
     _ctl_send(root, {"cmd": "forget"})
+    try:                                              # One's teammates stop using Turtle's model at once
+        sys.path.insert(0, str(KIT / "core" / "runtime"))
+        import runtime
+        runtime.remove_outside(root, "one")
+    except (Exception, SystemExit):                   # noqa: BLE001 -- never block an unpair
+        pass
     import own                                        # One parts of approved cards end with the pairing
     with own.state_lock(root):
         s = own.state(root)

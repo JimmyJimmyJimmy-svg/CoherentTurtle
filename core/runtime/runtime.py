@@ -79,6 +79,12 @@ TEXT_MAX_CHARS = 40_000
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,40}-[0-9a-f]{6}$")
 JOB_RE = re.compile(r"^[0-9a-f]{16}$")
 HIDDEN_BUILD = {"node_modules", "__pycache__"}
+# Outside apps (Turtle x One, T4): a program on this Mac with its own server (One for Mac) that thinks with Turtle's
+# text model. No folder, no page: only the text calls, OpenAI-shaped at /v1/chat/completions too. Registered only by
+# the person's pairing in Turtle's window (owner_only), never by a task.
+OUTSIDE = {"one": "One"}
+GAP_WAIT = 20.0                    # CONVENTIONAL: how long an outside call waits for a gap between a turn's steps
+BUSY_RETRY = 10                    # seconds; the Retry-After an outside app gets while the turn holds the model
 TYPES = {".html": "text/html; charset=utf-8", ".htm": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
          ".mjs": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".json": "application/json",
          ".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
@@ -502,6 +508,64 @@ def text_backend(root: Path) -> dict:
     return {"why": "Turtle has no text model on this machine yet (Settings > Models)"}
 
 
+def model_limits(root: Path) -> dict:
+    """What a caller may send (T4, N2): the context the text model has loaded and the most it writes per answer.
+    context_tokens None = not known now (the engine is not running or does not say)."""
+    ctx = None
+    be = text_backend(root)
+    if be.get("base") and be.get("local"):
+        try:
+            import context_budget
+            ctx = context_budget.engine_context(be["base"], be.get("key"))[0]
+        except Exception:      # noqa: BLE001
+            ctx = None
+        if ctx is None and be.get("engine"):
+            try:
+                import model as modelmod
+                ctx = int((modelmod.choice(root) or {}).get("context") or 0) or None
+            except Exception:      # noqa: BLE001
+                ctx = None
+    out = CHAT_MAX_TOKENS if ctx is None else max(256, min(CHAT_MAX_TOKENS, ctx // 4))
+    return {"context_tokens": ctx, "max_output_tokens": out}
+
+
+def register_outside(root: Path, key: str) -> tuple[dict, str]:
+    """The person pairs an outside program (Turtle's window, outside any task): serve it text calls on its own port
+    with its own access code. Returns (row, code)."""
+    owner_only("pairing")
+    if key not in OUTSIDE:
+        raise SystemExit(f"unknown outside app {key!r}")
+    aid = f"{key}-outside"
+    with apps_lock(root):
+        d = load_apps(root)
+        row = next((a for a in d["apps"] if a.get("id") == aid), None)
+        if row is None:
+            used = set(d.get("ports_used") or []) | {a.get("port") for a in d["apps"]}
+            port = free_port(used)
+            d["ports_used"] = sorted(used | {port})[-5000:]
+            row = {"id": aid, "outside": True, "dir": None, "port": port, "created_at": oc.utc_now(),
+                   "created_by": "owner", "owner_off": [], "paid": False, "daily_tokens": 0}
+            d["apps"].append(row)
+        row.update(name=OUTSIDE[key], uses=["text"], granted={"text": True}, revoked=False, owner_off=[],
+                   updated_at=oc.utc_now())
+        _wj(apps_path(root), d)
+    return row, app_token(root, aid)           # kept across the pairing polls; unpair drops it (remove_outside)
+
+
+def remove_outside(root: Path, key: str) -> bool:
+    """Unpaired: the outside app's port closes and its code is gone."""
+    aid = f"{key}-outside"
+    with apps_lock(root):
+        d = load_apps(root)
+        n = len(d["apps"])
+        d["apps"] = [a for a in d["apps"] if a.get("id") != aid]
+        if len(d["apps"]) != n:
+            _wj(apps_path(root), d)
+    drop_token(root, aid)
+    kick(root)
+    return True
+
+
 def use_status(root: Path, row: dict) -> dict:
     out = {}
     c = caps(root)
@@ -642,6 +706,9 @@ class Runtime:
         d = self.apps()
         want = {}
         for a in d["apps"]:
+            if a.get("outside"):
+                want[a["id"]] = a
+                continue
             why = folder_problem(self.root, Path(a["dir"]))      # checked again every time (review B1)
             if why is None and Path(a["dir"]).resolve() == Path(a["dir"]):
                 want[a["id"]] = a
@@ -870,6 +937,29 @@ class Runtime:
             p.unlink(missing_ok=True)
 
     # text ----------------------------------------------------------
+    def turn_gap(self, wait: float = GAP_WAIT) -> bool:
+        """True when no turn thinks with the engine, or the running one is between two model requests (its tap says
+        no request is in flight). Waits up to `wait` seconds for such a gap. No tap (live view off, an older turn):
+        never a gap while the turn runs (the outside app waits for the turn to end)."""
+        import model_live
+        end = time.time() + wait
+        while True:
+            if not turn_on_engine(self.root):
+                return True
+            try:
+                tf = model_live.tap_file(self.root)
+                t = json.loads(tf.read_text())
+                import sense
+                began = sense._ts((current_turn(self.root) or {}).get("started_at")) or time.time()
+                # the tap of THIS turn (a new turn's tap writes its file at its first request), between two requests
+                if isinstance(t, dict) and tf.stat().st_mtime >= began and t.get("requests") and not t.get("in_flight"):
+                    return True
+            except (OSError, ValueError, TypeError):
+                pass
+            if time.time() >= end:
+                return False
+            time.sleep(0.5)
+
     def ensure_engine(self) -> str | None:
         """Start Turtle's engine when nothing runs it (not while a task runs: the turtle owns it then). Returns None
         when it answers, else what the app is told."""
@@ -1150,7 +1240,8 @@ def make_handler(rt: Runtime, aid: str):
                 if not self.origin_ok(row) or not self.authed(row):
                     return self.err(401, "open this app from Turtle (its address), not from a file or another page")
                 if path == "/_turtle/v1/status":
-                    return self.js(200, {"app": aid, "name": row.get("name"), "uses": use_status(rt.root, row)})
+                    return self.js(200, {"app": aid, "name": row.get("name"), "uses": use_status(rt.root, row),
+                                         **model_limits(rt.root)})
                 m = re.fullmatch(r"/_turtle/v1/images/([0-9a-f]{16})", path)
                 if m:
                     j = rt.jobs.get(m.group(1))
@@ -1171,6 +1262,8 @@ def make_handler(rt: Runtime, aid: str):
                         return self.send(200, f.read_bytes(), "image/png")
                     return self.err(404, "no such file")
                 return self.err(404, "no such Turtle call")
+            if row.get("outside"):
+                return self.err(404, "not found")
             return self.static(row, path)
 
         def static(self, row: dict, path: str):
@@ -1251,6 +1344,8 @@ def make_handler(rt: Runtime, aid: str):
                 return self.err(401, "open this app from Turtle (its address), not from a file or another page")
             path = urllib.parse.urlsplit(self.path).path
             use = {"/_turtle/v1/chat": "text", "/_turtle/v1/images": "images", "/_turtle/v1/web/read": "web"}.get(path)
+            if row.get("outside"):         # an outside app: text only, also at the OpenAI path its server calls
+                use = "text" if path in ("/_turtle/v1/chat", "/v1/chat/completions") else None
             if use is None:
                 return self.err(404, "no such Turtle call")
             try:
@@ -1313,6 +1408,12 @@ def make_handler(rt: Runtime, aid: str):
                 req = chat_request(b, be)
             except (ValueError, TypeError, OverflowError) as e:
                 return self.err(400, str(e)[:200] or "bad request")
+            if row.get("outside") and be.get("engine") and not rt.turn_gap():
+                # D-T4: One's teammates wait for Turtle's current step (never two answers at once on this Mac);
+                # One retries after Retry-After (R3) and tells the person when Turtle stays busy
+                log_call(rt.root, aid, "text", False, 0, "waiting for Turtle's task")
+                return self.err(503, "Turtle is busy with a task on this Mac; ask again in a moment",
+                                {"Retry-After": str(BUSY_RETRY)})
             if be.get("engine"):
                 why = rt.ensure_engine()
                 if why:
@@ -1826,7 +1927,8 @@ def main(argv: list[str]) -> int:
             d = load_apps(root)
             row = get_app(d, rest[0])
             d["apps"] = [x for x in d["apps"] if x["id"] != row["id"]]
-            d["removed_dirs"] = ((d.get("removed_dirs") or []) + [row["dir"]])[-500:]   # a task cannot add it back
+            if row.get("dir"):
+                d["removed_dirs"] = ((d.get("removed_dirs") or []) + [row["dir"]])[-500:]   # a task cannot add it back
             _wj(apps_path(root), d)
         drop_token(root, row["id"])
         kick(root)
