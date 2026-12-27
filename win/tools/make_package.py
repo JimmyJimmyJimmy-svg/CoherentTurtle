@@ -38,6 +38,7 @@ EXPORT_SKIP_PART = ("__pycache__", ".tools", ".engines", "browser-capture", "nod
 EXPORT_SKIP_SUFFIX = (".pyc",)
 
 TOOLS = ("python", "git", "busybox", "opencode")      # kit/.tools/<name>: nothing else may be there
+MACHINE_FILES = (".tools/git/etc/hosts",)                # copied from the build machine; never shipped
 # files placed from the repository: package path -> source path
 PLACED = {
     "setup/turtle_setup.py": "win/package/turtle_setup.py",
@@ -212,6 +213,13 @@ def make(app: Path, repo: Path, out: Path, label: str, fetch: bool, tools_from: 
         for t in TOOLS:
             if (tools_from / t).is_dir():
                 shutil.copytree(tools_from / t, kit / ".tools" / t)
+    # Git for Windows' first start copies the BUILD machine's hosts file into its etc/ (MSYS post-install; a copy, since
+    # symlinks need rights): the runner's VM name and address shipped in win-test.1. Never ship it: MSYS resolves names
+    # through Windows, and the tester's own hosts file stays where Windows keeps it.
+    for rel in MACHINE_FILES:
+        f = kit / rel
+        if f.is_file() or f.is_symlink():
+            f.unlink()
     bad = stamp_problems(kit)
     if bad:
         raise SystemExit("pinned programs: " + "; ".join(bad))

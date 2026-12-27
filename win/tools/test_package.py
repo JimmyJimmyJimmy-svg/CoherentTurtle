@@ -241,6 +241,18 @@ class PackageTests(unittest.TestCase):
         self.assertTrue(any("busybox/evil.exe" in b for b in bad), bad)
         self.assertTrue(any("extra.js" in b and "MANIFEST" in b for b in bad), bad)
 
+    def test_build_machine_hosts_not_shipped(self):
+        # win-test.1 shipped the runner's hosts file (Git's first start copies it into etc/)
+        (self.f.tools / "git/etc").mkdir(parents=True)
+        (self.f.tools / "git/etc/hosts").write_text("10.1.0.4 runner-vm\n")
+        (self.f.tools / "git/etc/profile").write_text("# kept\n")
+        pkg = self.f.package()
+        self.assertFalse((pkg / "kit/.tools/git/etc/hosts").exists())
+        self.assertTrue((pkg / "kit/.tools/git/etc/profile").exists())
+        man = json.loads((pkg / "PACKAGE.json").read_text())
+        self.assertFalse(any(f["path"].endswith("etc/hosts") for f in man["files"]))
+        self.assertEqual(self.f.gate(pkg), [])
+
     def test_wrong_pin_refused_at_packaging(self):
         (self.f.tools / "git/.sha256").write_text("d" * 64)
         with self.assertRaises(SystemExit) as c:
