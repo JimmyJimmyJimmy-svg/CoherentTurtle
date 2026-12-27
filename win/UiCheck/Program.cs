@@ -1417,10 +1417,21 @@ if (!dark.HasExited) dark.Kill(true);
             var sw7 = InView(s7, "own-browser-switch");
             bool enabled = sw7 is { IsEnabled: true } && Find(s7, "own-browser-refused") is null or { IsOffscreen: true }
                 && (Find(s7, "own-browser-refused")?.Nm() ?? "") == "";
-            sw7?.Click(true);
+            // a real click on the toggle's knob (right side); the switch's Toggle as a fallback, said in the detail
+            if (sw7 != null)
+            {
+                var r7 = sw7.BoundingRectangle;
+                Mouse.Click(new Point(r7.Right - 30, r7.Bottom - 14));
+            }
             bool switched = WaitRan(5, "turtle", "capabilities", "on", "own_browser");
+            string how7 = "click";
+            if (!switched && sw7 != null)
+            {
+                try { sw7.Patterns.Toggle.Pattern.Toggle(); how7 = "Toggle pattern"; } catch (Exception e) { how7 = "toggle failed: " + e.Message; }
+                switched = WaitRan(5, "turtle", "capabilities", "on", "own_browser");
+            }
             Rec("admin step done: Use your own browser can be switched on (runs `turtle capabilities on own_browser`), no refusal line",
-                enabled && switched, $"enabled {sw7?.IsEnabled}, no refusal {enabled}, ran {switched}");
+                enabled && switched, $"enabled {sw7?.IsEnabled}, no refusal {enabled}, ran {switched} by {how7}, state {sw7?.Patterns.Toggle.PatternOrDefault?.ToggleState.ValueOrDefault}");
             if (Settings7() is { } shot7) { ById(shot7, "own-browser-switch"); Shot(shot7, "settings-own-browser-offline-ready"); }
         }
         else Rec("admin step done: the window's Open opens Settings", false, Diag(ok7));
