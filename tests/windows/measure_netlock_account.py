@@ -99,7 +99,7 @@ def main() -> int:
     out: dict = {}
     work = Path(tempfile.gettempdir()) / f"nla-{os.urandom(3).hex()}"
     work.mkdir()
-    pw = "Ct!" + secrets.token_urlsafe(18)
+    pw = "Ct!9" + secrets.token_urlsafe(18)          # upper, lower, digit, symbol (password rules)
     srv = socket.socket()
     srv.bind(("127.0.0.1", 0))
     srv.listen(16)
@@ -114,10 +114,11 @@ def main() -> int:
     # the account needs to read the probe and Python, and write its answer (the work folder)
     py = sys.executable
     try:
-        out["make_account"] = ps(f"$p = ConvertTo-SecureString '{pw}' -AsPlainText -Force; "
-                                 f"New-LocalUser -Name {USER} -Password $p -AccountNeverExpires -PasswordNeverExpires "
-                                 f"-UserMayNotChangePassword -Description 'Coherent Turtle measurement' | Out-Null; "
-                                 f"(Get-LocalUser {USER}).SID.Value")
+        r = subprocess.run(["net", "user", USER, pw, "/add", "/active:yes", "/expires:never",
+                            "/comment:Coherent Turtle measurement"], capture_output=True, text=True, timeout=120)
+        out["make_account"] = (r.stdout + r.stderr).strip()[-300:] + "\n" + ps(
+            f"(New-Object System.Security.Principal.NTAccount('{USER}'))"
+            ".Translate([System.Security.Principal.SecurityIdentifier]).Value")
         sid = out["make_account"].splitlines()[-1].strip()
         out["hide_from_sign_in"] = ps(
             "New-Item -Force 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon\\SpecialAccounts\\UserList' "
@@ -142,8 +143,8 @@ def main() -> int:
                 res[who] = {"ran": how, **(json.loads(o.read_text()) if o.exists() else {"error": "no answer"})}
             out[variant] = res
     finally:
+        subprocess.run(["net", "user", USER, "/delete"], capture_output=True, timeout=120)
         out["cleanup"] = ps(f"Remove-NetFirewallRule -DisplayName '{RULE}' -ErrorAction SilentlyContinue; "
-                            f"Remove-LocalUser -Name {USER} -ErrorAction SilentlyContinue; "
                             "Remove-ItemProperty -Path 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon\\SpecialAccounts\\UserList' "
                             f"-Name {USER} -ErrorAction SilentlyContinue; "
                             f"Get-CimInstance Win32_UserProfile | Where-Object {{ $_.LocalPath -like '*\\{USER}*' }} | Remove-CimInstance; 'ok'")
