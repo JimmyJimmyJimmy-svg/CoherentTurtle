@@ -209,7 +209,8 @@ def _fetch_tools():
 REPO = Path(".")
 
 
-def check(pkg: Path, repo: Path, publish: Path, nuget: Path | None, dotnet: Path | None) -> tuple[list[str], dict]:
+def check(pkg: Path, repo: Path, publish: Path, nuget: Path | None, dotnet: Path | None,
+          turtle_net: Path | None = None) -> tuple[list[str], dict]:
     global REPO
     REPO = repo
     entries = load_spec(repo)
@@ -326,6 +327,17 @@ def check(pkg: Path, repo: Path, publish: Path, nuget: Path | None, dotnet: Path
             if not why and not o:
                 why = ("not byte-equal to any file of the restored NuGet packages, the archives NESTED in them, or the SDK packs (a build output? list it by name with check build)")
             origin = o or {}
+        elif c == "cargo":
+            # W7: byte-equal to this job's `cargo build --locked --release` of core/mesh/turtle-net at this commit
+            if rel != mp.TURTLE_NET or man_files.get(rel, {}).get("part") != "built:turtle-net":
+                why = "only kit/bin/turtle-net.exe, recorded as built:turtle-net, is a cargo build"
+            elif not turtle_net or not turtle_net.is_file():
+                why = "no --turtle-net build to compare with"
+            elif mp.sha256(turtle_net) != sha.get(rel):
+                why = "differs from this job's cargo build of core/mesh/turtle-net"
+            else:
+                why = git_ok_path(rows, repo, "core/mesh/turtle-net/Cargo.lock")
+            origin = {"build": f"cargo build --locked --release core/mesh/turtle-net at {commit[:12]}"}
         elif c == "manifest":
             why = None if rel == mp.MANIFEST else "only PACKAGE.json is the manifest"
         else:
@@ -355,8 +367,10 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--nuget", type=Path)
     ap.add_argument("--dotnet-root", type=Path)
     ap.add_argument("--report", type=Path)
+    ap.add_argument("--turtle-net", type=Path, help="the job's release build of turtle-net.exe (W7)")
     a = ap.parse_args(argv)
-    bad, report = check(a.package.resolve(), a.repo.resolve(), a.publish.resolve(), a.nuget, a.dotnet_root)
+    bad, report = check(a.package.resolve(), a.repo.resolve(), a.publish.resolve(), a.nuget, a.dotnet_root,
+                        a.turtle_net.resolve() if a.turtle_net else None)
     kinds: dict[str, int] = {}
     for r in report.values():
         kinds[r["check"]] = kinds.get(r["check"], 0) + 1

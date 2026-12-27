@@ -8,6 +8,8 @@ The folder is what a person gets in %LOCALAPPDATA%\\Programs\\Coherent Turtle (s
   CoherentTurtle.exe + the rest of `dotnet publish win/CoherentTurtle` (self-contained: .NET + Windows App SDK)
   kit\\                       the toolkit as the Mac app bundles it (mac/build/build_app.sh), exported from the commit:
                              only files git tracks, byte for byte (checked against git's own hashes), minus EXPORT_SKIP
+  kit\\bin\\turtle-net.exe   the mesh's network helper (W7), built in the same job from core/mesh/turtle-net
+                             (cargo build --locked --release) and passed with --turtle-net
   kit\\.tools\\python|git|busybox|opencode
                              the pinned programs, fetched by tests/windows/fetch_tools.py (each archive refused unless
                              its sha256/sha512 matches lib/install/tools.lock or opencode.lock); no engine and no model:
@@ -49,6 +51,7 @@ PLACED = {
     "TESTER_CHECKLIST.txt": "docs/windows/TESTER_CHECKLIST_win-test.1.md",
 }
 MANIFEST = "PACKAGE.json"
+TURTLE_NET = "kit/bin/turtle-net.exe"                   # W7: core/mesh/net.py looks for it there
 # Explorer's "Extract All" stops at 260 characters. A Downloads folder of a 20-letter user name, the zip's own folder
 # and "Coherent Turtle\" take about 100: a path inside the package may use the rest.
 MAX_REL_PATH = 160
@@ -147,6 +150,8 @@ def files_under(root: Path) -> list[str]:
 
 
 def part_of(rel: str) -> str:
+    if rel == TURTLE_NET:
+        return "built:turtle-net"
     if rel.startswith("kit/.tools/"):
         return "tool:" + rel.split("/")[2]
     if rel.startswith("kit/"):
@@ -176,7 +181,8 @@ def fetch_tools(repo: Path, kit: Path) -> None:
                 dns.remove(d)
 
 
-def make(app: Path, repo: Path, out: Path, label: str, fetch: bool, tools_from: Path | None) -> dict:
+def make(app: Path, repo: Path, out: Path, label: str, fetch: bool, tools_from: Path | None,
+         turtle_net: Path | None = None) -> dict:
     if out.exists() and any(out.iterdir()):
         raise SystemExit(f"{out} is not empty")
     if not (app / "CoherentTurtle.exe").is_file():
@@ -223,6 +229,13 @@ def make(app: Path, repo: Path, out: Path, label: str, fetch: bool, tools_from: 
     bad = stamp_problems(kit)
     if bad:
         raise SystemExit("pinned programs: " + "; ".join(bad))
+    # 3b. turtle-net (W7): the job's own release build of core/mesh/turtle-net at this commit
+    if turtle_net:
+        if not turtle_net.is_file() or turtle_net.name.lower() != "turtle-net.exe":
+            raise SystemExit(f"--turtle-net {turtle_net}: not a turtle-net.exe")
+        if (kit / "bin" / "turtle-net.exe").exists():
+            raise SystemExit("the toolkit export already has bin/turtle-net.exe")
+        shutil.copyfile(turtle_net, kit / "bin" / "turtle-net.exe")
     # 4. setup, read-me, checklist
     for rel, src in PLACED.items():
         if src not in rows:
@@ -268,8 +281,10 @@ def main(argv: list[str]) -> int:
     g = ap.add_mutually_exclusive_group(required=True)
     g.add_argument("--fetch", action="store_true", help="fetch the pinned programs (Windows)")
     g.add_argument("--tools-from", type=Path, help="copy already fetched python/ git/ busybox/ opencode/ (tests)")
+    ap.add_argument("--turtle-net", type=Path, help="the job's release build of core/mesh/turtle-net (turtle-net.exe)")
     a = ap.parse_args(argv)
-    man = make(a.app.resolve(), a.repo.resolve(), a.out.resolve(), a.label, a.fetch, a.tools_from)
+    man = make(a.app.resolve(), a.repo.resolve(), a.out.resolve(), a.label, a.fetch, a.tools_from,
+               a.turtle_net.resolve() if a.turtle_net else None)
     print(json.dumps({"version": man["version"], "commit": man["commit"], "files": len(man["files"]),
                       "summary": man["summary"]}, indent=1))
     return 0

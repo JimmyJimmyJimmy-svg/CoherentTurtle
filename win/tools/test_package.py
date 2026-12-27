@@ -69,6 +69,7 @@ class Fixture:
             "mac/Sources/App.swift": b"// mac app: not in the kit\n",
             "tests/runtime/test_x.py": b"# tests: not in the kit\n",
             "core/mesh/turtle-net/src/main.rs": b"// not in the kit\n",
+            "core/mesh/turtle-net/Cargo.lock": b"# lock: not in the kit\n",
             ".github/workflows/windows.yml": b"name: windows\n",
             "mac/Resources/MenuBar/turtle-idle.png": png(4, 4, 1),
             "mac/Resources/Turtle/turtle-2x.png": png(8, 8, 2),
@@ -129,6 +130,10 @@ class Fixture:
         rp = d / "packs" / "Microsoft.NETCore.App.Runtime.win-x64" / "10.0.1" / "runtimes/win-x64/native"
         rp.mkdir(parents=True)
         (rp / "coreclr.dll").write_bytes(b"runtime bytes")
+        # W7: the job's cargo build of turtle-net
+        (td / "cargo").mkdir()
+        self.tnet = td / "cargo" / "turtle-net.exe"
+        self.tnet.write_bytes(b"turtle-net exe")
         # fetched pinned programs, as fetch_tools.py leaves them
         sys.path.insert(0, str(REPO / "tests" / "windows"))
         import fetch_tools
@@ -158,11 +163,11 @@ class Fixture:
 
     def package(self, name: str = "pkg") -> Path:
         out = self.td / name
-        mp.make(self.publish, self.repo, out, "win-test.1", False, self.tools)
+        mp.make(self.publish, self.repo, out, "win-test.1", False, self.tools, self.tnet)
         return out
 
     def gate(self, pkg: Path) -> list[str]:
-        bad, _rep = pv.check(pkg, self.repo, self.publish, self.nuget, self.dotnet)
+        bad, _rep = pv.check(pkg, self.repo, self.publish, self.nuget, self.dotnet, self.tnet)
         return bad
 
 
@@ -186,8 +191,10 @@ class PackageTests(unittest.TestCase):
         for never in ("kit/mac/Sources/App.swift", "kit/tests/runtime/test_x.py", "kit/core/mesh/turtle-net/src/main.rs",
                       "kit/.github/workflows/windows.yml", "kit/win/package/turtle_setup.py"):
             self.assertNotIn(never, paths)
-        bad, rep = pv.check(pkg, self.f.repo, self.f.publish, self.f.nuget, self.f.dotnet)
+        bad, rep = pv.check(pkg, self.f.repo, self.f.publish, self.f.nuget, self.f.dotnet, self.f.tnet)
         self.assertEqual(bad, [])
+        self.assertEqual(rep["kit/bin/turtle-net.exe"]["check"], "cargo")
+        self.assertEqual(next(f["part"] for f in man["files"] if f["path"] == "kit/bin/turtle-net.exe"), "built:turtle-net")
         self.assertEqual(rep["Microsoft.UI.Xaml.dll"]["id"], "microsoft.windowsappsdk.winui")
         self.assertEqual(rep["Microsoft.UI.Xaml.dll"]["contentHash"], "abc=")
         self.assertEqual(rep["coreclr.dll"]["kind"], "sdk-pack")
@@ -222,6 +229,19 @@ class PackageTests(unittest.TestCase):
         (pkg2 / "kit/bin/organism.py").write_bytes(b"print('changed')\n")
         bad = self.f.gate(pkg2)
         self.assertTrue(any("kit/bin/organism.py" in b and "differs" in b for b in bad), bad)
+
+    def test_turtle_net_must_be_this_jobs_build(self):
+        pkg = self.f.package()
+        (pkg / "kit/bin/turtle-net.exe").write_bytes(b"another turtle-net")
+        man = json.loads((pkg / "PACKAGE.json").read_text())
+        for f in man["files"]:
+            if f["path"] == "kit/bin/turtle-net.exe":
+                f["sha256"] = mp.sha256(pkg / "kit/bin/turtle-net.exe")
+        (pkg / "PACKAGE.json").write_text(json.dumps(man))
+        bad = self.f.gate(pkg)
+        self.assertTrue(any("turtle-net.exe" in b and "cargo build" in b for b in bad), bad)
+        bad, _ = pv.check(pkg, self.f.repo, self.f.publish, self.f.nuget, self.f.dotnet, None)
+        self.assertTrue(any("turtle-net.exe" in b and "no --turtle-net" in b for b in bad), bad)
 
     def test_extra_kit_file_not_from_git_fails(self):
         pkg = self.f.package()

@@ -246,11 +246,28 @@ jobs:
           path: ${{ runner.temp }}/ui
           if-no-files-found: warn
 
+      - name: turtle-net release build cache (W7)
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ${{ runner.temp }}/turtle-net-rel
+          key: win-turtle-net-rel-${{ hashFiles('core/mesh/turtle-net/Cargo.lock', 'core/mesh/turtle-net/src/*.rs') }}
+          restore-keys: win-turtle-net-rel-
+
+      - name: Test build - turtle-net for the package (W7; cargo build --locked --release of this commit)
+        run: |
+          $t = Join-Path $env:RUNNER_TEMP "turtle-net-rel"
+          cargo build --locked --release --manifest-path core/mesh/turtle-net/Cargo.toml --target-dir $t
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          & "$t\release\turtle-net.exe" version
+          "PKG_TURTLE_NET=$t\release\turtle-net.exe" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
       - name: Test build - assemble the install folder (published app + toolkit + pinned programs; no engine, no model)
         env:
           PYTHONUTF8: "1"
         run: |
-          python -B win/tools/make_package.py --app "$env:RUNNER_TEMP/app" --repo "$PWD" --out "$env:RUNNER_TEMP/pkg" --label $env:TEST_BUILD_LABEL --fetch | Tee-Object -FilePath "$env:RUNNER_TEMP/pkg-summary.json"
+          python -B win/tools/make_package.py --app "$env:RUNNER_TEMP/app" --repo "$PWD" --out "$env:RUNNER_TEMP/pkg" --label $env:TEST_BUILD_LABEL --fetch --turtle-net "$env:PKG_TURTLE_NET" | Tee-Object -FilePath "$env:RUNNER_TEMP/pkg-summary.json"
           if ($LASTEXITCODE -ne 0) { exit 1 }
           "PKG_PY=$env:RUNNER_TEMP\pkg\kit\.tools\python\python.exe" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "### W9 test build" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
@@ -266,7 +283,7 @@ jobs:
         run: |
           $ng = ((dotnet nuget locals global-packages --list) -replace '^global-packages:\s*', '').Trim()
           $dr = Split-Path -Parent (Get-Command dotnet).Source
-          python -B win/tools/package_provenance.py "$env:RUNNER_TEMP/pkg" --repo "$PWD" --publish "$env:RUNNER_TEMP/app" --nuget "$ng" --dotnet-root "$dr" --report "$env:RUNNER_TEMP/pkg-provenance/provenance.json"
+          python -B win/tools/package_provenance.py "$env:RUNNER_TEMP/pkg" --repo "$PWD" --publish "$env:RUNNER_TEMP/app" --nuget "$ng" --dotnet-root "$dr" --report "$env:RUNNER_TEMP/pkg-provenance/provenance.json" --turtle-net "$env:PKG_TURTLE_NET"
           $code = $LASTEXITCODE
           (Get-Content "$env:RUNNER_TEMP/pkg-provenance/provenance.json" -Raw | ConvertFrom-Json).problems.Count | ForEach-Object { "provenance problems: $_" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8 }
           exit $code
