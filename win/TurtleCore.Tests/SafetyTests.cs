@@ -272,6 +272,25 @@ static class SafetyTests
                 mr.LoadSafety(force: true).Wait();
                 mr.LoadCapabilities().Wait();
                 check(mr.OfflineReady, "model: offline_tasks ready read from `turtle capabilities --json`");
+                {
+                    var jc = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(tmpS))!;
+                    foreach (var row in jc["sample_own_browser"]!["capabilities"]!.AsArray().OfType<System.Text.Json.Nodes.JsonObject>())
+                        if ((string?)row["id"] == "own_browser") { row["can_switch"] = true; row["status"] = "off"; }
+                    var tmpC = Path.Combine(Path.GetTempPath(), "w8_switch_" + Guid.NewGuid().ToString("N") + ".json");
+                    File.WriteAllText(tmpC, jc.ToJsonString());
+                    try
+                    {
+                        var mc = AppModel.Sample(tmpC, null);
+                        mc.LoadCapabilities().Wait();
+                        int c0 = mc.Toolkit.Ran.Count;
+                        check(OwnBrowserWin.CanSwitch(mc.OwnBrowserCap, mc.OfflineReady), "model: ready + can_switch -> switchable");
+                        mc.SetOwnBrowserCapability("own_browser", true).Wait();
+                        var rc = mc.Toolkit.Ran.Skip(c0).Select(r => string.Join(" ", r.Args)).ToList();
+                        check(rc.Count > 0 && rc[0] == "turtle capabilities on own_browser" && mc.OwnBrowserCap?.On == true && mc.OfflineReady,
+                              $"model: the switch runs `turtle capabilities on own_browser` and stays ready ({string.Join(" | ", rc)}; ready {mc.OfflineReady}, on {mc.OwnBrowserCap?.On})");
+                    }
+                    finally { File.Delete(tmpC); }
+                }
                 var a4 = mr.SafetyDetail!.Alerts.First(x => x.Id == "a4");
                 int b0 = mr.Toolkit.Ran.Count;
                 mr.SafetyAct(SafetyButton.StopBrowser, a4).Wait();

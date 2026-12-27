@@ -1381,7 +1381,8 @@ if (!dark.HasExited) dark.Kill(true);
     var j = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(sample))!;
     j["sample_own_browser"]!["offline_tasks"] = System.Text.Json.Nodes.JsonNode.Parse("{\"ready\": true, \"why\": \"\"}");
     foreach (var row in j["sample_own_browser"]!["capabilities"]!.AsArray().OfType<System.Text.Json.Nodes.JsonObject>())
-        if ((string?)row["id"] == "own_browser") { row["can_switch"] = true; row["status"] = "off"; }
+        if ((string?)row["id"] == "own_browser") { row["can_switch"] = true; row["status"] = "off"; row["on"] = false; }
+    j["sample_own_browser"]!["state"]!["enabled"] = false;      // off at first: the person switches it on here
     File.WriteAllText(okSample, j.ToJsonString());
     Thread.Sleep(1500);                                 // one app per sample: the last one's tray window must be gone
     var ok7 = StartWith(okSample, "--show");
@@ -1415,13 +1416,14 @@ if (!dark.HasExited) dark.Kill(true);
                 stopOn && stopRan && said7?.Nm() == "Shelly stopped using your browser.", $"on {stopOn}, ran {stopRan}, \"{said7?.Nm()}\"");
             Shot(s7, "settings-safety-offline-ready");
             var sw7 = InView(s7, "own-browser-switch");
-            bool enabled = sw7 is { IsEnabled: true } && Find(s7, "own-browser-refused") is null or { IsOffscreen: true }
+            bool wasOff = sw7?.Patterns.Toggle.PatternOrDefault?.ToggleState.ValueOrDefault == ToggleState.Off;
+            bool enabled = wasOff && sw7 is { IsEnabled: true } && Find(s7, "own-browser-refused") is null or { IsOffscreen: true }
                 && (Find(s7, "own-browser-refused")?.Nm() ?? "") == "";
-            // a real click on the toggle's knob (right side); the switch's Toggle as a fallback, said in the detail
+            // a real click on the toggle's knob; the switch's Toggle as a fallback, said in the detail
             if (sw7 != null)
             {
                 var r7 = sw7.BoundingRectangle;
-                Mouse.Click(new Point(r7.Right - 30, r7.Bottom - 14));
+                Mouse.Click(new Point(r7.Left + 22, r7.Bottom - 14));      // the knob (left, under the header)
             }
             bool switched = WaitRan(5, "turtle", "capabilities", "on", "own_browser");
             string how7 = "click";
