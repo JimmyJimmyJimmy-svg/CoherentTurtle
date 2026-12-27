@@ -141,11 +141,23 @@ class Plan(unittest.TestCase):
             shutil.rmtree(d)
 
 
+def long_path(p: Path) -> Path:
+    """The path with Windows' 8.3 short names spelled out (the runner's TEMP is C:\\Users\\RUNNER~1\\...; Turtle's
+    records hold real, long paths), without following any link (GetLongPathNameW)."""
+    if not WIN:
+        return Path(p)
+    import ctypes
+    buf = ctypes.create_unicode_buffer(32768)
+    n = ctypes.windll.kernel32.GetLongPathNameW(str(p), buf, len(buf))
+    return Path(buf.value) if 0 < n < len(buf) else Path(p)
+
+
 def plain_home(prefix: str) -> Path:
-    """An ordinary folder (tempfile.mkdtemp makes a 0o700 one: Turtle's private list on Windows, see test_win_turn)."""
+    """An ordinary folder (tempfile.mkdtemp makes a 0o700 one: Turtle's private list on Windows, see test_win_turn),
+    named by its long path (CI run 52041245317: RUNNER~1 against runneradmin)."""
     p = Path(tempfile.gettempdir()) / f"{prefix}{os.urandom(4).hex()}"
     p.mkdir()
-    return p
+    return long_path(p)
 
 
 @unittest.skipUnless(WIN, "Windows only")

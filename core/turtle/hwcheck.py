@@ -518,7 +518,7 @@ NETWORK_NOTE = ("Tasks on Windows can use the network (expected: this test build
                 "tasks that must run offline are refused on Windows).")
 
 
-def _scrub(s: str) -> str:
+def _scrub(s: str, limit: int = 300) -> str:
     """Remove what could name the person, their employer or the PC from an error message: the user folder (as set and
     by its real path, review m6), its folder name (bob.CONTOSO), the temporary folder, user and computer names, any
     C:\\Users\\<name> path, and the organisation part of a work OneDrive folder ("OneDrive - Contoso")."""
@@ -532,7 +532,7 @@ def _scrub(s: str) -> str:
         s = re.sub(re.escape(x), "<private>", s, flags=re.I)
     s = re.sub(r"(?i)\b([a-z]:[\\/]+users[\\/]+)[^\\/\s:'\"]+", r"\1<private>", s)
     s = re.sub(r"(?i)(OneDrive|SharePoint) - [^\\/\r\n:'\"]+", r"\1 - <private>", s)
-    return s[:300]
+    return s[:limit]
 
 
 def _turtle_busy() -> str | None:
@@ -588,7 +588,7 @@ def selfcheck() -> dict:
     old = winundo.replay_selfcheck(sbase, turns)          # an earlier check that was killed: put back first
     if old and old["problems"]:
         return {**res, "ran": False, "why": "an earlier machine-report check could not be fully undone ("
-                + _scrub("; ".join(dict.fromkeys(old["problems"]))) + "); run `organism turtle uninstall`, then "
+                + _scrub("; ".join(dict.fromkeys(old["problems"])), 900) + "); run `organism turtle uninstall`, then "
                 "make the report again"}
     tag = secrets.token_hex(4)
     base = Path(tempfile.gettempdir()) / f"coherent-turtle-selfcheck-{tag}"
@@ -681,7 +681,7 @@ def selfcheck() -> dict:
                                "(organism turtle uninstall removes that)")
                 j = {**j, "places": [], "reg_before": None}
             problems, notes = winundo.restore_selfcheck(j, turns)
-            cleanup += [_scrub(x) for x in problems]
+            cleanup += [_scrub(x, 900) for x in problems]
             restored = not problems
             if notes:
                 res.setdefault("notes", []).extend(dict.fromkeys(notes))

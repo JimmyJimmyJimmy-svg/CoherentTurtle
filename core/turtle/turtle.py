@@ -5341,12 +5341,16 @@ def main(argv: list[str]) -> int:
     return 2
 
 
-def _win_end(pid: int) -> None:
-    """End a process and, if it leads a Turtle process group (started with start_new_session: lib/win winjobs), every
-    process in that group."""
+def _win_end(pid: int, leader_ok) -> None:
+    """End a process and, when the process group it is in (lib/win winjobs: a job started with start_new_session) is
+    led by a process leader_ok(leader pid) accepts, that whole group: `organism turtle run` is the launcher
+    (bin/organism.py, the group leader `turtle ensure` started) with the loop (core/turtle/turtle.py run) as its child,
+    so ending only the child would leave the launcher, and ending only the launcher would leave the loop (CI run
+    52041245317: the loop was never found by its argv and kept its lock)."""
     try:
-        if proc.pgid(pid) == pid:
-            os.killpg(pid, signal.SIGKILL)
+        g = proc.pgid(pid)
+        if g and g > 0 and (g == pid or leader_ok(g)):
+            os.killpg(g, signal.SIGKILL)
             return
     except OSError:
         pass
@@ -5354,6 +5358,13 @@ def _win_end(pid: int) -> None:
         os.kill(pid, signal.SIGKILL)
     except OSError:
         pass
+
+
+def _is_loop_cmd(pid: int) -> bool:
+    """`organism turtle run` (the launcher) or core/turtle/turtle.py run (the loop it starts as a child on Windows):
+    the same whole-command-line test _ensure_loop uses."""
+    cmd = " ".join(proc.argv(pid) or [])
+    return "turtle" in cmd and " run" in cmd
 
 
 def _win_stop_all(base: Path) -> list[int]:
@@ -5368,7 +5379,7 @@ def _win_stop_all(base: Path) -> list[int]:
     app = os.path.normcase(str(KIT.parent / "CoherentTurtle.exe"))
     for n in proc.pids():
         if n != me and os.path.normcase(proc.exe(n) or "") == app:
-            _win_end(n)
+            _win_end(n, lambda _g: False)
             ended.append(n)
     if base.is_dir():
         for d in base.iterdir():
@@ -5380,13 +5391,13 @@ def _win_stop_all(base: Path) -> list[int]:
             if isinstance(hb.get("pid"), int):
                 cand.add(hb["pid"])
             for n in sorted(cand):
-                av = proc.argv(n) or []
-                if n == me or "turtle" not in av or "run" not in av:      # only `organism turtle run` itself
+                if n == me or not _is_loop_cmd(n):          # only the loop (`turtle run`) itself
                     continue
-                _win_end(n)
+                _win_end(n, _is_loop_cmd)
                 ended.append(n)
-    for n in winundo.task_pids():
-        _win_end(n)
+    tasks = set(winundo.task_pids())
+    for n in sorted(tasks):
+        _win_end(n, lambda g: g in tasks)
         ended.append(n)
     return ended
 

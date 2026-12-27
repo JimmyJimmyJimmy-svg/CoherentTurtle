@@ -425,6 +425,32 @@ def journal_path(state_base):
     return Path(state_base) / JOURNAL
 
 
+def _explicit_for(sddl: str, sid: str) -> bool:
+    """The list has an EXPLICIT entry naming sid (inherited ones are the parent's)."""
+    return any(_explicit(a) and _sid(a) == sid for a in ACE.findall(sddl or ""))
+
+
+def acl_diff(before: str, now: str) -> str:
+    """How two SDDL lists differ, without anything personal (account SIDs shown as <account>): the head flags and the
+    entries only in one of them. For the report and the CI log, so a difference can be read, not guessed."""
+    def anon(x: str) -> str:
+        return re.sub(r"S-1-5-21(-\d+)+", "<account>", x)
+    hb, hn = before.split("(", 1)[0], now.split("(", 1)[0]
+    ab, an = ACE.findall(before or ""), ACE.findall(now or "")
+    gone = [a for a in ab if a not in an]
+    new = [a for a in an if a not in ab]
+    out = []
+    if hb != hn:
+        out.append(f"head {hb!r} -> {hn!r}")
+    if gone:
+        out.append("only before " + "".join(gone))
+    if new:
+        out.append("only now " + "".join(new))
+    if not gone and not new and hb == hn:
+        out.append("same entries in another order")
+    return anon("; ".join(out))[:600]
+
+
 def restore_selfcheck(j: dict, turns_sid: str) -> tuple[list[str], list[str]]:
     """Put back the places of a self-check journal exactly as they were: on each place whose state before had no
     entry for every turn (TURNS_SID), remove the explicit TURNS_SID entries and put its own label back; then compare
@@ -450,7 +476,9 @@ def restore_selfcheck(j: dict, turns_sid: str) -> tuple[list[str], list[str]]:
             continue
         changed.append(ent)
         partial = False
-        if f";;;{turns_sid})" not in dacl0:
+        if not _explicit_for(dacl0, turns_sid):
+            # Turtle had no entry of its own there before (an INHERITED one, from AppData\\Local or a folder above
+            # that Turtle closed, does not count: CI run 52041245317 left the check's deny on every such place)
             try:
                 wj.remove_aces(str(path), turns_sid)          # its deny, or the allow of an AppData place
             except OSError:
@@ -471,17 +499,21 @@ def restore_selfcheck(j: dict, turns_sid: str) -> tuple[list[str], list[str]]:
         try:
             now = (wj._dacl_sddl(str(path))[0], wj.label_of(path))
             if now != (dacl0, label0):
-                what = "access list" if now[0] != dacl0 else "label"
-                problems.append(f"a private place could not be put back exactly as it was ({what})")
+                acl = now[0] != dacl0
+                diff = acl_diff(dacl0, now[0]) if acl else acl_diff(label0, now[1])
+                problems.append(f"a private place could not be put back exactly as it was "
+                                f"({'access list' if acl else 'label'}: {diff})")
         except OSError as e:
             problems.append(f"a private place: {e}")
     reg0 = j.get("reg_before")
-    if isinstance(reg0, str) and f";;;{turns_sid})" not in reg0 and j.get("reg_key"):
+    if isinstance(reg0, str) and not _explicit_for(reg0, turns_sid) and j.get("reg_key"):
         try:
             if wj._dacl_sddl(j["reg_key"], wj.REGISTRY_KEY)[0] != reg0:
                 wj.remove_aces(j["reg_key"], turns_sid, objtype=wj.REGISTRY_KEY)
-                if wj._dacl_sddl(j["reg_key"], wj.REGISTRY_KEY)[0] != reg0:
-                    problems.append("the registry's AppDataLow could not be put back exactly as it was")
+                now_r = wj._dacl_sddl(j["reg_key"], wj.REGISTRY_KEY)[0]
+                if now_r != reg0:
+                    problems.append("the registry's AppDataLow could not be put back exactly as it was ("
+                                    + acl_diff(reg0, now_r) + ")")
         except OSError as e:
             problems.append(f"the registry's AppDataLow: {e}")
     return problems, notes

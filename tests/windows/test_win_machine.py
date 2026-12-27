@@ -203,6 +203,21 @@ class WinMachine(unittest.TestCase):
 class SelfCheck(unittest.TestCase):
     """The self-check itself, in-process, with what it must leave behind checked from outside."""
 
+    def tearDown(self):
+        # a journal one case leaves (a check that could not undo itself) must not poison the next case: replay it
+        # here, and if it still cannot be undone, remove it and fail THIS case with what differed
+        sys.path.insert(0, str(KIT / "lib" / "win"))
+        import slot
+        import winjail as wj
+        import winundo
+        jp = winundo.journal_path(slot.state_base())
+        if jp.exists():
+            r = winundo.replay_selfcheck(slot.state_base(), wj.turns_sid()) or {}
+            left = jp.exists()
+            if left:
+                jp.unlink()
+            self.assertFalse(left, f"the self-check's undo journal was left and could not be replayed: {r}")
+
     def snapshot(self):
         import winjail as wj
         import winturn
