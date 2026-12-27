@@ -36,7 +36,7 @@ concurrency:
 jobs:
   app:
     runs-on: ${{ inputs.runner || 'macos-15' }}
-    timeout-minutes: 60
+    timeout-minutes: 80          # 0.2.1: the green 0.2.0 run took 57 min (51832394370); 0.2.1 adds a build-and-run step
     env:
       BASE_PATH: /usr/bin:/bin:/usr/sbin:/sbin
       FETCH_CACHE: ${{ github.workspace }}/../fetch-cache
@@ -360,9 +360,11 @@ jobs:
           rc=0
           env PATH="$T/.tools/bin:$T/bin:$BASE_PATH" PYTHONDONTWRITEBYTECODE=1 python3 -B tests/runtime/test_own_browser_020.py -v \
             > "$RUNNER_TEMP/checks/test_own_browser_020.log" 2>&1 || rc=1
+          env PATH="$T/.tools/bin:$T/bin:$BASE_PATH" PYTHONDONTWRITEBYTECODE=1 python3 -B tests/runtime/test_own_batch_022.py -v \
+            > "$RUNNER_TEMP/checks/test_own_batch_022.log" 2>&1 || rc=1
           env PATH="$T/.tools/bin:$T/bin:$BASE_PATH" PYTHONDONTWRITEBYTECODE=1 OWN_BROWSER_CHROME="$CFT" \
             python3 -B tests/runtime/test_own_browser_chrome.py -v > "$RUNNER_TEMP/checks/test_own_browser_chrome.log" 2>&1 || rc=1
-          grep -E " \.\.\. |^Ran |^OK|^FAILED|Error|assert" "$RUNNER_TEMP/checks/test_own_browser_020.log" "$RUNNER_TEMP/checks/test_own_browser_chrome.log" | tail -60
+          grep -E " \.\.\. |^Ran |^OK|^FAILED|Error|assert" "$RUNNER_TEMP/checks/test_own_browser_020.log" "$RUNNER_TEMP/checks/test_own_batch_022.log" "$RUNNER_TEMP/checks/test_own_browser_chrome.log" | tail -80
           if [ -z "$CFT" ] || grep -q "skipped 'set OWN_BROWSER_CHROME" "$RUNNER_TEMP/checks/test_own_browser_chrome.log"; then echo "the real Chrome test did not run"; rc=1; fi
           exit $rc
 
@@ -437,6 +439,21 @@ jobs:
             grep -E "^Ran |^OK|^FAILED|FAIL:|ERROR:|skipped" "$RUNNER_TEMP/checks/test_rc_${t}_020.log" | tail -12
           done
           if grep -q "skipped 'needs macOS sandbox-exec'" "$RUNNER_TEMP/checks/test_rc_contain_020.log"; then echo "the real sandbox escape test did not run"; rc=1; fi
+          exit $rc
+
+      - name: 0.2.1 build and test in its own folder - a task starts, reaches and stops its own Python server under the real sandbox; escapes still refused (fails the job)
+        # tests/runtime/test_build_run_021.py from inside the built app (installed path, a space in it): normal and
+        # network-locked turns, port 8080, kill / pkill / lsof from a later shell; the 0.2.0 rules must still fail
+        run: |
+          S="$RUNNER_TEMP/buildrun"; mkdir -p "$S"
+          ditto "$RUNNER_TEMP/out/Coherent Turtle.app" "$S/Coherent Turtle.app"
+          T="$S/Coherent Turtle.app/Contents/Resources/toolkit"
+          cp -R tests "$T/tests"
+          cd "$T"
+          rc=0; env PATH="$T/.tools/bin:$T/bin:$BASE_PATH" PYTHONDONTWRITEBYTECODE=1 python3 -B tests/runtime/test_build_run_021.py -v \
+            > "$RUNNER_TEMP/checks/test_build_run_021.log" 2>&1 || rc=$?
+          grep -E " \.\.\. |^Ran |^OK|^FAILED|Error|assert|^\[" "$RUNNER_TEMP/checks/test_build_run_021.log" | tail -40
+          if grep -q "skipped 'needs macOS sandbox-exec'" "$RUNNER_TEMP/checks/test_build_run_021.log"; then echo "the real sandbox test did not run"; rc=1; fi
           exit $rc
 
       - name: macOS's own check of the app (expected to refuse, not notarized yet)

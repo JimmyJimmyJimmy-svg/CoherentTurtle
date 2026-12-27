@@ -425,6 +425,16 @@ def sandbox_profile(state_dir: Path, org_root: Path, kit: Path, keychain: bool =
     # shells start detached children; bash job control). Not covered: a grandchild in a new session, from above.
     lines.append("(deny signal (target others))")
     lines.append("(allow signal (target children))")
+    # 0.2.1 (owner 2026-12-25: tasks could not stop the servers they started). Measured on the Mac (mac-app 51873325372,
+    # tests/runtime/test_build_run_021.py): with the two rules above a server started by a script in its own session
+    # (Python Popen start_new_session, dev tools, process managers) was reachable but could not be stopped (EPERM), and
+    # `pkill -f python` stopped none of the task's servers. Every process of THIS turn's sandbox may be signalled;
+    # outside it (the app, the loop, turtle-net, the engine, the live tap, the network proxy, the browser broker,
+    # another task in a sandbox of its own, a program started in Terminal) stays refused (measured in the same run).
+    # Stated limit: the turn's own runner and agent (organism water, run_session.py, OpenCode/Claude) run inside this
+    # sandbox too, so a task can stop them; that ends its own turn early and skips the runner's session-end checks
+    # (context guard, plan-gate end check); its time limit, cost meter, leftover sweep and safe-mode marks run outside.
+    lines.append("(allow signal (target same-sandbox))")
     if not keychain:
         lines.append("(deny mach-lookup " + " ".join(f'(global-name "{n}")' for n in KEYCHAIN_SERVICES) + ")")
     # the machine dir (slot lock, the pinned organism ids that name the private state) is fixed from HOME and can

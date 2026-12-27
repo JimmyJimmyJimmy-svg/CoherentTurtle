@@ -266,6 +266,8 @@ final class AppModel: ObservableObject {
     // 0.2 M5: snapshots, password, move to another Mac (SnapshotViews.swift; the rules are TurtleCore DNA.swift)
     /// the Turtle window shows Snapshots instead of Now / Loops / Artifacts (Safety, when shown, comes first)
     @Published var snapshotsShown = false
+    /// 0.2.2: the Settings section to scroll to when Settings opens (settings-snapshots | settings-safety)
+    @Published var settingsFocus: String?
     /// what the last snapshot action did, or why it did not work (shown at the top of Snapshots)
     @Published var dnaNote: String?
     @Published var dnaNoteIsError = false
