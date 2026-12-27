@@ -377,7 +377,7 @@ class OwnBrowserLocal(unittest.TestCase):
     def test_every_local_address_form_is_refused(self):
         for h in ("127.0.0.1", "127.1", "2130706433", "0x7f000001", "localhost", "one.localhost", "::1", "[::1]",
                   "::ffff:127.0.0.1", "0.0.0.0", "::", "fe80::1",
-                  str(ipaddress.IPv4Address(0xA9FE0101))):                  # 169.254.1.1, link-local
+                  str(ipaddress.IPv4Address(0xA9FE0101))):                  # link-local (169.254/16)
             self.assertTrue(own.local_target(h), h)
         for h in ("%31%32%37" ".0.0.1", "\uff11\uff12\uff17" ".0.0.1", "no-such-name.invalid-tld-zz"):
             self.assertTrue(own.local_target(h), h)
