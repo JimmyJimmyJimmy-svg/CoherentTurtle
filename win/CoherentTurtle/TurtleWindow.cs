@@ -101,6 +101,7 @@ internal sealed partial class TurtleWindow : Window
             if (!a.DidVisibilityChange) return;
             m.WindowShown = AppWindow.IsVisible;
             if (m.WindowShown) _ = m.LoadMesh();                // the Mesh button's count is current when seen
+            if (m.WindowShown) _ = m.ReadOwnBrowser();          // your own browser's bar and questions (W8)
             if (m.WindowShown && m.Tab == PanelTab.Loops && m.LoopDraft == null) _ = m.LoadLoops();     // read on show, as tabOpened
             if (m.WindowShown && m.Tab == PanelTab.Artifacts) _ = m.LoadArtifacts();
         };
@@ -456,6 +457,7 @@ internal sealed partial class TurtleWindow : Window
             shares = m.Shares == null ? null : System.Text.Json.JsonSerializer.Serialize(m.Shares, ShareJson), m.ArtifactsFlash,
             shareBusy = string.Join(",", shareBusy),
             minute = DateTime.UtcNow.ToString("yyyyMMddHHmm"),       // "12 min ago" moves on (review m14)
+            own = m.OwnBrowserNow?.Key(), m.OwnBrowserNote, m.OwnBrowserBusy, ownMore = string.Join(",", ownMore),
         });
         if (key != lastKey)
         {
@@ -555,6 +557,7 @@ internal sealed partial class TurtleWindow : Window
     {
         // the Mesh button is built once above this part (TurtleWindow.Mesh.cs); here only the safety line
         dynamicTop.Children.Clear();
+        if (RenderOwnBrowserBar() is UIElement ob) dynamicTop.Children.Add(ob);     // W8, TurtleWindow.OwnBrowser.cs (Mac order)
         if (RenderSafetyLine() is UIElement line) dynamicTop.Children.Add(line);
     }
 

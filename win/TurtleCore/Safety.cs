@@ -248,8 +248,17 @@ public static class SafetyWindows
     public const string StopBrowserRefused = "Refused on Windows in this beta: work in your own browser must run with "
         + "its internet off, which this PC cannot do yet, so Turtle does not use your browser here.";
 
+    /// Whether this Windows build can run a turn with its internet off (safe mode, your own browser). False until the
+    /// one-time admin step at install exists (winturn.NET_LOCKED_REFUSAL); while false, the app says StopBrowserRefused
+    /// next to "Use your own browser" (OwnBrowserWin.RefusedLine) and never shows it as working.
+    public const bool NetworkLockedTurns = false;
+
     /// The sentence a button gets when Windows refuses it (null: it runs as on the Mac).
-    public static string? Refused(SafetyButton b) => b.Kind == SafetyButtonKind.StopBrowser ? StopBrowserRefused : null;
+    /// The sentence a button gets when Windows refuses it (null: it runs as on the Mac). The Safety alert's Stop stays
+    /// refused while browser turns are: no browser alert can arise on Windows then (W8 review m5 noted; the browser
+    /// bar's own Stop runs `browser own stop`, which only lets go).
+    public static string? Refused(SafetyButton b) =>
+        b.Kind == SafetyButtonKind.StopBrowser && !NetworkLockedTurns ? StopBrowserRefused : null;
 }
 
 public static class SafetyRules

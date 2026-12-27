@@ -15,7 +15,8 @@ namespace CoherentTurtle;
 /// Settings (the Mac SettingsView, Views.swift, and ModelSettings.swift): its own window, like Watch. In the Mac's
 /// order: Name; the snapshot password (PasswordUi); Snapshots and Safety (owner 2026-12-27: they left the Turtle
 /// window; SettingsWindow.Snapshots.cs, SettingsWindow.Safety.cs); the folders the turtle may use; Model (the model in use, what this
-/// PC can run, Change... = the model picker with download progress and Cancel); what comes in a later Windows test
+/// PC can run, Change... = the model picker with download progress and Cancel); Turtle mesh (W7); Use your own browser
+/// (W8, SettingsWindow.OwnBrowser.cs); what comes in a later Windows test
 /// build; Background (start when I sign in); Spending (only with a spend line); Where things are; Start Fresh and
 /// Remove. The model picker is shown in this window in place of the form (the Mac's sheet), with Done to go back.
 /// Text boxes, the switch and the picker's search box are built once and kept (never moved to a new parent: W6b-1 M3);
@@ -65,6 +66,8 @@ internal sealed partial class SettingsWindow : Window
             signInState = m.StartAtSignIn;
             _ = m.LoadSettings();
             _ = m.LoadMesh();
+            _ = m.LoadCapabilities();
+            _ = m.ReadOwnBrowser();
             snapKey = "";
             OpenSafety();
         }
@@ -365,6 +368,9 @@ internal sealed partial class SettingsWindow : Window
         // Turtle mesh (W7, SettingsWindow.Mesh.cs)
         BuildMeshSection();
 
+        // Use your own browser (W8, SettingsWindow.OwnBrowser.cs)
+        BuildOwnBrowserSection();
+
         // what this Windows test build does not have yet (said, never a silent gap)
         var (laterSection, _, lb) = Section("later", "More settings");
         laterText = Text("", 12, secondary: true, id: "settings-later");
@@ -514,8 +520,9 @@ internal sealed partial class SettingsWindow : Window
         RenderModel(name);
 
         RenderMeshSection(name);
+        RenderOwnBrowserSection(name);
 
-        laterText.Text = $"Models for each step, frontier models, pictures, what {name} can do, apps {name} built, "
+        laterText.Text = $"Models for each step, frontier models, pictures, the rest of what {name} can do, apps {name} built, "
             + "projects and updates come in a later Windows test build.";
 
         // Background

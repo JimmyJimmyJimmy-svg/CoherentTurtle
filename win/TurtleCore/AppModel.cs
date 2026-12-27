@@ -86,6 +86,7 @@ public sealed partial class AppModel
         if (System.Text.Json.Nodes.JsonNode.Parse(text)?["sample_artifacts"] is System.Text.Json.Nodes.JsonArray sa)
             m.sampleArtifacts = sa.Select(Artifact.From).Where(x => x != null).Select(x => x!).ToList();
         m.LoadSampleMesh(text);                          // W7: `sample_mesh` answers the mesh verbs
+        m.LoadSampleOwnBrowser(text);                    // W8: `sample_own_browser` answers `browser own` and the switch
         tk.SampleReply = args => m.SampleEffect(args);
         if (recordFile != null)
             tk.CommandRan += rc =>
@@ -114,6 +115,8 @@ public sealed partial class AppModel
                 break;
             case "stop-turn": s.Now = null; break;
             case "mesh": return SampleMeshReply(a);
+            case "browser" when a.Count > 1 && a[1] == "own": return SampleOwnBrowserReply(a);
+            case "capabilities": return SampleCapabilitiesReply(a);
             case "loops": return SampleLoops(a);
             case "artifacts": return SampleArtifacts(a);
             case "received" when a.Count > 3 && a[2] == "delete":

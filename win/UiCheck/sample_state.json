@@ -917,5 +917,129 @@
    "auto_receive": false,
    "active": false
   }
+ },
+ "sample_own_browser": {
+  "about": "W8: `browser own` and `turtle capabilities` answers in sample mode. state = app-state (no questions, so the Turtle window shows no bar in the main steps); sample_asks = the questions the UI check's own-browser steps put into state.asks (a site, a risky step, a batch job; sample_batch = the batch line after Approve); capabilities = the two rows as a toolkit that allows the switch would give them (today's toolkit says not_on_this_mac on Windows); install = host.py install's answer.",
+  "state": {
+   "enabled": true,
+   "stopped": false,
+   "connected": false,
+   "driving": 0,
+   "asks": [],
+   "sites": {
+    "mail.example.com": "always",
+    "ads.example.net": "never"
+   },
+   "activity": [
+    {
+     "ts": "2026-12-27T10:04:12Z",
+     "site": "mail.example.com",
+     "action": "click the button \"Send\"",
+     "result": "ok (batch send 2/3)",
+     "member": "turtle"
+    },
+    {
+     "ts": "2026-12-27T10:03:40Z",
+     "site": "mail.example.com",
+     "action": "click the button \"Send\"",
+     "result": "ok (batch send 1/3)",
+     "member": "turtle"
+    },
+    {
+     "ts": "2026-12-27T10:02:05Z",
+     "site": "mail.example.com",
+     "action": "answer batch",
+     "result": "yes",
+     "member": "turtle"
+    },
+    {
+     "ts": "2026-12-27T09:58:31Z",
+     "site": "ads.example.net",
+     "action": "answer site",
+     "result": "never",
+     "member": "turtle"
+    }
+   ],
+   "batches": [],
+   "extension_id": "abcdefghijklmnopabcdefghijklmnop",
+   "extension_folder": "C:\\Users\\runneradmin\\AppData\\Local\\Coherent Turtle\\Chrome extension"
+  },
+  "sample_asks": [
+   {
+    "id": "s1",
+    "kind": "site",
+    "site": "news.example.org",
+    "url": "https://news.example.org/",
+    "why": "",
+    "member": "turtle",
+    "what": "",
+    "typed": ""
+   },
+   {
+    "id": "r1",
+    "kind": "risky",
+    "site": "shop.example.com",
+    "url": "https://shop.example.com/cart",
+    "why": "it looks like paying or buying",
+    "member": "turtle",
+    "what": "the button \"Place order\"",
+    "typed": ""
+   },
+   {
+    "id": "b1",
+    "kind": "batch",
+    "site": "mail.example.com",
+    "url": "",
+    "why": "it is a batch job",
+    "member": "turtle",
+    "what": "do a batch job: send the 3 emails in leads.csv",
+    "typed": "Still asks you each time for: paying or buying, passwords, codes, card numbers, security settings and signing out, uploading files. Up to 3 actions (send, post, submit, delete, cancel) without asking each time. Other buttons on these sites (for example Compose, Next, Continue) also run without asking and are not counted. Every step is logged. Where: mail.example.com. Works from: leads.csv. It lasts until the actions are used up, you press Stop, or 24 hours pass; later sessions of this same job continue it.",
+    "sample_batch": {
+     "what": "send the 3 emails in leads.csv",
+     "sites": [
+      "mail.example.com"
+     ],
+     "count": 3,
+     "used": 0,
+     "also": []
+    }
+   }
+  ],
+  "capabilities": [
+   {
+    "id": "files",
+    "name": "Read and change files",
+    "on": true,
+    "can_switch": false,
+    "status": "works",
+    "detail": ""
+   },
+   {
+    "id": "own_browser",
+    "name": "Use your own browser",
+    "on": false,
+    "can_switch": false,
+    "status": "not_on_this_mac",
+    "detail": "Turtle uses your Chrome, with your logins, through the Turtle extension."
+   },
+   {
+    "id": "own_browser_cloud",
+    "name": "Also with cloud models",
+    "on": false,
+    "can_switch": false,
+    "status": "not_on_this_mac",
+    "detail": "Off: only the model on your Mac uses your browser. On: Claude can use it too (Codex and Gemini not yet)."
+   }
+  ],
+  "install": {
+   "ok": true,
+   "manifest": "C:\\Users\\runneradmin\\AppData\\Local\\Coherent Turtle\\NativeMessagingHosts\\to.organism.turtle.browser.json",
+   "registry": [
+    "HKCU\\Software\\Google\\Chrome\\NativeMessagingHosts\\to.organism.turtle.browser",
+    "HKCU\\Software\\Microsoft\\Edge\\NativeMessagingHosts\\to.organism.turtle.browser"
+   ],
+   "extension_id": "abcdefghijklmnopabcdefghijklmnop",
+   "extension_folder": "C:\\Users\\runneradmin\\AppData\\Local\\Coherent Turtle\\Chrome extension"
+  }
  }
 }

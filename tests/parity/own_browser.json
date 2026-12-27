@@ -1,0 +1,859 @@
+{
+ "about": "Shared \"Use your own browser\" cases (W8). Run by the C# tests (win/TurtleCore.Tests/OwnBrowserParity.cs) and the Swift tests (mac/Tests/TurtleCoreTests/OwnBrowserParityTests.swift). Both must give each case's expect: the same toolkit arguments, the same question on a card, the same typed/scope line, the same batch and driving lines. browser_word: the Mac says \"your Chrome\" where Windows says \"your browser\" (Chrome or Edge); the driving line's \"(Chrome shows a bar\" is \"(it shows a bar\" on Windows.",
+ "cases": [
+  {
+   "fn": "ownBrowserArgs",
+   "in": {
+    "verb": "state"
+   },
+   "expect": [
+    "browser",
+    "own",
+    "app-state"
+   ]
+  },
+  {
+   "fn": "ownBrowserArgs",
+   "in": {
+    "verb": "stop"
+   },
+   "expect": [
+    "browser",
+    "own",
+    "stop"
+   ]
+  },
+  {
+   "fn": "ownBrowserArgs",
+   "in": {
+    "verb": "resume"
+   },
+   "expect": [
+    "browser",
+    "own",
+    "resume"
+   ]
+  },
+  {
+   "fn": "ownBrowserArgs",
+   "in": {
+    "verb": "install"
+   },
+   "expect": [
+    "browser",
+    "own",
+    "install-host"
+   ]
+  },
+  {
+   "fn": "ownBrowserArgs",
+   "in": {
+    "verb": "answer",
+    "id": "a1b2",
+    "choice": "once"
+   },
+   "expect": [
+    "browser",
+    "own",
+    "answer",
+    "a1b2",
+    "once"
+   ]
+  },
+  {
+   "fn": "ownBrowserArgs",
+   "in": {
+    "verb": "answer",
+    "id": "a1b2",
+    "choice": "always"
+   },
+   "expect": [
+    "browser",
+    "own",
+    "answer",
+    "a1b2",
+    "always"
+   ]
+  },
+  {
+   "fn": "ownBrowserArgs",
+   "in": {
+    "verb": "answer",
+    "id": "a1b2",
+    "choice": "never"
+   },
+   "expect": [
+    "browser",
+    "own",
+    "answer",
+    "a1b2",
+    "never"
+   ]
+  },
+  {
+   "fn": "ownBrowserArgs",
+   "in": {
+    "verb": "answer",
+    "id": "a1b2",
+    "choice": "yes"
+   },
+   "expect": [
+    "browser",
+    "own",
+    "answer",
+    "a1b2",
+    "yes"
+   ]
+  },
+  {
+   "fn": "ownBrowserArgs",
+   "in": {
+    "verb": "answer",
+    "id": "a1b2",
+    "choice": "no"
+   },
+   "expect": [
+    "browser",
+    "own",
+    "answer",
+    "a1b2",
+    "no"
+   ]
+  },
+  {
+   "fn": "ownBrowserArgs",
+   "in": {
+    "verb": "forget",
+    "site": "mail.example.com"
+   },
+   "expect": [
+    "browser",
+    "own",
+    "forget-site",
+    "mail.example.com"
+   ]
+  },
+  {
+   "fn": "capabilityArgs",
+   "in": {},
+   "expect": [
+    "turtle",
+    "capabilities",
+    "--json"
+   ]
+  },
+  {
+   "fn": "capabilityArgs",
+   "in": {
+    "id": "own_browser",
+    "on": true
+   },
+   "expect": [
+    "turtle",
+    "capabilities",
+    "on",
+    "own_browser"
+   ]
+  },
+  {
+   "fn": "capabilityArgs",
+   "in": {
+    "id": "own_browser",
+    "on": false
+   },
+   "expect": [
+    "turtle",
+    "capabilities",
+    "off",
+    "own_browser"
+   ]
+  },
+  {
+   "fn": "capabilityArgs",
+   "in": {
+    "id": "own_browser_cloud",
+    "on": true
+   },
+   "expect": [
+    "turtle",
+    "capabilities",
+    "on",
+    "own_browser_cloud"
+   ]
+  },
+  {
+   "fn": "ownBrowserQuestion",
+   "in": {
+    "ask": {
+     "id": "s1",
+     "kind": "site",
+     "site": "mail.example.com"
+    },
+    "turtle": "Shelly"
+   },
+   "browser_word": true,
+   "expect": "Shelly wants to open mail.example.com in your Chrome."
+  },
+  {
+   "fn": "ownBrowserQuestion",
+   "in": {
+    "ask": {
+     "id": "s1",
+     "kind": "site",
+     "site": "mail.example.com"
+    },
+    "turtle": "Jimmy"
+   },
+   "browser_word": true,
+   "expect": "Jimmy wants to open mail.example.com in your Chrome."
+  },
+  {
+   "fn": "ownBrowserQuestion",
+   "in": {
+    "ask": {
+     "id": "s2",
+     "kind": "site"
+    },
+    "turtle": "Shelly"
+   },
+   "browser_word": true,
+   "expect": "Shelly wants to open a site in your Chrome."
+  },
+  {
+   "fn": "ownBrowserQuestion",
+   "in": {
+    "ask": {
+     "id": "s2",
+     "kind": "site"
+    },
+    "turtle": "Jimmy"
+   },
+   "browser_word": true,
+   "expect": "Jimmy wants to open a site in your Chrome."
+  },
+  {
+   "fn": "ownBrowserQuestion",
+   "in": {
+    "ask": {
+     "id": "b1",
+     "kind": "batch",
+     "site": "mail.example.com",
+     "what": "do a batch job: send the 3 emails in leads.csv"
+    },
+    "turtle": "Shelly"
+   },
+   "browser_word": true,
+   "expect": "Shelly asks to do a batch job in your Chrome: send the 3 emails in leads.csv"
+  },
+  {
+   "fn": "ownBrowserQuestion",
+   "in": {
+    "ask": {
+     "id": "b1",
+     "kind": "batch",
+     "site": "mail.example.com",
+     "what": "do a batch job: send the 3 emails in leads.csv"
+    },
+    "turtle": "Jimmy"
+   },
+   "browser_word": true,
+   "expect": "Jimmy asks to do a batch job in your Chrome: send the 3 emails in leads.csv"
+  },
+  {
+   "fn": "ownBrowserQuestion",
+   "in": {
+    "ask": {
+     "id": "b2",
+     "kind": "batch",
+     "site": "any",
+     "what": "do a batch job: cancel all my subscriptions"
+    },
+    "turtle": "Shelly"
+   },
+   "browser_word": true,
+   "expect": "Shelly asks to do a batch job in your Chrome: cancel all my subscriptions"
+  },
+  {
+   "fn": "ownBrowserQuestion",
+   "in": {
+    "ask": {
+     "id": "b2",
+     "kind": "batch",
+     "site": "any",
+     "what": "do a batch job: cancel all my subscriptions"
+    },
+    "turtle": "Jimmy"
+   },
+   "browser_word": true,
+   "expect": "Jimmy asks to do a batch job in your Chrome: cancel all my subscriptions"
+  },
+  {
+   "fn": "ownBrowserQuestion",
+   "in": {
+    "ask": {
+     "id": "b3",
+     "kind": "batch",
+     "what": "do a batch job: "
+    },
+    "turtle": "Shelly"
+   },
+   "browser_word": true,
+   "expect": "Shelly asks to do a batch job in your Chrome: (no description)"
+  },
+  {
+   "fn": "ownBrowserQuestion",
+   "in": {
+    "ask": {
+     "id": "b3",
+     "kind": "batch",
+     "what": "do a batch job: "
+    },
+    "turtle": "Jimmy"
+   },
+   "browser_word": true,
+   "expect": "Jimmy asks to do a batch job in your Chrome: (no description)"
+  },
+  {
+   "fn": "ownBrowserQuestion",
+   "in": {
+    "ask": {
+     "id": "b4",
+     "kind": "batch"
+    },
+    "turtle": "Shelly"
+   },
+   "browser_word": true,
+   "expect": "Shelly asks to do a batch job in your Chrome: (no description)"
+  },
+  {
+   "fn": "ownBrowserQuestion",
+   "in": {
+    "ask": {
+     "id": "b4",
+     "kind": "batch"
+    },
+    "turtle": "Jimmy"
+   },
+   "browser_word": true,
+   "expect": "Jimmy asks to do a batch job in your Chrome: (no description)"
+  },
+  {
+   "fn": "ownBrowserQuestion",
+   "in": {
+    "ask": {
+     "id": "b5",
+     "kind": "batch",
+     "what": "tidy: do a batch job: twice do a batch job: x"
+    },
+    "turtle": "Shelly"
+   },
+   "browser_word": true,
+   "expect": "Shelly asks to do a batch job in your Chrome: tidy: twice x"
+  },
+  {
+   "fn": "ownBrowserQuestion",
+   "in": {
+    "ask": {
+     "id": "b5",
+     "kind": "batch",
+     "what": "tidy: do a batch job: twice do a batch job: x"
+    },
+    "turtle": "Jimmy"
+   },
+   "browser_word": true,
+   "expect": "Jimmy asks to do a batch job in your Chrome: tidy: twice x"
+  },
+  {
+   "fn": "ownBrowserQuestion",
+   "in": {
+    "ask": {
+     "id": "r1",
+     "kind": "risky",
+     "site": "shop.example.com",
+     "what": "the button \"Place order\""
+    },
+    "turtle": "Shelly"
+   },
+   "browser_word": true,
+   "expect": "Shelly wants to use the button \"Place order\" on shop.example.com."
+  },
+  {
+   "fn": "ownBrowserQuestion",
+   "in": {
+    "ask": {
+     "id": "r1",
+     "kind": "risky",
+     "site": "shop.example.com",
+     "what": "the button \"Place order\""
+    },
+    "turtle": "Jimmy"
+   },
+   "browser_word": true,
+   "expect": "Jimmy wants to use the button \"Place order\" on shop.example.com."
+  },
+  {
+   "fn": "ownBrowserQuestion",
+   "in": {
+    "ask": {
+     "id": "r2",
+     "kind": "risky",
+     "site": "shop.example.com",
+     "what": ""
+    },
+    "turtle": "Shelly"
+   },
+   "browser_word": true,
+   "expect": "Shelly wants to do something on shop.example.com."
+  },
+  {
+   "fn": "ownBrowserQuestion",
+   "in": {
+    "ask": {
+     "id": "r2",
+     "kind": "risky",
+     "site": "shop.example.com",
+     "what": ""
+    },
+    "turtle": "Jimmy"
+   },
+   "browser_word": true,
+   "expect": "Jimmy wants to do something on shop.example.com."
+  },
+  {
+   "fn": "ownBrowserQuestion",
+   "in": {
+    "ask": {
+     "id": "r3",
+     "kind": "risky"
+    },
+    "turtle": "Shelly"
+   },
+   "browser_word": true,
+   "expect": "Shelly wants to do something on a site."
+  },
+  {
+   "fn": "ownBrowserQuestion",
+   "in": {
+    "ask": {
+     "id": "r3",
+     "kind": "risky"
+    },
+    "turtle": "Jimmy"
+   },
+   "browser_word": true,
+   "expect": "Jimmy wants to do something on a site."
+  },
+  {
+   "fn": "ownBrowserQuestion",
+   "in": {
+    "ask": {
+     "id": "r4",
+     "site": "x.example.com",
+     "what": "the link \"Delete\""
+    },
+    "turtle": "Shelly"
+   },
+   "browser_word": true,
+   "expect": "Shelly wants to use the link \"Delete\" on x.example.com."
+  },
+  {
+   "fn": "ownBrowserQuestion",
+   "in": {
+    "ask": {
+     "id": "r4",
+     "site": "x.example.com",
+     "what": "the link \"Delete\""
+    },
+    "turtle": "Jimmy"
+   },
+   "browser_word": true,
+   "expect": "Jimmy wants to use the link \"Delete\" on x.example.com."
+  },
+  {
+   "fn": "ownBrowserTypedLine",
+   "in": {
+    "ask": {
+     "id": "t1",
+     "kind": "risky",
+     "typed": "It will type \"hello\" (5 characters)."
+    }
+   },
+   "expect": "It will type \"hello\" (5 characters)."
+  },
+  {
+   "fn": "ownBrowserTypedLine",
+   "in": {
+    "ask": {
+     "id": "t2",
+     "kind": "risky",
+     "typed": "   \n "
+    }
+   },
+   "expect": null
+  },
+  {
+   "fn": "ownBrowserTypedLine",
+   "in": {
+    "ask": {
+     "id": "t3",
+     "kind": "risky"
+    }
+   },
+   "expect": null
+  },
+  {
+   "fn": "ownBrowserTypedLine",
+   "in": {
+    "ask": {
+     "id": "t4",
+     "kind": "site",
+     "typed": "should not show"
+    }
+   },
+   "expect": null
+  },
+  {
+   "fn": "ownBrowserTypedLine",
+   "in": {
+    "ask": {
+     "id": "t5",
+     "kind": "batch",
+     "typed": "  ALSO ALLOWED WITHOUT ASKING: uploading files. Still asks you each time for: paying or buying. Where: mail.example.com.\n"
+    }
+   },
+   "expect": "ALSO ALLOWED WITHOUT ASKING: uploading files. Still asks you each time for: paying or buying. Where: mail.example.com."
+  },
+  {
+   "fn": "ownBrowserTypedLine",
+   "in": {
+    "ask": {
+     "id": "t6",
+     "kind": "batch",
+     "typed": "Still asks you each time for: paying or buying, passwords, codes, card numbers, security settings and signing out, uploading files. Up to 24 actions (send, post, submit, delete, cancel) without asking each time. Where: any site it finds for this job; each new site still asks you once (Allow once or Always), because pages it reads could steer it to other sites. Works from: leads.csv. It lasts until the actions are used up, you press Stop, or 24 hours pass; later sessions of this same job continue it."
+    }
+   },
+   "expect": "Still asks you each time for: paying or buying, passwords, codes, card numbers, security settings and signing out, uploading files. Up to 24 actions (send, post, submit, delete, cancel) without asking each time. Where: any site it finds for this job; each new site still asks you once (Allow once or Always), because pages it reads could steer it to other sites. Works from: leads.csv. It lasts until the actions are used up, you press Stop, or 24 hours pass; later sessions of this same job continue it."
+  },
+  {
+   "fn": "ownBrowserTypedLine",
+   "in": {
+    "ask": {
+     "id": "t7",
+     "typed": "no kind"
+    }
+   },
+   "expect": null
+  },
+  {
+   "fn": "ownBrowserTypedLine",
+   "in": {
+    "ask": {
+     "id": "t8",
+     "kind": "batch",
+     "typed": ""
+    }
+   },
+   "expect": null
+  },
+  {
+   "fn": "ownBrowserBatchLines",
+   "in": {
+    "state": {}
+   },
+   "expect": []
+  },
+  {
+   "fn": "ownBrowserBatchLines",
+   "in": {
+    "state": {
+     "batches": []
+    }
+   },
+   "expect": []
+  },
+  {
+   "fn": "ownBrowserBatchLines",
+   "in": {
+    "state": {
+     "batches": [
+      {
+       "what": "cancel all my subscriptions",
+       "sites": [
+        "any"
+       ],
+       "count": 5,
+       "used": 2
+      }
+     ]
+    }
+   },
+   "expect": [
+    "Batch: cancel all my subscriptions on any site (2 of 5 done)"
+   ]
+  },
+  {
+   "fn": "ownBrowserBatchLines",
+   "in": {
+    "state": {
+     "batches": [
+      {
+       "what": "send the emails in leads.csv",
+       "sites": [
+        "mail.example.com",
+        "crm.example.com"
+       ],
+       "count": 24,
+       "used": 3,
+       "also": [
+        "upload"
+       ]
+      }
+     ]
+    }
+   },
+   "expect": [
+    "Batch: send the emails in leads.csv on mail.example.com, crm.example.com (3 of 24 done)"
+   ]
+  },
+  {
+   "fn": "ownBrowserBatchLines",
+   "in": {
+    "state": {
+     "batches": [
+      {
+       "sites": [],
+       "count": 1
+      }
+     ]
+    }
+   },
+   "expect": [
+    "Batch: a batch job on - (0 of 1 done)"
+   ]
+  },
+  {
+   "fn": "ownBrowserBatchLines",
+   "in": {
+    "state": {
+     "batches": [
+      {
+       "what": "x"
+      }
+     ]
+    }
+   },
+   "expect": [
+    "Batch: x on - (0 of 0 done)"
+   ]
+  },
+  {
+   "fn": "ownBrowserBatchLines",
+   "in": {
+    "state": {
+     "batches": [
+      {
+       "what": "",
+       "sites": [
+        "any",
+        "a.example.com"
+       ],
+       "count": 0,
+       "used": 0
+      }
+     ]
+    }
+   },
+   "expect": [
+    "Batch:  on any, a.example.com (0 of 0 done)"
+   ]
+  },
+  {
+   "fn": "ownBrowserBatchLines",
+   "in": {
+    "state": {
+     "batches": [
+      {
+       "what": "one",
+       "sites": [
+        "a.example.com"
+       ],
+       "count": 2,
+       "used": 1
+      },
+      {
+       "what": "two",
+       "sites": [
+        "any"
+       ],
+       "count": 9,
+       "used": 9
+      }
+     ]
+    }
+   },
+   "expect": [
+    "Batch: one on a.example.com (1 of 2 done)",
+    "Batch: two on any site (9 of 9 done)"
+   ]
+  },
+  {
+   "fn": "ownBrowserDrivingLine",
+   "in": {
+    "state": {},
+    "turtle": "Shelly"
+   },
+   "browser_word": true,
+   "expect": null
+  },
+  {
+   "fn": "ownBrowserDrivingLine",
+   "in": {
+    "state": {
+     "driving": 0
+    },
+    "turtle": "Shelly"
+   },
+   "browser_word": true,
+   "expect": null
+  },
+  {
+   "fn": "ownBrowserDrivingLine",
+   "in": {
+    "state": {
+     "driving": 1
+    },
+    "turtle": "Shelly"
+   },
+   "browser_word": true,
+   "expect": "Shelly is using your Chrome now (Chrome shows a bar while it does)"
+  },
+  {
+   "fn": "ownBrowserDrivingLine",
+   "in": {
+    "state": {
+     "driving": 3,
+     "stopped": true
+    },
+    "turtle": "Shelly"
+   },
+   "browser_word": true,
+   "expect": "Shelly is using your Chrome now (Chrome shows a bar while it does)"
+  },
+  {
+   "fn": "ownBrowserDrivingLine",
+   "in": {
+    "state": {
+     "driving": -1
+    },
+    "turtle": "Shelly"
+   },
+   "browser_word": true,
+   "expect": null
+  },
+  {
+   "fn": "ownBrowserDrivingLine",
+   "in": {
+    "state": null,
+    "turtle": "Shelly"
+   },
+   "expect": null
+  },
+  {
+   "fn": "ownBrowserDecode",
+   "in": {
+    "state": {
+     "ok": true,
+     "enabled": true,
+     "stopped": false,
+     "connected": true,
+     "driving": 1,
+     "asks": [
+      {
+       "id": "s1",
+       "kind": "site",
+       "site": "mail.example.com",
+       "url": "https://mail.example.com/",
+       "why": "",
+       "member": "turtle",
+       "what": "",
+       "typed": ""
+      },
+      {
+       "id": "b1",
+       "kind": "batch",
+       "site": "mail.example.com",
+       "url": "",
+       "why": "it is a batch job",
+       "member": "turtle",
+       "what": "do a batch job: send",
+       "typed": "Where: mail.example.com."
+      }
+     ],
+     "sites": {
+      "z.example.com": "never",
+      "a.example.com": "always"
+     },
+     "activity": [
+      {
+       "ts": "2026-12-27T10:00:00Z",
+       "site": "a.example.com",
+       "action": "answer site",
+       "result": "always",
+       "member": "you"
+      }
+     ],
+     "batches": [
+      {
+       "what": "send",
+       "sites": [
+        "mail.example.com"
+       ],
+       "count": 3,
+       "used": 1,
+       "also": []
+      }
+     ],
+     "extension_id": "abcdefghijklmnopabcdefghijklmnop",
+     "extension_folder": "C:\\Users\\a\\AppData\\Local\\Coherent Turtle\\Chrome extension"
+    }
+   },
+   "expect": [
+    true,
+    false,
+    true,
+    1,
+    [
+     "s1",
+     "b1"
+    ],
+    [
+     "a.example.com",
+     "z.example.com"
+    ],
+    1,
+    1,
+    "C:\\Users\\a\\AppData\\Local\\Coherent Turtle\\Chrome extension"
+   ]
+  },
+  {
+   "fn": "ownBrowserDecode",
+   "in": {
+    "state": {
+     "ok": true,
+     "enabled": false
+    }
+   },
+   "expect": [
+    false,
+    false,
+    false,
+    0,
+    [],
+    [],
+    0,
+    0,
+    ""
+   ]
+  }
+ ]
+}

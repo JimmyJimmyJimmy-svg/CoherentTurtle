@@ -1071,7 +1071,7 @@ if (Wait(SettingsWin, 6) is { } sfw)
     var sfWhy = ById(sfw, "alert-a4-refused").Nm();
     Rec("Safety: \"Stop using your browser\" is off and says it is refused on Windows; nothing runs",
         sfStop is { IsEnabled: false } && sfWhy.StartsWith("Refused on Windows in this beta", StringComparison.Ordinal)
-        && !Commands().Any(c => c.Length > 1 && c[0] == "browser"), $"enabled {sfStop?.IsEnabled}, \"{sfWhy}\"");
+        && !Commands().Any(c => c.Length > 2 && c[0] == "browser" && c[2] == "stop"), $"enabled {sfStop?.IsEnabled}, \"{sfWhy}\"");
     bool smLine = (ById(sfw, "safe-mode-windows").Nm()).Contains("starts no tasks until you clear safe mode");
     Rec("Safety: In safe mode lists the sample helper and says it starts no tasks on Windows",
         WaitRan(3, "turtle", "taint", "--json") && ById(sfw, "clear-taint-researcher") != null && smLine, $"line {smLine}");
@@ -1131,7 +1131,7 @@ if (sw != null)
 {
     var sections = new[] { ("name", "Name"), ("password", "Password"), ("snapshots", "Snapshots"), ("safety", "Safety"),
                            ("folders", "Folders Shelly can use"), ("model", "Model"), ("mesh", "Turtle mesh"),
-                           ("later", "More settings"), ("background", "Background"), ("where", "Where things are"),
+                           ("own-browser", "Use your own browser"), ("later", "More settings"), ("background", "Background"), ("where", "Where things are"),
                            ("fresh", "Start Fresh and Remove") };
     var found = sections.Select(x => (title: x.Item2, el: Wait(() => ById(sw, "settings-section-" + x.Item1), 4))).ToArray();
     Rec("Settings: every section is there by name (Spending only with a spend line, as on the Mac)",
@@ -1143,6 +1143,27 @@ if (sw != null)
         Rec("Settings: Turtle mesh lists the connections, with Message... for one that reads messages (not for an older Turtle)",
             smsg != null && ById(sw, "settings-mesh-ping-l-bob") != null && ById(sw, "settings-mesh-message-l-ann") == null
             && ById(sw, "settings-mesh-new") != null, $"Bob's Message... {smsg != null}");
+    }
+    // W8: Settings > Use your own browser on Windows today: the rows as the toolkit gives them on Windows (access.py:
+    // not switchable here), so the switch is off and cannot be pressed, the one honest line (Safety.cs) and what comes
+    // later are said, and no setup is offered (review W8 r1 M2: never shown as working). The setup, sites and activity
+    // views are covered by TurtleCore tests until a Windows build can lock a task's internet.
+    {
+        const string refusedWords = "Refused on Windows in this beta: work in your own browser must run with its internet off, which this PC cannot do yet, so Turtle does not use your browser here.";
+        var obSwitch = Wait(() => ById(sw, "own-browser-switch"), 5);
+        var obRefused = Wait(() => ById(sw, "own-browser-refused") is { } x && x.Nm().Length > 0 ? x : null, 5);
+        bool obLater = (ById(sw, "own-browser-later")?.Nm() ?? "").StartsWith("A later Windows test build adds a one-time step", StringComparison.Ordinal);
+        bool obReadCaps = WaitRan(4, "turtle", "capabilities", "--json");
+        bool obSwitchOff = obSwitch?.Patterns.Toggle.PatternOrDefault?.ToggleState.ValueOrDefault == ToggleState.Off;
+        obSwitch?.Click(true);
+        Thread.Sleep(800);
+        bool obNoRun = !Ran("turtle", "capabilities", "on", "own_browser");
+        bool obNoSetup = ById(sw, "own-browser-install") == null;
+        Rec("Settings: Use your own browser on Windows: off and cannot be pressed, the one honest line and what comes later, no setup offered",
+            obSwitch != null && obSwitch.Nm() == "Use your own browser" && obSwitchOff && obSwitch.IsEnabled == false && obNoRun
+            && obRefused?.Nm() == refusedWords && obLater && obReadCaps && obNoSetup,
+            $"switch {obSwitch != null} off {obSwitchOff} enabled {obSwitch?.IsEnabled}, pressed ran nothing {obNoRun}, line \"{obRefused?.Nm()}\", later {obLater}, read {obReadCaps}, no setup {obNoSetup}");
+        if (Wait(SettingsWin, 2) is { } obShot) { ById(obShot, "own-browser-switch"); Shot(obShot, "settings-own-browser"); }
     }
     bool later = (ById(sw, "settings-later")?.Nm() ?? "").Contains("come in a later Windows test build", StringComparison.Ordinal);
     bool machine = (ById(sw, "machine-check")?.Nm() ?? "").StartsWith("This PC: Not yet tested", StringComparison.Ordinal);
@@ -1276,6 +1297,79 @@ if (!dark.HasExited) dark.Kill(true);
     }
     else Rec("checks stopped: the window shows (late sample)", false, Diag(late));
     if (!late.HasExited) late.Kill(true);
+}
+
+// ---------------------------------------------------------------- 6. your own browser in the Turtle window (W8): a copy
+// of the sample with the questions of `sample_own_browser.sample_asks` waiting: the bar says Turtle waits for an answer;
+// a site question has Allow once / Always / Never; a risky step has Yes, once / No; a batch job has ONE "Approve the
+// whole batch" with what it covers and how long it lasts; Approve runs one answer and the batch line shows; Stop and
+// Resume run the Mac's commands
+{
+    var obSample = Path.Combine(outDir, "sample_own_browser.json");
+    var j = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(sample))!;
+    j["sample_own_browser"]!["state"]!["asks"] = j["sample_own_browser"]!["sample_asks"]!.DeepClone();
+    File.WriteAllText(obSample, j.ToJsonString());
+    Thread.Sleep(1500);                                 // one app per sample: the last one's tray window must be gone
+    var ob = StartWith(obSample, "--show");
+    var obw = Wait(() => TurtleWindow(ob.Id), 10);
+    if (obw != null)
+    {
+        try { obw.SetForeground(); } catch (Exception) { }
+        Thread.Sleep(800);
+        var line = Wait(() => ById(obw, "own-browser-line"), 6);
+        Rec("own browser: the window's bar says Shelly waits for an answer about your browser, with Stop",
+            line.Nm() == "Shelly is waiting for your answer about your browser" && ById(obw, "own-browser-stop")?.Nm() == "Stop using your browser",
+            $"\"{line.Nm()}\"");
+        var sOnce = ById(obw, "own-ask-once-s1");
+        bool siteOk = ById(obw, "own-ask-q-s1").Nm() == "Shelly wants to open news.example.org in your browser."
+            && sOnce?.Nm() == "Allow once" && ById(obw, "own-ask-always-s1")?.Nm() == "Always for this site"
+            && ById(obw, "own-ask-never-s1")?.Nm() == "Never for this site";
+        Rec("own browser: a site question with Allow once, Always for this site, Never for this site", siteOk,
+            $"\"{ById(obw, "own-ask-q-s1").Nm()}\"");
+        bool riskyOk = ById(obw, "own-ask-q-r1").Nm() == "Shelly wants to use the button \"Place order\" on shop.example.com."
+            && ById(obw, "own-ask-yes-r1")?.Nm() == "Yes, once" && ById(obw, "own-ask-no-r1")?.Nm() == "No"
+            && ById(obw, "own-ask-why-r1").Nm() == "Turtle asks first because it looks like paying or buying.";
+        Rec("own browser: a risky step with Yes, once / No and why Turtle asks", riskyOk, $"\"{ById(obw, "own-ask-q-r1").Nm()}\"");
+        var approve = ById(obw, "own-ask-yes-b1");
+        var limits = ById(obw, "own-ask-limits-b1").Nm();
+        var typed = ById(obw, "own-ask-typed-b1").Nm();
+        bool batchOk = ById(obw, "own-ask-q-b1").Nm() == "Shelly asks to do a batch job in your browser: send the 3 emails in leads.csv"
+            && approve?.Nm() == "Approve the whole batch" && ById(obw, "own-ask-no-b1")?.Nm() == "No"
+            && limits.Contains("belongs to this job", StringComparison.Ordinal) && limits.Contains("24 hours pass", StringComparison.Ordinal)
+            && limits.Contains("press Stop", StringComparison.Ordinal)
+            && typed.StartsWith("Still asks you each time for: paying or buying", StringComparison.Ordinal) && typed.Contains("Up to 3 actions", StringComparison.Ordinal)
+            && Find(obw, "own-ask-once-b1") == null && Find(obw, "own-ask-always-b1") == null;
+        Rec("own browser: a batch card has ONE \"Approve the whole batch\", what it covers and how long the approval lasts",
+            batchOk, $"limits \"{limits}\", scope \"{typed}\"");
+        ById(obw, "own-ask-more-b1")?.Click(true);
+        var learn = Wait(() => ById(obw, "own-ask-learn-b1") is { } x && x.Nm().Length > 0 ? x : null, 4);
+        Rec("own browser: Learn more on the batch says cancelling is covered and the approval belongs to the job",
+            learn != null && learn.Nm().Contains("cancelling", StringComparison.Ordinal) && learn.Nm().Contains("belongs to the job", StringComparison.Ordinal),
+            $"\"{learn?.Nm()}\"", critical: false);
+        Shot(obw, "window-own-browser");
+        approve = InView(obw, "own-ask-yes-b1");
+        approve?.Click(true);
+        bool approved = WaitRan(5, "browser", "own", "answer", "b1", "yes");
+        bool cardGone = WaitTrue(() => Find(obw, "own-ask-b1") == null, 5);
+        var batchLine = Wait(() => Find(obw, "own-browser-line") is { } x && x.Nm().StartsWith("Batch:", StringComparison.Ordinal) ? x : null, 5);
+        Rec("own browser: Approve the whole batch runs `browser own answer b1 yes` once; the card goes and the batch line shows",
+            approved && cardGone && batchLine?.Nm() == "Batch: send the 3 emails in leads.csv on mail.example.com (0 of 3 done)"
+            && Commands().Count(c => c.Length > 3 && c[0] == "browser" && c[2] == "answer") == 1,
+            $"ran {approved}, card gone {cardGone}, line \"{batchLine?.Nm()}\"");
+        InView(obw, "own-ask-once-s1")?.Click(true);
+        Rec("own browser: Allow once runs `browser own answer s1 once`", WaitRan(5, "browser", "own", "answer", "s1", "once"), "");
+        InView(obw, "own-browser-stop")?.Click(true);
+        bool stopped = WaitRan(5, "browser", "own", "stop");
+        var stopSaid = Wait(() => Find(obw, "own-browser-stopped"), 5);
+        bool asksGone = WaitTrue(() => Find(obw, "own-ask-r1") == null, 4);
+        Rec("own browser: Stop runs `browser own stop`; the bar says you pressed Stop and the questions go",
+            stopped && stopSaid.Nm() == "Shelly is not using your browser (you pressed Stop)." && asksGone, $"\"{stopSaid.Nm()}\"");
+        InView(obw, "own-browser-resume")?.Click(true);
+        bool resumed = WaitRan(5, "browser", "own", "resume") && WaitTrue(() => Find(obw, "own-browser-stopped") == null, 5);
+        Rec("own browser: Resume runs `browser own resume`", resumed, "");
+    }
+    else Rec("own browser: the window shows (own-browser sample)", false, Diag(ob));
+    if (!ob.HasExited) ob.Kill(true);
 }
 
 Finish();

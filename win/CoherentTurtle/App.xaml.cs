@@ -114,9 +114,11 @@ public partial class App : Application
             timer.Interval = TimeSpan.FromSeconds(5);
             // + hourly snapshot (W6b-2b); + the loop kept running: `turtle ensure` (W6b-2b setup: no Windows service)
             // + the mesh (W7): `mesh sync` about once a minute (more often while an item travels), the unread count
-            timer.Tick += async (_, _) => { await model.Poll(); await model.DnaAutoIfDue(); await model.KeepLoopAlive(); await model.MeshTick(); };
+            // + your own browser (W8): its state every tick while it is on (the bar, Stop, the cards), else about once a minute
+            timer.Tick += async (_, _) => { await model.Poll(); await model.DnaAutoIfDue(); await model.KeepLoopAlive(); await model.MeshTick(); await model.OwnBrowserTick(); };
             timer.Start();
             _ = model.Poll();
+            _ = model.LoadCapabilities();
         }
         // before setup there is nothing in the tray worth finding first: show the window with setup in it
         if (Has("--show") || model.NeedsSetup) window.ShowPanel();

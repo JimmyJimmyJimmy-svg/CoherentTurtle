@@ -49,6 +49,25 @@ foreach (var c in meshCases)
     Check(JsonNode.DeepEquals(got, expect), $"mesh parity #{mn} {fn} {inp.ToJsonString()}\n     expect {expect?.ToJsonString() ?? "null"}\n     got    {got?.ToJsonString() ?? "null"}");
 }
 
+// 1c. shared "Use your own browser" cases (tests/parity/own_browser.json; the Swift twin is
+// mac/Tests/TurtleCoreTests/OwnBrowserParityTests.swift)
+var obDoc = JsonNode.Parse(File.ReadAllText(Path.Combine(root, "tests", "parity", "own_browser.json")))!;
+var obCases = obDoc["cases"]!.AsArray();
+Check(obCases.Count >= 50, $"own-browser parity: {obCases.Count} cases (at least 50 expected)");
+int obn = 0;
+foreach (var c in obCases)
+{
+    obn++;
+    var fn = c!["fn"]!.GetValue<string>();
+    var inp = c["in"]!.AsObject();
+    var expect = c["expect"]?.DeepClone();
+    if (c["browser_word"]?.GetValue<bool>() == true) expect = OwnBrowserParity.Expect(expect);
+    JsonNode? got;
+    try { got = OwnBrowserParity.Run(fn, inp); }
+    catch (Exception e) { got = JsonValue.Create("EXCEPTION " + e.GetType().Name + ": " + e.Message); }
+    Check(JsonNode.DeepEquals(got, expect), $"own-browser parity #{obn} {fn} {inp.ToJsonString()}\n     expect {expect?.ToJsonString() ?? "null"}\n     got    {got?.ToJsonString() ?? "null"}");
+}
+
 // 2. Windows paths (the Mac never sees these): the same decisions on backslash paths
 var winRes = new AppState.TurnResult { TurnId = "t", Open = @"C:\Users\a\Turtle\site\index.html", OpenKind = "file" };
 Check(Presenter.OpenLabel(winRes) == "Open index.html", "OpenLabel on a Windows path");
@@ -342,8 +361,9 @@ SafetyTests.Run(Check, root);
 SettingsTests.Run(Check, root);
 SetupTests.Run(Check, root);
 MeshTests.Run(Check, root);
+OwnBrowserTests.Run(Check, root);
 
-Console.WriteLine($"TurtleCore tests: {pass} passed, {fail} failed ({n} parity cases, {mn} mesh parity cases)");
+Console.WriteLine($"TurtleCore tests: {pass} passed, {fail} failed ({n} parity cases, {mn} mesh parity cases, {obn} own-browser parity cases)");
 return fail == 0 ? 0 : 1;
 
 static string FindRoot()
