@@ -897,8 +897,8 @@ if (Wait(SettingsWin, 6) is { } snw)
     // Remove asks for the current password (named); Cancel removes nothing
     ById(snw, "password-remove")?.Click(true);
     var snRm = Wait(() => SnDialog("password-dialog", "Remove the password"), 5);
-    if (snRm != null) Thread.Sleep(600);
-    var snOld = snRm?.FindFirstDescendant(cf => cf.ByAutomationId("password-old"));
+    // the field appears after the dialog does (CI 52088557085 read it at 600 ms: not there yet)
+    var snOld = snRm == null ? null : Wait(() => snRm.FindFirstDescendant(cf => cf.ByAutomationId("password-old")) is { IsOffscreen: false } f ? f : null, 4);
     SnButton(snRm, "Cancel")?.Click(true);
     bool snRmClosed = WaitTrue(() => SnDialog("password-dialog", "Remove the password") == null, 4);
     Rec("Password: Remove asks for the current password; Cancel removes nothing",
