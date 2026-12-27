@@ -22,6 +22,7 @@ import struct
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.request
 import zipfile
 import zlib
@@ -131,12 +132,25 @@ def exchange(work: Path, out: Path, minutes: float):
     sys.exit(0 if res["ok"] else 1)
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a, **k):
+        return None
+
+
 def api(path: str, raw=False):
+    """GitHub REST for this repository. Artifact zips answer with a redirect to storage: that URL is fetched without
+    our token (urllib would forward the Authorization header, and the storage refuses it)."""
     req = urllib.request.Request(f"https://api.github.com/repos/{os.environ['GITHUB_REPOSITORY']}/{path}",
                                  headers={"Authorization": f"Bearer {os.environ['GITHUB_TOKEN']}",
                                           "Accept": "application/vnd.github+json"})
-    with urllib.request.urlopen(req, timeout=120) as r:
-        b = r.read()
+    try:
+        with urllib.request.build_opener(_NoRedirect).open(req, timeout=120) as r:
+            b = r.read()
+    except urllib.error.HTTPError as e:
+        if e.code not in (301, 302, 303, 307, 308):
+            raise
+        with urllib.request.urlopen(e.headers["Location"], timeout=300) as r:
+            b = r.read()
     return b if raw else json.loads(b)
 
 
