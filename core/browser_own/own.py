@@ -267,22 +267,30 @@ SEC_PAGE = (r"(password|security|2fa|two factor|recovery|sign ?in|log ?in|mfa|cr
             r"(settings|account)/(e ?mail|email address)|change e ?mail)")
 
 
-QMARK = " \x00q "                                      # marks an address's query in the words (cancel is never read there)
+def _clean(x: str) -> str:
+    return re.sub(r"[\x00-\x1f\x7f]", " ", urllib.parse.unquote(x)).lower().replace("-", " ").replace("_", " ")
 
 
 def _path_words(url: str) -> str:
-    """An address's words: its path, then its query after QMARK. A query can say anything ('?next=cancel'), so it can
-    make a step riskier (pay, sign-out, security) but never make it a cancellation (final check M2)."""
+    """An address's path words only. A query can say anything ('?next=cancel'), so cancel is never read from it."""
     try:
-        u = urllib.parse.urlsplit(url)
-        w = lambda x: urllib.parse.unquote(x).lower().replace("-", " ").replace("_", " ")
-        return w(u.path) + (QMARK + w(u.query) + QMARK if u.query else "")
+        return _clean(urllib.parse.urlsplit(str(url or "")).path)
     except ValueError:
         return ""
 
 
-def _no_query(t: str) -> str:
-    return re.sub(re.escape(QMARK) + ".*?" + re.escape(QMARK), " ", t)
+def _addr_words(url: str) -> str:
+    """Path and query words: a query may make a step riskier (pay, sign-out, security), never a cancellation."""
+    try:
+        u = urllib.parse.urlsplit(str(url or ""))
+        return _clean(u.path) + " " + _clean(u.query)
+    except ValueError:
+        return ""
+
+
+def _el_words(el: dict) -> str:
+    return " ".join(re.sub(r"[\x00-\x1f\x7f]", " ", str(el.get(k) or ""))
+                    for k in ("visible_text", "aria", "text", "name", "id"))
 
 
 def _host_words(url: str) -> str:
@@ -294,18 +302,19 @@ def _host_words(url: str) -> str:
     return " ".join(h[:-2] + ([h[-2]] if len(h) >= 2 and re.match(r"(pay|buy|checkout|bill)", h[-2]) else []))
 
 
-def batch_class(why: str, words: str = "", page: str = "", visible: str | None = None) -> str:
+def batch_class(why: str, words: str = "", page: str = "", visible: str | None = None, plain: str | None = None) -> str:
     """What kind of risky step this is, for a batch approval: send | delete | cancel | other (covered by every batch),
     query (a safe-mode address carrying data: covered only on sites the person named), payment | account | upload
     (covered only when named). Unsure between a covered and a named-only kind = named-only (review batch B2/M2).
     why = the gate's reason; words = the element's own words (links: their address's path only) or, for a goto, the
     address's path; page = the address of the page the step is on."""
     w, t = (why or "").lower(), (words or "").lower()
-    path = _no_query(_path_words(page)) + " " + _host_words(page)
+    path = _path_words(page) + " " + _host_words(page)
     risky_page = bool(re.search(SEC_PAGE, path) or (re.search(PAY_PAGE, path) and not re.search(CANCEL_WORDS, path)))
-    # what may say "cancel": not the query, and on a payment or security page only the text the person sees (final
-    # check M3: an id or aria label is the page's to choose)
-    says = _no_query(t) if visible is None or not risky_page else (visible or "").lower()
+    # what may say "cancel": never a query (plain = the words without any address query), and on a payment or
+    # security page only the text the person sees (final check M3: an id or aria label is the page's to choose)
+    says = (visible or "").lower() if (visible is not None and risky_page) else \
+        (plain if plain is not None else t).lower()
     if "send data in the address" in w:
         return "query"
     if "password, code or card" in w:
@@ -395,13 +404,8 @@ def batch_details(spec: dict) -> str:
     return " ".join(lines)
 
 
-def batch_of(root: Path, turn: str) -> dict | None:
-    b = state(root).get("batches", {}).get(turn)
-    return b if isinstance(b, dict) else None
-
-
 def batch_covers(root: Path, turn: str, site: str, why: str, words: str, page: str = "",
-                 visible: str | None = None) -> tuple[bool, str]:
+                 visible: str | None = None, plain: str | None = None) -> tuple[bool, str]:
     """(covered, note). Covered steps on a counted kind use one of the batch's actions (persisted under the lock)."""
     key = bkey(root, turn)
     if not key:
@@ -418,7 +422,7 @@ def batch_covers(root: Path, turn: str, site: str, why: str, words: str, page: s
         named = b["sites"] != ["any"]
         if named and site not in b["sites"]:
             return False, ""
-        cls = batch_class(why, words, page, visible)
+        cls = batch_class(why, words, page, visible, plain)
         if cls == "query" and not named:          # safe mode: data in an address goes only to sites the person named
             return False, ""
         if cls in BATCH_EXTRA and cls not in b.get("also", []):
@@ -599,10 +603,11 @@ def gate_site(root: Path, member: str, turn: str, url: str, tainted: bool = Fals
 
 
 def need_yes(root: Path, member: str, turn: str, why: str | None, site: str, step: dict, url: str,
-             fingerprint: str = "", what: str = "", typed: str = "", words: str = "", visible: str | None = None) -> None:
+             fingerprint: str = "", what: str = "", typed: str = "", words: str = "", visible: str | None = None,
+             plain: str | None = None) -> None:
     if not why:
         return
-    ok, note = batch_covers(root, turn, site, why, words, url, visible)
+    ok, note = batch_covers(root, turn, site, why, words, url, visible, plain)
     if ok:
         log(root, member=member, site=site, action="batch: " + (what or ("open " + url[:150]))[:150], result=note)
         return
@@ -631,7 +636,7 @@ def batch_request(root: Path, member: str, turn: str, body: dict) -> dict:
     with state_lock(root):
         d = state(root)
         b = d["batches"].get(key)
-        if isinstance(b, dict) and batch_alive(root, b):
+        if isinstance(b, dict) and batch_alive(root, b) and int(b.get("used", 0)) < int(b.get("count", 0)):
             d["batch_active"][turn] = key                  # this session continues the approved job
             _wj(_sd(root) / STATE, d)
             return {"approved": True, **{k: b.get(k) for k in ("what", "sites", "count", "used", "source", "also")}}
@@ -671,12 +676,22 @@ def _answer_locked(root: Path, ask_id: str, choice: str, owner_seal) -> dict:
             raise ValueError("site answers: once | always | never")
     elif a["kind"] == "batch":
         stp = a.get("step") or {}
+        if a.get("answer"):
+            raise LookupError("this batch question was already answered")
         if choice == "yes":                                # a later session of the job attaches by asking again
             spec = stp.get("batch") or {}
             key = spec_key(str(a.get("member") or ""), spec)
-            d["batches"][key] = {**spec, "used": 0, "at": time.time(), "member": a.get("member")}
+            old = d["batches"].get(key)
+            if not (batch_alive(root, old) and int(old.get("used", 0)) < int(old.get("count", 0))):   # a 2nd card
+                d["batches"][key] = {**spec, "used": 0, "at": time.time(), "member": a.get("member")}  # keeps the count
             if turn_alive(root, a["turn"]):
                 d["batch_active"][a["turn"]] = key
+            for k2, a2 in d["asks"].items():               # other open cards of this same job: answered by this yes
+                if k2 != ask_id and a2.get("kind") == "batch" and not a2.get("answer") and \
+                        spec_key(str(a2.get("member") or ""), (a2.get("step") or {}).get("batch") or {}) == key:
+                    a2["answer"] = "yes (same job)"
+                    if turn_alive(root, a2["turn"]):
+                        d["batch_active"][a2["turn"]] = key
         elif choice != "no":
             raise ValueError("batch answers: yes | no")
     else:
@@ -938,7 +953,7 @@ class Broker:
             return {"ok": True, "enabled": enabled(self.root), "connected": self.link.connected(),
                     "stopped": bool(d.get("stopped")),
                     "sites": {"allowed": sorted(k for k, v in d["sites"].items() if v == "always")},
-                    "batch": d["batches"].get(bkey(self.root, turn))}
+                    "batch": (lambda b: b if batch_alive(self.root, b) else None)(d["batches"].get(bkey(self.root, turn)))}
         if verb == "batch":
             try:
                 b = batch_request(self.root, member, turn, body)
@@ -962,7 +977,8 @@ class Broker:
                 r = self.link.call({"cmd": verb, "tab": body.get("tab")})
                 if r.get("ok") and isinstance(r.get("tabs"), list):          # nothing of a site not allowed
                     d = state(self.root)
-                    bs = (d["batches"].get(bkey(self.root, turn)) or {}).get("sites") or []
+                    bb = d["batches"].get(bkey(self.root, turn))
+                    bs = (bb.get("sites") or []) if batch_alive(self.root, bb) else []
                     ok_site = lambda u: (d["sites"].get(site_of(u) or "") == "always" or
                                          (site_of(u) or "") in bs or
                                          d["once"].get(site_of(u) or "") == turn)
@@ -980,7 +996,8 @@ class Broker:
                     why0 = why0 or "a helper in safe mode would send data in the address"
                 self._sensed("action", member, turn, site_of(url) or "", "open " + url[:150], why0)
                 site = gate_site(self.root, member, turn, url, tainted)
-                need_yes(self.root, member, turn, why0, site, step or {"read": url}, url, words=_path_words(url))
+                need_yes(self.root, member, turn, why0, site, step or {"read": url}, url, words=_addr_words(url),
+                         plain=_path_words(url))
                 if verb == "read":
                     r = self.link.call({"cmd": "read", "url": url, "site": site, "tab": body.get("tab"),
                                         "max_chars": max_chars})
@@ -988,7 +1005,8 @@ class Broker:
                         out = self._landed(member, turn, r, tainted)
                         if out is None:                 # the new site is allowed too: read it there
                             need_yes(self.root, member, turn, classify_goto(r["moved_to"]), site_of(r["moved_to"]),
-                                     {"read": r["moved_to"]}, r["moved_to"], words=_path_words(r["moved_to"]))
+                                     {"read": r["moved_to"]}, r["moved_to"], words=_addr_words(r["moved_to"]),
+                                     plain=_path_words(r["moved_to"]))
                             r = self.link.call({"cmd": "read", "url": r["moved_to"], "site": site_of(r["moved_to"]),
                                                 "tab": body.get("tab"), "max_chars": max_chars})
                         else:
@@ -1019,9 +1037,10 @@ class Broker:
                 need_yes(self.root, member, turn, why, site, step, url, str(el.get("fingerprint") or ""),
                          what=_what(el) if kind != "press" else f"press {step.get('press')}",
                          typed=_typed(kind, step, el),
-                         words=(" ".join(str(el.get(k) or "") for k in ("visible_text", "aria", "text", "name", "id"))
-                                + " " + _path_words(str(el.get("href") or ""))
-                                + " " + _path_words(str(el.get("form_action") or ""))) if kind != "press" else "",
+                         words=(_el_words(el) + " " + _addr_words(el.get("href")) + " "
+                                + _addr_words(el.get("form_action"))) if kind != "press" else "",
+                         plain=(_el_words(el) + " " + _path_words(el.get("href")) + " "
+                                + _path_words(el.get("form_action"))) if kind != "press" else "",
                          visible=str(el.get("visible_text") or "") if kind != "press" else "")
                 r = self.link.call({"cmd": "act", "step": step, "site": site, "fingerprint": el.get("fingerprint"),
                                     "tab": body.get("tab")})

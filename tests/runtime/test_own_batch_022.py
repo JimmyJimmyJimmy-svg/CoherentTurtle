@@ -272,6 +272,34 @@ class Batch(T.Base):
         self.assertIn("paused", r)
         self.assertEqual(own.app_state(self.a)["batches"], [])
 
+    def test_focused_check_queries_never_say_cancel(self):
+        c = own.batch_class
+        self.assertEqual(c("it may confirm, save or send something", "confirm cancel btn",
+                           "https://shop.com/billing/confirm?x=%0Acancel", "Confirm"), "payment")
+        self.assertEqual(c("it may confirm, save or send something", "confirm cancel btn",
+                           "https://bank.com/transfer?x=%0Acancel", "Confirm"), "payment")
+        self.assertEqual(c("it may confirm, save or send something", "confirm cancel btn",
+                           "https://bank.com/transfer?x=%20%00q%20cancel", "Confirm"), "payment")
+        self.assertEqual(c("this address may do something (sign out, delete, pay, send or change settings)",
+                           own._addr_words("https://x.example/account?next=%0Acancel"), "",
+                           plain=own._path_words("https://x.example/account?next=%0Acancel")), "other")
+        self.assertEqual(own._path_words(None), "")
+
+    def test_focused_check_second_card_and_used_up(self):
+        r1 = self.ask_batch(count=1)
+        t2 = own.issue_token(self.a, "t2", "helper")
+        r2 = self.b.handle(t2, {"verb": "batch", "what": "send the 3 emails in leads.csv", "sites": "mail.google.com",
+                                "count": 1, "source": "leads.csv"})
+        own.answer(self.a, r1["paused"]["ask_id"], "yes")
+        self.assertTrue(self.ask_batch(count=1)["ok"])
+        self.at(GMAIL, Send=el("Send", tag="div", role="button", aria="Send (Ctrl-Enter)"))
+        self.assertTrue(self.step(click={"role": "button", "name": "Send"})["ok"])
+        if "paused" in r2 and r2["paused"]["ask_id"] != r1["paused"]["ask_id"]:
+            with self.assertRaises(LookupError):                       # the second card closed with the first yes
+                own.answer(self.a, r2["paused"]["ask_id"], "yes")
+        self.assertIn("paused", self.step(click={"role": "button", "name": "Send"}), "the count was reset")
+        self.assertIn("paused", self.ask_batch(count=1), "a used-up job must ask again")
+
     def test_classes(self):
         c = own.batch_class
         self.assertEqual(c("it may send or publish something", "send"), "send")
