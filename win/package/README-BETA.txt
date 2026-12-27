@@ -1,5 +1,5 @@
 COHERENT TURTLE FOR WINDOWS - TEST BUILD (BETA)
-Version 0.2.2-win-test.2
+Version 0.2.2-win-test.3
 ===============================================
 
 This is an early test build. It is a beta: it is not guaranteed to be stable, and things may break. Please use it on
@@ -14,7 +14,9 @@ WHAT YOU NEED
 - A PC with an x64 processor (Intel or AMD). PCs with an ARM processor (for example Snapdragon laptops) are not
   supported: the installer and setup say so plainly. Windows can run this build there in emulation, but it will not
   give good results.
-- No administrator rights are needed. Turtle is installed for you only.
+- Turtle is installed for you only. One optional step at install asks for administrator permission: it lets
+  Turtle run tasks without internet (see TASKS WITHOUT INTERNET below). Everything else needs no administrator
+  rights.
 - Free disk space for the AI model Turtle downloads during setup (10 to 30 GB, depending on the model).
 
 
@@ -28,7 +30,10 @@ INSTALL
 4. A black window shows what the installer does. It copies Turtle to your user folder
    (AppData\Local\Programs\Coherent Turtle), adds "Coherent Turtle" to the Start menu and starts it.
    Turtle cannot run from Downloads, Desktop or Documents, because those folders are closed to Turtle's tasks.
-5. You can delete the zip and the extracted folder afterwards.
+5. It then asks once: "Allow tasks without internet now?". Type y and press Enter to allow it; Windows asks for
+   administrator permission (on a standard account, an administrator types their password). Press Enter alone for
+   "not now". See TASKS WITHOUT INTERNET below.
+6. You can delete the zip and the extracted folder afterwards.
 
 If Smart App Control is On (Windows Security > App & browser control > Smart App Control), Windows blocks unsigned
 programs completely and there is no "Run anyway". This build will not run on that PC until we sign it. Please do not
@@ -46,10 +51,13 @@ Settings > Safety, under "What tasks can reach on Windows".
   variables (also keys set with setx), the lists of files and folders you opened recently, and settings other
   programs keep there, which for a few programs include saved passwords.
   Do not keep secret keys in environment variables while you test.
-- Tasks that must run with their internet off (a helper in safe mode after reading something another turtle sent,
-  or work in your own browser) are refused on Windows in this beta: they do not run, rather than run with the
-  internet on.
-  A later Windows test build is planned to make these possible, with one administrator prompt at install.
+- Tasks that must run with their internet off (a helper in safe mode, or work in your own browser) run as a
+  separate hidden Windows account, "Coherent Turtle tasks", that cannot reach the internet or open your files;
+  Turtle lets it into your turtle's folder and the folders you add.
+  Such a task can still look up web addresses by name, because Windows does those lookups for it, which a task
+  could misuse to send a little information out.
+  If you did not allow tasks without internet at install, these tasks are refused on this PC instead: they do not
+  run, rather than run with the internet on.
 - Checks of code from turtles you do not know are refused on Windows in this beta: Windows cannot yet keep that code
   away from your user settings, so it does not run.
 - A file moved into a private folder, such as Documents, keeps the access it had before, so tasks may still read it.
@@ -64,13 +72,41 @@ Settings > Safety, under "What tasks can reach on Windows".
 - Tasks can reach the internet and this PC's network.
 
 
+TASKS WITHOUT INTERNET (NEW IN THIS BUILD)
+-----------------------------------------
+Some tasks must run with their internet off: a helper in safe mode after it read something another turtle sent,
+and work in your own browser (so nothing a task reads in your signed-in pages can be sent out by it). On a Mac,
+Turtle does this without asking. On Windows it needs one step with administrator rights, which the installer offers
+once:
+- Turtle makes a hidden Windows account used only for those tasks ("Coherent Turtle tasks", user name
+  CoherentTurtleTasks). It is not on the sign-in screen, but you will see it in Computer Management > Local Users
+  and Groups. Its password is random and kept in your Windows Credential Manager; nobody signs in with it.
+- Turtle adds one Windows Firewall rule, "Coherent Turtle: tasks without internet", that blocks that account's
+  internet. Turtle's own services on this PC (the model, your browser's link to Turtle) stay reachable.
+- Keep Windows Firewall on: if it is off, Turtle refuses these tasks and says so in Settings.
+- Without this step, these tasks are refused on this PC, and "Use your own browser" cannot be switched on.
+  To allow it later, run "Install Coherent Turtle" again and answer y.
+- Uninstall asks whether to remove the account and the rule (one more administrator prompt). If you keep them,
+  they stay and are unused.
+
+
+YOUR OWN BROWSER (NEW IN THIS BUILD)
+------------------------------------
+Turtle can work in your Chrome or Edge, with your logins, through the Turtle extension: only in its own "Turtle"
+tab group, asking before each new site, and again before paying, sending, posting, deleting, changing account
+settings or filling passwords. For a batch job (for example one email per row of a list) you can approve the whole
+batch once. It needs tasks without internet (above) and a model on this PC.
+To set it up: Settings > Use your own browser > switch it on, then follow the steps shown there (install the
+helper, turn on Developer mode on your browser's extensions page, Load unpacked with the folder Turtle shows).
+Stop (in the Turtle window, or the bar your browser shows) ends it at once.
+
+
 NOT IN THIS BUILD
 -----------------
 These come in later Windows test builds; their buttons say so:
 - saving a copy for another PC, moving your turtle, and bringing a turtle from another PC (Mac or PC); snapshots
   on this PC work
 - Start Fresh
-- your own browser for tasks
 - pictures made by Turtle
 - choosing a model file yourself, models other apps keep, online AI models, and a different model for each step
 - the lists of what your turtle can do, the apps it built, and projects

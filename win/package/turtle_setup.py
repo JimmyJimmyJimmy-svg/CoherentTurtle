@@ -58,8 +58,8 @@ OFFLINE_WORDS = (
     "and work in your own browser. On Windows that needs one step with administrator rights: Turtle makes a hidden "
     "Windows account for those tasks only (\"Coherent Turtle tasks\", not on the sign-in screen) and a firewall rule "
     "that blocks its internet. Tasks under that account cannot open your files at all; Turtle lets them into your "
-    "turtle's folder and the folders you add. Windows asks for administrator permission once. Without it, such tasks "
-    "are refused.")
+    "turtle's folder and the folders you add. They can still look up web addresses by name, because Windows does those "
+    "lookups for them. Windows asks for administrator permission once. Without it, such tasks are refused.")
 INSTALL_MARK = "INSTALLED.json"         # written by install into the folder it installs to (reviews m2, m5)
 SNAPSHOT_KEYS = APP + " snapshot keys/"  # + the Turtle folder's id (win/TurtleCore/Snapshots.cs DnaRules.KeysService)
 UNINSTALL_TIMEOUT = 1800                # stopping loops and undoing labels on big profile folders can take minutes

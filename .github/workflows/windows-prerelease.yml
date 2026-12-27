@@ -48,13 +48,13 @@ jobs:
           SHA="$(cut -d' ' -f1 "$ZIP.sha256")"
           LATEST_BEFORE="$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName -q .tagName || true)"
           cat > "$RUNNER_TEMP/notes.md" <<EOF
-          **Beta for testers. Not guaranteed to be stable.** Windows 11 24H2 or newer, x64 PC (ARM PCs not supported). No administrator rights needed.
+          **Beta for testers. Not guaranteed to be stable.** Windows 11 24H2 or newer, x64 PC (ARM PCs not supported). One optional step at install asks for administrator permission (tasks without internet, below); nothing else needs administrator rights.
 
           **Install:** download \`CoherentTurtle-$VER-x64.zip\`, right-click > Extract All, then double-click "Install Coherent Turtle". This build is not signed yet: on "Windows protected your PC" click **More info > Run anyway**. If **Smart App Control** is on, Windows blocks it completely; please don't turn it off, just tell us.
 
           **Before setup:** Start menu > Coherent Turtle > "Make machine report" (read it before you send it).
 
-          **In this build:** local AI model download and tasks, each task closed off to its own folders, snapshots on this PC, connecting turtles (with a Mac or another PC: ping, messages, sharing finished work), uninstall. **Not yet:** your own browser for tasks, pictures, online models, automatic updates. Full details and the safety limits on Windows: README-BETA.txt; what to try and send back: TESTER_CHECKLIST.txt.
+          **In this build:** local AI model download and tasks, each task closed off to its own folders, snapshots on this PC, connecting turtles (with a Mac or another PC: ping, messages, sharing finished work), uninstall. **New:** tasks without internet and your own browser (Chrome or Edge, incl. approving a whole batch job once). If you allow it at install, Turtle makes a hidden Windows account for tasks that must run without internet ("Coherent Turtle tasks", visible in Computer Management) and one firewall rule that blocks its internet; such tasks can still look up web addresses by name. Without that step those tasks are refused. **Not yet:** pictures, online models, automatic updates. Full details and the safety limits on Windows: README-BETA.txt; what to try and send back: TESTER_CHECKLIST.txt.
 
           sha256 of the zip: \`$SHA\` (built from the green windows run of commit $GITHUB_SHA)
           EOF
