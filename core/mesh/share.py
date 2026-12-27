@@ -105,8 +105,10 @@ SECRET_PLACES = (".ssh", ".aws", ".gnupg", ".config", ".netrc", ".kube", ".docke
                  "library/keychains", "library/cookies", "library/application support/google/chrome",
                  "library/application support/firefox", "library/application support/bravesoftware",
                  "library/application support/microsoft edge", "library/application support/arc",
-                 "library/application support/vivaldi", "library/safari", "library/mail", "library/messages")
-                                                     # compared in lower case (APFS is case-insensitive by default)
+                 "library/application support/vivaldi", "library/safari", "library/mail", "library/messages",
+                 "appdata")                          # Windows: browser profiles, sign-ins and app secrets live there
+                                                     # compared in lower case, "/" separated (APFS and NTFS are
+                                                     # case-insensitive by default)
 WORDS_OUT = {"queued": "Waiting to send", "sending": "Sending", "delivered": "Delivered", "refused": "Refused",
              "declined": "Declined", "withdrawn": "Withdrawn", "expired": "Not fetched in 7 days", "failed": "Failed"}
 WORDS_IN = {"ask": "Waiting for you", "fetching": "Arriving", "checking": "Checking", "received": "Received",
@@ -345,7 +347,7 @@ def _check_source(r: dict) -> tuple[Path, str]:
     if r.get("origin") != "shared" and st_.st_nlink > 1:
         raise Refused("its file has another name on this disk (a hard link); save a plain copy to share it")
     if r.get("origin") != "shared" and rel is not None:
-        low = rel.lower()
+        low = rel.replace(os.sep, "/").lower()      # Windows: "\\" (W7 run 52093088816: .ssh\\id.txt was not refused)
         for place in SECRET_PLACES:
             if low == place or low.startswith(place + "/"):
                 raise Refused(f"its file is inside ~/{place}, where keys and sign-ins live; Turtle never shares from "

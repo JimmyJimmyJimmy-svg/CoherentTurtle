@@ -42,6 +42,31 @@ class WinShare(unittest.TestCase):
         q.write_text("again")                              # the name is free at once (POSIX delete)
         self.assertEqual(q.read_text(), "again")
 
+    def test_pwrite_pread_at_offset_keep_position(self):
+        p = self.d / "item.part"                          # core/mesh/share.py writes pieces out of order (W7)
+        fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        try:
+            self.assertEqual(os.pwrite(fd, b"BBBB", 4), 4)
+            self.assertEqual(os.lseek(fd, 0, os.SEEK_CUR), 0)
+            self.assertEqual(os.pwrite(fd, b"AAAA", 0), 4)
+            self.assertEqual(os.pwrite(fd, b"\n\x1a", 8), 2)   # bytes, not text: no CRLF, Ctrl-Z kept
+        finally:
+            os.close(fd)
+        self.assertEqual(p.read_bytes(), b"AAAABBBB\n\x1a")
+        fd = os.open(p, os.O_RDONLY)
+        try:
+            os.lseek(fd, 2, os.SEEK_SET)
+            self.assertEqual(os.pread(fd, 4, 3), b"ABBB")
+            self.assertEqual(os.lseek(fd, 0, os.SEEK_CUR), 2)
+        finally:
+            os.close(fd)
+        fd = os.open(p, os.O_WRONLY)
+        try:
+            with self.assertRaises(OSError):
+                os.pwrite(fd, b"x", -1)
+        finally:
+            os.close(fd)
+
     def test_replace_while_target_open(self):
         dst = self.d / "state.json"
         dst.write_text("old")

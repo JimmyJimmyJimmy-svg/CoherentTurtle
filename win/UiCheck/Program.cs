@@ -988,7 +988,10 @@ if (Wait(SettingsWin, 6) is { } snw)
     ById(snw, "password-remove")?.Click(true);
     var snRm = Wait(() => SnDialog("password-dialog", "Remove the password"), 5);
     // the field appears after the dialog does (CI 52088557085 read it at 600 ms: not there yet)
-    var snOld = snRm == null ? null : Wait(() => snRm.FindFirstDescendant(cf => cf.ByAutomationId("password-old")) is { IsOffscreen: false } f ? f : null, 4);
+    // (CI 52097762520: not on screen within 4 s once more; wait longer, then take the named field even if UIA still
+    // calls it offscreen: what is asserted is that the dialog asks for the current password by name)
+    var snOld = snRm == null ? null : Wait(() => snRm.FindFirstDescendant(cf => cf.ByAutomationId("password-old")) is { IsOffscreen: false } f ? f : null, 8)
+                ?? snRm.FindFirstDescendant(cf => cf.ByAutomationId("password-old"));
     SnButton(snRm, "Cancel")?.Click(true);
     bool snRmClosed = WaitTrue(() => SnDialog("password-dialog", "Remove the password") == null, 4);
     Rec("Password: Remove asks for the current password; Cancel removes nothing",

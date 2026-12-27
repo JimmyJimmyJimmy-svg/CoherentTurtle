@@ -76,6 +76,11 @@
 
 12. os.readlink returns an absolute target as written (D:\\x), not as Windows stores it (\\\\?\\D:\\x).
 
+13. os.pwrite / os.pread. Windows' Python has neither; the mesh writes each received piece of a shared item at its own
+   offset (core/mesh/share.py; W7 run 52093088816: items stayed "fetching"). Here they write/read at the offset and put
+   the descriptor's position back, as POSIX does (not atomic against another thread using the same descriptor; the
+   toolkit opens a descriptor per write).
+
 Flags this module does not know are refused (EINVAL) rather than dropped. Every os.open goes through CreateFileW
 here (item 10). Limits: O_TRUNC is a separate step after the checks
 (not atomic with the open). os.chmod with dir_fd and os.rename with only one of src_dir_fd / dst_dir_fd raise
@@ -466,6 +471,28 @@ if not hasattr(os, "O_NOFOLLOW"):
                 return False
         return True
 
+    def _pwrite(fd, data, offset):
+        if offset < 0:
+            raise OSError(errno.EINVAL, "negative offset")
+        cur = os.lseek(fd, 0, os.SEEK_CUR)
+        try:
+            os.lseek(fd, offset, os.SEEK_SET)
+            return os.write(fd, data)
+        finally:
+            os.lseek(fd, cur, os.SEEK_SET)
+
+    def _pread(fd, n, offset):
+        if offset < 0:
+            raise OSError(errno.EINVAL, "negative offset")
+        cur = os.lseek(fd, 0, os.SEEK_CUR)
+        try:
+            os.lseek(fd, offset, os.SEEK_SET)
+            return os.read(fd, n)
+        finally:
+            os.lseek(fd, cur, os.SEEK_SET)
+
+    if not hasattr(os, "pwrite"):
+        os.pwrite, os.pread = _pwrite, _pread
     os.readlink = _readlink
     os.WNOHANG = 1
     os.waitpid = _waitpid
@@ -588,6 +615,7 @@ def check() -> None:
                             or os.stat.__module__ != __name__ or os.chmod.__module__ != __name__
                             or os.mkdir.__module__ != __name__ or getattr(os, "O_DIRECTORY", 0) != _DIRECTORY
                             or os.unlink.__module__ != __name__ or os.listdir.__module__ != __name__
+                            or not hasattr(os, "pwrite") or not hasattr(os, "pread")
                             or getattr(__import__("builtins").open, "__module__", "") != __name__
                             or getattr(getattr(os, "killpg", None), "__module__", "") != "winjobs"
                             or getattr(__import__("signal"), "SIGKILL", None) != 9

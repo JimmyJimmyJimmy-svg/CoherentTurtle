@@ -297,6 +297,7 @@ class Base(unittest.TestCase):
         env = {k: v for k, v in os.environ.items()
                if k not in ("ORGANISM_ROOT", "ORGANISM_TURN", "ORGANISM_MEMBER", "WATERING_DOMAIN", "ORGANISM_PIPE_USED")}
         env.update(MESH_HOME=str(self.w / who / "mesh"), HOME=str(self.w / "home"), TURTLE_TEST_AUTO_RECEIVE="1",
+                   USERPROFILE=str(self.w / "home"),        # Windows' ~ (expanduser reads USERPROFILE, not HOME)
                    TURTLE_APP_VERSION=self.VERSIONS[who])
         env.update(extra)
         return env
@@ -737,7 +738,8 @@ class Findings(Base):
         self.link()
         sd = self.w / "a" / "turtle"
         sd.mkdir(parents=True, exist_ok=True)
-        for rel in (".GnuPG/k.txt", "Library/keychains/k.txt", ".git-credentials"):
+        for rel in (".GnuPG/k.txt", "Library/keychains/k.txt", ".git-credentials", "AppData/Roaming/Tool/k.txt",
+                    ".ssh/deeper/k.txt"):
             p = self.w / "home" / rel
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_text("secret\n")
