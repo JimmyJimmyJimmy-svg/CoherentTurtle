@@ -142,14 +142,30 @@ class Locked(unittest.TestCase):
             for f, v in r["read"].items():
                 self.assertTrue(v.startswith("refused"), (f, v))
             self.assertEqual(list(r["write"].values()), ["WROTE"], r)
-            # ending the job ends what the account started
-            q = L.spawn([sys.executable, "-I", "-S", "-c", "import time; time.sleep(120)"], cwd=str(work), env=env)
-            time.sleep(1)
-            self.assertIsNone(q.poll())
+            with self.assertRaises(RuntimeError):            # one process per locked job (see Locked.spawn)
+                L.spawn([sys.executable, "-c", "pass"], cwd=str(work), env=env)
         finally:
             L.close()
             mine.unlink()
+        # ending the job ends what the account started, children included
+        L2 = self.wl.Locked()
+        try:
+            q = L2.spawn([sys.executable, "-I", "-S", "-c",
+                          "import subprocess, sys, time; subprocess.Popen([sys.executable, '-c', 'import time; "
+                          "time.sleep(120)']); time.sleep(120)"], cwd=str(work), env=env)
+            time.sleep(3)
+            self.assertIsNone(q.poll())
+            kids = L2.pids()
+            self.assertGreaterEqual(len(kids), 2, kids)
+        finally:
+            L2.close()
         self.assertIsNotNone(q.wait(15))
+        sys.path.insert(0, str(KIT / "lib"))
+        import organism_proc as proc
+        deadline = time.time() + 15
+        while any(proc.alive(k) for k in kids) and time.time() < deadline:
+            time.sleep(0.5)
+        self.assertFalse(any(proc.alive(k) for k in kids), kids)
         # the person keeps the internet
         try:
             socket.create_connection(("1.1.1.1", 443), timeout=8).close()

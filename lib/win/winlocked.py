@@ -195,6 +195,7 @@ class Locked:
         self._wj = winjail
         self.job = winjail._Job(procs, mem_mb, job_mem_mb)
         self.closed = False
+        self.spawned = False
         self.sid = account_sid()
         if not self.sid:
             raise OSError("the tasks account is not set up")
@@ -205,7 +206,13 @@ class Locked:
         self._wj.ensure_grant(path, self.sid, rights)
 
     def spawn(self, argv: list[str], cwd: str, env: dict, stdout: int | None = None, stderr: int | None = None):
+        """ONE process per Locked (a turn's agent; what it starts joins the job). The secondary logon puts each
+        process it makes in a job of its own; Turtle's job then nests under that one, and a job nests under one
+        parent only (measured, run 52112896713: a second spawn into the same job: access denied)."""
         import msvcrt
+        if self.spawned:
+            raise RuntimeError("one process per locked job: make a new Locked for another")
+        self.spawned = True
         pw = password()
         if not pw:
             raise OSError("the tasks account's password is not saved")
