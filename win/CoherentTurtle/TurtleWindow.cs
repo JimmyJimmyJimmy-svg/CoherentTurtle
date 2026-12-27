@@ -24,7 +24,7 @@ namespace CoherentTurtle;
 /// (Now · Loops · Artifacts); on Now the task box (Repeat, Send), the status card (Watch, Stop Task, Abandon), the
 /// decisions waiting, what you asked and recent results; then Pause, Folder and More. Every control has a name a
 /// screen reader says and an AutomationId the UI check finds it by (win/UiCheck).
-internal sealed class TurtleWindow : Window
+internal sealed partial class TurtleWindow : Window
 {
     const double Width = 400;
     readonly AppModel m;
@@ -648,7 +648,7 @@ internal sealed class TurtleWindow : Window
             }
             else if (Presenter.EngineIssueOf(s) != null || Presenter.NeedsModel(s?.WaitingOnInfo))
             {
-                card.Children.Add(Btn("Choose a Model...", "choose-model", () => m.Say("Choosing a model on Windows comes with Settings in the next Windows test build."), accent: true));
+                card.Children.Add(Btn("Choose a Model...", "choose-model", () => OpenSettings(SettingsFocus.ChooseModel), accent: true));
             }
             nowParts.Children.Add(Card(card, mood == Mood.Problem ? "SystemFillColorCriticalBrush" : mood == Mood.Waiting ? "SystemFillColorCautionBrush" : null, "status-card"));
         }
@@ -659,7 +659,7 @@ internal sealed class TurtleWindow : Window
                 var card = Stack(8, Text($"{name} needs your decision", 12, bold: true), Text(d.Question ?? "", 13));
                 var cs = Presenter.Choices(d);
                 if (cs.Count == 0)
-                    card.Children.Add(Btn("Answer in Advanced...", "answer-advanced", () => m.Say("The advanced console on Windows comes in the next Windows test build.")));
+                    card.Children.Add(Btn("Answer in Advanced...", "answer-advanced", () => _ = m.OpenAdvanced()));
                 foreach (var c in cs)
                 {
                     var b = Btn(c.Label, "choice-" + c.Id, async () => await m.Decide(d.Path ?? "", d.InputType, c.Id), accent: c.Suggested, small: false);
@@ -825,37 +825,9 @@ internal sealed class TurtleWindow : Window
     {
         placeDynamic.Children.Clear();
         bool editing = false, artifactsShown = false;
-        if (m.SafetyShown)
-        {
-            var p = Stack(8, Text("Safety", 16, bold: true));
-            AutomationProperties.SetAutomationId(p, "safety-place");
-            var sf = m.State?.SafetyInfo;
-            if (sf == null) p.Children.Add(Text("Safety checks cannot be read.", 13));
-            else
-            {
-                if (sf.Late == true) p.Children.Add(Text("Safety checks stopped.", 13));
-                if (sf.Alerts.Count == 0) p.Children.Add(Text($"No safety alerts. {name}'s checks look after its own files, its helpers and what it shares.", 13, secondary: true));
-                foreach (var a in sf.Alerts)
-                {
-                    var sev = a.Severity == "critical" ? "Critical" : a.Severity == "elevated" ? "Needs a look" : "For your information";
-                    var card = Card(Stack(4, Text(sev, 12, bold: true), Text(a.Text ?? "", 13), Text(Presenter.Ago(a.At, DateTimeOffset.UtcNow), 12, secondary: true)),
-                        a.Severity == "critical" ? "SystemFillColorCriticalBrush" : a.Severity == "elevated" ? "SystemFillColorCautionBrush" : null, "alert-" + a.Id);
-                    p.Children.Add(card);
-                }
-                if (sf.TotalOpen > sf.Alerts.Count) p.Children.Add(Text($"{sf.TotalOpen - sf.Alerts.Count} more not shown.", 12, secondary: true));
-            }
-            p.Children.Add(Text("Acting on alerts (put back, pause, dismiss) comes in the next Windows test build.", 12, secondary: true));
-            p.Children.Add(Btn($"Back to {name}", "back", m.ToggleSafety));
-            placeDynamic.Children.Add(p);
-        }
-        else if (m.SnapshotsShown)
-        {
-            var p = Stack(8, Text("Snapshots", 16, bold: true),
-                Text("Snapshots, the password and moving to another computer come in the next Windows test build.", 13, secondary: true),
-                Btn($"Back to {name}", "back", m.ToggleSnapshots));
-            AutomationProperties.SetAutomationId(p, "snapshots-place");
-            placeDynamic.Children.Add(p);
-        }
+        // W6b-2b: each place is built in its own file (TurtleWindow.Safety.cs, TurtleWindow.Snapshots.cs)
+        if (m.SafetyShown) placeDynamic.Children.Add(SafetyPlace(name));
+        else if (m.SnapshotsShown) placeDynamic.Children.Add(SnapshotsPlace(name));
         else if (m.Tab == PanelTab.Loops)
         {
             if (m.LoopDraft != null) { editing = true; UpdateLoopEditor(name); }
@@ -952,7 +924,8 @@ internal sealed class TurtleWindow : Window
         // why the last run did not finish; Run Now below is this loop's Try Again
         if (l.LastFailed) box.Children.Add(Failure("loop-" + l.Id, l.LastReason, l.LastDetails, null, null, l.Title));
         if (l.LastWantedFolder is string folder && (l.LastFailed || l.LastResult == "done"))
-            box.Children.Add(Text($"It needed the folder {folder}. Letting {name} use more folders comes with Settings in the next Windows test build.", 12, secondary: true));
+            box.Children.Add(Text($"It needed the folder {folder}. Settings > Folders lets {name} use more folders.", 12, secondary: true));
+            box.Children.Add(Btn("Open Settings...", "loop-folders-" + l.Id, () => OpenSettings(SettingsFocus.Folders)));
         if (confirmDelete.Contains(l.Id))
         {
             var q = Row(8, Text("Delete this loop? Files it made are kept.", 12));
@@ -1509,8 +1482,8 @@ internal sealed class TurtleWindow : Window
             it.Click += (_, _) => a();
             more.Items.Add(it);
         }
-        Item("Settings...", "more-settings", () => m.Say("Settings on Windows come in the next Windows test build."));
-        Item("Advanced...", "more-advanced", () => m.Say("The advanced console on Windows comes in the next Windows test build."));
+        Item("Settings...", "more-settings", () => OpenSettings(SettingsFocus.None));
+        Item("Advanced...", "more-advanced", () => _ = m.OpenAdvanced());
         Item("Check for Updates...", "more-updates", () => m.Say("Updates on Windows come with the installer (stage W9)."));
         more.Items.Add(new MenuFlyoutSeparator());
         Item("Quit Coherent Turtle", "more-quit", m.Quit);

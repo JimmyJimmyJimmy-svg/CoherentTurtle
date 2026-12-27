@@ -613,6 +613,12 @@ if (ww != null)
     Rec("Watch: closing hides it", WaitTrue(() => WatchWin() == null, 4), "", critical: false);
 }
 
+// [W6b-2b snapshots] Snapshots + password steps (unit: Snapshots)
+
+// [W6b-2b safety] Safety actions steps (unit: Safety)
+
+// [W6b-2b settings] Settings + model choice + Advanced steps (unit: Settings)
+
 // More: Settings, Advanced, Check for Updates, Quit
 ById(tw, "more")?.Click(true);
 var items = new[] { "more-settings", "more-advanced", "more-updates", "more-quit" }

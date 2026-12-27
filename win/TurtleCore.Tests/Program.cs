@@ -312,6 +312,11 @@ Check(again2.Contains("futureKey") && again2.Contains("\"artifactsSeen\": 5") &&
 Check(AppConfig.Load(cfgPath + ".missing").OrganismPath == null, "a missing app.json is a fresh one");
 Directory.Delete(Path.GetDirectoryName(cfgPath)!, true);
 
+// 8. W6b-2b units: each in its own file (SnapshotsTests.cs, SafetyTests.cs, SettingsTests.cs)
+SnapshotsTests.Run(Check, root);
+SafetyTests.Run(Check, root);
+SettingsTests.Run(Check, root);
+
 Console.WriteLine($"TurtleCore tests: {pass} passed, {fail} failed ({n} parity cases)");
 return fail == 0 ? 0 : 1;
 

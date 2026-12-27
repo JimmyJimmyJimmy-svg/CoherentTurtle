@@ -10,7 +10,7 @@ public sealed record AbandonAsk(string Id, string Asked, string? Typed, string F
 
 /// The Turtle window's state and what its buttons do (AppModel.swift's panel part). No UI types: the window reads it
 /// and calls it; `Changed` says when to draw again. Every action is an existing toolkit command.
-public sealed class AppModel
+public sealed partial class AppModel
 {
     public Toolkit Toolkit { get; }
     public AppConfig Config { get; }
