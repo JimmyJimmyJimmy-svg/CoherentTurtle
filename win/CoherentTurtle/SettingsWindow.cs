@@ -64,6 +64,7 @@ internal sealed partial class SettingsWindow : Window
             uninstallScript = FindUninstall();
             signInState = m.StartAtSignIn;
             _ = m.LoadSettings();
+            _ = m.LoadMesh();
             snapKey = "";
             OpenSafety();
         }
@@ -80,6 +81,7 @@ internal sealed partial class SettingsWindow : Window
             SettingsFocus.Password => passwordSection,
             SettingsFocus.Snapshots => snapshotsSection,
             SettingsFocus.Safety => safetySection,
+            SettingsFocus.Mesh => meshSection,
             _ => (FrameworkElement?)null,
         };
         if (target != null)
@@ -360,6 +362,9 @@ internal sealed partial class SettingsWindow : Window
         mb.Children.Add(modelError);
         form.Children.Add(modelSection);
 
+        // Turtle mesh (W7, SettingsWindow.Mesh.cs)
+        BuildMeshSection();
+
         // what this Windows test build does not have yet (said, never a silent gap)
         var (laterSection, _, lb) = Section("later", "More settings");
         laterText = Text("", 12, secondary: true, id: "settings-later");
@@ -508,7 +513,9 @@ internal sealed partial class SettingsWindow : Window
         // Model
         RenderModel(name);
 
-        laterText.Text = $"Models for each step, frontier models, pictures, the mesh, what {name} can do, apps {name} built, "
+        RenderMeshSection(name);
+
+        laterText.Text = $"Models for each step, frontier models, pictures, what {name} can do, apps {name} built, "
             + "projects and updates come in a later Windows test build.";
 
         // Background

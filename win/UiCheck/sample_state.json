@@ -694,5 +694,228 @@
     }
    ]
   }
+ },
+ "sample_mesh": {
+  "status": {
+   "on": true,
+   "paused": false,
+   "explain_version": "x",
+   "needs_new_agreement": false,
+   "me": {
+    "name": "Shelly",
+    "fingerprint": "41D2-88E0-1B7C-C3A9"
+   },
+   "consent": {
+    "version": "x",
+    "current": true
+   },
+   "limits": {
+    "message_bytes": 500,
+    "in_per_day": 200,
+    "out_per_day": 200
+   },
+   "pairing": [],
+   "links": [
+    {
+     "id": "l-bob",
+     "name": "Bob",
+     "state": "live",
+     "fingerprint": "7C1E-02AB-93F4-5D10",
+     "version": "0.2.1",
+     "carrier": "internet",
+     "verified": true,
+     "dot": "green",
+     "unread": 1,
+     "reads_messages": true,
+     "reads_shares": true,
+     "last_pong": "2026-12-26T11:50:00Z"
+    },
+    {
+     "id": "l-ann",
+     "name": "Ann",
+     "state": "live",
+     "fingerprint": "9A0B-11C2-D3E4-F506",
+     "version": "0.1.6",
+     "carrier": "internet",
+     "verified": true,
+     "dot": "green",
+     "unread": 0,
+     "reads_messages": false,
+     "reads_shares": false
+    },
+    {
+     "id": "l-dee",
+     "name": "Dee",
+     "state": "waiting",
+     "dot": "yellow",
+     "unread": 0,
+     "reads_messages": false
+    }
+   ]
+  },
+  "consent": {
+   "version": "x",
+   "title": "Turtle mesh",
+   "lines": [
+    "Link your turtle with people you choose.",
+    "Your PC connects directly to people you link with; they can see your internet address.",
+    "It accepts connections only from them, while needed."
+   ],
+   "new_line": "New: your PC connects directly to people you link with; they can see your internet address.",
+   "details": [
+    {
+     "title": "Internet connections",
+     "version": "x",
+     "sections": [
+      {
+       "heading": "Direct connections",
+       "text": "Your turtle connects directly, over the internet, to the turtles you link with."
+      }
+     ]
+    }
+   ]
+  },
+  "messages": {
+   "l-bob": {
+    "id": "l-bob",
+    "name": "Bob",
+    "can_send": true,
+    "messages": [
+     {
+      "dir": "out",
+      "kind": "msg",
+      "at": "2026-12-26T11:02:00Z",
+      "text": "Hi Bob, is your turtle free this week?"
+     },
+     {
+      "dir": "in",
+      "kind": "msg",
+      "at": "2026-12-26T11:04:00Z",
+      "text": "Yes, it has a browser‮ and a 64K model."
+     }
+    ]
+   }
+  },
+  "shared": {
+   "id": "l-bob",
+   "name": "Bob",
+   "carrier": "internet",
+   "their_version": "0.2.1",
+   "last_seen": "2026-12-26T11:50:00Z",
+   "messages_sent": 1,
+   "messages_received": 1,
+   "what_travels": [
+    "your turtle's name and Turtle version",
+    "pings and replies",
+    "messages you send",
+    "items you share"
+   ],
+   "never": "files you do not share, folders, prompts, chats, models or keys",
+   "projects": []
+  },
+  "share_prepare": {
+   "artifact": {
+    "id": "a1",
+    "title": "Sunset over the lake",
+    "kind": "image",
+    "ext": "png",
+    "bytes": 2400000,
+    "file": "sunset.png",
+    "real_path": "C:\\turtle-sample\\work\\sunset.png",
+    "origin": "own"
+   },
+   "details": {
+    "found": [
+     "location",
+     "camera"
+    ],
+    "removed": [
+     "location",
+     "camera"
+    ],
+    "kept": []
+   },
+   "bytes_after": 2391000,
+   "can_send": true,
+   "seen": "h1",
+   "recipients": [
+    {
+     "id": "l-bob",
+     "name": "Bob",
+     "can": true,
+     "today_left": 1073741824,
+     "queued": 0
+    },
+    {
+     "id": "l-ann",
+     "name": "Ann",
+     "can": false,
+     "why_not": "Ann runs an older Turtle that can't receive shared items (it needs 0.2)."
+    }
+   ],
+   "caps": {
+    "artifact": 104857600,
+    "link_day": 1073741824
+   },
+   "leaves": [
+    "The file (with its hidden details removed unless you keep them), its title and size, and your note.",
+    "It travels locked, so only that turtle can open it; a direct connection shows them your internet address."
+   ],
+   "they_can": [
+    "Preview it, save a copy and share it on.",
+    "Give it to their turtle as a task (in safe mode)."
+   ],
+   "they_cannot": [
+    "Run it outside a sealed window with no internet.",
+    "Reach your PC, your files or your turtle."
+   ]
+  },
+  "share_list": {
+   "v": 1,
+   "out": [
+    {
+     "offer": "o2",
+     "artifact": "a1",
+     "title": "Sunset over the lake",
+     "kind": "image",
+     "bytes": 2391000,
+     "to": "l-bob",
+     "name": "Bob",
+     "state": "delivered",
+     "state_words": "Delivered",
+     "at": "2026-12-26T10:00:00Z"
+    }
+   ],
+   "in": [
+    {
+     "offer": "l-bob:i3",
+     "from": "l-bob",
+     "name": "Bob",
+     "fingerprint": "7C1E02AB93F45D10",
+     "title": "Garden plan.pdf",
+     "note": "The plan for Saturday, see page 2.",
+     "kind": "document",
+     "bytes": 512000,
+     "state": "ask",
+     "state_words": "Waiting for you",
+     "progress": 0,
+     "at": "2026-12-26T11:55:00Z"
+    }
+   ],
+   "links": {
+    "l-bob": {
+     "name": "Bob",
+     "ask_first": true,
+     "reads_shares": true
+    },
+    "l-ann": {
+     "name": "Ann",
+     "ask_first": false,
+     "reads_shares": false
+    }
+   },
+   "auto_receive": false,
+   "active": false
+  }
  }
 }

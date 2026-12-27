@@ -85,6 +85,7 @@ public sealed partial class AppModel
         if (System.Text.Json.Nodes.JsonNode.Parse(text)?["sample_live"] is System.Text.Json.Nodes.JsonNode lv) m.sampleLive = lv.ToJsonString();
         if (System.Text.Json.Nodes.JsonNode.Parse(text)?["sample_artifacts"] is System.Text.Json.Nodes.JsonArray sa)
             m.sampleArtifacts = sa.Select(Artifact.From).Where(x => x != null).Select(x => x!).ToList();
+        m.LoadSampleMesh(text);                          // W7: `sample_mesh` answers the mesh verbs
         tk.SampleReply = args => m.SampleEffect(args);
         if (recordFile != null)
             tk.CommandRan += rc =>
@@ -112,6 +113,7 @@ public sealed partial class AppModel
                 if (r != null) r.State = "abandoned";
                 break;
             case "stop-turn": s.Now = null; break;
+            case "mesh": return SampleMeshReply(a);
             case "loops": return SampleLoops(a);
             case "artifacts": return SampleArtifacts(a);
             case "received" when a.Count > 3 && a[2] == "delete":
@@ -291,6 +293,7 @@ public sealed partial class AppModel
         Fire();
         if (t == PanelTab.Loops) _ = LoadLoops();
         if (t == PanelTab.Artifacts) _ = LoadArtifacts();
+        if (t == PanelTab.Artifacts && ArtifactFilter == ArtifactFilter.Shared) _ = LoadShares();
     }
 
     /// Settings scrolled to Safety (the Turtle window's safety line: Open). Mac AppModel.showSafety.
@@ -685,6 +688,7 @@ public sealed partial class AppModel
         ArtifactsWanted = ArtifactText.Page;
         Artifacts = null;
         Fire();
+        if (f == ArtifactFilter.Shared) _ = LoadShares();      // W7: items waiting for Accept or on their way
         await LoadArtifacts();
     }
 

@@ -100,6 +100,7 @@ internal sealed partial class TurtleWindow : Window
         {
             if (!a.DidVisibilityChange) return;
             m.WindowShown = AppWindow.IsVisible;
+            if (m.WindowShown) _ = m.LoadMesh();                // the Mesh button's count is current when seen
             if (m.WindowShown && m.Tab == PanelTab.Loops && m.LoopDraft == null) _ = m.LoadLoops();     // read on show, as tabOpened
             if (m.WindowShown && m.Tab == PanelTab.Artifacts) _ = m.LoadArtifacts();
         };
@@ -128,7 +129,10 @@ internal sealed partial class TurtleWindow : Window
         m.Changed += () => DispatcherQueue.TryEnqueue(Render);
         m.NotYet += s => DispatcherQueue.TryEnqueue(() => { Announce(s, false); notYet.Message = s; notYet.IsOpen = true; notYet.Visibility = Visibility.Visible; FitSize(); });
         Render();
+        if (m.Preview) _ = m.LoadMesh();                    // sample mode has no poll: the sample's mesh is read once
     }
+
+    static readonly System.Text.Json.JsonSerializerOptions ShareJson = new() { IncludeFields = true };
 
     /// Says a short result to a screen reader (UI Automation notification): "Sent.", an error, a not-yet note.
     void Announce(string text, bool important)
@@ -325,6 +329,7 @@ internal sealed partial class TurtleWindow : Window
         moodPill.VerticalAlignment = VerticalAlignment.Center;
         header.Children.Add(moodPill);
         body.Children.Add(header);
+        BuildMesh();                                       // the Mesh button (TurtleWindow.Mesh.cs), built once
 
         body.Children.Add(dynamicTop);
         AutomationProperties.SetAutomationId(notYet, "not-yet");
@@ -432,6 +437,7 @@ internal sealed partial class TurtleWindow : Window
         if ((m.Error ?? "") != error.Text && m.Error != null) Announce(m.Error, true);
         flash.Text = m.Flash ?? "";
         flash.Visibility = m.Flash != null ? Visibility.Visible : Visibility.Collapsed;
+        RenderMesh();
         error.Text = m.Error ?? "";
         error.Visibility = m.Error != null ? Visibility.Visible : Visibility.Collapsed;
 
@@ -447,6 +453,8 @@ internal sealed partial class TurtleWindow : Window
             m.Flash, del = string.Join(",", confirmDelete),
             arts = m.Artifacts == null ? null : System.Text.Json.JsonSerializer.Serialize(m.Artifacts),
             m.ArtifactsNote, filter = m.ArtifactFilter.ToString(), m.ArtifactsMore, m.ArtifactAdding, m.ArtifactsWanted,
+            shares = m.Shares == null ? null : System.Text.Json.JsonSerializer.Serialize(m.Shares, ShareJson), m.ArtifactsFlash,
+            shareBusy = string.Join(",", shareBusy),
             minute = DateTime.UtcNow.ToString("yyyyMMddHHmm"),       // "12 min ago" moves on (review m14)
         });
         if (key != lastKey)
@@ -545,11 +553,8 @@ internal sealed partial class TurtleWindow : Window
 
     void RenderTop()
     {
-        // the mesh (turtle-net on Windows is stage W7; the window does not say stage names): the control is where the Mac has it, and says so when used
-        var mesh = Btn("Mesh", "mesh", () => m.Say("Connecting your turtles (the mesh) comes in a later Windows test build."),
-                       help: "Turtle mesh");
+        // the Mesh button is built once above this part (TurtleWindow.Mesh.cs); here only the safety line
         dynamicTop.Children.Clear();
-        dynamicTop.Children.Add(Row(8, mesh));
         if (RenderSafetyLine() is UIElement line) dynamicTop.Children.Add(line);
     }
 
@@ -1156,6 +1161,14 @@ internal sealed partial class TurtleWindow : Window
             t.Foreground = Res("SystemFillColorCriticalBrush");
             p.Children.Add(t);
         }
+        if (m.ArtifactsFlash is string said)
+        {
+            var t = Text(said, 12, secondary: true, id: "artifacts-flash");
+            AutomationProperties.SetLiveSetting(t, AutomationLiveSetting.Polite);
+            p.Children.Add(t);
+        }
+        // items another turtle wants to share (Accept / Decline) or that are on their way (W7; Mac ShareIncomingSection)
+        if (m.ArtifactFilter == ArtifactFilter.Shared && IncomingShares() is UIElement incoming) p.Children.Add(incoming);
         if (m.Artifacts is List<Artifact> items)
         {
             if (items.Count == 0) p.Children.Add(Text(ArtifactText.Empty(m.ArtifactFilter, name), 13, secondary: true, id: "artifacts-empty"));
@@ -1276,7 +1289,7 @@ internal sealed partial class TurtleWindow : Window
 
         // Share (visible, never hidden; off with its reason) and More (everything it can do)
         var why = ArtifactText.ShareOffWhy(a);
-        var share = Btn("Share", "share-" + a.Id, () => m.Say("Sharing with your other turtles comes with the mesh in a later Windows test build."),
+        var share = Btn("Share", "share-" + a.Id, () => _ = ShareArtifact(a),
             help: why ?? "Share it with a turtle you are linked with");
         share.IsEnabled = why == null;
         AutomationProperties.SetName(share, "Share: " + title);
@@ -1289,6 +1302,13 @@ internal sealed partial class TurtleWindow : Window
             AutomationProperties.SetAutomationId(it, "act-" + x.ToString().ToLowerInvariant() + "-" + a.Id);
             it.Click += (_, _) => RunArtifact(x, a);
             menu.Items.Add(it);
+        }
+        if (why == null && Share.Outgoing(m.Shares, a.Id).Count > 0)
+        {
+            var sw = new MenuFlyoutItem { Text = "Shared With..." };
+            AutomationProperties.SetAutomationId(sw, "act-sharedwith-" + a.Id);
+            sw.Click += (_, _) => _ = ShowSharedWith(a);
+            menu.Items.Add(sw);
         }
         var more = new Button
         {
@@ -1540,7 +1560,8 @@ internal sealed partial class TurtleWindow : Window
 
     async void MaybeAskAbandon()
     {
-        if (m.AbandonAsk is not AbandonAsk a || a.From != "panel" || abandonDialog != null || Content.XamlRoot == null || !Shown) return;
+        if (m.AbandonAsk is not AbandonAsk a || a.From != "panel" || abandonDialog != null || Content.XamlRoot == null || !Shown
+            || meshUiField?.IsOpen == true) return;
         var name = m.TurtleName;
         abandonDialog = new ContentDialog
         {

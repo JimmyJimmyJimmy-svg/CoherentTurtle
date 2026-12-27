@@ -295,7 +295,7 @@ Shot(tw, "window-light");
 var expect = new (string id, string? name)[]
 {
     ("turtle-name", "Shelly"), ("mood", "Needs you"),
-    ("mesh", "Mesh"), ("safety-alert-text", "2 safety alerts: A helper changed 40 files nobody asked for in the last day."),
+    ("mesh", "Turtle mesh, 1 new message"), ("safety-alert-text", "2 safety alerts: A helper changed 40 files nobody asked for in the last day."),
     ("safety-alert-open", "Open Safety in Settings"), ("tabs", "Show"), ("tab-now", "Now"), ("tab-loops", "Loops"), ("tab-artifacts", "Artifacts (2)"),
     ("task-box", "What should Shelly do?"), ("repeat", "Repeat..."), ("send", "Send"), ("status-card", null),
     ("headline", "Step 2 of 3: write the scoring"), ("watch", "Watch"), ("stop-task", "Stop Task"),
@@ -445,6 +445,57 @@ ById(tw, "safety-alert-open")?.Click(true);
         Rec("Settings: closing hides it (after Open)", WaitTrue(() => SettingsWin() == null, 4), "");
     }
 }
+// ---------------------------------------------------------------- W7: the mesh (sample_mesh: Bob linked with 1 unread
+// message; Ann on an older Turtle that reads no messages; Dee still waiting). Owner 2026-12-27: Message... right in the
+// main window's mesh menu, unread as a badge on the Mesh button and on that connection.
+{
+    var mb = ById(tw, "mesh");
+    var badge = Find(tw, "mesh-badge");
+    Rec("Mesh: the Mesh button shows the unread count as a badge (and says it to a screen reader)",
+        mb != null && mb.Nm() == "Turtle mesh, 1 new message" && badge is { IsOffscreen: false } && badge.Nm() == "1 new message",
+        $"button \"{mb?.Nm()}\", badge \"{badge?.Nm()}\"");
+    mb?.Click(true);
+    var menu = Wait(() => VisibleItem("mesh-menu"), 5);
+    Rec("Mesh: the Mesh button opens the mesh menu", menu != null, menu == null ? Diag(app) : "");
+    var ping = Wait(() => VisibleItem("mesh-ping-l-bob"), 3);
+    var msg = VisibleItem("mesh-message-l-bob");
+    bool annPing = VisibleItem("mesh-ping-l-ann") != null, annNoMsg = VisibleItem("mesh-message-l-ann") == null;
+    bool deeNone = VisibleItem("mesh-link-l-dee") != null && VisibleItem("mesh-ping-l-dee") == null && VisibleItem("mesh-message-l-dee") == null;
+    var unread = VisibleItem("mesh-unread-l-bob");
+    Rec("Mesh: a live connection that reads messages shows Ping and Message... in the menu (an older Turtle: Ping only; still waiting: neither); its unread count is on its entry",
+        ping != null && msg != null && msg.Nm() == "Message Bob, 1 new message" && annPing && annNoMsg && deeNone && unread?.Nm() == "1 new message",
+        $"Bob ping {ping != null}, message \"{msg?.Nm()}\", Ann ping {annPing} no message {annNoMsg}, Dee neither {deeNone}, unread \"{unread?.Nm()}\"");
+    if (menu != null) { Thread.Sleep(300); Shot(tw, "mesh-menu"); }
+    ping?.Click(true);
+    Rec("Mesh: Ping runs `mesh ping l-bob`", WaitRan(5, "mesh", "ping", "l-bob", "--json"), "");
+    // the menu is drawn again after the ping (its status was read again): take Message... from it, opening it again if it closed
+    var msg2 = Wait(() => VisibleItem("mesh-message-l-bob"), 3);
+    if (msg2 == null) { ById(tw, "mesh")?.Click(true); msg2 = Wait(() => VisibleItem("mesh-message-l-bob"), 4); }
+    Thread.Sleep(500);
+    msg2?.Click(true);
+    var md = Wait(() => DialogNamed("Messages with Bob"), 5);
+    var their = md == null ? null : Wait(() => md.FindFirstDescendant(cf => cf.ByAutomationId("mesh-msg-1")), 4);
+    Rec("Mesh: Message... opens the message view: the history, what they wrote shown cleaned (`mesh messages l-bob`)",
+        md != null && their?.Nm() == "Yes, it has a browser and a 64K model." && Ran("mesh", "messages", "l-bob", "--json"),
+        md == null ? "no message view: " + Diag(app) : $"their message \"{their?.Nm()}\"");
+    if (md != null)
+    {
+        Thread.Sleep(400);
+        Shot(tw, "mesh-messages");
+        md.FindFirstDescendant(cf => cf.ByAutomationId("mesh-message-box"))?.Click(true);
+        Type("See you at 5");
+        md.FindFirstDescendant(cf => cf.ByAutomationId("mesh-message-send"))?.Click(true);
+        bool sent = WaitRan(5, "mesh", "message", "l-bob", "--text", "See you at 5", "--json");
+        var mine = Wait(() => md.FindFirstDescendant(cf => cf.ByAutomationId("mesh-msg-2")), 4);
+        Rec("Mesh: Send in the message view runs `mesh message l-bob --text <words>`; the message shows in the history",
+            sent && mine?.Nm() == "See you at 5", $"sent {sent}, shown \"{mine?.Nm()}\"");
+        DialogButton(md, "Done")?.Click(true);
+    }
+    NoDialogLeft("Messages with Bob");
+    bool gone = WaitTrue(() => ById(tw, "mesh")?.Nm() == "Turtle mesh" && Find(tw, "mesh-badge") == null, 5);
+    Rec("Mesh: once the messages are read the badge goes", gone, $"button \"{ById(tw, "mesh")?.Nm()}\"");
+    Thread.Sleep(800);
+}
 ById(tw, "tab-artifacts")?.Click(true);
 bool art = Wait(() => ById(tw, "artifacts-place"), 4) != null;
 bool seen = WaitTrue(() => ById(tw, "tab-artifacts").Nm() == "Artifacts", 3);
@@ -457,6 +508,36 @@ var a5card = ById(tw, "artifact-a5");
 Rec("Artifacts: a received card says who shared it, with hidden direction marks removed", (a5card?.Nm() ?? "").Contains("Shared by Ana") && !(a5card?.Nm() ?? "").Contains("\u202e"),
     $"\"{a5card?.Nm()}\"");
 Rec("Artifacts: Share is on a card, and off with its reason for a safe-mode item", ById(tw, "share-a1") is { IsEnabled: true } && ById(tw, "share-a6") is { IsEnabled: false }, "");
+
+// W7: Share on a card opens the Share view: a turtle that can receive is chosen, what leaves is said (hidden details
+// removed), Send runs `mesh share send` with what was shown (--seen) and the note; Artifacts says "Sharing with Bob"
+ById(tw, "share-a1")?.Click(true);
+{
+    var sd = Wait(() => DialogNamed("Share Sunset over the lake"), 5);
+    var file = sd == null ? null : Wait(() => sd.FindFirstDescendant(cf => cf.ByAutomationId("share-file")), 5);
+    var removedEl = sd?.FindFirstDescendant(cf => cf.ByAutomationId("share-removed"));
+    var shareSendOn = sd == null ? null : Wait(() => DialogButton(sd, "Send") is { IsEnabled: true } b ? b : null, 4);
+    Rec("Artifacts: Share opens the Share view: Bob chosen, what leaves your PC and the hidden details removed (`mesh share prepare a1`)",
+        sd != null && file?.Nm() == "sunset.png · 2.4 MB" && removedEl?.Nm() == "Hidden details removed: location, camera" && shareSendOn != null
+        && Ran("mesh", "share", "prepare", "a1", "--json") && sd.FindFirstDescendant(cf => cf.ByAutomationId("share-to")) != null,
+        sd == null ? "no Share view: " + Diag(app) : $"file \"{file?.Nm()}\", removed \"{removedEl?.Nm()}\", Send on {shareSendOn != null}");
+    if (sd != null)
+    {
+        Thread.Sleep(300);
+        Shot(tw, "share-view");
+        sd.FindFirstDescendant(cf => cf.ByAutomationId("share-note"))?.Click(true);
+        Type("for the weekend");
+        Thread.Sleep(300);
+        DialogButton(sd, "Send")?.Click(true);
+        bool sentShare = WaitRan(5, "mesh", "share", "send", "a1", "--to", "l-bob", "--seen", "h1", "--note", "for the weekend", "--json");
+        bool closedShare = WaitTrue(() => DialogNamed("Share Sunset over the lake") == null, 4);
+        bool sharingSaid = WaitTrue(() => Find(tw, "artifacts-flash")?.Nm() == "Sharing with Bob", 4);
+        Rec("Artifacts: Send in the Share view runs `mesh share send a1 --to l-bob --seen h1 --note ...`, closes it and says Sharing with Bob",
+            sentShare && closedShare && sharingSaid, $"sent {sentShare}, closed {closedShare}, said {sharingSaid}");
+    }
+    NoDialogLeft("Share Sunset over the lake");
+    Thread.Sleep(800);
+}
 if (TurtleWindow(app.Id) is { } aw) Shot(aw, "artifacts");
 // owner 2026-12-27: All / Mine / Shared with me is one small menu at the top left (no second row of tabs); calm cards
 {
@@ -543,6 +624,15 @@ Rec("Artifacts: the menu's Shared with me reads `--which shared`; the menu says 
     WaitRan(5, "turtle", "artifacts", "--json", "--limit", "21", "--which", "shared")
     && WaitTrue(() => ById(tw, "artifacts-empty") != null, 4) && WaitTrue(() => Find(tw, "artifact-filter").Nm() == "Show artifacts: Shared with me", 3),
     $"\"{Find(tw, "artifact-filter").Nm()}\"");
+// W7: Shared with me also lists what another turtle wants to share (`mesh share list`); Accept runs `mesh share accept`
+{
+    var card = Wait(() => ById(tw, "share-in-l-bob:i3"), 5);
+    Rec("Artifacts: Shared with me shows what Bob wants to share, with Accept and Decline",
+        card?.Nm() == "Bob wants to share Garden plan.pdf (512.0 KB)" && ById(tw, "share-decline-l-bob:i3") != null && WaitRan(3, "mesh", "share", "list", "--json"),
+        $"\"{card?.Nm()}\"");
+    ById(tw, "share-accept-l-bob:i3")?.Click(true);
+    Rec("Artifacts: Accept runs `mesh share accept l-bob:i3`", WaitRan(5, "mesh", "share", "accept", "l-bob:i3", "--json"), "");
+}
 int beforeAll = Commands().Count;
 PickMenu(tw, "artifact-filter", "filter-all", () => Commands().Skip(beforeAll).Any(c => c.SequenceEqual(new[] { "turtle", "artifacts", "--json", "--limit", "21" })));
 Rec("Artifacts: the menu's All shows every artifact again", WaitTrue(() => Find(tw, "artifact-filter").Nm() == "Show artifacts: All", 4)
@@ -1037,13 +1127,20 @@ Rec("More > Settings... opens the Settings window", sw != null, sw == null ? Dia
 if (sw != null)
 {
     var sections = new[] { ("name", "Name"), ("password", "Password"), ("snapshots", "Snapshots"), ("safety", "Safety"),
-                           ("folders", "Folders Shelly can use"), ("model", "Model"),
+                           ("folders", "Folders Shelly can use"), ("model", "Model"), ("mesh", "Turtle mesh"),
                            ("later", "More settings"), ("background", "Background"), ("where", "Where things are"),
                            ("fresh", "Start Fresh and Remove") };
     var found = sections.Select(x => (title: x.Item2, el: Wait(() => ById(sw, "settings-section-" + x.Item1), 4))).ToArray();
     Rec("Settings: every section is there by name (Spending only with a spend line, as on the Mac)",
         found.All(f => f.el != null && f.el.Nm() == f.title) && ById(sw, "settings-section-spending") == null,
         string.Join(", ", found.Select(f => $"{f.title}: {(f.el == null ? "missing" : "\"" + f.el.Nm() + "\"")}")));
+    // W7: Settings > Turtle mesh keeps an entry for messages (owner 2026-12-27): each connection that reads messages has Message...
+    {
+        var smsg = Wait(() => ById(sw, "settings-mesh-message-l-bob"), 4);
+        Rec("Settings: Turtle mesh lists the connections, with Message... for one that reads messages (not for an older Turtle)",
+            smsg != null && ById(sw, "settings-mesh-ping-l-bob") != null && ById(sw, "settings-mesh-message-l-ann") == null
+            && ById(sw, "settings-mesh-new") != null, $"Bob's Message... {smsg != null}");
+    }
     bool later = (ById(sw, "settings-later")?.Nm() ?? "").Contains("come in a later Windows test build", StringComparison.Ordinal);
     bool machine = (ById(sw, "machine-check")?.Nm() ?? "").StartsWith("This PC: Not yet tested", StringComparison.Ordinal);
     bool folderRow = Wait(() => ById(sw, "folder-0") is { } f && f.Nm() == "Notes" ? f : null, 4) != null;

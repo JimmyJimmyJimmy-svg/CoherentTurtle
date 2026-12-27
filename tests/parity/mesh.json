@@ -1,0 +1,3435 @@
+{
+ "about": "Shared mesh and sharing cases (W7). Run by the C# tests (win/TurtleCore.Tests/MeshParity.cs) and the Swift tests (tests/parity/MeshParityTests.swift, placed with mac/Tests/TurtleCoreTests). Both must give each case's expect: the same actions on a connection, the same toolkit arguments, the same words about sharing. machine_word: the Mac says \"this Mac\" where Windows says \"this PC\".",
+ "cases": [
+  {
+   "fn": "meshContactItems",
+   "in": {
+    "state": "live",
+    "reads_messages": true
+   },
+   "expect": [
+    "Send Message...",
+    "Invite to Project...",
+    "Show What We Share...",
+    "Pause",
+    "Remove..."
+   ]
+  },
+  {
+   "fn": "meshContactItems",
+   "in": {
+    "state": "live",
+    "reads_messages": false
+   },
+   "expect": [
+    "Show What We Share...",
+    "Pause",
+    "Remove..."
+   ]
+  },
+  {
+   "fn": "meshContactItems",
+   "in": {
+    "state": "waiting",
+    "reads_messages": true
+   },
+   "expect": [
+    "Show What We Share...",
+    "Pause",
+    "Remove..."
+   ]
+  },
+  {
+   "fn": "meshContactItems",
+   "in": {
+    "state": "waiting",
+    "reads_messages": false
+   },
+   "expect": [
+    "Show What We Share...",
+    "Pause",
+    "Remove..."
+   ]
+  },
+  {
+   "fn": "meshContactItems",
+   "in": {
+    "state": "contact",
+    "reads_messages": true
+   },
+   "expect": [
+    "Remove..."
+   ]
+  },
+  {
+   "fn": "meshContactItems",
+   "in": {
+    "state": "contact",
+    "reads_messages": false
+   },
+   "expect": [
+    "Remove..."
+   ]
+  },
+  {
+   "fn": "meshContactItems",
+   "in": {
+    "state": "paused",
+    "reads_messages": true
+   },
+   "expect": [
+    "Show What We Share...",
+    "Resume",
+    "Remove..."
+   ]
+  },
+  {
+   "fn": "meshContactItems",
+   "in": {
+    "state": "paused",
+    "reads_messages": false
+   },
+   "expect": [
+    "Show What We Share...",
+    "Resume",
+    "Remove..."
+   ]
+  },
+  {
+   "fn": "meshContactItems",
+   "in": {
+    "state": "blocked",
+    "reads_messages": true
+   },
+   "expect": [
+    "Show What We Share...",
+    "Resume",
+    "Remove..."
+   ]
+  },
+  {
+   "fn": "meshContactItems",
+   "in": {
+    "state": "blocked",
+    "reads_messages": false
+   },
+   "expect": [
+    "Show What We Share...",
+    "Resume",
+    "Remove..."
+   ]
+  },
+  {
+   "fn": "meshContactArgs",
+   "in": {
+    "action": "sendMessage",
+    "link": "l-bob",
+    "text": "hi Bob",
+    "project": "p1",
+    "part": "web"
+   },
+   "expect": [
+    "message",
+    "l-bob",
+    "--text",
+    "hi Bob"
+   ]
+  },
+  {
+   "fn": "meshContactArgs",
+   "in": {
+    "action": "inviteToProject",
+    "link": "l-bob",
+    "text": "hi Bob",
+    "project": "p1",
+    "part": "web"
+   },
+   "expect": [
+    "invite-to",
+    "l-bob",
+    "--project",
+    "p1",
+    "--part",
+    "web"
+   ]
+  },
+  {
+   "fn": "meshContactArgs",
+   "in": {
+    "action": "showShared",
+    "link": "l-bob",
+    "text": "hi Bob",
+    "project": "p1",
+    "part": "web"
+   },
+   "expect": [
+    "shared",
+    "l-bob"
+   ]
+  },
+  {
+   "fn": "meshContactArgs",
+   "in": {
+    "action": "pause",
+    "link": "l-bob",
+    "text": "hi Bob",
+    "project": "p1",
+    "part": "web"
+   },
+   "expect": [
+    "block",
+    "l-bob"
+   ]
+  },
+  {
+   "fn": "meshContactArgs",
+   "in": {
+    "action": "resume",
+    "link": "l-bob",
+    "text": "hi Bob",
+    "project": "p1",
+    "part": "web"
+   },
+   "expect": [
+    "resume",
+    "l-bob"
+   ]
+  },
+  {
+   "fn": "meshContactArgs",
+   "in": {
+    "action": "remove",
+    "link": "l-bob",
+    "text": "hi Bob",
+    "project": "p1",
+    "part": "web"
+   },
+   "expect": [
+    "remove",
+    "l-bob"
+   ]
+  },
+  {
+   "fn": "meshBytesLeft",
+   "in": {
+    "text": ""
+   },
+   "expect": 500
+  },
+  {
+   "fn": "meshBytesLeft",
+   "in": {
+    "text": "hello"
+   },
+   "expect": 495
+  },
+  {
+   "fn": "meshBytesLeft",
+   "in": {
+    "text": "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé"
+   },
+   "expect": 0
+  },
+  {
+   "fn": "meshBytesLeft",
+   "in": {
+    "text": "ééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé"
+   },
+   "expect": -2
+  },
+  {
+   "fn": "meshBytesLeft",
+   "in": {
+    "text": "🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢🐢"
+   },
+   "expect": 0
+  },
+  {
+   "fn": "meshBytesLeft",
+   "in": {
+    "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+   },
+   "expect": -1
+  },
+  {
+   "fn": "shareBytesLeft",
+   "in": {
+    "note": "üüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüü"
+   },
+   "expect": -20
+  },
+  {
+   "fn": "sharePrepareArgs",
+   "in": {
+    "artifact": "a5",
+    "keep": false
+   },
+   "expect": [
+    "share",
+    "prepare",
+    "a5"
+   ]
+  },
+  {
+   "fn": "sharePrepareArgs",
+   "in": {
+    "artifact": "a5",
+    "keep": true
+   },
+   "expect": [
+    "share",
+    "prepare",
+    "a5",
+    "--keep-details"
+   ]
+  },
+  {
+   "fn": "shareSendArgs",
+   "in": {
+    "artifact": "a5",
+    "link": "l-bob",
+    "note": "",
+    "keep": false,
+    "seen": "h1"
+   },
+   "expect": [
+    "share",
+    "send",
+    "a5",
+    "--to",
+    "l-bob",
+    "--seen",
+    "h1"
+   ]
+  },
+  {
+   "fn": "shareSendArgs",
+   "in": {
+    "artifact": "a5",
+    "link": "l-bob",
+    "note": "  \n ",
+    "keep": true,
+    "seen": ""
+   },
+   "expect": [
+    "share",
+    "send",
+    "a5",
+    "--to",
+    "l-bob",
+    "--seen",
+    "",
+    "--keep-details"
+   ]
+  },
+  {
+   "fn": "shareSendArgs",
+   "in": {
+    "artifact": "a5",
+    "link": "l-bob",
+    "note": " see page 2 ",
+    "keep": true,
+    "seen": "h1"
+   },
+   "expect": [
+    "share",
+    "send",
+    "a5",
+    "--to",
+    "l-bob",
+    "--seen",
+    "h1",
+    "--note",
+    " see page 2 ",
+    "--keep-details"
+   ]
+  },
+  {
+   "fn": "shareAnswerArgs",
+   "in": {
+    "offer": "l-bob:i3",
+    "accept": true
+   },
+   "expect": [
+    "share",
+    "accept",
+    "l-bob:i3"
+   ]
+  },
+  {
+   "fn": "shareAnswerArgs",
+   "in": {
+    "offer": "l-bob:i3",
+    "accept": false
+   },
+   "expect": [
+    "share",
+    "decline",
+    "l-bob:i3"
+   ]
+  },
+  {
+   "fn": "shareWithdrawArgs",
+   "in": {
+    "offer": "o3",
+    "delete": false
+   },
+   "expect": [
+    "share",
+    "withdraw",
+    "o3"
+   ]
+  },
+  {
+   "fn": "shareWithdrawArgs",
+   "in": {
+    "offer": "o3",
+    "delete": true
+   },
+   "expect": [
+    "share",
+    "withdraw",
+    "o3",
+    "--delete"
+   ]
+  },
+  {
+   "fn": "shareAskFirstArgs",
+   "in": {
+    "link": "l-bob",
+    "on": true
+   },
+   "expect": [
+    "share",
+    "ask-first",
+    "l-bob",
+    "on"
+   ]
+  },
+  {
+   "fn": "shareAskFirstArgs",
+   "in": {
+    "link": "l-bob",
+    "on": false
+   },
+   "expect": [
+    "share",
+    "ask-first",
+    "l-bob",
+    "off"
+   ]
+  },
+  {
+   "fn": "shareDefaultRecipient",
+   "in": {
+    "prepare": {
+     "artifact": {
+      "id": "a5",
+      "title": "Harbour at dawn",
+      "kind": "image",
+      "ext": "jpg",
+      "bytes": 2412000,
+      "file": "harbour.jpg",
+      "real_path": "/Users/you/Turtle/pictures/harbour.jpg",
+      "origin": "own"
+     },
+     "details": {
+      "found": [
+       "location",
+       "camera",
+       "date taken"
+      ],
+      "removed": [
+       "location",
+       "camera",
+       "date taken"
+      ],
+      "kept": []
+     },
+     "bytes_after": 2398110,
+     "can_send": true,
+     "seen": "h1",
+     "recipients": [
+      {
+       "id": "l-bob",
+       "name": "Bob",
+       "can": true,
+       "today_left": 1073741824,
+       "queued": 0
+      },
+      {
+       "id": "l-ann",
+       "name": "Ann",
+       "can": false,
+       "why_not": "Ann runs an older Turtle that can't receive shared items (it needs 0.2)."
+      }
+     ],
+     "leaves": [
+      "The file, its title and size, and your note."
+     ],
+     "they_can": [
+      "Preview it."
+     ],
+     "they_cannot": [
+      "Reach your files."
+     ]
+    },
+    "current": null
+   },
+   "expect": "l-bob"
+  },
+  {
+   "fn": "shareDefaultRecipient",
+   "in": {
+    "prepare": {
+     "artifact": {
+      "id": "a5",
+      "title": "Harbour at dawn",
+      "kind": "image",
+      "ext": "jpg",
+      "bytes": 2412000,
+      "file": "harbour.jpg",
+      "real_path": "/Users/you/Turtle/pictures/harbour.jpg",
+      "origin": "own"
+     },
+     "details": {
+      "found": [
+       "location",
+       "camera",
+       "date taken"
+      ],
+      "removed": [
+       "location",
+       "camera",
+       "date taken"
+      ],
+      "kept": []
+     },
+     "bytes_after": 2398110,
+     "can_send": true,
+     "seen": "h1",
+     "recipients": [
+      {
+       "id": "l-bob",
+       "name": "Bob",
+       "can": true,
+       "today_left": 1073741824,
+       "queued": 0
+      },
+      {
+       "id": "l-ann",
+       "name": "Ann",
+       "can": false,
+       "why_not": "Ann runs an older Turtle that can't receive shared items (it needs 0.2)."
+      }
+     ],
+     "leaves": [
+      "The file, its title and size, and your note."
+     ],
+     "they_can": [
+      "Preview it."
+     ],
+     "they_cannot": [
+      "Reach your files."
+     ]
+    },
+    "current": "l-ann"
+   },
+   "expect": "l-bob"
+  },
+  {
+   "fn": "shareDefaultRecipient",
+   "in": {
+    "prepare": {
+     "artifact": {
+      "id": "a5",
+      "title": "Harbour at dawn",
+      "kind": "image",
+      "ext": "jpg",
+      "bytes": 2412000,
+      "file": "harbour.jpg",
+      "real_path": "/Users/you/Turtle/pictures/harbour.jpg",
+      "origin": "own"
+     },
+     "details": {
+      "found": [
+       "location",
+       "camera",
+       "date taken"
+      ],
+      "removed": [
+       "location",
+       "camera",
+       "date taken"
+      ],
+      "kept": []
+     },
+     "bytes_after": 2398110,
+     "can_send": true,
+     "seen": "h1",
+     "recipients": [
+      {
+       "id": "l-bob",
+       "name": "Bob",
+       "can": true,
+       "today_left": 1073741824,
+       "queued": 0
+      },
+      {
+       "id": "l-ann",
+       "name": "Ann",
+       "can": false,
+       "why_not": "Ann runs an older Turtle that can't receive shared items (it needs 0.2)."
+      }
+     ],
+     "leaves": [
+      "The file, its title and size, and your note."
+     ],
+     "they_can": [
+      "Preview it."
+     ],
+     "they_cannot": [
+      "Reach your files."
+     ]
+    },
+    "current": "l-bob"
+   },
+   "expect": "l-bob"
+  },
+  {
+   "fn": "shareDefaultRecipient",
+   "in": {
+    "prepare": {
+     "artifact": {
+      "id": "a6",
+      "title": "Quarterly report",
+      "kind": "document",
+      "bytes": 81234,
+      "file": "report.docx",
+      "real_path": "/Users/you/Turtle/report.docx"
+     },
+     "details": {
+      "found": [
+       "author"
+      ],
+      "removed": [],
+      "kept": [
+       "author"
+      ]
+     },
+     "bytes_after": 81234,
+     "can_send": true,
+     "recipients": [
+      {
+       "id": "l-ann",
+       "name": "Ann",
+       "can": false,
+       "why_not": "Ann runs an older Turtle that can't receive shared items (it needs 0.2)."
+      }
+     ]
+    },
+    "current": null
+   },
+   "expect": null
+  },
+  {
+   "fn": "shareDefaultRecipient",
+   "in": {
+    "prepare": {
+     "artifact": {
+      "id": "a7",
+      "title": "x"
+     },
+     "can_send": true,
+     "recipients": []
+    },
+    "current": null
+   },
+   "expect": null
+  },
+  {
+   "fn": "shareDefaultRecipient",
+   "in": {
+    "prepare": {
+     "artifact": {
+      "id": "a9",
+      "title": "Notes\nline two",
+      "file": null,
+      "bytes": "big"
+     },
+     "details": {
+      "removed": [
+       "author",
+       3
+      ],
+      "kept": [
+       "gps‮"
+      ]
+     },
+     "can_send": true,
+     "recipients": [
+      {
+       "name": "no id"
+      },
+      {
+       "id": "l-x",
+       "can": "yes"
+      },
+      {
+       "id": "l-y",
+       "name": "Y",
+       "can": true
+      }
+     ]
+    },
+    "current": null
+   },
+   "expect": "l-y"
+  },
+  {
+   "fn": "shareDefaultRecipient",
+   "in": {
+    "prepare": {
+     "artifact": {
+      "id": "a9",
+      "title": "Notes\nline two",
+      "file": null,
+      "bytes": "big"
+     },
+     "details": {
+      "removed": [
+       "author",
+       3
+      ],
+      "kept": [
+       "gps‮"
+      ]
+     },
+     "can_send": true,
+     "recipients": [
+      {
+       "name": "no id"
+      },
+      {
+       "id": "l-x",
+       "can": "yes"
+      },
+      {
+       "id": "l-y",
+       "name": "Y",
+       "can": true
+      }
+     ]
+    },
+    "current": "l-x"
+   },
+   "expect": "l-y"
+  },
+  {
+   "fn": "shareSendProblem",
+   "in": {
+    "prepare": {
+     "artifact": {
+      "id": "a5",
+      "title": "Harbour at dawn",
+      "kind": "image",
+      "ext": "jpg",
+      "bytes": 2412000,
+      "file": "harbour.jpg",
+      "real_path": "/Users/you/Turtle/pictures/harbour.jpg",
+      "origin": "own"
+     },
+     "details": {
+      "found": [
+       "location",
+       "camera",
+       "date taken"
+      ],
+      "removed": [
+       "location",
+       "camera",
+       "date taken"
+      ],
+      "kept": []
+     },
+     "bytes_after": 2398110,
+     "can_send": true,
+     "seen": "h1",
+     "recipients": [
+      {
+       "id": "l-bob",
+       "name": "Bob",
+       "can": true,
+       "today_left": 1073741824,
+       "queued": 0
+      },
+      {
+       "id": "l-ann",
+       "name": "Ann",
+       "can": false,
+       "why_not": "Ann runs an older Turtle that can't receive shared items (it needs 0.2)."
+      }
+     ],
+     "leaves": [
+      "The file, its title and size, and your note."
+     ],
+     "they_can": [
+      "Preview it."
+     ],
+     "they_cannot": [
+      "Reach your files."
+     ]
+    },
+    "recipient": "l-bob",
+    "note": ""
+   },
+   "expect": null
+  },
+  {
+   "fn": "shareSendProblem",
+   "in": {
+    "prepare": {
+     "artifact": {
+      "id": "a5",
+      "title": "Harbour at dawn",
+      "kind": "image",
+      "ext": "jpg",
+      "bytes": 2412000,
+      "file": "harbour.jpg",
+      "real_path": "/Users/you/Turtle/pictures/harbour.jpg",
+      "origin": "own"
+     },
+     "details": {
+      "found": [
+       "location",
+       "camera",
+       "date taken"
+      ],
+      "removed": [
+       "location",
+       "camera",
+       "date taken"
+      ],
+      "kept": []
+     },
+     "bytes_after": 2398110,
+     "can_send": true,
+     "seen": "h1",
+     "recipients": [
+      {
+       "id": "l-bob",
+       "name": "Bob",
+       "can": true,
+       "today_left": 1073741824,
+       "queued": 0
+      },
+      {
+       "id": "l-ann",
+       "name": "Ann",
+       "can": false,
+       "why_not": "Ann runs an older Turtle that can't receive shared items (it needs 0.2)."
+      }
+     ],
+     "leaves": [
+      "The file, its title and size, and your note."
+     ],
+     "they_can": [
+      "Preview it."
+     ],
+     "they_cannot": [
+      "Reach your files."
+     ]
+    },
+    "recipient": "l-ann",
+    "note": ""
+   },
+   "expect": "Ann runs an older Turtle that can't receive shared items (it needs 0.2)."
+  },
+  {
+   "fn": "shareSendProblem",
+   "in": {
+    "prepare": {
+     "artifact": {
+      "id": "a5",
+      "title": "Harbour at dawn",
+      "kind": "image",
+      "ext": "jpg",
+      "bytes": 2412000,
+      "file": "harbour.jpg",
+      "real_path": "/Users/you/Turtle/pictures/harbour.jpg",
+      "origin": "own"
+     },
+     "details": {
+      "found": [
+       "location",
+       "camera",
+       "date taken"
+      ],
+      "removed": [
+       "location",
+       "camera",
+       "date taken"
+      ],
+      "kept": []
+     },
+     "bytes_after": 2398110,
+     "can_send": true,
+     "seen": "h1",
+     "recipients": [
+      {
+       "id": "l-bob",
+       "name": "Bob",
+       "can": true,
+       "today_left": 1073741824,
+       "queued": 0
+      },
+      {
+       "id": "l-ann",
+       "name": "Ann",
+       "can": false,
+       "why_not": "Ann runs an older Turtle that can't receive shared items (it needs 0.2)."
+      }
+     ],
+     "leaves": [
+      "The file, its title and size, and your note."
+     ],
+     "they_can": [
+      "Preview it."
+     ],
+     "they_cannot": [
+      "Reach your files."
+     ]
+    },
+    "recipient": null,
+    "note": ""
+   },
+   "expect": "Choose a turtle to share with."
+  },
+  {
+   "fn": "shareSendProblem",
+   "in": {
+    "prepare": {
+     "artifact": {
+      "id": "a5",
+      "title": "Harbour at dawn",
+      "kind": "image",
+      "ext": "jpg",
+      "bytes": 2412000,
+      "file": "harbour.jpg",
+      "real_path": "/Users/you/Turtle/pictures/harbour.jpg",
+      "origin": "own"
+     },
+     "details": {
+      "found": [
+       "location",
+       "camera",
+       "date taken"
+      ],
+      "removed": [
+       "location",
+       "camera",
+       "date taken"
+      ],
+      "kept": []
+     },
+     "bytes_after": 2398110,
+     "can_send": true,
+     "seen": "h1",
+     "recipients": [
+      {
+       "id": "l-bob",
+       "name": "Bob",
+       "can": true,
+       "today_left": 1073741824,
+       "queued": 0
+      },
+      {
+       "id": "l-ann",
+       "name": "Ann",
+       "can": false,
+       "why_not": "Ann runs an older Turtle that can't receive shared items (it needs 0.2)."
+      }
+     ],
+     "leaves": [
+      "The file, its title and size, and your note."
+     ],
+     "they_can": [
+      "Preview it."
+     ],
+     "they_cannot": [
+      "Reach your files."
+     ]
+    },
+    "recipient": "l-zz",
+    "note": ""
+   },
+   "expect": "Choose a turtle to share with."
+  },
+  {
+   "fn": "shareSendProblem",
+   "in": {
+    "prepare": {
+     "artifact": {
+      "id": "a5",
+      "title": "Harbour at dawn",
+      "kind": "image",
+      "ext": "jpg",
+      "bytes": 2412000,
+      "file": "harbour.jpg",
+      "real_path": "/Users/you/Turtle/pictures/harbour.jpg",
+      "origin": "own"
+     },
+     "details": {
+      "found": [
+       "location",
+       "camera",
+       "date taken"
+      ],
+      "removed": [
+       "location",
+       "camera",
+       "date taken"
+      ],
+      "kept": []
+     },
+     "bytes_after": 2398110,
+     "can_send": true,
+     "seen": "h1",
+     "recipients": [
+      {
+       "id": "l-bob",
+       "name": "Bob",
+       "can": true,
+       "today_left": 1073741824,
+       "queued": 0
+      },
+      {
+       "id": "l-ann",
+       "name": "Ann",
+       "can": false,
+       "why_not": "Ann runs an older Turtle that can't receive shared items (it needs 0.2)."
+      }
+     ],
+     "leaves": [
+      "The file, its title and size, and your note."
+     ],
+     "they_can": [
+      "Preview it."
+     ],
+     "they_cannot": [
+      "Reach your files."
+     ]
+    },
+    "recipient": "l-bob",
+    "note": "üüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüü"
+   },
+   "expect": "The note is too long by 20."
+  },
+  {
+   "fn": "shareSendProblem",
+   "in": {
+    "prepare": {
+     "artifact": {
+      "id": "a6",
+      "title": "Quarterly report",
+      "kind": "document",
+      "bytes": 81234,
+      "file": "report.docx",
+      "real_path": "/Users/you/Turtle/report.docx"
+     },
+     "details": {
+      "found": [
+       "author"
+      ],
+      "removed": [],
+      "kept": [
+       "author"
+      ]
+     },
+     "bytes_after": 81234,
+     "can_send": true,
+     "recipients": [
+      {
+       "id": "l-ann",
+       "name": "Ann",
+       "can": false,
+       "why_not": "Ann runs an older Turtle that can't receive shared items (it needs 0.2)."
+      }
+     ]
+    },
+    "recipient": null,
+    "note": ""
+   },
+   "expect": "Ann runs an older Turtle that can't receive shared items (it needs 0.2)."
+  },
+  {
+   "fn": "shareSendProblem",
+   "in": {
+    "prepare": {
+     "artifact": {
+      "id": "a7",
+      "title": "x"
+     },
+     "can_send": true,
+     "recipients": []
+    },
+    "recipient": null,
+    "note": ""
+   },
+   "expect": "No linked turtle yet. Link with a turtle in Settings > Turtle mesh, then share with it."
+  },
+  {
+   "fn": "shareSendProblem",
+   "in": {
+    "prepare": {
+     "artifact": {
+      "id": "a7"
+     },
+     "can_send": true,
+     "recipients": [
+      {
+       "id": "a",
+       "can": false
+      },
+      {
+       "id": "b",
+       "name": "B‮",
+       "can": false
+      }
+     ]
+    },
+    "recipient": null,
+    "note": ""
+   },
+   "expect": "None of your linked turtles can receive this now. Each one says why in the list."
+  },
+  {
+   "fn": "shareSendProblem",
+   "in": {
+    "prepare": {
+     "artifact": {
+      "id": "a8",
+      "title": "Disk",
+      "bytes": 0
+     },
+     "can_send": false,
+     "why_not": "disk images are not shared",
+     "recipients": [
+      {
+       "id": "l-bob",
+       "name": "Bob",
+       "can": true
+      }
+     ]
+    },
+    "recipient": "l-bob",
+    "note": ""
+   },
+   "expect": "disk images are not shared"
+  },
+  {
+   "fn": "shareSendProblem",
+   "in": {
+    "prepare": {
+     "artifact": {
+      "id": "a8"
+     },
+     "can_send": false,
+     "recipients": []
+    },
+    "recipient": null,
+    "note": ""
+   },
+   "expect": "This item can't be shared."
+  },
+  {
+   "fn": "shareSendProblem",
+   "in": {
+    "prepare": {
+     "artifact": {
+      "id": "a9",
+      "title": "Notes\nline two",
+      "file": null,
+      "bytes": "big"
+     },
+     "details": {
+      "removed": [
+       "author",
+       3
+      ],
+      "kept": [
+       "gps‮"
+      ]
+     },
+     "can_send": true,
+     "recipients": [
+      {
+       "name": "no id"
+      },
+      {
+       "id": "l-x",
+       "can": "yes"
+      },
+      {
+       "id": "l-y",
+       "name": "Y",
+       "can": true
+      }
+     ]
+    },
+    "recipient": "l-x",
+    "note": ""
+   },
+   "expect": "a turtle can't receive this now."
+  },
+  {
+   "fn": "shareNoRecipientHint",
+   "in": {
+    "prepare": {
+     "artifact": {
+      "id": "a5",
+      "title": "Harbour at dawn",
+      "kind": "image",
+      "ext": "jpg",
+      "bytes": 2412000,
+      "file": "harbour.jpg",
+      "real_path": "/Users/you/Turtle/pictures/harbour.jpg",
+      "origin": "own"
+     },
+     "details": {
+      "found": [
+       "location",
+       "camera",
+       "date taken"
+      ],
+      "removed": [
+       "location",
+       "camera",
+       "date taken"
+      ],
+      "kept": []
+     },
+     "bytes_after": 2398110,
+     "can_send": true,
+     "seen": "h1",
+     "recipients": [
+      {
+       "id": "l-bob",
+       "name": "Bob",
+       "can": true,
+       "today_left": 1073741824,
+       "queued": 0
+      },
+      {
+       "id": "l-ann",
+       "name": "Ann",
+       "can": false,
+       "why_not": "Ann runs an older Turtle that can't receive shared items (it needs 0.2)."
+      }
+     ],
+     "leaves": [
+      "The file, its title and size, and your note."
+     ],
+     "they_can": [
+      "Preview it."
+     ],
+     "they_cannot": [
+      "Reach your files."
+     ]
+    }
+   },
+   "expect": null
+  },
+  {
+   "fn": "shareRecipientLines",
+   "in": {
+    "prepare": {
+     "artifact": {
+      "id": "a5",
+      "title": "Harbour at dawn",
+      "kind": "image",
+      "ext": "jpg",
+      "bytes": 2412000,
+      "file": "harbour.jpg",
+      "real_path": "/Users/you/Turtle/pictures/harbour.jpg",
+      "origin": "own"
+     },
+     "details": {
+      "found": [
+       "location",
+       "camera",
+       "date taken"
+      ],
+      "removed": [
+       "location",
+       "camera",
+       "date taken"
+      ],
+      "kept": []
+     },
+     "bytes_after": 2398110,
+     "can_send": true,
+     "seen": "h1",
+     "recipients": [
+      {
+       "id": "l-bob",
+       "name": "Bob",
+       "can": true,
+       "today_left": 1073741824,
+       "queued": 0
+      },
+      {
+       "id": "l-ann",
+       "name": "Ann",
+       "can": false,
+       "why_not": "Ann runs an older Turtle that can't receive shared items (it needs 0.2)."
+      }
+     ],
+     "leaves": [
+      "The file, its title and size, and your note."
+     ],
+     "they_can": [
+      "Preview it."
+     ],
+     "they_cannot": [
+      "Reach your files."
+     ]
+    }
+   },
+   "expect": [
+    "Bob",
+    "Ann (can't receive now)"
+   ]
+  },
+  {
+   "fn": "shareNoRecipientHint",
+   "in": {
+    "prepare": {
+     "artifact": {
+      "id": "a6",
+      "title": "Quarterly report",
+      "kind": "document",
+      "bytes": 81234,
+      "file": "report.docx",
+      "real_path": "/Users/you/Turtle/report.docx"
+     },
+     "details": {
+      "found": [
+       "author"
+      ],
+      "removed": [],
+      "kept": [
+       "author"
+      ]
+     },
+     "bytes_after": 81234,
+     "can_send": true,
+     "recipients": [
+      {
+       "id": "l-ann",
+       "name": "Ann",
+       "can": false,
+       "why_not": "Ann runs an older Turtle that can't receive shared items (it needs 0.2)."
+      }
+     ]
+    }
+   },
+   "expect": "Ann runs an older Turtle that can't receive shared items (it needs 0.2)."
+  },
+  {
+   "fn": "shareRecipientLines",
+   "in": {
+    "prepare": {
+     "artifact": {
+      "id": "a6",
+      "title": "Quarterly report",
+      "kind": "document",
+      "bytes": 81234,
+      "file": "report.docx",
+      "real_path": "/Users/you/Turtle/report.docx"
+     },
+     "details": {
+      "found": [
+       "author"
+      ],
+      "removed": [],
+      "kept": [
+       "author"
+      ]
+     },
+     "bytes_after": 81234,
+     "can_send": true,
+     "recipients": [
+      {
+       "id": "l-ann",
+       "name": "Ann",
+       "can": false,
+       "why_not": "Ann runs an older Turtle that can't receive shared items (it needs 0.2)."
+      }
+     ]
+    }
+   },
+   "expect": [
+    "Ann (can't receive now)"
+   ]
+  },
+  {
+   "fn": "shareNoRecipientHint",
+   "in": {
+    "prepare": {
+     "artifact": {
+      "id": "a7",
+      "title": "x"
+     },
+     "can_send": true,
+     "recipients": []
+    }
+   },
+   "expect": "No linked turtle yet. Link with a turtle in Settings > Turtle mesh, then share with it."
+  },
+  {
+   "fn": "shareRecipientLines",
+   "in": {
+    "prepare": {
+     "artifact": {
+      "id": "a7",
+      "title": "x"
+     },
+     "can_send": true,
+     "recipients": []
+    }
+   },
+   "expect": []
+  },
+  {
+   "fn": "shareNoRecipientHint",
+   "in": {
+    "prepare": {
+     "artifact": {
+      "id": "a7"
+     },
+     "can_send": true,
+     "recipients": [
+      {
+       "id": "a",
+       "can": false
+      },
+      {
+       "id": "b",
+       "name": "B‮",
+       "can": false
+      }
+     ]
+    }
+   },
+   "expect": "None of your linked turtles can receive this now. Each one says why in the list."
+  },
+  {
+   "fn": "shareRecipientLines",
+   "in": {
+    "prepare": {
+     "artifact": {
+      "id": "a7"
+     },
+     "can_send": true,
+     "recipients": [
+      {
+       "id": "a",
+       "can": false
+      },
+      {
+       "id": "b",
+       "name": "B‮",
+       "can": false
+      }
+     ]
+    }
+   },
+   "expect": [
+    "a turtle (can't receive now)",
+    "B (can't receive now)"
+   ]
+  },
+  {
+   "fn": "shareNoRecipientHint",
+   "in": {
+    "prepare": {
+     "artifact": {
+      "id": "a9",
+      "title": "Notes\nline two",
+      "file": null,
+      "bytes": "big"
+     },
+     "details": {
+      "removed": [
+       "author",
+       3
+      ],
+      "kept": [
+       "gps‮"
+      ]
+     },
+     "can_send": true,
+     "recipients": [
+      {
+       "name": "no id"
+      },
+      {
+       "id": "l-x",
+       "can": "yes"
+      },
+      {
+       "id": "l-y",
+       "name": "Y",
+       "can": true
+      }
+     ]
+    }
+   },
+   "expect": null
+  },
+  {
+   "fn": "shareRecipientLines",
+   "in": {
+    "prepare": {
+     "artifact": {
+      "id": "a9",
+      "title": "Notes\nline two",
+      "file": null,
+      "bytes": "big"
+     },
+     "details": {
+      "removed": [
+       "author",
+       3
+      ],
+      "kept": [
+       "gps‮"
+      ]
+     },
+     "can_send": true,
+     "recipients": [
+      {
+       "name": "no id"
+      },
+      {
+       "id": "l-x",
+       "can": "yes"
+      },
+      {
+       "id": "l-y",
+       "name": "Y",
+       "can": true
+      }
+     ]
+    }
+   },
+   "expect": [
+    "a turtle (can't receive now)",
+    "Y"
+   ]
+  },
+  {
+   "fn": "shareFileLine",
+   "in": {
+    "prepare": {
+     "artifact": {
+      "id": "a5",
+      "title": "Harbour at dawn",
+      "kind": "image",
+      "ext": "jpg",
+      "bytes": 2412000,
+      "file": "harbour.jpg",
+      "real_path": "/Users/you/Turtle/pictures/harbour.jpg",
+      "origin": "own"
+     },
+     "details": {
+      "found": [
+       "location",
+       "camera",
+       "date taken"
+      ],
+      "removed": [
+       "location",
+       "camera",
+       "date taken"
+      ],
+      "kept": []
+     },
+     "bytes_after": 2398110,
+     "can_send": true,
+     "seen": "h1",
+     "recipients": [
+      {
+       "id": "l-bob",
+       "name": "Bob",
+       "can": true,
+       "today_left": 1073741824,
+       "queued": 0
+      },
+      {
+       "id": "l-ann",
+       "name": "Ann",
+       "can": false,
+       "why_not": "Ann runs an older Turtle that can't receive shared items (it needs 0.2)."
+      }
+     ],
+     "leaves": [
+      "The file, its title and size, and your note."
+     ],
+     "they_can": [
+      "Preview it."
+     ],
+     "they_cannot": [
+      "Reach your files."
+     ]
+    }
+   },
+   "expect": "harbour.jpg · 2.4 MB"
+  },
+  {
+   "fn": "shareRemovedLine",
+   "in": {
+    "prepare": {
+     "artifact": {
+      "id": "a5",
+      "title": "Harbour at dawn",
+      "kind": "image",
+      "ext": "jpg",
+      "bytes": 2412000,
+      "file": "harbour.jpg",
+      "real_path": "/Users/you/Turtle/pictures/harbour.jpg",
+      "origin": "own"
+     },
+     "details": {
+      "found": [
+       "location",
+       "camera",
+       "date taken"
+      ],
+      "removed": [
+       "location",
+       "camera",
+       "date taken"
+      ],
+      "kept": []
+     },
+     "bytes_after": 2398110,
+     "can_send": true,
+     "seen": "h1",
+     "recipients": [
+      {
+       "id": "l-bob",
+       "name": "Bob",
+       "can": true,
+       "today_left": 1073741824,
+       "queued": 0
+      },
+      {
+       "id": "l-ann",
+       "name": "Ann",
+       "can": false,
+       "why_not": "Ann runs an older Turtle that can't receive shared items (it needs 0.2)."
+      }
+     ],
+     "leaves": [
+      "The file, its title and size, and your note."
+     ],
+     "they_can": [
+      "Preview it."
+     ],
+     "they_cannot": [
+      "Reach your files."
+     ]
+    }
+   },
+   "expect": "Hidden details removed: location, camera, date taken"
+  },
+  {
+   "fn": "shareKeptLine",
+   "in": {
+    "prepare": {
+     "artifact": {
+      "id": "a5",
+      "title": "Harbour at dawn",
+      "kind": "image",
+      "ext": "jpg",
+      "bytes": 2412000,
+      "file": "harbour.jpg",
+      "real_path": "/Users/you/Turtle/pictures/harbour.jpg",
+      "origin": "own"
+     },
+     "details": {
+      "found": [
+       "location",
+       "camera",
+       "date taken"
+      ],
+      "removed": [
+       "location",
+       "camera",
+       "date taken"
+      ],
+      "kept": []
+     },
+     "bytes_after": 2398110,
+     "can_send": true,
+     "seen": "h1",
+     "recipients": [
+      {
+       "id": "l-bob",
+       "name": "Bob",
+       "can": true,
+       "today_left": 1073741824,
+       "queued": 0
+      },
+      {
+       "id": "l-ann",
+       "name": "Ann",
+       "can": false,
+       "why_not": "Ann runs an older Turtle that can't receive shared items (it needs 0.2)."
+      }
+     ],
+     "leaves": [
+      "The file, its title and size, and your note."
+     ],
+     "they_can": [
+      "Preview it."
+     ],
+     "they_cannot": [
+      "Reach your files."
+     ]
+    }
+   },
+   "expect": null
+  },
+  {
+   "fn": "shareFileLine",
+   "in": {
+    "prepare": {
+     "artifact": {
+      "id": "a6",
+      "title": "Quarterly report",
+      "kind": "document",
+      "bytes": 81234,
+      "file": "report.docx",
+      "real_path": "/Users/you/Turtle/report.docx"
+     },
+     "details": {
+      "found": [
+       "author"
+      ],
+      "removed": [],
+      "kept": [
+       "author"
+      ]
+     },
+     "bytes_after": 81234,
+     "can_send": true,
+     "recipients": [
+      {
+       "id": "l-ann",
+       "name": "Ann",
+       "can": false,
+       "why_not": "Ann runs an older Turtle that can't receive shared items (it needs 0.2)."
+      }
+     ]
+    }
+   },
+   "expect": "report.docx · 81.2 KB"
+  },
+  {
+   "fn": "shareRemovedLine",
+   "in": {
+    "prepare": {
+     "artifact": {
+      "id": "a6",
+      "title": "Quarterly report",
+      "kind": "document",
+      "bytes": 81234,
+      "file": "report.docx",
+      "real_path": "/Users/you/Turtle/report.docx"
+     },
+     "details": {
+      "found": [
+       "author"
+      ],
+      "removed": [],
+      "kept": [
+       "author"
+      ]
+     },
+     "bytes_after": 81234,
+     "can_send": true,
+     "recipients": [
+      {
+       "id": "l-ann",
+       "name": "Ann",
+       "can": false,
+       "why_not": "Ann runs an older Turtle that can't receive shared items (it needs 0.2)."
+      }
+     ]
+    }
+   },
+   "expect": null
+  },
+  {
+   "fn": "shareKeptLine",
+   "in": {
+    "prepare": {
+     "artifact": {
+      "id": "a6",
+      "title": "Quarterly report",
+      "kind": "document",
+      "bytes": 81234,
+      "file": "report.docx",
+      "real_path": "/Users/you/Turtle/report.docx"
+     },
+     "details": {
+      "found": [
+       "author"
+      ],
+      "removed": [],
+      "kept": [
+       "author"
+      ]
+     },
+     "bytes_after": 81234,
+     "can_send": true,
+     "recipients": [
+      {
+       "id": "l-ann",
+       "name": "Ann",
+       "can": false,
+       "why_not": "Ann runs an older Turtle that can't receive shared items (it needs 0.2)."
+      }
+     ]
+    }
+   },
+   "expect": "Kept (can't be removed from this kind of file): author"
+  },
+  {
+   "fn": "shareFileLine",
+   "in": {
+    "prepare": {
+     "artifact": {
+      "id": "a7",
+      "title": "x"
+     },
+     "can_send": true,
+     "recipients": []
+    }
+   },
+   "expect": "x"
+  },
+  {
+   "fn": "shareRemovedLine",
+   "in": {
+    "prepare": {
+     "artifact": {
+      "id": "a7",
+      "title": "x"
+     },
+     "can_send": true,
+     "recipients": []
+    }
+   },
+   "expect": null
+  },
+  {
+   "fn": "shareKeptLine",
+   "in": {
+    "prepare": {
+     "artifact": {
+      "id": "a7",
+      "title": "x"
+     },
+     "can_send": true,
+     "recipients": []
+    }
+   },
+   "expect": null
+  },
+  {
+   "fn": "shareFileLine",
+   "in": {
+    "prepare": {
+     "artifact": {
+      "id": "a8",
+      "title": "Disk",
+      "bytes": 0
+     },
+     "can_send": false,
+     "why_not": "disk images are not shared",
+     "recipients": [
+      {
+       "id": "l-bob",
+       "name": "Bob",
+       "can": true
+      }
+     ]
+    }
+   },
+   "expect": "Disk"
+  },
+  {
+   "fn": "shareRemovedLine",
+   "in": {
+    "prepare": {
+     "artifact": {
+      "id": "a8",
+      "title": "Disk",
+      "bytes": 0
+     },
+     "can_send": false,
+     "why_not": "disk images are not shared",
+     "recipients": [
+      {
+       "id": "l-bob",
+       "name": "Bob",
+       "can": true
+      }
+     ]
+    }
+   },
+   "expect": null
+  },
+  {
+   "fn": "shareKeptLine",
+   "in": {
+    "prepare": {
+     "artifact": {
+      "id": "a8",
+      "title": "Disk",
+      "bytes": 0
+     },
+     "can_send": false,
+     "why_not": "disk images are not shared",
+     "recipients": [
+      {
+       "id": "l-bob",
+       "name": "Bob",
+       "can": true
+      }
+     ]
+    }
+   },
+   "expect": null
+  },
+  {
+   "fn": "shareFileLine",
+   "in": {
+    "prepare": {
+     "artifact": {
+      "id": "a9",
+      "title": "Notes\nline two",
+      "file": null,
+      "bytes": "big"
+     },
+     "details": {
+      "removed": [
+       "author",
+       3
+      ],
+      "kept": [
+       "gps‮"
+      ]
+     },
+     "can_send": true,
+     "recipients": [
+      {
+       "name": "no id"
+      },
+      {
+       "id": "l-x",
+       "can": "yes"
+      },
+      {
+       "id": "l-y",
+       "name": "Y",
+       "can": true
+      }
+     ]
+    }
+   },
+   "expect": "Notes line two"
+  },
+  {
+   "fn": "shareRemovedLine",
+   "in": {
+    "prepare": {
+     "artifact": {
+      "id": "a9",
+      "title": "Notes\nline two",
+      "file": null,
+      "bytes": "big"
+     },
+     "details": {
+      "removed": [
+       "author",
+       3
+      ],
+      "kept": [
+       "gps‮"
+      ]
+     },
+     "can_send": true,
+     "recipients": [
+      {
+       "name": "no id"
+      },
+      {
+       "id": "l-x",
+       "can": "yes"
+      },
+      {
+       "id": "l-y",
+       "name": "Y",
+       "can": true
+      }
+     ]
+    }
+   },
+   "expect": null
+  },
+  {
+   "fn": "shareKeptLine",
+   "in": {
+    "prepare": {
+     "artifact": {
+      "id": "a9",
+      "title": "Notes\nline two",
+      "file": null,
+      "bytes": "big"
+     },
+     "details": {
+      "removed": [
+       "author",
+       3
+      ],
+      "kept": [
+       "gps‮"
+      ]
+     },
+     "can_send": true,
+     "recipients": [
+      {
+       "name": "no id"
+      },
+      {
+       "id": "l-x",
+       "can": "yes"
+      },
+      {
+       "id": "l-y",
+       "name": "Y",
+       "can": true
+      }
+     ]
+    }
+   },
+   "expect": "Kept (can't be removed from this kind of file): gps"
+  },
+  {
+   "fn": "shareRealPathNote",
+   "in": {
+    "prepare": {
+     "artifact": {
+      "id": "a5",
+      "title": "Harbour at dawn",
+      "kind": "image",
+      "ext": "jpg",
+      "bytes": 2412000,
+      "file": "harbour.jpg",
+      "real_path": "/Users/you/Turtle/pictures/harbour.jpg",
+      "origin": "own"
+     },
+     "details": {
+      "found": [
+       "location",
+       "camera",
+       "date taken"
+      ],
+      "removed": [
+       "location",
+       "camera",
+       "date taken"
+      ],
+      "kept": []
+     },
+     "bytes_after": 2398110,
+     "can_send": true,
+     "seen": "h1",
+     "recipients": [
+      {
+       "id": "l-bob",
+       "name": "Bob",
+       "can": true,
+       "today_left": 1073741824,
+       "queued": 0
+      },
+      {
+       "id": "l-ann",
+       "name": "Ann",
+       "can": false,
+       "why_not": "Ann runs an older Turtle that can't receive shared items (it needs 0.2)."
+      }
+     ],
+     "leaves": [
+      "The file, its title and size, and your note."
+     ],
+     "they_can": [
+      "Preview it."
+     ],
+     "they_cannot": [
+      "Reach your files."
+     ]
+    },
+    "card_path": "/Users/you/Turtle/pictures/harbour.jpg"
+   },
+   "expect": null
+  },
+  {
+   "fn": "shareRealPathNote",
+   "in": {
+    "prepare": {
+     "artifact": {
+      "id": "a5",
+      "title": "Harbour at dawn",
+      "kind": "image",
+      "ext": "jpg",
+      "bytes": 2412000,
+      "file": "harbour.jpg",
+      "real_path": "/Users/you/Turtle/pictures/harbour.jpg",
+      "origin": "own"
+     },
+     "details": {
+      "found": [
+       "location",
+       "camera",
+       "date taken"
+      ],
+      "removed": [
+       "location",
+       "camera",
+       "date taken"
+      ],
+      "kept": []
+     },
+     "bytes_after": 2398110,
+     "can_send": true,
+     "seen": "h1",
+     "recipients": [
+      {
+       "id": "l-bob",
+       "name": "Bob",
+       "can": true,
+       "today_left": 1073741824,
+       "queued": 0
+      },
+      {
+       "id": "l-ann",
+       "name": "Ann",
+       "can": false,
+       "why_not": "Ann runs an older Turtle that can't receive shared items (it needs 0.2)."
+      }
+     ],
+     "leaves": [
+      "The file, its title and size, and your note."
+     ],
+     "they_can": [
+      "Preview it."
+     ],
+     "they_cannot": [
+      "Reach your files."
+     ]
+    },
+    "card_path": "/Users/you/Turtle/pictures/./harbour.jpg"
+   },
+   "expect": null
+  },
+  {
+   "fn": "shareRealPathNote",
+   "in": {
+    "prepare": {
+     "artifact": {
+      "id": "a5",
+      "title": "Harbour at dawn",
+      "kind": "image",
+      "ext": "jpg",
+      "bytes": 2412000,
+      "file": "harbour.jpg",
+      "real_path": "/Users/you/Turtle/pictures/harbour.jpg",
+      "origin": "own"
+     },
+     "details": {
+      "found": [
+       "location",
+       "camera",
+       "date taken"
+      ],
+      "removed": [
+       "location",
+       "camera",
+       "date taken"
+      ],
+      "kept": []
+     },
+     "bytes_after": 2398110,
+     "can_send": true,
+     "seen": "h1",
+     "recipients": [
+      {
+       "id": "l-bob",
+       "name": "Bob",
+       "can": true,
+       "today_left": 1073741824,
+       "queued": 0
+      },
+      {
+       "id": "l-ann",
+       "name": "Ann",
+       "can": false,
+       "why_not": "Ann runs an older Turtle that can't receive shared items (it needs 0.2)."
+      }
+     ],
+     "leaves": [
+      "The file, its title and size, and your note."
+     ],
+     "they_can": [
+      "Preview it."
+     ],
+     "they_cannot": [
+      "Reach your files."
+     ]
+    },
+    "card_path": "/Users/you/Turtle/link.jpg"
+   },
+   "expect": "The file that leaves is /Users/you/Turtle/pictures/harbour.jpg"
+  },
+  {
+   "fn": "shareRealPathNote",
+   "in": {
+    "prepare": {
+     "artifact": {
+      "id": "a5",
+      "title": "Harbour at dawn",
+      "kind": "image",
+      "ext": "jpg",
+      "bytes": 2412000,
+      "file": "harbour.jpg",
+      "real_path": "/Users/you/Turtle/pictures/harbour.jpg",
+      "origin": "own"
+     },
+     "details": {
+      "found": [
+       "location",
+       "camera",
+       "date taken"
+      ],
+      "removed": [
+       "location",
+       "camera",
+       "date taken"
+      ],
+      "kept": []
+     },
+     "bytes_after": 2398110,
+     "can_send": true,
+     "seen": "h1",
+     "recipients": [
+      {
+       "id": "l-bob",
+       "name": "Bob",
+       "can": true,
+       "today_left": 1073741824,
+       "queued": 0
+      },
+      {
+       "id": "l-ann",
+       "name": "Ann",
+       "can": false,
+       "why_not": "Ann runs an older Turtle that can't receive shared items (it needs 0.2)."
+      }
+     ],
+     "leaves": [
+      "The file, its title and size, and your note."
+     ],
+     "they_can": [
+      "Preview it."
+     ],
+     "they_cannot": [
+      "Reach your files."
+     ]
+    },
+    "card_path": null
+   },
+   "expect": "The file that leaves is /Users/you/Turtle/pictures/harbour.jpg"
+  },
+  {
+   "fn": "shareRealPathNote",
+   "in": {
+    "prepare": {
+     "artifact": {
+      "id": "a7",
+      "title": "x"
+     },
+     "can_send": true,
+     "recipients": []
+    },
+    "card_path": "/x"
+   },
+   "expect": null
+  },
+  {
+   "fn": "shareSentLine",
+   "in": {
+    "reply": {
+     "offers": [
+      {
+       "offer": "o9",
+       "to": "l-bob",
+       "name": "Bob",
+       "state": "queued"
+      }
+     ]
+    },
+    "fallback": "the other turtle"
+   },
+   "expect": "Sharing with Bob"
+  },
+  {
+   "fn": "shareSentLine",
+   "in": {
+    "reply": {
+     "offers": []
+    },
+    "fallback": "Ann"
+   },
+   "expect": "Sharing with Ann"
+  },
+  {
+   "fn": "shareSentLine",
+   "in": {
+    "reply": {
+     "offers": [
+      {
+       "offer": "o9",
+       "name": "‮"
+      },
+      {
+       "offer": "o8",
+       "name": "Cy"
+      }
+     ]
+    },
+    "fallback": "x"
+   },
+   "expect": "Sharing with Cy"
+  },
+  {
+   "fn": "shareOutLine",
+   "in": {
+    "out": {
+     "offer": "o3",
+     "artifact": "a5",
+     "name": "Bob",
+     "state": "sending",
+     "state_words": "Sending"
+    }
+   },
+   "expect": "Bob · Sending"
+  },
+  {
+   "fn": "shareOutFlags",
+   "in": {
+    "out": {
+     "offer": "o3",
+     "artifact": "a5",
+     "name": "Bob",
+     "state": "sending",
+     "state_words": "Sending"
+    }
+   },
+   "expect": [
+    true,
+    false
+   ]
+  },
+  {
+   "fn": "shareOutLine",
+   "in": {
+    "out": {
+     "offer": "o2",
+     "artifact": "a5",
+     "name": "Cy",
+     "state": "delivered",
+     "state_words": "Delivered"
+    }
+   },
+   "expect": "Cy · Delivered"
+  },
+  {
+   "fn": "shareOutFlags",
+   "in": {
+    "out": {
+     "offer": "o2",
+     "artifact": "a5",
+     "name": "Cy",
+     "state": "delivered",
+     "state_words": "Delivered"
+    }
+   },
+   "expect": [
+    false,
+    true
+   ]
+  },
+  {
+   "fn": "shareOutLine",
+   "in": {
+    "out": {
+     "offer": "o1",
+     "artifact": "a5",
+     "name": "Dee",
+     "state": "refused",
+     "state_words": "Refused",
+     "why": "today's limit from this turtle is reached"
+    }
+   },
+   "expect": "Dee · Refused: today's limit from this turtle is reached"
+  },
+  {
+   "fn": "shareOutFlags",
+   "in": {
+    "out": {
+     "offer": "o1",
+     "artifact": "a5",
+     "name": "Dee",
+     "state": "refused",
+     "state_words": "Refused",
+     "why": "today's limit from this turtle is reached"
+    }
+   },
+   "expect": [
+    false,
+    false
+   ]
+  },
+  {
+   "fn": "shareOutLine",
+   "in": {
+    "out": {
+     "offer": "o4",
+     "artifact": "a6",
+     "state": "delivered",
+     "delete_asked": "2026-12-21T10:00:00Z"
+    }
+   },
+   "expect": "a turtle · delivered · you asked them to delete it"
+  },
+  {
+   "fn": "shareOutFlags",
+   "in": {
+    "out": {
+     "offer": "o4",
+     "artifact": "a6",
+     "state": "delivered",
+     "delete_asked": "2026-12-21T10:00:00Z"
+    }
+   },
+   "expect": [
+    false,
+    false
+   ]
+  },
+  {
+   "fn": "shareOutLine",
+   "in": {
+    "out": {
+     "offer": "o5",
+     "artifact": "a6",
+     "name": "Eve",
+     "state": "queued"
+    }
+   },
+   "expect": "Eve · queued"
+  },
+  {
+   "fn": "shareOutFlags",
+   "in": {
+    "out": {
+     "offer": "o5",
+     "artifact": "a6",
+     "name": "Eve",
+     "state": "queued"
+    }
+   },
+   "expect": [
+    true,
+    false
+   ]
+  },
+  {
+   "fn": "shareOutgoing",
+   "in": {
+    "list": {
+     "v": 1,
+     "out": [
+      {
+       "offer": "o3",
+       "artifact": "a5",
+       "name": "Bob",
+       "state": "sending",
+       "state_words": "Sending"
+      },
+      {
+       "offer": "o2",
+       "artifact": "a5",
+       "name": "Cy",
+       "state": "delivered",
+       "state_words": "Delivered"
+      },
+      {
+       "offer": "o1",
+       "artifact": "a5",
+       "name": "Dee",
+       "state": "refused",
+       "state_words": "Refused",
+       "why": "today's limit from this turtle is reached"
+      },
+      {
+       "offer": "o4",
+       "artifact": "a6",
+       "state": "delivered",
+       "delete_asked": "2026-12-21T10:00:00Z"
+      },
+      {
+       "offer": "o5",
+       "artifact": "a6",
+       "name": "Eve",
+       "state": "queued"
+      },
+      {
+       "artifact": "a5",
+       "name": "no offer"
+      }
+     ],
+     "in": [
+      {
+       "offer": "l-bob:i3",
+       "name": "Bob",
+       "title": "Garden plan.pdf",
+       "bytes": 512000,
+       "state": "ask",
+       "at": "2026-12-21T15:57:00Z"
+      },
+      {
+       "offer": "l-cy:i2",
+       "name": "Cy",
+       "title": "Birthday video.mp4",
+       "bytes": 48000000,
+       "state": "fetching",
+       "progress": 0.42,
+       "at": "2026-12-21T15:54:00Z"
+      },
+      {
+       "offer": "l-cy:i4",
+       "name": "Cy",
+       "title": "Odd.bin",
+       "state": "checking",
+       "progress": 1.7,
+       "at": "2026-12-21T15:54:00Z"
+      },
+      {
+       "offer": "l-cy:i1",
+       "name": "Cy",
+       "title": "Old notes.txt",
+       "bytes": 900,
+       "state": "withdrawn",
+       "state_words": "Withdrawn by the sender",
+       "at": "2026-12-21T09:20:00Z"
+      },
+      {
+       "offer": "l-dee:i9",
+       "title": "Holiday.dmg",
+       "state": "refused",
+       "state_words": "Refused",
+       "why": "disk images are not accepted",
+       "at": "2026-12-19T09:00:00Z"
+      },
+      {
+       "offer": "l-dee:i8",
+       "name": "Dee",
+       "state": "declined",
+       "at": "2026-12-01T09:00:00Z"
+      },
+      {
+       "offer": "l-dee:i7",
+       "name": "Dee",
+       "state": "deleted",
+       "at": "2026-12-21T16:10:00Z"
+      },
+      {
+       "offer": "l-dee:i6",
+       "name": "Dee",
+       "state": "received",
+       "at": "2026-12-21T15:00:00Z"
+      },
+      {
+       "name": "no offer",
+       "state": "ask"
+      }
+     ],
+     "links": {
+      "l-bob": {
+       "name": "Bob",
+       "ask_first": true
+      }
+     },
+     "auto_receive": false,
+     "active": true
+    },
+    "artifact": "a5"
+   },
+   "expect": [
+    "o3",
+    "o2",
+    "o1"
+   ]
+  },
+  {
+   "fn": "shareOutgoing",
+   "in": {
+    "list": {
+     "v": 1,
+     "out": [
+      {
+       "offer": "o3",
+       "artifact": "a5",
+       "name": "Bob",
+       "state": "sending",
+       "state_words": "Sending"
+      },
+      {
+       "offer": "o2",
+       "artifact": "a5",
+       "name": "Cy",
+       "state": "delivered",
+       "state_words": "Delivered"
+      },
+      {
+       "offer": "o1",
+       "artifact": "a5",
+       "name": "Dee",
+       "state": "refused",
+       "state_words": "Refused",
+       "why": "today's limit from this turtle is reached"
+      },
+      {
+       "offer": "o4",
+       "artifact": "a6",
+       "state": "delivered",
+       "delete_asked": "2026-12-21T10:00:00Z"
+      },
+      {
+       "offer": "o5",
+       "artifact": "a6",
+       "name": "Eve",
+       "state": "queued"
+      },
+      {
+       "artifact": "a5",
+       "name": "no offer"
+      }
+     ],
+     "in": [
+      {
+       "offer": "l-bob:i3",
+       "name": "Bob",
+       "title": "Garden plan.pdf",
+       "bytes": 512000,
+       "state": "ask",
+       "at": "2026-12-21T15:57:00Z"
+      },
+      {
+       "offer": "l-cy:i2",
+       "name": "Cy",
+       "title": "Birthday video.mp4",
+       "bytes": 48000000,
+       "state": "fetching",
+       "progress": 0.42,
+       "at": "2026-12-21T15:54:00Z"
+      },
+      {
+       "offer": "l-cy:i4",
+       "name": "Cy",
+       "title": "Odd.bin",
+       "state": "checking",
+       "progress": 1.7,
+       "at": "2026-12-21T15:54:00Z"
+      },
+      {
+       "offer": "l-cy:i1",
+       "name": "Cy",
+       "title": "Old notes.txt",
+       "bytes": 900,
+       "state": "withdrawn",
+       "state_words": "Withdrawn by the sender",
+       "at": "2026-12-21T09:20:00Z"
+      },
+      {
+       "offer": "l-dee:i9",
+       "title": "Holiday.dmg",
+       "state": "refused",
+       "state_words": "Refused",
+       "why": "disk images are not accepted",
+       "at": "2026-12-19T09:00:00Z"
+      },
+      {
+       "offer": "l-dee:i8",
+       "name": "Dee",
+       "state": "declined",
+       "at": "2026-12-01T09:00:00Z"
+      },
+      {
+       "offer": "l-dee:i7",
+       "name": "Dee",
+       "state": "deleted",
+       "at": "2026-12-21T16:10:00Z"
+      },
+      {
+       "offer": "l-dee:i6",
+       "name": "Dee",
+       "state": "received",
+       "at": "2026-12-21T15:00:00Z"
+      },
+      {
+       "name": "no offer",
+       "state": "ask"
+      }
+     ],
+     "links": {
+      "l-bob": {
+       "name": "Bob",
+       "ask_first": true
+      }
+     },
+     "auto_receive": false,
+     "active": true
+    },
+    "artifact": "zz"
+   },
+   "expect": []
+  },
+  {
+   "fn": "shareIncomingCards",
+   "in": {
+    "list": {
+     "v": 1,
+     "out": [
+      {
+       "offer": "o3",
+       "artifact": "a5",
+       "name": "Bob",
+       "state": "sending",
+       "state_words": "Sending"
+      },
+      {
+       "offer": "o2",
+       "artifact": "a5",
+       "name": "Cy",
+       "state": "delivered",
+       "state_words": "Delivered"
+      },
+      {
+       "offer": "o1",
+       "artifact": "a5",
+       "name": "Dee",
+       "state": "refused",
+       "state_words": "Refused",
+       "why": "today's limit from this turtle is reached"
+      },
+      {
+       "offer": "o4",
+       "artifact": "a6",
+       "state": "delivered",
+       "delete_asked": "2026-12-21T10:00:00Z"
+      },
+      {
+       "offer": "o5",
+       "artifact": "a6",
+       "name": "Eve",
+       "state": "queued"
+      },
+      {
+       "artifact": "a5",
+       "name": "no offer"
+      }
+     ],
+     "in": [
+      {
+       "offer": "l-bob:i3",
+       "name": "Bob",
+       "title": "Garden plan.pdf",
+       "bytes": 512000,
+       "state": "ask",
+       "at": "2026-12-21T15:57:00Z"
+      },
+      {
+       "offer": "l-cy:i2",
+       "name": "Cy",
+       "title": "Birthday video.mp4",
+       "bytes": 48000000,
+       "state": "fetching",
+       "progress": 0.42,
+       "at": "2026-12-21T15:54:00Z"
+      },
+      {
+       "offer": "l-cy:i4",
+       "name": "Cy",
+       "title": "Odd.bin",
+       "state": "checking",
+       "progress": 1.7,
+       "at": "2026-12-21T15:54:00Z"
+      },
+      {
+       "offer": "l-cy:i1",
+       "name": "Cy",
+       "title": "Old notes.txt",
+       "bytes": 900,
+       "state": "withdrawn",
+       "state_words": "Withdrawn by the sender",
+       "at": "2026-12-21T09:20:00Z"
+      },
+      {
+       "offer": "l-dee:i9",
+       "title": "Holiday.dmg",
+       "state": "refused",
+       "state_words": "Refused",
+       "why": "disk images are not accepted",
+       "at": "2026-12-19T09:00:00Z"
+      },
+      {
+       "offer": "l-dee:i8",
+       "name": "Dee",
+       "state": "declined",
+       "at": "2026-12-01T09:00:00Z"
+      },
+      {
+       "offer": "l-dee:i7",
+       "name": "Dee",
+       "state": "deleted",
+       "at": "2026-12-21T16:10:00Z"
+      },
+      {
+       "offer": "l-dee:i6",
+       "name": "Dee",
+       "state": "received",
+       "at": "2026-12-21T15:00:00Z"
+      },
+      {
+       "name": "no offer",
+       "state": "ask"
+      }
+     ],
+     "links": {
+      "l-bob": {
+       "name": "Bob",
+       "ask_first": true
+      }
+     },
+     "auto_receive": false,
+     "active": true
+    }
+   },
+   "expect": [
+    "l-bob:i3",
+    "l-cy:i2",
+    "l-cy:i4"
+   ]
+  },
+  {
+   "fn": "shareIncomingEnded",
+   "in": {
+    "list": {
+     "v": 1,
+     "out": [
+      {
+       "offer": "o3",
+       "artifact": "a5",
+       "name": "Bob",
+       "state": "sending",
+       "state_words": "Sending"
+      },
+      {
+       "offer": "o2",
+       "artifact": "a5",
+       "name": "Cy",
+       "state": "delivered",
+       "state_words": "Delivered"
+      },
+      {
+       "offer": "o1",
+       "artifact": "a5",
+       "name": "Dee",
+       "state": "refused",
+       "state_words": "Refused",
+       "why": "today's limit from this turtle is reached"
+      },
+      {
+       "offer": "o4",
+       "artifact": "a6",
+       "state": "delivered",
+       "delete_asked": "2026-12-21T10:00:00Z"
+      },
+      {
+       "offer": "o5",
+       "artifact": "a6",
+       "name": "Eve",
+       "state": "queued"
+      },
+      {
+       "artifact": "a5",
+       "name": "no offer"
+      }
+     ],
+     "in": [
+      {
+       "offer": "l-bob:i3",
+       "name": "Bob",
+       "title": "Garden plan.pdf",
+       "bytes": 512000,
+       "state": "ask",
+       "at": "2026-12-21T15:57:00Z"
+      },
+      {
+       "offer": "l-cy:i2",
+       "name": "Cy",
+       "title": "Birthday video.mp4",
+       "bytes": 48000000,
+       "state": "fetching",
+       "progress": 0.42,
+       "at": "2026-12-21T15:54:00Z"
+      },
+      {
+       "offer": "l-cy:i4",
+       "name": "Cy",
+       "title": "Odd.bin",
+       "state": "checking",
+       "progress": 1.7,
+       "at": "2026-12-21T15:54:00Z"
+      },
+      {
+       "offer": "l-cy:i1",
+       "name": "Cy",
+       "title": "Old notes.txt",
+       "bytes": 900,
+       "state": "withdrawn",
+       "state_words": "Withdrawn by the sender",
+       "at": "2026-12-21T09:20:00Z"
+      },
+      {
+       "offer": "l-dee:i9",
+       "title": "Holiday.dmg",
+       "state": "refused",
+       "state_words": "Refused",
+       "why": "disk images are not accepted",
+       "at": "2026-12-19T09:00:00Z"
+      },
+      {
+       "offer": "l-dee:i8",
+       "name": "Dee",
+       "state": "declined",
+       "at": "2026-12-01T09:00:00Z"
+      },
+      {
+       "offer": "l-dee:i7",
+       "name": "Dee",
+       "state": "deleted",
+       "at": "2026-12-21T16:10:00Z"
+      },
+      {
+       "offer": "l-dee:i6",
+       "name": "Dee",
+       "state": "received",
+       "at": "2026-12-21T15:00:00Z"
+      },
+      {
+       "name": "no offer",
+       "state": "ask"
+      }
+     ],
+     "links": {
+      "l-bob": {
+       "name": "Bob",
+       "ask_first": true
+      }
+     },
+     "auto_receive": false,
+     "active": true
+    },
+    "now": "2026-12-21T16:00:00Z"
+   },
+   "expect": [
+    "l-cy:i1",
+    "l-dee:i9"
+   ]
+  },
+  {
+   "fn": "shareCardLine",
+   "in": {
+    "in": {
+     "offer": "l-bob:i3",
+     "name": "Bob",
+     "title": "Garden plan.pdf",
+     "bytes": 512000,
+     "state": "ask",
+     "at": "2026-12-21T15:57:00Z"
+    }
+   },
+   "expect": "Bob wants to share Garden plan.pdf (512.0 KB)"
+  },
+  {
+   "fn": "shareEndedLine",
+   "in": {
+    "now": "2026-12-21T16:00:00Z",
+    "in": {
+     "offer": "l-bob:i3",
+     "name": "Bob",
+     "title": "Garden plan.pdf",
+     "bytes": 512000,
+     "state": "ask",
+     "at": "2026-12-21T15:57:00Z"
+    }
+   },
+   "expect": "3 min ago · Garden plan.pdf from Bob · ask"
+  },
+  {
+   "fn": "shareProgress",
+   "in": {
+    "in": {
+     "offer": "l-bob:i3",
+     "name": "Bob",
+     "title": "Garden plan.pdf",
+     "bytes": 512000,
+     "state": "ask",
+     "at": "2026-12-21T15:57:00Z"
+    }
+   },
+   "expect": 0
+  },
+  {
+   "fn": "shareCardLine",
+   "in": {
+    "in": {
+     "offer": "l-cy:i2",
+     "name": "Cy",
+     "title": "Birthday video.mp4",
+     "bytes": 48000000,
+     "state": "fetching",
+     "progress": 0.42,
+     "at": "2026-12-21T15:54:00Z"
+    }
+   },
+   "expect": "Cy is sharing Birthday video.mp4 (48.0 MB)"
+  },
+  {
+   "fn": "shareEndedLine",
+   "in": {
+    "now": "2026-12-21T16:00:00Z",
+    "in": {
+     "offer": "l-cy:i2",
+     "name": "Cy",
+     "title": "Birthday video.mp4",
+     "bytes": 48000000,
+     "state": "fetching",
+     "progress": 0.42,
+     "at": "2026-12-21T15:54:00Z"
+    }
+   },
+   "expect": "6 min ago · Birthday video.mp4 from Cy · fetching"
+  },
+  {
+   "fn": "shareProgress",
+   "in": {
+    "in": {
+     "offer": "l-cy:i2",
+     "name": "Cy",
+     "title": "Birthday video.mp4",
+     "bytes": 48000000,
+     "state": "fetching",
+     "progress": 0.42,
+     "at": "2026-12-21T15:54:00Z"
+    }
+   },
+   "expect": 0.42
+  },
+  {
+   "fn": "shareCardLine",
+   "in": {
+    "in": {
+     "offer": "l-cy:i4",
+     "name": "Cy",
+     "title": "Odd.bin",
+     "state": "checking",
+     "progress": 1.7,
+     "at": "2026-12-21T15:54:00Z"
+    }
+   },
+   "expect": "Cy is sharing Odd.bin"
+  },
+  {
+   "fn": "shareEndedLine",
+   "in": {
+    "now": "2026-12-21T16:00:00Z",
+    "in": {
+     "offer": "l-cy:i4",
+     "name": "Cy",
+     "title": "Odd.bin",
+     "state": "checking",
+     "progress": 1.7,
+     "at": "2026-12-21T15:54:00Z"
+    }
+   },
+   "expect": "6 min ago · Odd.bin from Cy · checking"
+  },
+  {
+   "fn": "shareProgress",
+   "in": {
+    "in": {
+     "offer": "l-cy:i4",
+     "name": "Cy",
+     "title": "Odd.bin",
+     "state": "checking",
+     "progress": 1.7,
+     "at": "2026-12-21T15:54:00Z"
+    }
+   },
+   "expect": 1
+  },
+  {
+   "fn": "shareCardLine",
+   "in": {
+    "in": {
+     "offer": "l-cy:i1",
+     "name": "Cy",
+     "title": "Old notes.txt",
+     "bytes": 900,
+     "state": "withdrawn",
+     "state_words": "Withdrawn by the sender",
+     "at": "2026-12-21T09:20:00Z"
+    }
+   },
+   "expect": "Cy is sharing Old notes.txt (900 bytes)"
+  },
+  {
+   "fn": "shareEndedLine",
+   "in": {
+    "now": "2026-12-21T16:00:00Z",
+    "in": {
+     "offer": "l-cy:i1",
+     "name": "Cy",
+     "title": "Old notes.txt",
+     "bytes": 900,
+     "state": "withdrawn",
+     "state_words": "Withdrawn by the sender",
+     "at": "2026-12-21T09:20:00Z"
+    }
+   },
+   "expect": "6 h ago · Old notes.txt from Cy · Withdrawn by the sender"
+  },
+  {
+   "fn": "shareProgress",
+   "in": {
+    "in": {
+     "offer": "l-cy:i1",
+     "name": "Cy",
+     "title": "Old notes.txt",
+     "bytes": 900,
+     "state": "withdrawn",
+     "state_words": "Withdrawn by the sender",
+     "at": "2026-12-21T09:20:00Z"
+    }
+   },
+   "expect": 0
+  },
+  {
+   "fn": "shareCardLine",
+   "in": {
+    "in": {
+     "offer": "l-dee:i9",
+     "title": "Holiday.dmg",
+     "state": "refused",
+     "state_words": "Refused",
+     "why": "disk images are not accepted",
+     "at": "2026-12-19T09:00:00Z"
+    }
+   },
+   "expect": "another turtle is sharing Holiday.dmg"
+  },
+  {
+   "fn": "shareEndedLine",
+   "in": {
+    "now": "2026-12-21T16:00:00Z",
+    "in": {
+     "offer": "l-dee:i9",
+     "title": "Holiday.dmg",
+     "state": "refused",
+     "state_words": "Refused",
+     "why": "disk images are not accepted",
+     "at": "2026-12-19T09:00:00Z"
+    }
+   },
+   "expect": "2 days ago · Holiday.dmg from another turtle · Refused: disk images are not accepted"
+  },
+  {
+   "fn": "shareProgress",
+   "in": {
+    "in": {
+     "offer": "l-dee:i9",
+     "title": "Holiday.dmg",
+     "state": "refused",
+     "state_words": "Refused",
+     "why": "disk images are not accepted",
+     "at": "2026-12-19T09:00:00Z"
+    }
+   },
+   "expect": 0
+  },
+  {
+   "fn": "shareCardLine",
+   "in": {
+    "in": {
+     "offer": "l-dee:i8",
+     "name": "Dee",
+     "state": "declined",
+     "at": "2026-12-01T09:00:00Z"
+    }
+   },
+   "expect": "Dee is sharing an item"
+  },
+  {
+   "fn": "shareEndedLine",
+   "in": {
+    "now": "2026-12-21T16:00:00Z",
+    "in": {
+     "offer": "l-dee:i8",
+     "name": "Dee",
+     "state": "declined",
+     "at": "2026-12-01T09:00:00Z"
+    }
+   },
+   "expect": "20 days ago · an item from Dee · declined"
+  },
+  {
+   "fn": "shareProgress",
+   "in": {
+    "in": {
+     "offer": "l-dee:i8",
+     "name": "Dee",
+     "state": "declined",
+     "at": "2026-12-01T09:00:00Z"
+    }
+   },
+   "expect": 0
+  },
+  {
+   "fn": "shareCardLine",
+   "in": {
+    "in": {
+     "offer": "l-dee:i7",
+     "name": "Dee",
+     "state": "deleted",
+     "at": "2026-12-21T16:10:00Z"
+    }
+   },
+   "expect": "Dee is sharing an item"
+  },
+  {
+   "fn": "shareEndedLine",
+   "in": {
+    "now": "2026-12-21T16:00:00Z",
+    "in": {
+     "offer": "l-dee:i7",
+     "name": "Dee",
+     "state": "deleted",
+     "at": "2026-12-21T16:10:00Z"
+    }
+   },
+   "expect": "just now · an item from Dee · deleted"
+  },
+  {
+   "fn": "shareProgress",
+   "in": {
+    "in": {
+     "offer": "l-dee:i7",
+     "name": "Dee",
+     "state": "deleted",
+     "at": "2026-12-21T16:10:00Z"
+    }
+   },
+   "expect": 0
+  },
+  {
+   "fn": "shareCardLine",
+   "in": {
+    "in": {
+     "offer": "l-dee:i6",
+     "name": "Dee",
+     "state": "received",
+     "at": "2026-12-21T15:00:00Z"
+    }
+   },
+   "expect": "Dee is sharing an item"
+  },
+  {
+   "fn": "shareEndedLine",
+   "in": {
+    "now": "2026-12-21T16:00:00Z",
+    "in": {
+     "offer": "l-dee:i6",
+     "name": "Dee",
+     "state": "received",
+     "at": "2026-12-21T15:00:00Z"
+    }
+   },
+   "expect": "1 h ago · an item from Dee · received"
+  },
+  {
+   "fn": "shareProgress",
+   "in": {
+    "in": {
+     "offer": "l-dee:i6",
+     "name": "Dee",
+     "state": "received",
+     "at": "2026-12-21T15:00:00Z"
+    }
+   },
+   "expect": 0
+  },
+  {
+   "fn": "sharePollSyncDue",
+   "in": {
+    "tick": 1,
+    "active": false,
+    "syncing": false
+   },
+   "expect": true
+  },
+  {
+   "fn": "sharePollSyncDue",
+   "in": {
+    "tick": 1,
+    "active": true,
+    "syncing": false
+   },
+   "expect": true
+  },
+  {
+   "fn": "sharePollSyncDue",
+   "in": {
+    "tick": 2,
+    "active": false,
+    "syncing": false
+   },
+   "expect": false
+  },
+  {
+   "fn": "sharePollSyncDue",
+   "in": {
+    "tick": 2,
+    "active": true,
+    "syncing": false
+   },
+   "expect": false
+  },
+  {
+   "fn": "sharePollSyncDue",
+   "in": {
+    "tick": 3,
+    "active": false,
+    "syncing": false
+   },
+   "expect": false
+  },
+  {
+   "fn": "sharePollSyncDue",
+   "in": {
+    "tick": 3,
+    "active": true,
+    "syncing": false
+   },
+   "expect": true
+  },
+  {
+   "fn": "sharePollSyncDue",
+   "in": {
+    "tick": 12,
+    "active": false,
+    "syncing": false
+   },
+   "expect": false
+  },
+  {
+   "fn": "sharePollSyncDue",
+   "in": {
+    "tick": 12,
+    "active": true,
+    "syncing": false
+   },
+   "expect": false
+  },
+  {
+   "fn": "sharePollSyncDue",
+   "in": {
+    "tick": 13,
+    "active": false,
+    "syncing": false
+   },
+   "expect": true
+  },
+  {
+   "fn": "sharePollSyncDue",
+   "in": {
+    "tick": 13,
+    "active": true,
+    "syncing": false
+   },
+   "expect": true
+  },
+  {
+   "fn": "sharePollSyncDue",
+   "in": {
+    "tick": 25,
+    "active": false,
+    "syncing": false
+   },
+   "expect": true
+  },
+  {
+   "fn": "sharePollSyncDue",
+   "in": {
+    "tick": 25,
+    "active": true,
+    "syncing": false
+   },
+   "expect": true
+  },
+  {
+   "fn": "sharePollSyncDue",
+   "in": {
+    "tick": 13,
+    "active": false,
+    "syncing": true
+   },
+   "expect": false
+  },
+  {
+   "fn": "shareWaitsForAccept",
+   "in": {},
+   "machine_word": true,
+   "expect": "Shared items wait for your Accept on this Mac."
+  }
+ ]
+}

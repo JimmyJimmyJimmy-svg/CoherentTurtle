@@ -90,6 +90,9 @@ public partial class App : Application
             model.SnapshotKeys = new CredStore();       // W6b-2b snapshots: keys in Credential Manager, this PC only
         }
 
+        // the mesh tells other turtles this app's version (what it understands: messages, shared items), in three parts
+        var v = typeof(App).Assembly.GetName().Version;
+        if (v != null) model.AppVersion = $"{v.Major}.{v.Minor}.{Math.Max(0, v.Build)}";
         window = new TurtleWindow(model, assets);
         tray = new TrayIcon(Path.Combine(assets, "MenuBar"), trayClass);
         window.TrayRect = tray.Rect;
@@ -110,7 +113,8 @@ public partial class App : Application
             timer = window.DispatcherQueue.CreateTimer();
             timer.Interval = TimeSpan.FromSeconds(5);
             // + hourly snapshot (W6b-2b); + the loop kept running: `turtle ensure` (W6b-2b setup: no Windows service)
-            timer.Tick += async (_, _) => { await model.Poll(); await model.DnaAutoIfDue(); await model.KeepLoopAlive(); };
+            // + the mesh (W7): `mesh sync` about once a minute (more often while an item travels), the unread count
+            timer.Tick += async (_, _) => { await model.Poll(); await model.DnaAutoIfDue(); await model.KeepLoopAlive(); await model.MeshTick(); };
             timer.Start();
             _ = model.Poll();
         }
@@ -130,6 +134,7 @@ public partial class App : Application
     {
         timer?.Stop();
         model?.StopConsole();      // Advanced's console ends with the app (its job ends it on a crash too)
+        model?.StopMeshNet();      // turtle-net, the mesh's internet helper, stops with the app (as on the Mac)
         tray?.Dispose();
         tray = null;
         window?.CloseForQuit();

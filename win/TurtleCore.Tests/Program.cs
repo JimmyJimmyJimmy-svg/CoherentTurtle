@@ -30,6 +30,25 @@ foreach (var c in cases)
     Check(same, $"parity #{n} {fn} {inp.ToJsonString()}\n     expect {expect?.ToJsonString() ?? "null"}\n     got    {got?.ToJsonString() ?? "null"}");
 }
 
+// 1b. shared mesh/share cases (tests/parity/mesh.json; the Swift twin is tests/parity/MeshParityTests.swift)
+var meshDoc = JsonNode.Parse(File.ReadAllText(Path.Combine(root, "tests", "parity", "mesh.json")))!;
+var meshCases = meshDoc["cases"]!.AsArray();
+Check(meshCases.Count >= 100, $"mesh parity: {meshCases.Count} cases (at least 100 expected)");
+int mn = 0;
+foreach (var c in meshCases)
+{
+    mn++;
+    var fn = c!["fn"]!.GetValue<string>();
+    var inp = c["in"]!.AsObject();
+    var expect = c["expect"]?.DeepClone();
+    if (c["machine_word"]?.GetValue<bool>() == true && expect is JsonValue ev)
+        expect = JsonValue.Create(ev.GetValue<string>().Replace("this Mac", "this PC"));
+    JsonNode? got;
+    try { got = MeshParity.Run(fn, inp); }
+    catch (Exception e) { got = JsonValue.Create("EXCEPTION " + e.GetType().Name + ": " + e.Message); }
+    Check(JsonNode.DeepEquals(got, expect), $"mesh parity #{mn} {fn} {inp.ToJsonString()}\n     expect {expect?.ToJsonString() ?? "null"}\n     got    {got?.ToJsonString() ?? "null"}");
+}
+
 // 2. Windows paths (the Mac never sees these): the same decisions on backslash paths
 var winRes = new AppState.TurnResult { TurnId = "t", Open = @"C:\Users\a\Turtle\site\index.html", OpenKind = "file" };
 Check(Presenter.OpenLabel(winRes) == "Open index.html", "OpenLabel on a Windows path");
@@ -322,8 +341,9 @@ SnapshotsTests.Run(Check, root);
 SafetyTests.Run(Check, root);
 SettingsTests.Run(Check, root);
 SetupTests.Run(Check, root);
+MeshTests.Run(Check, root);
 
-Console.WriteLine($"TurtleCore tests: {pass} passed, {fail} failed ({n} parity cases)");
+Console.WriteLine($"TurtleCore tests: {pass} passed, {fail} failed ({n} parity cases, {mn} mesh parity cases)");
 return fail == 0 ? 0 : 1;
 
 static string FindRoot()
