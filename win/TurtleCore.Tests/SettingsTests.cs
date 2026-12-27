@@ -267,13 +267,18 @@ static class SettingsTests
                 ? (Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "WindowsPowerShell", "v1.0", "powershell.exe"),
                    new List<string> { "-NoProfile", "-EncodedCommand", Convert.ToBase64String(System.Text.Encoding.Unicode.GetBytes(ps)) })
                 : ("/bin/sh", new List<string> { "-c", $"sleep 300 & echo $! > '{pidFile}'; echo \"pid $!\"; wait" });
-            var run = Task.Run(() => Toolkit.Exec(prog, args, env, Path.GetTempPath(), TimeSpan.FromSeconds(60), null, cts.Token,
+            var run = Task.Run(() => Toolkit.Exec(prog, args, env, Path.GetTempPath(), TimeSpan.FromSeconds(120), null, cts.Token,
                 line => { if (line.StartsWith("pid ", StringComparison.Ordinal)) childPid = line[4..].Trim(); }, killTree: tree));
             bool got = SpinWait.SpinUntil(() =>
             {
-                if (childPid == null && File.Exists(pidFile)) { var t = File.ReadAllText(pidFile).Trim(); if (t.Length > 0) childPid = t; }
-                return childPid != null;
-            }, 30_000);
+                // a read can race PowerShell's write (sharing violation): try again on the next spin; a cold
+                // PowerShell on a busy runner took over 30 s to write the pid (CI 52079547907, 52087150106)
+                if (childPid == null && File.Exists(pidFile))
+                    try { var t = File.ReadAllText(pidFile).Trim(); if (t.Length > 0) childPid = t; } catch (IOException) { }
+                return childPid != null || run.IsCompleted;
+            }, 90_000);
+            if (!got && run.IsCompleted) childPid = $"command ended first: {run.Result}";
+            got = got && childPid != null && int.TryParse(childPid, out _);
             try { File.Delete(pidFile); } catch (IOException) { }
             cts.Cancel();
             run.Wait(15_000);
