@@ -430,6 +430,18 @@ def _explicit_for(sddl: str, sid: str) -> bool:
     return any(_explicit(a) and _sid(a) == sid for a in ACE.findall(sddl or ""))
 
 
+def same_acl(before: str, now: str) -> bool:
+    """The same access: identical entries in the same order and the same protection ('P'), only the 'AI' header flag
+    (auto-inherited bookkeeping, which Windows sets on every write through the security API) may differ. CI run
+    52043172071: HKCU AppDataLow went 'D:' -> 'D:AI' after its own entry was removed, nothing else changed."""
+    if before == now:
+        return True
+    hb, hn = (before or "").split("(", 1)[0], (now or "").split("(", 1)[0]
+    if ACE.findall(before or "") != ACE.findall(now or ""):
+        return False
+    return hb.replace("AI", "") == hn.replace("AI", "")
+
+
 def acl_diff(before: str, now: str) -> str:
     """How two SDDL lists differ, without anything personal (account SIDs shown as <account>): the head flags and the
     entries only in one of them. For the report and the CI log, so a difference can be read, not guessed."""
@@ -472,7 +484,7 @@ def restore_selfcheck(j: dict, turns_sid: str) -> tuple[list[str], list[str]]:
         except OSError as e:
             problems.append(f"a private place: {e}")
             continue
-        if (dacl, label) == (dacl0, label0):
+        if same_acl(dacl0, dacl) and label == label0:
             continue
         changed.append(ent)
         partial = False
@@ -498,8 +510,8 @@ def restore_selfcheck(j: dict, turns_sid: str) -> tuple[list[str], list[str]]:
     for path, dacl0, label0 in changed:
         try:
             now = (wj._dacl_sddl(str(path))[0], wj.label_of(path))
-            if now != (dacl0, label0):
-                acl = now[0] != dacl0
+            if not (same_acl(dacl0, now[0]) and now[1] == label0):
+                acl = not same_acl(dacl0, now[0])
                 diff = acl_diff(dacl0, now[0]) if acl else acl_diff(label0, now[1])
                 problems.append(f"a private place could not be put back exactly as it was "
                                 f"({'access list' if acl else 'label'}: {diff})")
@@ -508,10 +520,10 @@ def restore_selfcheck(j: dict, turns_sid: str) -> tuple[list[str], list[str]]:
     reg0 = j.get("reg_before")
     if isinstance(reg0, str) and not _explicit_for(reg0, turns_sid) and j.get("reg_key"):
         try:
-            if wj._dacl_sddl(j["reg_key"], wj.REGISTRY_KEY)[0] != reg0:
+            if not same_acl(reg0, wj._dacl_sddl(j["reg_key"], wj.REGISTRY_KEY)[0]):
                 wj.remove_aces(j["reg_key"], turns_sid, objtype=wj.REGISTRY_KEY)
                 now_r = wj._dacl_sddl(j["reg_key"], wj.REGISTRY_KEY)[0]
-                if now_r != reg0:
+                if not same_acl(reg0, now_r):
                     problems.append("the registry's AppDataLow could not be put back exactly as it was ("
                                     + acl_diff(reg0, now_r) + ")")
         except OSError as e:

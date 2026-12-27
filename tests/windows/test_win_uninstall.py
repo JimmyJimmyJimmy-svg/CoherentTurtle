@@ -47,6 +47,14 @@ OTHER = "S-1-9-100-200-300-400"
 
 
 class Plan(unittest.TestCase):
+    def test_same_acl_only_ignores_the_ai_flag(self):
+        # CI run 52043172071: Windows sets AI on a write; the entries and the protection flag still decide
+        e = "(A;OICI;FA;;;SY)(A;OICIID;FA;;;BA)"
+        self.assertTrue(U.same_acl("D:" + e, "D:AI" + e))
+        self.assertFalse(U.same_acl("D:" + e, "D:PAI" + e))                       # protection changed
+        self.assertFalse(U.same_acl("D:" + e, "D:AI" + e + f"(D;OICI;FA;;;{TURNS})"))  # an entry more
+        self.assertFalse(U.same_acl("D:(A;;FA;;;SY)(A;;FR;;;BA)", "D:(A;;FR;;;BA)(A;;FA;;;SY)"))  # order counts
+
     def test_given_folder_entries(self):
         sddl = (f"D:AI(A;OICI;0x1301bf;;;{MINE})(D;OICI;FA;;;{TURNS})(A;OICIID;FA;;;SY)"
                 f"(A;OICIID;FA;;;BA)(A;OICIID;FA;;;S-1-5-21-1-2-3-1001)")
