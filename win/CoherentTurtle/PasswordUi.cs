@@ -9,7 +9,7 @@ using TurtleCore;
 namespace CoherentTurtle;
 
 /// The snapshot password (Mac PasswordControls, PasswordSettingsSection and DNASecretSheet): shown in Settings right
-/// under the turtle's name (owner 2026-12-25) and in Snapshots. Set, change or remove it; type it to restore a
+/// under the turtle's name (owner 2026-12-25), with Snapshots right below it (owner 2026-12-27). Set, change or remove it; type it to restore a
 /// protected snapshot. Setting and changing it first show the toolkit's severe warning and need its sentence typed
 /// exactly. There is no skip and nothing is remembered: the password goes to the toolkit on stdin only.
 internal static class PasswordUi
@@ -26,12 +26,9 @@ internal static class PasswordUi
         return b;
     }
 
-    /// The Settings section (signature shared with the Settings unit): the password's state, its buttons, the note, and
-    /// a way to Snapshots, where the password is used.
-    public static UIElement Section(AppModel m) => Section(m, inSnapshots: false);
-
-    /// The password's state and its buttons (Set / Change / Remove). Updates itself in place while it is on screen.
-    public static UIElement Section(AppModel m, bool inSnapshots)
+    /// The Settings section: the password's state, its buttons (Set / Change / Remove) and the note. Snapshots, where
+    /// the password is used, is the next section (no link: Mac 0.2.2). Updates itself in place while it is on screen.
+    public static UIElement Section(AppModel m)
     {
         var state = new TextBlock { FontSize = 13, TextWrapping = TextWrapping.Wrap };
         AutomationProperties.SetAutomationId(state, "password-state");
@@ -52,16 +49,7 @@ internal static class PasswordUi
         s.Children.Add(stateRow);
         s.Children.Add(buttons);
         s.Children.Add(note);
-        if (!inSnapshots)
-        {
-            var open = new HyperlinkButton { Content = "Open Snapshots", FontSize = 12, Padding = new Thickness(0) };
-            AutomationProperties.SetName(open, "Open Snapshots");
-            AutomationProperties.SetAutomationId(open, "password-open-snapshots");
-            ToolTipService.SetToolTip(open, "The password locks snapshots and copies for another PC");
-            open.Click += (_, _) => m.ShowSnapshots();
-            s.Children.Add(open);
-        }
-        AutomationProperties.SetAutomationId(s, inSnapshots ? "password-section-snapshots" : "password-section");
+        AutomationProperties.SetAutomationId(s, "password-section");
         AutomationProperties.SetName(s, "Password");
 
         void Update()

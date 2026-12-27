@@ -163,6 +163,11 @@ string Last() => string.Join(" ", m.Toolkit.Ran[^1].Args);
 Check(m.TurtleName == "Shelly" && m.Mood == Mood.NeedsYou, $"sample: name and mood ({m.TurtleName} {m.Mood})");
 Check(m.ArtifactsNew == 2, $"sample: 2 new artifacts ({m.ArtifactsNew})");
 Check(Presenter.SafetySpoken(m.State!.SafetyInfo) == "Safety, 2 alerts", "sample: Safety button's spoken name");
+Check(Presenter.SafetyAlertLine(m.State!.SafetyInfo) == "2 safety alerts: A helper changed 40 files nobody asked for in the last day."
+      && m.WindowSafetyHealth() == SafetyHealth.Fine, "sample: the window's safety line (Open), checks on time");
+m.State.SafetyInfo!.Late = true;
+Check(m.WindowSafetyHealth() == SafetyHealth.Late, "sample: checks late -> the window's line says they stopped (Run Checks Now)");
+m.State.SafetyInfo.Late = false;
 m.TogglePause().Wait();
 Check(Last() == "turtle pause" && m.State.Paused == true, "Pause runs `turtle pause`");
 m.TogglePause().Wait();

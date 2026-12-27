@@ -33,13 +33,13 @@ internal sealed partial class TurtleWindow
     bool setupDetailsOpen;
     bool settingSetupName;
 
-    /// RenderNow's not-set-up branch: setup takes the place of Now; the header's places and the tabs wait.
+    /// RenderNow's not-set-up branch: setup takes the place of Now; the mesh and safety lines and the tabs wait.
     void RenderSetup()
     {
         BuildSetup();
-        // the header's places, the tabs and the footer (Pause, Folder, More act on a turtle not made yet) wait for setup;
+        // the mesh and safety lines, the tabs and the footer (Pause, Folder, More act on a turtle not made yet) wait for setup;
         // Quit is on the steps that need it
-        foreach (var e in new UIElement[] { placesRow, dynamicTop, tabs, nowAll, moodPill, footer }) e.Visibility = Visibility.Collapsed;
+        foreach (var e in new UIElement[] { dynamicTop, tabs, nowAll, moodPill, footer }) e.Visibility = Visibility.Collapsed;
         setupRoot!.Visibility = Visibility.Visible;
         RenderSetupParts();
     }
@@ -113,7 +113,7 @@ internal sealed partial class TurtleWindow
         if (m.NeedsSetup) { RenderSetupParts(); return; }
         // setup is over: the turtle's own window comes back, the task box ready for the first task
         setupRoot.Visibility = Visibility.Collapsed;
-        foreach (var e in new UIElement[] { placesRow, dynamicTop, moodPill, footer }) e.Visibility = Visibility.Visible;
+        foreach (var e in new UIElement[] { dynamicTop, moodPill, footer }) e.Visibility = Visibility.Visible;
         lastKey = "";
         Render();
         if (Shown) FitSize();

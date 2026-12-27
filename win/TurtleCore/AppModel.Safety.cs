@@ -20,6 +20,8 @@ public sealed partial class AppModel
     /// A line under the status: what the last action did, or its error (red).
     public string? SafetyNote { get; private set; }
     public bool SafetyNoteIsError { get; private set; }
+    /// The note is what Run Checks Now did (the Turtle window's stopped line shows only that one).
+    public bool SafetyNoteFromCheck { get; private set; }
     /// What is running: an alert id, "all", "check", "release" (every safety button waits meanwhile).
     public string? SafetyBusy { get; private set; }
     /// What was done on a card (a pause): the card says it and keeps only Dismiss.
@@ -44,11 +46,21 @@ public sealed partial class AppModel
     public SafetyHealth SafetyHealthNow(DateTimeOffset? now = null) =>
         SafetyRules.Health(ShownSafety, State != null && StateError == null, safetyAppStarted, now ?? DateTimeOffset.UtcNow);
 
-    void SafetyDone(string? note, bool error = false)
+    /// How the checks are doing for the Turtle window's safety line: from app-state's short form, read on every poll
+    /// (the whole object is read only while Settings shows, so it can be old when Settings is closed).
+    public SafetyHealth WindowSafetyHealth(DateTimeOffset? now = null) =>
+        SafetyRules.Health(SafetyDetail.FromBasic(State?.SafetyInfo), State != null && StateError == null, safetyAppStarted, now ?? DateTimeOffset.UtcNow);
+
+    void SafetyDone(string? note, bool error = false, bool check = false)
     {
         SafetyNote = note;
         SafetyNoteIsError = error;
+        SafetyNoteFromCheck = check;
     }
+
+    /// Settings opens Safety again: the whole object read last time may be old (nothing reads it while Settings is
+    /// closed), so it is not shown; app-state's short form stands in until the new read lands.
+    public void ForgetSafetyDetail() => SafetyDetail = null;
 
     /// Reads the whole safety object (force: now, else at most every 30 s); the header's count follows it.
     public Task LoadSafety(bool force = false)
@@ -180,8 +192,8 @@ public sealed partial class AppModel
     {
         if (SafetyBusy != null) return;
         var (_, e) = await SafetyRun(SafetyRules.CheckArgs, "check", 180);
-        if (e != null) { SafetyDone($"The checks didn't run: {e}", true); SafetyFire(); return; }
-        SafetyDone("The safety checks ran just now.");
+        if (e != null) { SafetyDone($"The checks didn't run: {e}", true, check: true); SafetyFire(); return; }
+        SafetyDone("The safety checks ran just now.", check: true);
         SafetyFire();
         await RefreshSafety();
     }

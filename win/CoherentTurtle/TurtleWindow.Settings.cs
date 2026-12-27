@@ -5,8 +5,9 @@ using TurtleCore;
 
 namespace CoherentTurtle;
 
-/// What Settings opens on (Choose a Model... in the status card, Open Settings... under a loop that needed a folder).
-internal enum SettingsFocus { None, ChooseModel, Folders, Password }
+/// What Settings opens on (Choose a Model... in the status card, Open Settings... under a loop that needed a folder,
+/// Open on the window's safety line: Safety; a snapshot pointed at: Snapshots).
+internal enum SettingsFocus { None, ChooseModel, Folders, Password, Snapshots, Safety }
 
 /// Settings (Mac SettingsView in Views.swift + ModelSettings.swift): its own window, like Watch. W6b-2b unit: Settings.
 internal sealed partial class TurtleWindow
@@ -14,7 +15,7 @@ internal sealed partial class TurtleWindow
     SettingsWindow? settings;
 
     /// Opens Settings (the one Settings window), on the model choice, the folders or the password when asked.
-    void OpenSettings(SettingsFocus focus)
+    internal void OpenSettings(SettingsFocus focus)
     {
         if (settings == null)
         {

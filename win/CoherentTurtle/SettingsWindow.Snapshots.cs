@@ -6,36 +6,33 @@ using TurtleCore;
 
 namespace CoherentTurtle;
 
-/// Snapshots (and the password), shown in the Turtle window in place of Now (Mac SnapshotViews.swift SnapshotsView,
-/// SnapshotRow). The list, Take a snapshot now, Restore (asked first; an older snapshot asked again; a protected one
-/// asks for the password), what was held back after a move, the password, and the other-PC controls, which say they
-/// come in a later Windows test build (W8). Its questions are dialogs inside this window, like the Mac's sheets.
-internal sealed partial class TurtleWindow
+/// Snapshots, a section of Settings right under the password (owner 2026-12-27: not a place in the Turtle window; Mac
+/// 0.2.2 SnapshotsView(embedded: true)). The list, Take a snapshot now, Restore (asked first; an older snapshot asked
+/// again; a protected one asks for the password), what was held back after a move, and the other-PC controls, which
+/// say they come in a later Windows test build (W8). The password is the section above. Its questions are dialogs in
+/// the Settings window. Rebuilt only when what it shows changes (SnapKey).
+internal sealed partial class SettingsWindow
 {
-    bool snapHooked;
     string snapKey = "";
 
-    /// What this place shows besides app-state (the window redraws only when its key changes: these are added here).
-    string SnapKey() => System.Text.Json.JsonSerializer.Serialize(new
+    /// What this section shows (it is rebuilt only when this changes).
+    string SnapKey(string name) => System.Text.Json.JsonSerializer.Serialize(new
     {
-        d = m.Dna, m.DnaNote, m.DnaNoteIsError, m.DnaBusy, m.DnaHighlight,
+        d = m.Dna, m.DnaNote, m.DnaNoteIsError, m.DnaBusy, m.DnaHighlight, name,
+        minute = DateTime.UtcNow.ToString("yyyyMMddHHmm"),           // "12 min ago" moves on
     });
 
-    void HookSnapshots()
+    /// Draws the Snapshots section again when what it shows changed.
+    void RenderSnapshots(string name)
     {
-        if (snapHooked) return;
-        snapHooked = true;
-        // after the window's own redraw (queued first): draw again only if something this place shows changed
-        m.Changed += () => DispatcherQueue.TryEnqueue(() =>
-        {
-            if (m.SnapshotsShown && !m.SafetyShown && SnapKey() != snapKey) { lastKey = ""; Render(); }
-        });
+        var key = SnapKey(name);
+        if (key == snapKey) return;
+        snapKey = key;
+        Rebuild(snapshotsBody, () => SnapshotsPart(name));
     }
 
-    UIElement SnapshotsPlace(string name)
+    UIElement SnapshotsPart(string name)
     {
-        HookSnapshots();
-        snapKey = SnapKey();
         var dna = m.Dna;
         var now = DateTimeOffset.UtcNow;
         bool busy = m.DnaBusy != null;
@@ -43,25 +40,17 @@ internal sealed partial class TurtleWindow
 
         var take = Btn(DnaWords.TakeNow, "snapshot-take", () => _ = m.DnaTakeSnapshot());
         take.IsEnabled = !busy && !noOrg;
-        var back = Btn($"Back to {name}", "back", m.CloseSnapshots);
-        var top = new Grid();
-        top.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        top.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        var title = Text(DnaWords.Title, 16, bold: true);
-        title.VerticalAlignment = VerticalAlignment.Center;
-        top.Children.Add(title);
-        var buttons = Row(6, take, back);
-        Grid.SetColumn(buttons, 1);
-        top.Children.Add(buttons);
+        take.HorizontalAlignment = HorizontalAlignment.Left;
 
-        var p = Stack(10, top, Text(DnaWords.About, 12, secondary: true));
+        // the section's heading says "Snapshots": here what they are, then Take a snapshot now
+        var p = Stack(10, Text(DnaWords.About, 12, secondary: true), take);
         AutomationProperties.SetAutomationId(p, "snapshots-place");
         AutomationProperties.SetName(p, DnaWords.Title);
 
         if (dna?.Moved == true)
         {
             p.Children.Add(Card(Stack(6, Text(DnaWords.MovedBanner, 13),
-                Btn(DnaWords.DidNotMove, "dna-unmove", () => m.Say(DnaWords.UnmoveLater))), "SystemFillColorCautionBrush", "dna-moved"));
+                Btn(DnaWords.DidNotMove, "dna-unmove", () => m.DnaSay(DnaWords.UnmoveLater))), "SystemFillColorCautionBrush", "dna-moved"));
         }
 
         // what is happening, or the last result (the Mac's note line)
@@ -120,14 +109,11 @@ internal sealed partial class TurtleWindow
         }
         p.Children.Add(list);
 
-        // the password (the same section Settings shows right under the turtle's name)
-        p.Children.Add(Stack(6, Caption("Password"), PasswordUi.Section(m, inSnapshots: true)));
-
-        // another PC: the controls are here, and say they come in a later Windows test build (W8)
+        // another PC: the controls are here, and say (in this section's note) they come in a later Windows test build (W8)
         var other = Stack(6, Caption(DnaWords.OtherPc), Text(DnaWords.CopyLocked, 12, secondary: true),
-            Row(6, Btn(DnaWords.SaveCopy, "dna-save-copy", () => m.Say(DnaWords.OtherPcLater)),
-                   Btn(DnaWords.Move, "dna-move", () => m.Say(DnaWords.OtherPcLater))),
-            Btn(DnaWords.BringTitle, "dna-bring", () => m.Say(DnaWords.OtherPcLater)));
+            Row(6, Btn(DnaWords.SaveCopy, "dna-save-copy", () => m.DnaSay(DnaWords.OtherPcLater)),
+                   Btn(DnaWords.Move, "dna-move", () => m.DnaSay(DnaWords.OtherPcLater))),
+            Btn(DnaWords.BringTitle, "dna-bring", () => m.DnaSay(DnaWords.OtherPcLater)));
         AutomationProperties.SetAutomationId(other, "dna-other-pc");
         AutomationProperties.SetName(other, DnaWords.OtherPc);
         p.Children.Add(other);

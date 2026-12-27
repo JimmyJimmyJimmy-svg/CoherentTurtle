@@ -39,20 +39,19 @@ public sealed partial class AppModel
         Fire();
     }
 
-    /// The Turtle window on Snapshots; highlight: a snapshot to point at (from a safety alert).
+    /// Settings scrolled to Snapshots (owner 2026-12-27: no Snapshots place in the Turtle window); highlight: a
+    /// snapshot to point at (from a safety alert).
     public void ShowSnapshots(string? highlight = null)
     {
         DnaHighlight = highlight;
-        SafetyShown = false;
-        SnapshotsShown = true;
-        ShowWindowRequested?.Invoke();
+        SettingsRequested?.Invoke(SettingsPlace.Snapshots);
         Fire();
     }
 
-    /// Back to the tabs ("Done" on the Mac).
+    /// Settings closed: the pointed-at snapshot is no longer marked.
     public void CloseSnapshots()
     {
-        SnapshotsShown = false;
+        if (DnaHighlight == null) return;
         DnaHighlight = null;
         Fire();
     }

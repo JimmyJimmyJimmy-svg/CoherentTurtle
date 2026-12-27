@@ -320,11 +320,15 @@ static class SnapshotsTests
         slow.Hold = false;
         W(t2);
 
-        // the window's place: Show/Close and the highlight from a safety alert
+        // Snapshots live in Settings (owner 2026-12-27): Show asks for Settings at Snapshots, with the highlight
+        var asked = new List<SettingsPlace>();
+        m.SettingsRequested += asked.Add;
         m.ShowSnapshots("000003-20261226T120000Z");
-        check(m.SnapshotsShown && !m.SafetyShown && m.DnaHighlight == "000003-20261226T120000Z", "show snapshots with a highlight");
+        check(asked.SequenceEqual(new[] { SettingsPlace.Snapshots }) && m.DnaHighlight == "000003-20261226T120000Z", "show snapshots: Settings at Snapshots, with a highlight");
+        m.ShowSafety();
+        check(asked.SequenceEqual(new[] { SettingsPlace.Snapshots, SettingsPlace.Safety }), "show safety: Settings at Safety");
         m.CloseSnapshots();
-        check(!m.SnapshotsShown && m.DnaHighlight == null, "close snapshots clears the highlight");
+        check(m.DnaHighlight == null, "Settings closed clears the highlight");
 
         // the toolkit's sentence in the sample is the toolkit's own (core/turtle/dna.py SENTENCE)
         var dnaPy = Path.Combine(root, "core", "turtle", "dna.py");

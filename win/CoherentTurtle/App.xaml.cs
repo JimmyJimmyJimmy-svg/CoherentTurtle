@@ -78,6 +78,7 @@ public partial class App : Application
         {
             model = AppModel.Sample(sample, Arg("--record"));
             model.LoadSampleSnapshots(sample);         // W6b-2b snapshots: the sample's snapshots, keys in memory
+            model.UseSampleSafety(File.ReadAllText(sample));    // Settings > Safety: the sample's `sample_safety`
             if (Has("--setup")) model.UseSetupSample(File.ReadAllText(sample));    // W6b-2b setup
         }
         else
@@ -99,6 +100,8 @@ public partial class App : Application
         tray.OpenTitle = () => $"Open {model.TurtleName}";
         model.QuitRequested += Quit;
         model.ShowWindowRequested += () => window.ShowPanel();
+        // Snapshots and Safety live in Settings (owner 2026-12-27): the window's safety line and alerts open it there
+        model.SettingsRequested += p => window.OpenSettings(p == SettingsPlace.Safety ? SettingsFocus.Safety : SettingsFocus.Snapshots);
         model.Changed += RefreshTray;
         RefreshTray();
 

@@ -39,8 +39,8 @@ WHAT TO KNOW ABOUT SAFETY ON WINDOWS
 ------------------------------------
 Turtle runs each task closed off: a task can change only its own folder and the folders you add, and cannot read your
 Documents, Desktop, Downloads, browsers, mail, the passwords Windows saves for you, or Turtle's own keys. On Windows
-this test build has these limits, which we tell you about plainly rather than hide. Turtle shows the same words when
-you click "Safety", under "What tasks can reach on Windows".
+this test build has these limits, which we tell you about plainly rather than hide. Turtle shows the same words in
+Settings > Safety, under "What tasks can reach on Windows".
 
 - Tasks can read your Windows user settings, as tasks on a Mac can read your shell settings: your environment
   variables (also keys set with setx), the lists of files and folders you opened recently, and settings other

@@ -6,53 +6,64 @@ using TurtleCore;
 
 namespace CoherentTurtle;
 
-/// Safety, shown in the Turtle window in place of Now (Mac SafetyViews.swift SafetyView, SafetyAlertCard,
-/// SafeModeSection, SafetyStoppedBanner). W6b-2b unit: Safety actions. The rules and words are TurtleCore Safety.cs;
-/// the commands AppModel.Safety.cs. Questions (Put back, Clear safe mode) are asked inside the card, in this window.
-internal sealed partial class TurtleWindow
+/// Safety, a section of Settings under Snapshots (owner 2026-12-27: not a place in the Turtle window; Mac 0.2.2
+/// SafetyView(embedded: true)): how the checks are doing (Run Checks Now when they stopped), the alerts and their
+/// actions, safe mode, recent changes, work nobody asked for, and what tasks can reach on Windows. The Turtle window
+/// keeps one line only when the checks stopped or found something (TurtleWindow.RenderSafetyLine). The rules and words
+/// are TurtleCore Safety.cs; the commands AppModel.Safety.cs. Questions (Put back, Clear safe mode) are asked inside
+/// the card. Read when Settings opens, then at most every 30 s while it shows; rebuilt only when what it shows changes.
+internal sealed partial class SettingsWindow
 {
-    bool safetyHooked, safetyOpen;
     /// the alert whose Put back waits for the yes; the helper whose safe mode waits for the yes ("all" for every one)
     string? putBackAsk, clearTaintAsk;
+    string safetyKey = "";
 
-    /// Redraw the Safety place now (its own state is not part of the window's redraw key).
+    /// Settings just opened: forget open questions and read everything again.
+    void OpenSafety()
+    {
+        putBackAsk = clearTaintAsk = null;
+        safetyKey = "";
+        m.ForgetSafetyDetail();       // no old alert list while the new one is read: app-state's short form meanwhile
+        _ = m.LoadSafety(force: true);
+        _ = m.LoadSafeMode(force: true);
+    }
+
+    /// Redraw the Safety section now (its open questions are not part of the model).
     void SafetyRedraw()
     {
-        lastKey = "";
+        safetyKey = "";
         Render();
     }
 
-    UIElement SafetyPlace(string name)
+    /// Draws the Safety section again when what it shows changed (a read that brings nothing new redraws nothing).
+    void RenderSafety(string name)
     {
-        if (!safetyHooked)
+        _ = m.LoadSafety();       // at most every 30 s while Settings shows
+        _ = m.LoadSafeMode();
+        var key = System.Text.Json.JsonSerializer.Serialize(new
         {
-            safetyHooked = true;
-            m.SafetyChanged += () => DispatcherQueue.TryEnqueue(() => { if (m.SafetyShown) SafetyRedraw(); });
-            // closing the place forgets its open questions; opening it again reads everything again
-            m.Changed += () => { if (!m.SafetyShown) safetyOpen = false; };
-            m.UseSampleSafety(Environment.GetCommandLineArgs());
-        }
-        if (!safetyOpen)
-        {
-            safetyOpen = true;
-            putBackAsk = clearTaintAsk = null;
-            _ = m.LoadSafety(force: true);
-            _ = m.LoadSafeMode(force: true);
-        }
-        else
-        {
-            _ = m.LoadSafety();       // at most every 30 s while it shows
-            _ = m.LoadSafeMode();
-        }
+            name, shown = m.ShownSafety, health = m.SafetyHealthNow().ToString(), m.SafetyNote, m.SafetyNoteIsError, m.SafetyBusy,
+            acted = m.SafetyActed.OrderBy(k => k.Key, StringComparer.Ordinal).Select(k => k.Key + "=" + k.Value).ToList(), m.SafetyPaused,
+            safeMode = m.SafeModeRows?.Select(r => r.Member + "=" + r.Reason).ToList(), m.SafeModeUnreadable, m.SafeModeProblem,
+            m.SafeModeBusy, held = m.SafeModeHeld, putBackAsk, clearTaintAsk,
+            minute = DateTime.UtcNow.ToString("yyyyMMddHHmm"),
+        });
+        if (key == safetyKey) return;
+        safetyKey = key;
+        Rebuild(safetyBody, () => SafetyPart(name));
+    }
 
+    UIElement SafetyPart(string name)
+    {
         var now = DateTimeOffset.UtcNow;
         var sf = m.ShownSafety;
         var health = m.SafetyHealthNow(now);
         var p = Stack(10);
         AutomationProperties.SetAutomationId(p, "safety-place");
+        AutomationProperties.SetName(p, "Safety");
 
-        // top: the title and how the checks are doing
-        p.Children.Add(Stack(2, Text("Safety", 16, bold: true), Text(SafetyRules.StatusLine(sf, health, now), 12, secondary: true, id: "safety-status")));
+        // top: how the checks are doing (the section's heading says "Safety")
+        p.Children.Add(Text(SafetyRules.StatusLine(sf, health, now), 12, secondary: true, id: "safety-status"));
 
         // the checks stopped (or cannot be read): say so, and offer to run them now
         if (health == SafetyHealth.Late || health == SafetyHealth.Unreadable)
@@ -126,8 +137,6 @@ internal sealed partial class TurtleWindow
         AutomationProperties.SetName(win, SafetyWindows.Heading);
         for (int i = 0; i < SafetyWindows.All.Length; i++) win.Children.Add(Text(SafetyWindows.All[i], 12, secondary: true, id: $"safety-windows-{i}"));
         p.Children.Add(win);
-
-        p.Children.Add(Btn($"Back to {name}", "back", m.ToggleSafety));
         return p;
     }
 

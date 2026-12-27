@@ -64,6 +64,15 @@ static class SafetyTests
         s.CopyTo(basic);
         check(basic.Alerts.Count == 3 && basic.Late == false && basic.LastAt == "2026-12-24T10:00:00Z" && Presenter.SafetySpoken(basic) == "Safety, 3 alerts",
               "safety: CopyTo keeps the header's count in step");
+        // the Turtle window's one line (owner 2026-12-27; Mac SafetyAlertLine): the most serious alert, critical first
+        var wOne = new Safety { Alerts = { new Safety.Alert { Id = "x", Severity = "info", Text = "  Shelly got a folder. " } } };
+        var wTwo = new Safety { OpenTotal = 4, Alerts = { new Safety.Alert { Id = "x", Severity = "elevated", Text = "First." },
+                                                         new Safety.Alert { Id = "y", Severity = "critical", Text = "Worst." } } };
+        var wBare = new Safety { Alerts = { new Safety.Alert { Id = "z", Severity = "info" } } };
+        check(Presenter.SafetyAlertLine(null) == null && Presenter.SafetyAlertLine(new Safety()) == null
+              && Presenter.SafetyAlertLine(wOne) == "Safety alert: Shelly got a folder."
+              && Presenter.SafetyAlertLine(wTwo) == "4 safety alerts: Worst." && Presenter.SafetyAlertLine(wBare) == "Safety alert.",
+              "safety: the window's one line names the count and the most serious alert; nothing with no alerts");
         check(SafetyDetail.FromBasic(basic) is { Alerts.Count: 3, Checks.Late: false } fb && fb.Alerts[0].Action == null && SafetyDetail.FromBasic(null) == null,
               "safety: FromBasic shows the header's alerts before the place reads them");
 
@@ -254,7 +263,7 @@ static class SafetyTests
 
         // put back
         m.SafetyPutBack(alert("a3")).Wait();
-        check(m.Toolkit.Ran.Any(r => string.Join(" ", r.Args) == "turtle immune put-back a3 --json") && m.SafetyNote == "Put back: CLAUDE.md.", "model: Put back runs and says what it did");
+        check(m.Toolkit.Ran.Any(r => string.Join(" ", r.Args) == "turtle immune put-back a3 --json") && m.SafetyNote == "Put back: CLAUDE.md." && !m.SafetyNoteFromCheck, "model: Put back runs and says what it did (a note for Settings, not the window)");
 
         // That was me, Dismiss: ack; the card goes; the button's count follows
         m.SafetyAct(SafetyButton.ThatWasMe, alert("a3")).Wait();
@@ -271,7 +280,10 @@ static class SafetyTests
 
         // Run them now
         m.RunSafetyChecks().Wait();
-        check(m.Toolkit.Ran.Any(r => string.Join(" ", r.Args) == "turtle immune check --json") && m.SafetyNote == "The safety checks ran just now.", "model: Run them now");
+        check(m.Toolkit.Ran.Any(r => string.Join(" ", r.Args) == "turtle immune check --json") && m.SafetyNote == "The safety checks ran just now." && m.SafetyNoteFromCheck, "model: Run them now");
+        m.ForgetSafetyDetail();
+        check(m.SafetyDetail == null && m.ShownSafety != null, "model: Settings reopening forgets the old whole object; app-state's short form stands in");
+        m.LoadSafety(force: true).Wait();
 
         // safe mode: list, clear
         m.LoadSafeMode(force: true).Wait();

@@ -4,6 +4,9 @@ namespace TurtleCore;
 
 public enum PanelTab { Now, Loops, Artifacts }
 
+/// A Settings section another place opens Settings at.
+public enum SettingsPlace { Snapshots, Safety }
+
 /// The Abandon question: which task, its words, the message that asked for it (if typed).
 /// From: the window that asked ("panel" = the Turtle window, "watch" = Watch); only that window shows the question.
 public sealed record AbandonAsk(string Id, string Asked, string? Typed, string From = "panel");
@@ -25,8 +28,6 @@ public sealed partial class AppModel
     public string TaskText { get; set; } = "";
     public string? PendingTask { get; private set; }
     public PanelTab Tab { get; private set; } = PanelTab.Now;
-    public bool SafetyShown { get; private set; }
-    public bool SnapshotsShown { get; private set; }
     public AbandonAsk? AbandonAsk { get; private set; }
     /// The Loops tab: the list (null until read), a red line when it could not be read or a change failed, the loops
     /// whose change is on its way (their buttons wait), and the New/Edit form when open.
@@ -57,6 +58,8 @@ public sealed partial class AppModel
     public event Action? Changed;
     /// Asks the window to show itself (the Abandon question is only asked in the Turtle window).
     public event Action? ShowWindowRequested;
+    /// Asks the app to open Settings at a section (owner 2026-12-27: Snapshots and Safety live in Settings).
+    public event Action<SettingsPlace>? SettingsRequested;
     public event Action? QuitRequested;
     /// A place the Windows app does not have yet: the window says so in plain words (never a silent no-op).
     public event Action<string>? NotYet;
@@ -290,8 +293,8 @@ public sealed partial class AppModel
         if (t == PanelTab.Artifacts) _ = LoadArtifacts();
     }
 
-    public void ToggleSafety() { SafetyShown = !SafetyShown; if (SafetyShown) SnapshotsShown = false; Fire(); }
-    public void ToggleSnapshots() { SnapshotsShown = !SnapshotsShown; if (SnapshotsShown) SafetyShown = false; Fire(); }
+    /// Settings scrolled to Safety (the Turtle window's safety line: Open). Mac AppModel.showSafety.
+    public void ShowSafety() => SettingsRequested?.Invoke(SettingsPlace.Safety);
 
     void SaveConfig()
     {

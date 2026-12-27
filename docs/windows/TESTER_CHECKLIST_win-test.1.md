@@ -126,7 +126,7 @@ F1. DO: open Settings (the "..." More button at the bottom of the window > Setti
     browser, pictures, updates, Start Fresh, choosing a model file, online models) must say they come in a later
     test build, not do nothing.
     WRITE DOWN: any button that did nothing, or any wording you did not understand.
-F2. DO: click the "Safety" button under your turtle's name. SEE: under "What tasks can reach on Windows", the same
+F2. DO: open More > Settings... and scroll to the "Safety" section. SEE: under "What tasks can reach on Windows", the same
     sentences as in README-BETA, among them: "Tasks can read your Windows user settings, as tasks on a Mac can read
     your shell settings: your environment variables (also keys set with setx), the lists of files and folders you
     opened recently, and settings other programs keep there, which for a few programs include saved passwords."

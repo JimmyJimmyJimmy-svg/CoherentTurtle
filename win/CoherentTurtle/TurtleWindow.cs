@@ -20,7 +20,8 @@ using Windows.UI.Core;
 namespace CoherentTurtle;
 
 /// THE Turtle window (the Mac 0.2.0 PanelView, one surface): what a click on the tray turtle shows, and what every
-/// other opening shows. Top to bottom: the turtle's name and mood; Snapshots and Safety; the mesh; the Show switch
+/// other opening shows. Top to bottom: the turtle's name and mood; the mesh; one safety line only when the checks
+/// stopped or found something (owner 2026-12-27: Snapshots and Safety live in Settings); the Show switch
 /// (Now · Loops · Artifacts); on Now the task box (Repeat, Send), the status card (Watch, Stop Task, Abandon), the
 /// decisions waiting, what you asked and recent results; then Pause, Folder and More. Every control has a name a
 /// screen reader says and an AutomationId the UI check finds it by (win/UiCheck).
@@ -53,14 +54,14 @@ internal sealed partial class TurtleWindow : Window
     readonly TextBlock loopEditorPrompt = new() { FontSize = 12, TextWrapping = TextWrapping.Wrap };
     readonly TextBlock loopEditorNote = new() { FontSize = 12, TextWrapping = TextWrapping.Wrap };
     readonly ProgressRing loopSavingRing = new() { IsActive = true, Width = 14, Height = 14 };
-    // the Artifacts header (title, Add a file..., All · Mine · Shared with me): stays in the tree like the loop form
+    // the Artifacts header (the All / Mine / Shared with me menu, Add a file...): stays in the tree like the loop form
     readonly GroupStack artifactsHead = new() { Spacing = 8 };
-    readonly SelectorBar artifactFilter = new();
+    readonly DropDownButton artifactFilter = new();
+    readonly TextBlock artifactFilterText = new() { FontSize = 12 };
+    readonly List<RadioMenuFlyoutItem> artifactFilterItems = new();
     readonly Button addArtifact = new();
-    bool settingFilter;
     readonly Grid footer = new() { ColumnSpacing = 14 };
     readonly StackPanel headerText = new() { Spacing = 1, VerticalAlignment = VerticalAlignment.Center };
-    readonly StackPanel placesRow = new() { Orientation = Orientation.Horizontal, Spacing = 8, HorizontalAlignment = HorizontalAlignment.Right };
     readonly GroupGrid moodPill = new();
     GroupStack nowAll = new();
     readonly TextBlock flash = new() { TextWrapping = TextWrapping.Wrap, FontSize = 12 };
@@ -324,7 +325,6 @@ internal sealed partial class TurtleWindow : Window
         header.Children.Add(moodPill);
         body.Children.Add(header);
 
-        body.Children.Add(placesRow);
         body.Children.Add(dynamicTop);
         AutomationProperties.SetAutomationId(notYet, "not-yet");
         notYet.Visibility = Visibility.Collapsed;          // takes no room until it has something to say
@@ -438,7 +438,8 @@ internal sealed partial class TurtleWindow : Window
         var key = System.Text.Json.JsonSerializer.Serialize(new
         {
             s = m.State == null ? "" : System.Text.Json.JsonSerializer.Serialize(m.State),
-            m.Error, m.Busy, m.SendFailed, m.PendingTask, tab = m.Tab.ToString(), m.SafetyShown, m.SnapshotsShown,
+            m.Error, m.Busy, m.SendFailed, m.PendingTask, tab = m.Tab.ToString(),
+            health = m.WindowSafetyHealth().ToString(), m.SafetyBusy, m.SafetyNote, m.SafetyNoteIsError, m.SafetyNoteFromCheck,
             open = string.Join(",", openDetails), seen = m.Config.ArtifactsSeen,
             loops = m.Loops == null ? null : System.Text.Json.JsonSerializer.Serialize(m.Loops), m.LoopsNote,
             busyLoops = string.Join(",", m.LoopsBusy), draft = m.LoopDraft == null ? 0 : m.LoopDraft.GetHashCode(), m.LoopSaving,
@@ -455,7 +456,7 @@ internal sealed partial class TurtleWindow : Window
             var focused = Content?.XamlRoot is XamlRoot xr ? FocusManager.GetFocusedElement(xr) as FrameworkElement : null;
             var focusId = focused != null ? AutomationProperties.GetAutomationId(focused) : null;
             RenderHeader(name);
-            RenderPlaces();
+            RenderTop();
             RenderTabs();
             RenderNow(name);
             RenderPlace(name);
@@ -541,61 +542,79 @@ internal sealed partial class TurtleWindow : Window
         AutomationProperties.SetAutomationId(moodPill, "mood");
     }
 
-    void RenderPlaces()
+    void RenderTop()
     {
-        placesRow.Children.Clear();
-        var name = m.TurtleName;
-        // Snapshots (and the password) and Safety, in words, right under the name (owner 2026-12-25)
-        var snap = new Button { Content = Row(4, new FontIcon { Glyph = "", FontSize = 13 }, Text("Snapshots", 13)), Padding = new Thickness(10, 4, 10, 5) };
-        AutomationProperties.SetName(snap, "Snapshots");
-        AutomationProperties.SetAutomationId(snap, "snapshots");
-        ToolTipService.SetToolTip(snap, m.SnapshotsShown ? $"Back to {name}" : "Snapshots and the password");
-        snap.Click += (_, _) => m.ToggleSnapshots();
-        placesRow.Children.Add(snap);
-
-        var badge = Presenter.SafetyBadge(m.State?.SafetyInfo);
-        var late = m.State?.SafetyInfo?.Late == true;
-        var safetyContent = Row(4, new FontIcon
-        {
-            Glyph = badge != null || late ? "" : "",
-            FontSize = 13,
-            Foreground = badge is { Critical: true } || late ? Res("SystemFillColorCriticalBrush")
-                : badge != null ? Res("SystemFillColorCautionBrush") : Res("SystemFillColorSuccessBrush"),
-        }, Text("Safety", 13));
-        if (badge is { } b)
-        {
-            safetyContent.Children.Add(new Border
-            {
-                Background = Res(b.Critical ? "SystemFillColorCriticalBrush" : "SystemFillColorCautionBrush"),
-                CornerRadius = new CornerRadius(8), Padding = new Thickness(5, 0, 5, 1),
-                Child = new TextBlock { Text = b.Count.ToString(), FontSize = 11, FontWeight = FontWeights.Bold, Foreground = new SolidColorBrush(Colors.White) },
-            });
-        }
-        var safety = new Button { Content = safetyContent, Padding = new Thickness(10, 4, 10, 5) };
-        AutomationProperties.SetName(safety, Presenter.SafetySpoken(m.State?.SafetyInfo));
-        AutomationProperties.SetAutomationId(safety, "safety");
-        ToolTipService.SetToolTip(safety, m.SafetyShown ? $"Back to {name}" : "Safety");
-        safety.Click += (_, _) => m.ToggleSafety();
-        placesRow.Children.Add(safety);
-
         // the mesh (turtle-net on Windows is stage W7; the window does not say stage names): the control is where the Mac has it, and says so when used
         var mesh = Btn("Mesh", "mesh", () => m.Say("Connecting your turtles (the mesh) comes in a later Windows test build."),
                        help: "Turtle mesh");
         dynamicTop.Children.Clear();
         dynamicTop.Children.Add(Row(8, mesh));
-        if (late && !m.SafetyShown)
+        if (RenderSafetyLine() is UIElement line) dynamicTop.Children.Add(line);
+    }
+
+    /// Safety in this window (owner 2026-12-27; Mac SafetyAlertLine): nothing while all is fine. When the checks
+    /// stopped (or cannot be read): one sentence and Run Checks Now. When they found something: one sentence (how many,
+    /// and the most serious) and Open, which opens Settings at Safety, where every alert and its actions are.
+    UIElement? RenderSafetyLine()
+    {
+        var health = m.WindowSafetyHealth();
+        var alert = Presenter.SafetyAlertLine(m.State?.SafetyInfo);
+        bool stopped = health is SafetyHealth.Late or SafetyHealth.Unreadable;
+        if (!stopped && alert == null) return null;
+        var box = Stack(6);
+        AutomationProperties.SetAutomationId(box, "safety-line");
+        AutomationProperties.SetName(box, "Safety");
+
+        Grid Line(string glyph, string brush, TextBlock words, Button action)
         {
-            var line = Text("Safety checks stopped", 12);
-            line.Foreground = Res("SystemFillColorCriticalBrush");
-            dynamicTop.Children.Add(line);
+            var g = new Grid { ColumnSpacing = 8 };
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            var icon = new FontIcon { Glyph = glyph, FontSize = 14, Foreground = Res(brush), VerticalAlignment = VerticalAlignment.Center };
+            AutomationProperties.SetAccessibilityView(icon, AccessibilityView.Raw);
+            g.Children.Add(icon);
+            words.VerticalAlignment = VerticalAlignment.Center;
+            Grid.SetColumn(words, 1);
+            g.Children.Add(words);
+            action.VerticalAlignment = VerticalAlignment.Center;
+            Grid.SetColumn(action, 2);
+            g.Children.Add(action);
+            return g;
         }
+
+        if (stopped)
+        {
+            var said = Text(health == SafetyHealth.Late ? SafetyWords.Stopped : SafetyWords.Unreadable, 13, id: "safety-line-stopped");
+            var run = Btn(SafetyWords.RunNow, "safety-line-run", async () => await m.RunSafetyChecks(), help: SafetyWords.Help);
+            run.IsEnabled = m.SafetyBusy == null;
+            box.Children.Add(Line("\uE7BA", "SystemFillColorCriticalBrush", said, run));
+            // what Run Checks Now did (it ran but the checks still look stopped, or it failed: red); notes from the
+            // actions in Settings stay there
+            if (m.SafetyNoteFromCheck && m.SafetyNote is string note && m.SafetyBusy == null)
+            {
+                var t = Text(note, 12, secondary: !m.SafetyNoteIsError, id: "safety-line-note");
+                if (m.SafetyNoteIsError) t.Foreground = Res("SystemFillColorCriticalBrush");
+                AutomationProperties.SetLiveSetting(t, AutomationLiveSetting.Polite);
+                box.Children.Add(t);
+            }
+        }
+        if (alert != null)
+        {
+            var critical = m.State?.SafetyInfo?.HasCritical == true;
+            var said = Text(alert, 13, maxLines: 2, id: "safety-alert-text");
+            ToolTipService.SetToolTip(said, alert);
+            var open = Btn("Open", "safety-alert-open", m.ShowSafety, help: "Settings > Safety: every alert and what you can do about it");
+            AutomationProperties.SetName(open, "Open Safety in Settings");
+            box.Children.Add(Line("\uEA18", critical ? "SystemFillColorCriticalBrush" : "SystemFillColorCautionBrush", said, open));
+        }
+        return box;
     }
 
     void RenderTabs()
     {
-        bool place = m.SafetyShown || m.SnapshotsShown;
-        tabs.Visibility = place ? Visibility.Collapsed : Visibility.Visible;
-        nowAll.Visibility = !place && m.Tab == PanelTab.Now ? Visibility.Visible : Visibility.Collapsed;
+        tabs.Visibility = Visibility.Visible;              // (setup hides them while it shows: RenderSetup)
+        nowAll.Visibility = m.Tab == PanelTab.Now ? Visibility.Visible : Visibility.Collapsed;
         var n = m.Tab != PanelTab.Artifacts ? m.ArtifactsNew : null;
         tabArtifacts.Text = n is int k ? $"Artifacts ({k})" : "Artifacts";
         AutomationProperties.SetName(tabArtifacts, tabArtifacts.Text);
@@ -814,15 +833,12 @@ internal sealed partial class TurtleWindow : Window
         return s;
     }
 
-    /// Safety, Snapshots, Loops and Artifacts: shown in this same window in place of Now.
+    /// Loops and Artifacts: shown in this same window in place of Now (Snapshots and Safety are in Settings).
     void RenderPlace(string name)
     {
         placeDynamic.Children.Clear();
         bool editing = false, artifactsShown = false;
-        // W6b-2b: each place is built in its own file (TurtleWindow.Safety.cs, TurtleWindow.Snapshots.cs)
-        if (m.SafetyShown) placeDynamic.Children.Add(SafetyPlace(name));
-        else if (m.SnapshotsShown) placeDynamic.Children.Add(SnapshotsPlace(name));
-        else if (m.Tab == PanelTab.Loops)
+        if (m.Tab == PanelTab.Loops)
         {
             if (m.LoopDraft != null) { editing = true; UpdateLoopEditor(name); }
             else placeDynamic.Children.Add(LoopsList(name));
@@ -1063,47 +1079,52 @@ internal sealed partial class TurtleWindow : Window
 
     // ---------- Artifacts (Tabs.swift ArtifactsView, ArtifactCard)
 
+    /// The Artifacts header (owner 2026-12-27; Mac 0.2.2): a small All / Mine / Shared with me menu at the left, clearly
+    /// below the Now · Loops · Artifacts switch (not a second row of tabs), and Add a file... at the right.
     void BuildArtifactsHead()
     {
-        var head = new Grid();
+        var head = new Grid { ColumnSpacing = 8 };
+        head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         head.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        var cap = Caption("Artifacts");
-        cap.VerticalAlignment = VerticalAlignment.Center;
-        head.Children.Add(cap);
+
+        var menu = new MenuFlyout { Placement = Microsoft.UI.Xaml.Controls.Primitives.FlyoutPlacementMode.BottomEdgeAlignedLeft };
+        foreach (var f in new[] { ArtifactFilter.All, ArtifactFilter.Mine, ArtifactFilter.Shared })
+        {
+            var it = new RadioMenuFlyoutItem { Text = ArtifactText.FilterTitle(f), GroupName = "artifact-filter", Tag = f };
+            AutomationProperties.SetAutomationId(it, "filter-" + f.ToString().ToLowerInvariant());
+            it.Click += async (_, _) => { if (f != m.ArtifactFilter) await m.SetArtifactFilter(f); else UpdateArtifactsHead(); };
+            artifactFilterItems.Add(it);
+            menu.Items.Add(it);
+        }
+        artifactFilter.Content = Row(6, new FontIcon { Glyph = "\uE71C", FontSize = 12 }, artifactFilterText);
+        artifactFilter.Flyout = menu;
+        artifactFilter.Padding = new Thickness(8, 3, 8, 4);
+        artifactFilter.Background = new SolidColorBrush(Colors.Transparent);
+        artifactFilter.BorderThickness = new Thickness(0);
+        AutomationProperties.SetAutomationId(artifactFilter, "artifact-filter");
+        ToolTipService.SetToolTip(artifactFilter, "Show all artifacts, only yours, or only what other turtles shared with you");
+        head.Children.Add(artifactFilter);
+
         addArtifact.Content = Row(6, new FontIcon { Glyph = "\uE710", FontSize = 12 }, Text("Add a file...", 12));
         addArtifact.Padding = new Thickness(10, 3, 10, 4);
         AutomationProperties.SetAutomationId(addArtifact, "add-artifact");
         AutomationProperties.SetName(addArtifact, "Add a file...");
         ToolTipService.SetToolTip(addArtifact, "Put a file you choose on this list (the file stays where it is)");
         addArtifact.Click += async (_, _) => await PickAndAddArtifact();
-        Grid.SetColumn(addArtifact, 1);
+        Grid.SetColumn(addArtifact, 2);
         head.Children.Add(addArtifact);
         artifactsHead.Children.Add(head);
-        foreach (var f in new[] { ArtifactFilter.All, ArtifactFilter.Mine, ArtifactFilter.Shared })
-        {
-            var it = new SelectorBarItem { Text = ArtifactText.FilterTitle(f), Tag = f };
-            AutomationProperties.SetAutomationId(it, "filter-" + f.ToString().ToLowerInvariant());
-            artifactFilter.Items.Add(it);
-        }
-        AutomationProperties.SetName(artifactFilter, "Show artifacts");
-        AutomationProperties.SetAutomationId(artifactFilter, "artifact-filter");
-        artifactFilter.SelectionChanged += async (_, _) =>
-        {
-            if (settingFilter || artifactFilter.SelectedItem?.Tag is not ArtifactFilter f) return;
-            await m.SetArtifactFilter(f);
-        };
-        artifactsHead.Children.Add(artifactFilter);
         artifactsHead.Visibility = Visibility.Collapsed;
     }
 
     void UpdateArtifactsHead()
     {
         addArtifact.IsEnabled = !m.ArtifactAdding;
-        settingFilter = true;
-        var want = artifactFilter.Items.FirstOrDefault(i => Equals(i.Tag, m.ArtifactFilter));
-        if (!ReferenceEquals(artifactFilter.SelectedItem, want)) artifactFilter.SelectedItem = want;
-        settingFilter = false;
+        var title = ArtifactText.FilterTitle(m.ArtifactFilter);
+        artifactFilterText.Text = title;
+        AutomationProperties.SetName(artifactFilter, "Show artifacts: " + title);
+        foreach (var it in artifactFilterItems) it.IsChecked = Equals(it.Tag, m.ArtifactFilter);
     }
 
     /// "Add a file...": Windows' own file picker (files only), then `artifacts promote <path>`.
@@ -1139,8 +1160,9 @@ internal sealed partial class TurtleWindow : Window
             if (items.Count == 0) p.Children.Add(Text(ArtifactText.Empty(m.ArtifactFilter, name), 13, secondary: true, id: "artifacts-empty"));
             else
             {
-                // two cards side by side (the Mac's 150-170 pt cards in the panel)
-                var grid = new Grid { ColumnSpacing = 10, RowSpacing = 10 };
+                // two cards side by side (the Mac's 150-170 pt cards in the panel), one height, 12 px apart (owner
+                // 2026-12-27: the grid reads calm)
+                var grid = new Grid { ColumnSpacing = 12, RowSpacing = 12 };
                 grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
                 grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
                 for (int k = 0; k < items.Count; k++)
@@ -1176,6 +1198,9 @@ internal sealed partial class TurtleWindow : Window
         ArtifactAct.Delete => "Delete...",
         _ => x.ToString(),
     };
+
+    /// One height for every card: picture, a shared-by line, two title lines, the facts, one notice, the actions.
+    const double ArtifactCardHeight = 232;
 
     UIElement ArtifactCard(Artifact a, string name)
     {
@@ -1214,14 +1239,17 @@ internal sealed partial class TurtleWindow : Window
         words.Children.Add(Text(meta, 11, secondary: true, maxLines: 1));
         spoken.Insert(a.IsShared ? 1 : 0, title);
         spoken.Add(meta);
-        foreach (var warn in new[] { ArtifactText.HeldLine(a), ArtifactText.Warning(a) })
-            if (warn != null)
-            {
-                var t = Text(warn, 11, maxLines: 2);
-                t.Foreground = Res("SystemFillColorCautionBrush");
-                words.Children.Add(t);
-                spoken.Add(warn);
-            }
+        // one notice line at most (the content-vs-name warning first, Mac 0.2.2); the pointer shows every notice in full
+        // and a screen reader hears them all
+        var notes = new[] { ArtifactText.Warning(a), ArtifactText.HeldLine(a) }.OfType<string>().ToList();
+        if (notes.Count > 0)
+        {
+            var t = Text(notes[0], 11, maxLines: 1, id: "artifact-notice-" + a.Id);
+            t.Foreground = Res("SystemFillColorCautionBrush");
+            ToolTipService.SetToolTip(t, string.Join("\n", notes));
+            words.Children.Add(t);
+            spoken.AddRange(notes);
+        }
         words.Opacity = a.IsThere ? 1 : 0.6;
         // the card's own click: a real button a screen reader can press (Open own items; Details for received ones)
         var about = new Button
@@ -1276,8 +1304,15 @@ internal sealed partial class TurtleWindow : Window
         actionRow.Children.Add(share);
         Grid.SetColumn(more, 2);
         actionRow.Children.Add(more);
-        var card = new GroupGrid { Padding = new Thickness(8), CornerRadius = new CornerRadius(9), Background = Res("SubtleFillColorSecondaryBrush") };
-        card.Children.Add(Stack(6, about, actionRow));
+        // every card the same minimum height, its actions on the bottom line (owner 2026-12-27; Mac cardHeight)
+        var card = new GroupGrid { Padding = new Thickness(10), CornerRadius = new CornerRadius(9), Background = Res("SubtleFillColorSecondaryBrush"),
+                                   MinHeight = ArtifactCardHeight, RowSpacing = 6 };
+        card.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        card.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        about.VerticalAlignment = VerticalAlignment.Top;
+        card.Children.Add(about);
+        Grid.SetRow(actionRow, 1);
+        card.Children.Add(actionRow);
         card.ContextFlyout = menu;                       // right-click: the same menu
         AutomationProperties.SetAutomationId(card, "card-" + a.Id);
         AutomationProperties.SetName(card, title);

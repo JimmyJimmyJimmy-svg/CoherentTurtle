@@ -582,6 +582,17 @@ public static class Presenter
         var b => $"Safety, {b.Value.Count} alerts",
     };
 
+    /// The Turtle window's one safety line (owner 2026-12-27; Mac SafetyAlertLine.line): null with no open alerts,
+    /// else "Safety alert: <the most serious alert>" / "<n> safety alerts: <...>" (critical first, else the first).
+    public static string? SafetyAlertLine(Safety? s)
+    {
+        if (SafetyBadge(s) is not { } b) return null;
+        var pick = s!.Alerts.FirstOrDefault(a => a.Severity == "critical") ?? s.Alerts.FirstOrDefault();
+        var first = (pick?.Text ?? "").Trim();
+        var head = b.Count == 1 ? "Safety alert" : $"{b.Count} safety alerts";
+        return first.Length == 0 ? head + "." : head + ": " + first;
+    }
+
     // ---- model names
 
     static readonly Regex Junk = new(@"^(gguf|mlx|instruct|chat|it|ud|hf|bf16|f16|fp16|f32|\d+bit|i?q\d(_[a-z0-9]+)*|q\d_\d)$",

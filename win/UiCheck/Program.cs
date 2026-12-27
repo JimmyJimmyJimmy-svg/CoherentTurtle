@@ -65,10 +65,12 @@ bool WaitRan(double seconds, params string[] a) => WaitTrue(() => Ran(a), second
 using var automation = new UIA3Automation();
 var desktop = automation.GetDesktop();
 
-Process Start(params string[] extra)
+Process Start(params string[] extra) => StartWith(sample, extra);
+
+Process StartWith(string sampleFile, params string[] extra)
 {
     var psi = new ProcessStartInfo(exe) { UseShellExecute = false };
-    foreach (var a in new[] { "--sample", sample, "--record", record }.Concat(extra)) psi.ArgumentList.Add(a);
+    foreach (var a in new[] { "--sample", sampleFile, "--record", record }.Concat(extra)) psi.ArgumentList.Add(a);
     return Process.Start(psi)!;
 }
 
@@ -252,8 +254,9 @@ Shot(tw, "window-light");
 
 var expect = new (string id, string? name)[]
 {
-    ("turtle-name", "Shelly"), ("mood", "Needs you"), ("snapshots", "Snapshots"), ("safety", "Safety, 2 alerts"),
-    ("mesh", "Mesh"), ("tabs", "Show"), ("tab-now", "Now"), ("tab-loops", "Loops"), ("tab-artifacts", "Artifacts (2)"),
+    ("turtle-name", "Shelly"), ("mood", "Needs you"),
+    ("mesh", "Mesh"), ("safety-alert-text", "2 safety alerts: A helper changed 40 files nobody asked for in the last day."),
+    ("safety-alert-open", "Open Safety in Settings"), ("tabs", "Show"), ("tab-now", "Now"), ("tab-loops", "Loops"), ("tab-artifacts", "Artifacts (2)"),
     ("task-box", "What should Shelly do?"), ("repeat", "Repeat..."), ("send", "Send"), ("status-card", null),
     ("headline", "Step 2 of 3: write the scoring"), ("watch", "Watch"), ("stop-task", "Stop Task"),
     ("abandon-running", "Abandon"), ("decision-card", null), ("choice-green", "Green"), ("choice-blue", "Blue"),
@@ -274,14 +277,18 @@ foreach (var (id, name) in expect)
     for (int i = 0; i < 6; i++) { Mouse.Scroll(5); Thread.Sleep(100); }
     Thread.Sleep(400);
 }
-var snap = Find(tw, "snapshots");
-var safe = Find(tw, "safety");
-if (snap != null && safe != null)
+// owner 2026-12-27: no Snapshots or Safety buttons in the window (they live in Settings); one safety line, because the
+// sample has open alerts: its sentence and Open, under the name and above Now · Loops · Artifacts
 {
-    var a = snap.BoundingRectangle; var b = safe.BoundingRectangle;
     var nameRect = Find(tw, "turtle-name")?.BoundingRectangle ?? Rectangle.Empty;
-    Rec("Snapshots and Safety side by side, under the name", Math.Abs((a.Top + a.Bottom) / 2 - (b.Top + b.Bottom) / 2) < 4 && a.Top >= nameRect.Bottom,
-        $"Snapshots {a}, Safety {b}, name {nameRect}");
+    var lineRect = Find(tw, "safety-line")?.BoundingRectangle ?? Rectangle.Empty;
+    var tabsRect = Find(tw, "tabs")?.BoundingRectangle ?? Rectangle.Empty;
+    bool noButtons = Find(tw, "snapshots") == null && Find(tw, "safety") == null && Find(tw, "snapshots-place") == null && Find(tw, "safety-place") == null;
+    bool oneLine = tw.FindAllDescendants(cf => cf.ByAutomationId("safety-line")).Length == 1
+        && tw.FindAllDescendants(cf => cf.ByAutomationId("safety-alert-open")).Length == 1 && Find(tw, "safety-line-run") == null;
+    Rec("window: no Snapshots/Safety buttons; one safety line with Open, under the name and above the tabs (checks on time: no Run line)",
+        noButtons && oneLine && !lineRect.IsEmpty && lineRect.Top >= nameRect.Bottom && lineRect.Bottom <= tabsRect.Top,
+        $"no buttons {noButtons}, one line {oneLine}, name {nameRect}, line {lineRect}, tabs {tabsRect}");
 }
 var sendBtn = ById(tw, "send");
 Rec("Send is off while the task box is empty", sendBtn != null && !sendBtn.IsEnabled, $"enabled {sendBtn?.IsEnabled}");
@@ -379,17 +386,25 @@ if (openT3 != null)
         WaitRan(5, "(app)", "open", @"C:\Users\sample\Turtle\notes\summary.md"), "recorded");
 }
 
-// places: Safety and Snapshots open in this same window; Loops and Artifacts tabs
-ById(tw, "safety")?.Click(true);
-bool sp = Wait(() => ById(tw, "safety-place"), 4) != null && Wait(() => ById(tw, "alert-a1"), 2) != null;
-Rec("Safety opens its place in this window, with the alerts", sp && ById(tw, "tabs") is null or { IsOffscreen: true }, $"place {sp}");
-Shot(tw, "safety-light");
-ById(tw, "safety")?.Click(true);
-Rec("Safety again goes back", WaitTrue(() => ById(tw, "safety-place") == null && ById(tw, "tab-now") is { IsOffscreen: false }, 4), "");
-ById(tw, "snapshots")?.Click(true);
-Rec("Snapshots opens its place in this window", Wait(() => ById(tw, "snapshots-place"), 4) != null, "");
-ById(tw, "back")?.Click(true);
-Rec("Back returns to the tabs", WaitTrue(() => ById(tw, "snapshots-place") == null, 4), "");
+// the safety line's Open: Settings opens scrolled to Safety (owner 2026-12-27), with the alerts; the window keeps its tabs
+Shot(tw, "window-safety-alert-line");
+ById(tw, "safety-alert-open")?.Click(true);
+{
+    var swA = Wait(SettingsWin, 6);
+    bool atSafety = swA != null && WaitTrue(() => Find(swA, "settings-section-safety") is { IsOffscreen: false }
+                                                   && Find(swA, "safety-place") != null, 5);
+    bool alerts = swA != null && Wait(() => Find(swA, "alert-a5"), 5) != null;
+    Rec("window: the safety line's Open opens Settings at Safety (in sight, not scrolled to by the check), with every alert",
+        atSafety && alerts && WaitRan(3, "turtle", "immune", "app-state") && ById(tw, "tab-now") is { IsOffscreen: false },
+        swA == null ? "no Settings window: " + Diag(app) : $"Safety in sight {atSafety}, alerts {alerts}");
+    if (swA != null)
+    {
+        Thread.Sleep(400);
+        Shot(swA, "settings-safety");
+        swA.AsWindow().Close();
+        Rec("Settings: closing hides it (after Open)", WaitTrue(() => SettingsWin() == null, 4), "");
+    }
+}
 ById(tw, "tab-artifacts")?.Click(true);
 bool art = Wait(() => ById(tw, "artifacts-place"), 4) != null;
 bool seen = WaitTrue(() => ById(tw, "tab-artifacts").Nm() == "Artifacts", 3);
@@ -403,6 +418,19 @@ Rec("Artifacts: a received card says who shared it, with hidden direction marks 
     $"\"{a5card?.Nm()}\"");
 Rec("Artifacts: Share is on a card, and off with its reason for a safe-mode item", ById(tw, "share-a1") is { IsEnabled: true } && ById(tw, "share-a6") is { IsEnabled: false }, "");
 if (TurtleWindow(app.Id) is { } aw) Shot(aw, "artifacts");
+// owner 2026-12-27: All / Mine / Shared with me is one small menu at the top left (no second row of tabs); calm cards
+{
+    var flt = Find(tw, "artifact-filter");
+    var addR = Find(tw, "add-artifact")?.BoundingRectangle ?? Rectangle.Empty;
+    var fR = flt?.BoundingRectangle ?? Rectangle.Empty;
+    bool oneMenu = flt != null && flt.Nm() == "Show artifacts: All" && flt.ControlType != ControlType.Tab
+        && Find(tw, "filter-all") == null && Find(tw, "filter-mine") == null && Find(tw, "filter-shared") == null;
+    bool sameRow = !fR.IsEmpty && !addR.IsEmpty && Math.Abs((fR.Top + fR.Bottom) / 2 - (addR.Top + addR.Bottom) / 2) < 6 && fR.Right < addR.Left;
+    Rec("Artifacts: All / Mine / Shared with me is one small menu at the left of Add a file... (its choices only when opened)",
+        oneMenu && sameRow, $"filter \"{flt?.Nm()}\" {flt?.ControlType} {fR}, Add {addR}");
+    var heights = new[] { "card-a1", "card-a2", "card-a3", "card-a4" }.Select(id => Find(tw, id)?.BoundingRectangle.Height ?? 0).ToArray();
+    Rec("Artifacts: the cards share one height", heights.All(h => h > 0 && Math.Abs(h - heights[0]) <= 2), string.Join(", ", heights), critical: false);
+}
 ById(tw, "artifact-a3")?.Click(true);
 Rec("Artifacts: a program file is shown in File Explorer, never run", WaitRan(4, "(app)", "reveal", @"C:\turtle-sample\out\setup.exe"), "");
 
@@ -470,10 +498,16 @@ Rec("Artifacts: a missing item can only be removed (`artifacts demote a4`)", noO
 ById(tw, "artifact-a6")?.Click(true);
 bool heldSaid = WaitTrue(() => tw.FindFirstDescendant(cf => cf.ByName("Made in safe mode: it opens only after you clear safe mode.")) is { IsOffscreen: false }, 4);
 Rec("Artifacts: a safe-mode card says why it does not open, and opens nothing", heldSaid && !Commands().Any(c => c.Length > 2 && c[0] == "(app)" && c[2].Contains("notes.md")), "");
-ById(tw, "filter-shared")?.Click(true);
-Rec("Artifacts: Shared with me reads `--which shared`", WaitRan(5, "turtle", "artifacts", "--json", "--limit", "21", "--which", "shared")
-    && WaitTrue(() => ById(tw, "artifacts-empty") != null, 4), "");
-ById(tw, "filter-all")?.Click(true);
+ById(tw, "artifact-filter")?.Click(true);
+MenuItem("filter-shared")?.Click(true);
+Rec("Artifacts: the menu's Shared with me reads `--which shared`; the menu says what it shows",
+    WaitRan(5, "turtle", "artifacts", "--json", "--limit", "21", "--which", "shared")
+    && WaitTrue(() => ById(tw, "artifacts-empty") != null, 4) && WaitTrue(() => Find(tw, "artifact-filter").Nm() == "Show artifacts: Shared with me", 3),
+    $"\"{Find(tw, "artifact-filter").Nm()}\"");
+ById(tw, "artifact-filter")?.Click(true);
+MenuItem("filter-all")?.Click(true);
+Rec("Artifacts: the menu's All shows every artifact again", WaitTrue(() => Find(tw, "artifact-filter").Nm() == "Show artifacts: All", 4)
+    && Wait(() => ById(tw, "artifact-a1"), 5) != null, $"\"{Find(tw, "artifact-filter").Nm()}\"");
 // Add a file...: Windows' own file picker; a program is refused in plain words
 ById(tw, "add-artifact")?.Click(true);
 // the picker is a dialog owned by the Turtle window: UI Automation lists it under that window, not on the desktop
@@ -714,7 +748,13 @@ if (ww != null)
     Rec("the app still runs and answers after the setup steps", !app.HasExited && TurtleWindow(app.Id) != null && ById(tw, "more") != null, Diag(app));
 }
 
-// [W6b-2b snapshots] Snapshots + password steps (unit: Snapshots)
+// [W6b-2b snapshots] Snapshots + password steps (unit: Snapshots), in Settings since owner 2026-12-27: More > Settings...,
+// the Snapshots section right under Password (one password control), then everything the place had
+ById(tw, "more")?.Click(true);
+MenuItem("more-settings")?.Click(true);
+if (Wait(SettingsWin, 4) == null && desktop.FindFirstDescendant(cf => cf.ByAutomationId("more-settings")) is { IsOffscreen: false } againSn)
+    againSn.Click(true);
+if (Wait(SettingsWin, 6) is { } snw)
 {
     const string snSentence = "I understand that if I lose this password my turtle cannot be recovered";
     const string snLater = "Saving a copy for another PC, moving this turtle and bringing a turtle from another PC come in a later Windows test build.";
@@ -723,8 +763,8 @@ if (ww != null)
     bool SnNoSecrets() => Commands().All(c => c.All(a => !snHex.IsMatch(a) && !a.Contains("\"dna\"") && !a.Contains("sample-pw")
                                                          && !a.Contains("I understand")));
     AutomationElement? SnDialog(string id, string namePrefix) =>
-        tw.FindFirstDescendant(cf => cf.ByAutomationId(id))
-        ?? tw.FindAllDescendants(cf => cf.ByControlType(ControlType.Window)).FirstOrDefault(w => w.Nm().StartsWith(namePrefix, StringComparison.Ordinal));
+        snw.FindFirstDescendant(cf => cf.ByAutomationId(id))
+        ?? snw.FindAllDescendants(cf => cf.ByControlType(ControlType.Window)).FirstOrDefault(w => w.Nm().StartsWith(namePrefix, StringComparison.Ordinal));
     AutomationElement? SnButton(AutomationElement? dlg, string name) =>
         dlg?.FindFirstDescendant(cf => cf.ByName(name).And(cf.ByControlType(ControlType.Button)));
     void SnNoDialog(string id, string namePrefix)
@@ -739,38 +779,44 @@ if (ww != null)
         Type(text);
     }
 
-    // the place, in this same window, with the sample snapshots
-    ById(tw, "snapshots")?.Click(true);
-    var snPlace = Wait(() => ById(tw, "snapshots-place"), 5);
+    // the section, with the sample snapshots; Password, Snapshots, Safety, Folders in this order; one Set Password
+    var snPlace = Wait(() => ById(snw, "snapshots-place"), 5);
+    var formKids = Find(snw, "settings-window")?.FindAllChildren().Select(e => e.Properties.AutomationId.ValueOrDefault ?? "")
+        .Where(x => x.StartsWith("settings-section-", StringComparison.Ordinal)).ToList() ?? new();
+    int At(string k) => formKids.IndexOf("settings-section-" + k);
+    bool order = At("name") >= 0 && At("name") < At("password") && At("password") + 1 == At("snapshots") && At("snapshots") + 1 == At("safety")
+        && At("safety") < At("folders");
+    bool one = snw.FindAllDescendants(cf => cf.ByAutomationId("password-set")).Length == 1 && Find(snw, "password-open-snapshots") == null
+        && Find(snw, "back") == null;
     var snRows = new[] { "000004-20261226T143000Z", "000003-20261226T120000Z", "000002-20261225T090000Z", "000001-20261224T080000Z" };
-    bool snListed = snPlace != null && snRows.All(r => Wait(() => ById(tw, "snapshot-" + r), 2) != null);
-    var snLocked = ById(tw, "snapshot-000002-20261225T090000Z");
-    var snDamaged = ById(tw, "snapshot-000001-20261224T080000Z");
-    Rec("Snapshots: the list shows the snapshots; a protected one says so; a damaged one says so and has no Restore",
+    bool snListed = snPlace != null && snRows.All(r => Wait(() => ById(snw, "snapshot-" + r), 2) != null);
+    var snLocked = ById(snw, "snapshot-000002-20261225T090000Z");
+    var snDamaged = ById(snw, "snapshot-000001-20261224T080000Z");
+    Rec("Snapshots: in Settings right under Password (one password control, no Back); the list shows the snapshots; a protected one says so; a damaged one says so and has no Restore",
         snListed && snLocked.Nm().Contains("Protected with your password") && snDamaged.Nm().Contains("damaged")
-        && ById(tw, "restore-000001-20261224T080000Z") == null && ById(tw, "restore-000003-20261226T120000Z") != null
-        && TurtleWindow(app.Id) != null && ById(tw, "tabs") is null or { IsOffscreen: true },
-        $"place {snPlace != null}, rows {snListed}, locked \"{snLocked.Nm()}\", damaged \"{snDamaged.Nm()}\"");
-    if (snPlace != null) { Thread.Sleep(400); Shot(tw, "snapshots"); }
+        && ById(snw, "restore-000001-20261224T080000Z") == null && ById(snw, "restore-000003-20261226T120000Z") != null
+        && TurtleWindow(app.Id) != null && one && order,
+        $"order {order} ({string.Join(",", formKids)}), one password control {one}, place {snPlace != null}, rows {snListed}, locked \"{snLocked.Nm()}\", damaged \"{snDamaged.Nm()}\"");
+    if (snPlace != null) { Thread.Sleep(400); Shot(snw, "settings-snapshots"); }
 
     // Take a snapshot now: `turtle dna snapshot --keys-stdin` (the keys on stdin, never in the arguments)
-    ById(tw, "snapshot-take")?.Click(true);
+    ById(snw, "snapshot-take")?.Click(true);
     bool snTook = WaitRan(5, "turtle", "dna", "snapshot", "--keys-stdin");
-    var snSaid = Wait(() => tw.FindFirstDescendant(cf => cf.ByName("Snapshot taken: 48 files.")), 4);
+    var snSaid = Wait(() => snw.FindFirstDescendant(cf => cf.ByName("Snapshot taken: 48 files.")), 4);
     Rec("Snapshots: Take a snapshot now runs `turtle dna snapshot --keys-stdin`, keys never in the arguments, and says so",
         snTook && snSaid != null && SnNoSecrets(), $"recorded {snTook}, said {snSaid != null}, no secrets in args {SnNoSecrets()}");
 
     // Restore an older snapshot: asked first; the toolkit says it is older; asked again; then --older-ok
     Thread.Sleep(600);
-    ById(tw, "restore-000003-20261226T120000Z")?.Click(true);
+    ById(snw, "restore-000003-20261226T120000Z")?.Click(true);
     var snQ = Wait(() => SnDialog("restore-dialog", "Put your turtle back as it was on"), 5);
     bool snAskedFirst = snQ != null && !Commands().Any(c => c.Length > 2 && c[1] == "dna" && c[2] == "restore");
-    if (snQ != null) { Thread.Sleep(600); Shot(tw, "snapshot-restore-question"); SnButton(snQ, "Restore")?.Click(true); }
+    if (snQ != null) { Thread.Sleep(600); Shot(snw, "snapshot-restore-question"); SnButton(snQ, "Restore")?.Click(true); }
     bool snRan1 = WaitRan(5, "turtle", "dna", "restore", "000003-20261226T120000Z", "--keys-stdin", "--secret-stdin");
     var snOlder = Wait(() => SnDialog("older-dialog", "Go back to this older snapshot?"), 6);
     if (snOlder != null) { Thread.Sleep(600); SnButton(snOlder, "Go Back")?.Click(true); }
     bool snRan2 = WaitRan(5, "turtle", "dna", "restore", "000003-20261226T120000Z", "--older-ok", "--keys-stdin", "--secret-stdin");
-    var snRestored = Wait(() => tw.FindAllDescendants(cf => cf.ByAutomationId("snapshots-note")).FirstOrDefault(e => e.Nm().StartsWith("Restored. Undo:", StringComparison.Ordinal)), 5);
+    var snRestored = Wait(() => snw.FindAllDescendants(cf => cf.ByAutomationId("snapshots-note")).FirstOrDefault(e => e.Nm().StartsWith("Restored. Undo:", StringComparison.Ordinal)), 5);
     Rec("Snapshots: Restore asks first, then the older-snapshot question, then runs restore with --older-ok and says how to undo",
         snAskedFirst && snRan1 && snOlder != null && snRan2 && snRestored != null,
         $"asked first {snAskedFirst}, restore {snRan1}, older question {snOlder != null}, --older-ok {snRan2}, said {snRestored?.Nm()}");
@@ -779,7 +825,7 @@ if (ww != null)
     Thread.Sleep(1200);
 
     // the password: the toolkit's warning and sentence first, named fields, Set Password runs `dna password set`
-    var snSet = ById(tw, "password-set");
+    var snSet = ById(snw, "password-set");
     snSet?.Click(true);
     var snPw = Wait(() => SnDialog("password-dialog", "Protect snapshots with a password"), 5);
     if (snPw != null) Thread.Sleep(600);
@@ -787,7 +833,7 @@ if (ww != null)
     var snContinue = SnButton(snPw, "Continue");
     bool snWarned = snPw?.FindFirstDescendant(cf => cf.ByAutomationId("password-warning")) is { } w0 && w0.Nm().StartsWith("If you lose this password", StringComparison.Ordinal);
     bool snOffFirst = snContinue is { IsEnabled: false };
-    if (snPw != null) Shot(tw, "password-warning");
+    if (snPw != null) Shot(snw, "password-warning");
     SnTypeInto(snSentenceBox, snSentence);
     bool snOn = WaitTrue(() => SnButton(snPw, "Continue")?.IsEnabled == true, 3);
     SnButton(snPw, "Continue")?.Click(true);
@@ -796,12 +842,12 @@ if (ww != null)
     bool snNamed = snSentenceBox?.Nm() == "Type the sentence" && snNew?.Nm() == "New password" && snAgain?.Nm() == "New password again";
     SnTypeInto(snNew, "sample-pw-1");
     SnTypeInto(snAgain, "sample-pw-1");
-    if (snPw != null) Shot(tw, "password-fields");
+    if (snPw != null) Shot(snw, "password-fields");
     WaitTrue(() => SnButton(snPw, "Set Password")?.IsEnabled == true, 3);
     SnButton(snPw, "Set Password")?.Click(true);
     bool snSetRan = WaitRan(5, "turtle", "dna", "password", "set", "--keys-stdin", "--secret-stdin");
     bool snClosed = WaitTrue(() => SnDialog("password-dialog", "Protect snapshots") == null, 5);
-    bool snProtected = WaitTrue(() => ById(tw, "password-state")?.Nm() == "Snapshots are protected with your password.", 4);
+    bool snProtected = WaitTrue(() => ById(snw, "password-state")?.Nm() == "Snapshots are protected with your password.", 4);
     Rec("Password: the warning and the sentence first (Continue off until it matches), named fields, Set Password runs `dna password set` (secrets on stdin)",
         snWarned && snOffFirst && snOn && snNamed && snSetRan && snClosed && snProtected && SnNoSecrets(),
         $"warning {snWarned}, Continue off first {snOffFirst}, on after typing {snOn}, named {snNamed} (\"{snSentenceBox?.Nm()}\", \"{snNew?.Nm()}\", \"{snAgain?.Nm()}\"), "
@@ -810,7 +856,7 @@ if (ww != null)
     Thread.Sleep(1200);
 
     // Remove asks for the current password (named); Cancel removes nothing
-    ById(tw, "password-remove")?.Click(true);
+    ById(snw, "password-remove")?.Click(true);
     var snRm = Wait(() => SnDialog("password-dialog", "Remove the password"), 5);
     if (snRm != null) Thread.Sleep(600);
     var snOld = snRm?.FindFirstDescendant(cf => cf.ByAutomationId("password-old"));
@@ -823,7 +869,7 @@ if (ww != null)
     Thread.Sleep(1200);
 
     // held back after a move: asked first, then `dna held --put-back`
-    ById(tw, "dna-put-back")?.Click(true);
+    ById(snw, "dna-put-back")?.Click(true);
     var snHeld = Wait(() => SnDialog("held-dialog", "Put back what was held?"), 5);
     if (snHeld != null) { Thread.Sleep(600); SnButton(snHeld, "Put Back")?.Click(true); }
     Rec("Snapshots: Put Them Back asks first, then runs `turtle dna held --put-back`",
@@ -831,20 +877,24 @@ if (ww != null)
     SnNoDialog("held-dialog", "Put back what was held?");
     Thread.Sleep(1200);
 
-    // another PC (W8): the control is there and says in the window that it comes later
-    ById(tw, "dna-save-copy")?.Click(true);
-    var snLaterSaid = Wait(() => tw.FindFirstDescendant(cf => cf.ByName(snLater)) is { IsOffscreen: false } t ? t : null, 4);
-    Rec("Snapshots: Save a copy for another PC says in the window that it comes in a later Windows test build",
-        snLaterSaid != null && ById(tw, "dna-move") != null && ById(tw, "dna-bring") != null, $"said {snLaterSaid != null}");
+    // another PC (W8): the control is there and says in Settings that it comes later
+    ById(snw, "dna-save-copy")?.Click(true);
+    var snLaterSaid = Wait(() => snw.FindFirstDescendant(cf => cf.ByName(snLater)) is { IsOffscreen: false } t ? t : null, 4);
+    Rec("Snapshots: Save a copy for another PC says in Settings that it comes in a later Windows test build",
+        snLaterSaid != null && ById(snw, "dna-move") != null && ById(snw, "dna-bring") != null, $"said {snLaterSaid != null}");
 
-    ById(tw, "back")?.Click(true);
-    Rec("Snapshots: Back returns to the tabs", WaitTrue(() => ById(tw, "snapshots-place") == null && ById(tw, "tab-now") is { IsOffscreen: false }, 4), "");
+    snw.AsWindow().Close();
+    Rec("Snapshots: closing Settings hides it; the Turtle window still shows its tabs",
+        WaitTrue(() => SettingsWin() == null, 4) && ById(tw, "tab-now") is { IsOffscreen: false }, "");
 }
+else Rec("Snapshots: More > Settings... opens the Settings window", false, Diag(app));
 
-// [W6b-2b safety] Safety actions steps (unit: Safety)
+// [W6b-2b safety] Safety actions steps (unit: Safety), in Settings since owner 2026-12-27 (reached by the window's
+// safety line: Open)
+ById(tw, "safety-alert-open")?.Click(true);
+if (Wait(SettingsWin, 6) is { } sfw)
 {
-    ById(tw, "safety")?.Click(true);
-    bool sOpen = Wait(() => ById(tw, "safety-place"), 4) != null;
+    bool sOpen = Wait(() => ById(sfw, "safety-place"), 4) != null;
     // the place reads `turtle immune app-state` (sample: sample_safety) and shows every sample alert with its actions
     var sfWant = new (string Alert, string[] Buttons)[]
     {
@@ -854,77 +904,78 @@ if (ww != null)
         ("a5", new[] { "pause-link:Pause this connection", "dismiss:Dismiss" }),
         ("a2", new[] { "dismiss:Dismiss" }),
     };
-    bool sfRead = WaitRan(5, "turtle", "immune", "app-state") && Wait(() => ById(tw, "alert-a5"), 5) != null;
+    bool sfRead = WaitRan(5, "turtle", "immune", "app-state") && Wait(() => ById(sfw, "alert-a5"), 5) != null;
     var sfMissing = new List<string>();
     foreach (var (al, bs) in sfWant)
     {
-        if (ById(tw, "alert-" + al) == null) { sfMissing.Add("card " + al); continue; }
+        if (ById(sfw, "alert-" + al) == null) { sfMissing.Add("card " + al); continue; }
         foreach (var b in bs)
         {
             var (part, label) = (b[..b.IndexOf(':')], b[(b.IndexOf(':') + 1)..]);
-            if (ById(tw, $"alert-{al}-{part}").Nm() != label) sfMissing.Add($"{al}-{part} \"{ById(tw, $"alert-{al}-{part}").Nm()}\"");
+            if (ById(sfw, $"alert-{al}-{part}").Nm() != label) sfMissing.Add($"{al}-{part} \"{ById(sfw, $"alert-{al}-{part}").Nm()}\"");
         }
         // nothing the Mac does not offer: no other button on the card
         var extra = new[] { "put-back", "pause", "pause-link", "stop-browser", "that-was-me", "dismiss" }
-            .Where(p => !bs.Any(b => b.StartsWith(p + ":", StringComparison.Ordinal)) && Find(tw, $"alert-{al}-{p}") != null);
+            .Where(p => !bs.Any(b => b.StartsWith(p + ":", StringComparison.Ordinal)) && Find(sfw, $"alert-{al}-{p}") != null);
         sfMissing.AddRange(extra.Select(p => $"{al} has extra {p}"));
     }
-    Rec("Safety: opens in this window; each sample alert has its actions by name (the Mac's rules)",
+    Rec("Safety: Open opens it in Settings; each sample alert has its actions by name (the Mac's rules)",
         sOpen && sfRead && sfMissing.Count == 0, $"place {sOpen}, read {sfRead}; {string.Join(", ", sfMissing)}");
-    Rec("Safety: Dismiss all names how many it dismisses", ById(tw, "safety-dismiss-all").Nm() == "Dismiss all 5 alerts", $"\"{ById(tw, "safety-dismiss-all").Nm()}\"");
+    Rec("Safety: Dismiss all names how many it dismisses", ById(sfw, "safety-dismiss-all").Nm() == "Dismiss all 5 alerts", $"\"{ById(sfw, "safety-dismiss-all").Nm()}\"");
 
     // the Windows sentences, under their heading (the README quotes the same words)
-    var sfWinTexts = Enumerable.Range(0, 9).Select(i => Find(tw, $"safety-windows-{i}").Nm()).ToList();
+    var sfWinTexts = Enumerable.Range(0, 9).Select(i => Find(sfw, $"safety-windows-{i}").Nm()).ToList();
     bool sfReg = sfWinTexts.Any(t => t.Contains("environment variables") && t.Contains("setx") && t.Contains("opened recently"));
     bool sfOffline = sfWinTexts.Any(t => t.Contains("refused on Windows in this beta") && t.Contains("safe mode"));
     bool sfLimits = sfWinTexts.Any(t => t.Contains("FAT or exFAT")) && sfWinTexts.Any(t => t.Contains("moved into a private folder"))
         && sfWinTexts.Any(t => t.Contains("exact path")) && sfWinTexts.Any(t => t.Contains("reach the internet"))
         && sfWinTexts.Any(t => t.Contains("network drive")) && sfWinTexts.Any(t => t.Contains("connect to some other programs"));
     Rec("Safety: \"What tasks can reach on Windows\" says the registry, the refused offline turns and the known limits",
-        Find(tw, "safety-windows").Nm() == "What tasks can reach on Windows" && sfReg && sfOffline && sfLimits,
-        $"heading \"{Find(tw, "safety-windows").Nm()}\", registry {sfReg}, offline {sfOffline}, limits {sfLimits}");
+        Find(sfw, "safety-windows").Nm() == "What tasks can reach on Windows" && sfReg && sfOffline && sfLimits,
+        $"heading \"{Find(sfw, "safety-windows").Nm()}\", registry {sfReg}, offline {sfOffline}, limits {sfLimits}");
 
     // an action that needs a network-locked turn: off, says it is refused on Windows, runs nothing
-    var sfStop = ById(tw, "alert-a4-stop-browser");
-    var sfWhy = ById(tw, "alert-a4-refused").Nm();
+    var sfStop = ById(sfw, "alert-a4-stop-browser");
+    var sfWhy = ById(sfw, "alert-a4-refused").Nm();
     Rec("Safety: \"Stop using your browser\" is off and says it is refused on Windows; nothing runs",
         sfStop is { IsEnabled: false } && sfWhy.StartsWith("Refused on Windows in this beta", StringComparison.Ordinal)
         && !Commands().Any(c => c.Length > 1 && c[0] == "browser"), $"enabled {sfStop?.IsEnabled}, \"{sfWhy}\"");
-    bool smLine = (ById(tw, "safe-mode-windows").Nm()).Contains("starts no tasks until you clear safe mode");
+    bool smLine = (ById(sfw, "safe-mode-windows").Nm()).Contains("starts no tasks until you clear safe mode");
     Rec("Safety: In safe mode lists the sample helper and says it starts no tasks on Windows",
-        WaitRan(3, "turtle", "taint", "--json") && ById(tw, "clear-taint-researcher") != null && smLine, $"line {smLine}");
+        WaitRan(3, "turtle", "taint", "--json") && ById(sfw, "clear-taint-researcher") != null && smLine, $"line {smLine}");
 
     // Pause runs exactly the Mac's command; the card says so; "Let Shelly work again" runs the Mac's release
-    ById(tw, "alert-a1-pause")?.Click(true);
+    ById(sfw, "alert-a1-pause")?.Click(true);
     bool sfHeld = WaitRan(5, "turtle", "hold", "root");
-    bool sfSaid = WaitTrue(() => ById(tw, "alert-a1-done").Nm() == "Shelly is paused." && Find(tw, "alert-a1-pause") == null, 5);
+    bool sfSaid = WaitTrue(() => ById(sfw, "alert-a1-done").Nm() == "Shelly is paused." && Find(sfw, "alert-a1-pause") == null, 5);
     Rec("Safety: Pause Shelly runs `turtle hold root`; the card says Shelly is paused and keeps only Dismiss", sfHeld && sfSaid, $"ran {sfHeld}, card {sfSaid}");
-    ById(tw, "safety-release")?.Click(true);
+    ById(sfw, "safety-release")?.Click(true);
     Rec("Safety: Let Shelly work again runs `turtle release root`", WaitRan(5, "turtle", "release", "root"), "");
 
     // Put back asks inside the card: Cancel runs nothing, Put Back runs the Mac's put-back and says what it did
-    ById(tw, "alert-a3-put-back")?.Click(true);
-    bool sfAsked = Wait(() => ById(tw, "alert-a3-putback-question"), 4).Nm() == "Put back the earlier version of the changed files?";
-    ById(tw, "alert-a3-putback-cancel")?.Click(true);
-    bool sfNone = WaitTrue(() => Find(tw, "alert-a3-putback-ask") == null, 4) && !Commands().Any(c => c.Length > 2 && c[2] == "put-back");
-    ById(tw, "alert-a3-put-back")?.Click(true);
-    Wait(() => ById(tw, "alert-a3-putback-yes"), 4)?.Click(true);
+    ById(sfw, "alert-a3-put-back")?.Click(true);
+    bool sfAsked = Wait(() => ById(sfw, "alert-a3-putback-question"), 4).Nm() == "Put back the earlier version of the changed files?";
+    ById(sfw, "alert-a3-putback-cancel")?.Click(true);
+    bool sfNone = WaitTrue(() => Find(sfw, "alert-a3-putback-ask") == null, 4) && !Commands().Any(c => c.Length > 2 && c[2] == "put-back");
+    ById(sfw, "alert-a3-put-back")?.Click(true);
+    Wait(() => ById(sfw, "alert-a3-putback-yes"), 4)?.Click(true);
     bool sfPb = WaitRan(5, "turtle", "immune", "put-back", "a3", "--json");
-    bool sfPbSaid = WaitTrue(() => ById(tw, "safety-note").Nm() == "Put back: CLAUDE.md.", 5);
+    bool sfPbSaid = WaitTrue(() => ById(sfw, "safety-note").Nm() == "Put back: CLAUDE.md.", 5);
     Rec("Safety: Put back asks in the card; Cancel runs nothing; Put Back runs `turtle immune put-back a3 --json`",
         sfAsked && sfNone && sfPb && sfPbSaid, $"asked {sfAsked}, cancel ran nothing {sfNone}, ran {sfPb}, said {sfPbSaid}");
 
     // Dismiss runs the Mac's ack and the card goes; That was me acks as expected
-    ById(tw, "alert-a2-dismiss")?.Click(true);
+    ById(sfw, "alert-a2-dismiss")?.Click(true);
     bool sfAck = WaitRan(5, "turtle", "immune", "ack", "a2", "--as", "handled", "--json");
-    Rec("Safety: Dismiss runs `turtle immune ack a2 --as handled --json`; the card goes", sfAck && WaitTrue(() => Find(tw, "alert-a2") == null, 5), $"ran {sfAck}");
-    ById(tw, "alert-a3-that-was-me")?.Click(true);
+    Rec("Safety: Dismiss runs `turtle immune ack a2 --as handled --json`; the card goes", sfAck && WaitTrue(() => Find(sfw, "alert-a2") == null, 5), $"ran {sfAck}");
+    ById(sfw, "alert-a3-that-was-me")?.Click(true);
     Rec("Safety: That was me runs `turtle immune ack a3 --as expected --json`", WaitRan(5, "turtle", "immune", "ack", "a3", "--as", "expected", "--json"), "");
-    Shot(tw, "safety-actions");
+    Shot(sfw, "settings-safety-actions");
 
-    ById(tw, "back")?.Click(true);
-    Rec("Safety: Back returns to the tabs", WaitTrue(() => ById(tw, "safety-place") == null && ById(tw, "tab-now") is { IsOffscreen: false }, 4), "");
+    sfw.AsWindow().Close();
+    Rec("Safety: closing Settings hides it", WaitTrue(() => SettingsWin() == null, 4), "");
 }
+else Rec("Safety: the window's Open opens the Settings window", false, Diag(app));
 
 // [W6b-2b settings] Settings + model choice + Advanced steps (unit: Settings)
 // More > Settings... opens its own Settings window: every section by name; Save name runs `turtle set name`; the model
@@ -946,7 +997,8 @@ var sw = Wait(SettingsWin, 6);
 Rec("More > Settings... opens the Settings window", sw != null, sw == null ? Diag(app) : "");
 if (sw != null)
 {
-    var sections = new[] { ("name", "Name"), ("password", "Password"), ("folders", "Folders Shelly can use"), ("model", "Model"),
+    var sections = new[] { ("name", "Name"), ("password", "Password"), ("snapshots", "Snapshots"), ("safety", "Safety"),
+                           ("folders", "Folders Shelly can use"), ("model", "Model"),
                            ("later", "More settings"), ("background", "Background"), ("where", "Where things are"),
                            ("fresh", "Start Fresh and Remove") };
     var found = sections.Select(x => (title: x.Item2, el: Wait(() => ById(sw, "settings-section-" + x.Item1), 4))).ToArray();
@@ -1052,6 +1104,44 @@ if (dtray != null)
 }
 else Rec("dark: tray turtle found", false, "not found", critical: false);
 if (!dark.HasExited) dark.Kill(true);
+
+// ---------------------------------------------------------------- 5. the checks stopped (owner 2026-12-27: the one
+// safety prompt that stays in the window): a copy of the sample with late checks and no alerts; the window's line says
+// they stopped and offers Run them now (no Open: nothing found); a real press runs the check, and the line goes
+{
+    var lateSample = Path.Combine(outDir, "sample_late.json");
+    var j = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(sample))!;
+    foreach (var sf in new[] { j["safety"]!, j["sample_safety"]!["immune"]! })
+    {
+        sf["checks"]!["late"] = true;
+        sf["alerts"] = new System.Text.Json.Nodes.JsonArray();
+        sf["open_total"] = 0;
+    }
+    File.WriteAllText(lateSample, j.ToJsonString());
+    if (!dark.HasExited) dark.WaitForExit(5000);        // one app per sample: the tray of the last one must be gone
+    bool checkedBefore = Ran("turtle", "immune", "check", "--json");
+    var late = StartWith(lateSample, "--show");
+    var lateWin = Wait(() => TurtleWindow(late.Id), 10);
+    if (lateWin != null)
+    {
+        try { lateWin.SetForeground(); } catch (Exception) { }
+        Thread.Sleep(800);
+        var stopSaid = ById(lateWin, "safety-line-stopped");
+        var runBtn = ById(lateWin, "safety-line-run");
+        bool lineOk = stopSaid.Nm() == "Turtle's safety checks stopped running." && runBtn is { IsEnabled: true } && runBtn.Nm() == "Run them now"
+            && Find(lateWin, "safety-alert-open") == null && Find(lateWin, "snapshots") == null && Find(lateWin, "safety") == null;
+        Rec("checks stopped: the window's one line says so with Run them now (no Open: nothing found; no Snapshots/Safety buttons)",
+            lineOk, $"line \"{stopSaid.Nm()}\", run \"{runBtn.Nm()}\" enabled {runBtn?.IsEnabled}");
+        Shot(lateWin, "window-safety-stopped");
+        runBtn?.Click(true);
+        bool ranCheck = !checkedBefore && WaitRan(6, "turtle", "immune", "check", "--json");
+        bool gone = WaitTrue(() => Find(lateWin, "safety-line") == null, 6);
+        Rec("checks stopped: Run them now runs `turtle immune check --json`; the line goes once they ran", ranCheck && gone,
+            $"ran {ranCheck} (not before {!checkedBefore}), line gone {gone}");
+    }
+    else Rec("checks stopped: the window shows (late sample)", false, Diag(late));
+    if (!late.HasExited) late.Kill(true);
+}
 
 Finish();
 return allOk ? 0 : 1;

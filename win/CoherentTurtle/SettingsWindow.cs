@@ -5,6 +5,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
+using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using TurtleCore;
 using Windows.Graphics;
@@ -12,13 +13,14 @@ using Windows.Graphics;
 namespace CoherentTurtle;
 
 /// Settings (the Mac SettingsView, Views.swift, and ModelSettings.swift): its own window, like Watch. In the Mac's
-/// order: Name; the snapshot password (PasswordUi); the folders the turtle may use; Model (the model in use, what this
+/// order: Name; the snapshot password (PasswordUi); Snapshots and Safety (owner 2026-12-27: they left the Turtle
+/// window; SettingsWindow.Snapshots.cs, SettingsWindow.Safety.cs); the folders the turtle may use; Model (the model in use, what this
 /// PC can run, Change... = the model picker with download progress and Cancel); what comes in a later Windows test
 /// build; Background (start when I sign in); Spending (only with a spend line); Where things are; Start Fresh and
 /// Remove. The model picker is shown in this window in place of the form (the Mac's sheet), with Done to go back.
 /// Text boxes, the switch and the picker's search box are built once and kept (never moved to a new parent: W6b-1 M3);
 /// lists are rebuilt only when what they show changes. Closing hides the window.
-internal sealed class SettingsWindow : Window
+internal sealed partial class SettingsWindow : Window
 {
     readonly AppModel m;
     readonly IntPtr hwnd;
@@ -41,6 +43,7 @@ internal sealed class SettingsWindow : Window
             a.Cancel = true;
             AppWindow.Hide();
             showPicker = false;
+            m.CloseSnapshots();                  // the snapshot pointed at from an alert is marked only while it shows
         };
         Build();
         m.Changed += () => DispatcherQueue.TryEnqueue(() => { if (AppWindow.IsVisible) Render(); });
@@ -61,6 +64,8 @@ internal sealed class SettingsWindow : Window
             uninstallScript = FindUninstall();
             signInState = m.StartAtSignIn;
             _ = m.LoadSettings();
+            snapKey = "";
+            OpenSafety();
         }
         showPicker = focus == SettingsFocus.ChooseModel;
         if (showPicker) { search.Text = ""; _ = m.Models.RefreshHub(); }
@@ -68,8 +73,15 @@ internal sealed class SettingsWindow : Window
         AppWindow.Show();
         Activate();
         Native.SetForegroundWindow(hwnd);
-        // Folders / Password: that section in sight (after the layout has placed it)
-        var target = focus == SettingsFocus.Folders ? foldersSection : focus == SettingsFocus.Password ? passwordSection : null;
+        // Folders / Password / Snapshots / Safety: that section in sight (after the layout has placed it)
+        var target = focus switch
+        {
+            SettingsFocus.Folders => foldersSection,
+            SettingsFocus.Password => passwordSection,
+            SettingsFocus.Snapshots => snapshotsSection,
+            SettingsFocus.Safety => safetySection,
+            _ => (FrameworkElement?)null,
+        };
         if (target != null)
             DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low,
                 () => target.StartBringIntoView(new BringIntoViewOptions { VerticalAlignmentRatio = 0, AnimationDesired = false }));
@@ -86,13 +98,85 @@ internal sealed class SettingsWindow : Window
     static Brush Res(string key) =>
         Application.Current.Resources.TryGetValue(key, out var v) && v is Brush b ? b : new SolidColorBrush(Colors.Gray);
 
-    static TextBlock Text(string s, double size = 14, bool secondary = false, bool bold = false, string? id = null)
+    static TextBlock Text(string s, double size = 14, bool secondary = false, bool bold = false, string? id = null, int maxLines = 0)
     {
         var t = new TextBlock { Text = s, FontSize = size, TextWrapping = TextWrapping.Wrap };
         if (secondary) t.Foreground = Res("TextFillColorSecondaryBrush");
         if (bold) t.FontWeight = FontWeights.SemiBold;
+        if (maxLines > 0) { t.MaxLines = maxLines; t.TextTrimming = TextTrimming.CharacterEllipsis; }
         if (id != null) AutomationProperties.SetAutomationId(t, id);
         return t;
+    }
+
+    static TextBlock Caption(string s) => Text(s.ToUpperInvariant(), 11, secondary: true, bold: true);
+
+    static GroupStack Stack(double spacing = 6, params UIElement[] items)
+    {
+        var s = new GroupStack { Spacing = spacing };
+        foreach (var i in items) s.Children.Add(i);
+        return s;
+    }
+
+    static GroupGrid Card(UIElement content, string? tint = null, string? id = null)
+    {
+        var b = new GroupGrid
+        {
+            Padding = new Thickness(12), CornerRadius = new CornerRadius(8), BorderThickness = new Thickness(1),
+            Background = Res("CardBackgroundFillColorDefaultBrush"),
+            BorderBrush = tint != null ? Res(tint) : Res("CardStrokeColorDefaultBrush"),
+        };
+        b.Children.Add(content);
+        if (id != null) AutomationProperties.SetAutomationId(b, id);
+        return b;
+    }
+
+    static FrameworkElement? FindId(DependencyObject root, string id)
+    {
+        if (root is UIElement u && u.Visibility != Visibility.Visible) return null;
+        if (root is FrameworkElement f && AutomationProperties.GetAutomationId(f) == id) return f;
+        int n = VisualTreeHelper.GetChildrenCount(root);
+        for (int i = 0; i < n; i++)
+            if (FindId(VisualTreeHelper.GetChild(root, i), id) is FrameworkElement x) return x;
+        return null;
+    }
+
+    static bool Inside(DependencyObject d, DependencyObject host)
+    {
+        for (var p = d; p != null; p = VisualTreeHelper.GetParent(p)) if (ReferenceEquals(p, host)) return true;
+        return false;
+    }
+
+    /// Rebuilds a section's body; the control that had the keyboard focus in it gets it back (same AutomationId), so a
+    /// keyboard or screen-reader user keeps their place (as TurtleWindow.RestoreFocus).
+    void Rebuild(Panel host, Func<UIElement> make)
+    {
+        var focused = Content?.XamlRoot is XamlRoot xr ? FocusManager.GetFocusedElement(xr) as FrameworkElement : null;
+        var id = focused != null && Inside(focused, host) ? AutomationProperties.GetAutomationId(focused) : null;
+        var how = focused is Control { FocusState: not FocusState.Unfocused } fc ? fc.FocusState : FocusState.Programmatic;
+        host.Children.Clear();
+        host.Children.Add(make());
+        if (string.IsNullOrEmpty(id)) return;
+        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+        {
+            if (FindId(host, id) is Control { IsEnabled: true } c) c.Focus(how);
+        });
+    }
+
+    ContentDialog? askDialog;
+
+    /// A yes/no question inside Settings (Cancel is the default).
+    async Task<bool> Ask(string title, string text, string yes, string id)
+    {
+        if (Content?.XamlRoot == null || askDialog != null) return false;
+        askDialog = new ContentDialog
+        {
+            XamlRoot = Content.XamlRoot, Title = title, Content = new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap },
+            PrimaryButtonText = yes, CloseButtonText = "Cancel", DefaultButton = ContentDialogButton.Close,
+        };
+        AutomationProperties.SetAutomationId(askDialog, id);
+        AutomationProperties.SetName(askDialog, title);
+        try { return await askDialog.ShowAsync() == ContentDialogResult.Primary; }
+        finally { askDialog = null; }
     }
 
     static Button Btn(string label, string id, Action onClick, bool accent = false, string? help = null, string? spoken = null)
@@ -151,6 +235,8 @@ internal sealed class SettingsWindow : Window
     TextBlock nameHead = null!;
     // Password (the Snapshots unit's section, kept)
     readonly GroupStack passwordSection = new() { Spacing = 8 };
+    // Snapshots and Safety: their bodies are rebuilt when what they show changes (SettingsWindow.Snapshots/Safety.cs)
+    GroupStack snapshotsSection = null!, safetySection = null!, snapshotsBody = null!, safetyBody = null!;
     // Folders
     GroupStack foldersSection = null!;
     TextBlock foldersHead = null!;
@@ -242,6 +328,12 @@ internal sealed class SettingsWindow : Window
         passwordSection.BorderBrush = Res("CardStrokeColorDefaultBrush");
         passwordSection.Children.Add(PasswordUi.Section(m));
         form.Children.Add(passwordSection);
+
+        // Snapshots, then Safety: right under the password (owner 2026-12-27; Mac 0.2.2 order)
+        (snapshotsSection, _, snapshotsBody) = Section("snapshots", DnaWords.Title);
+        form.Children.Add(snapshotsSection);
+        (safetySection, _, safetyBody) = Section("safety", "Safety");
+        form.Children.Add(safetySection);
 
         // Folders
         (foldersSection, foldersHead, var fb) = Section("folders", "Folders");
@@ -408,6 +500,10 @@ internal sealed class SettingsWindow : Window
         foldersHead.Text = $"Folders {name} can use";
         AutomationProperties.SetName(foldersSection, foldersHead.Text);
         RenderFolders(name);
+
+        // Snapshots and Safety
+        RenderSnapshots(name);
+        RenderSafety(name);
 
         // Model
         RenderModel(name);
