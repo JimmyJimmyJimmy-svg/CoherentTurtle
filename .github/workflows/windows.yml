@@ -343,6 +343,10 @@ jobs:
           name: windows-test-build
           path: ${{ runner.temp }}/pkg
           if-no-files-found: error
+          # kit/.tools (Python, Git bash, busybox, OpenCode) and kit/.gitignore start with a dot: upload-artifact v4
+          # leaves hidden paths out unless told (run 52047647378's artifact had 948 of 17,759 files; the box's
+          # make_test_zip.py refused it against PACKAGE.json)
+          include-hidden-files: true
           retention-days: 30
 
   # The shared decisions file (tests/parity/presenter.json) run by the Mac's own tests with Apple's Foundation (the box
