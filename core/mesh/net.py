@@ -31,6 +31,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import project as P  # noqa: E402
 
 SOCK_TIMEOUT = 90
+WIN = sys.platform == "win32"
+EXE = "turtle-net.exe" if WIN else "turtle-net"
 DEFAULT = Path(__file__).resolve().parent / "relay_default.json"     # the turtle relay (N4)
 RV_HEX = 64
 
@@ -108,18 +110,46 @@ def binary() -> Path:
     if os.environ.get("TURTLE_NET_BIN"):
         return Path(os.environ["TURTLE_NET_BIN"])
     here = Path(__file__).resolve()
-    for c in (here.parent / "turtle-net" / "turtle-net",                    # built next to the source
-              here.parents[2] / "bin" / "turtle-net"):                     # the app bundle (N3)
+    for c in (here.parent / "turtle-net" / EXE,                            # built next to the source
+              here.parents[2] / "bin" / EXE):                              # the app bundle (N3)
         if c.is_file():
             return c
     raise P.Refused("turtle-net is not installed in this build")
 
 
 def sock_path() -> Path:
-    return P.home().parent / "net" / "ctl.sock"      # no mkdir here: folder-only users never get a net folder
+    """The control channel's marker: the Unix socket itself, or on Windows (W7) the file naming turtle-net's private pipe."""
+    return P.home().parent / "net" / ("ctl.pipe" if WIN else "ctl.sock")   # no mkdir: folder-only users get no net folder
+
+
+def pipe_sddl() -> str:
+    """Windows: who may open turtle-net's control pipe. Turtle's task turns are refused first (their token carries
+    TURNS_SID; they also run at Low integrity, below the pipe's default label), then SYSTEM and this account only."""
+    import winacl                  # noqa: E402  (lib/win, Windows only)
+    import winjail                 # noqa: E402
+    return f"D:P(D;;GA;;;{winacl.TURNS_SID})(A;;GA;;;SY)(A;;GA;;;{winjail.user_sid()})"
+
+
+def _ask_pipe(req: dict, timeout) -> bytes:
+    import winpipe                 # noqa: E402  (lib/win, Windows only)
+    try:
+        name = sock_path().read_text().strip()
+        pid = int(pid_path().read_text().strip())
+    except (OSError, ValueError):
+        raise P.Refused("turtle-net is not answering")
+    try:
+        return winpipe.ask(name, (json.dumps(req) + "\n").encode(), timeout, pid)
+    except OSError:
+        raise P.Refused("turtle-net is not answering")
 
 
 def ask(req: dict, timeout=SOCK_TIMEOUT) -> dict:
+    if WIN:
+        buf = _ask_pipe(req, timeout)
+        try:
+            return json.loads(buf)
+        except ValueError:
+            raise P.Refused("turtle-net gave a damaged answer")
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     s.settimeout(timeout)
     try:
@@ -169,11 +199,16 @@ def stop_pidfile(pf: Path):
     except (OSError, ValueError):
         return
     try:
-        name = subprocess.run(["ps", "-ww", "-p", str(pid), "-o", "comm="], capture_output=True, text=True,
-                              timeout=5).stdout.strip()
+        if WIN:
+            import winproc         # noqa: E402  (lib/win: the program file Windows records for the process)
+            name = winproc.exe(pid) or ""
+            name = name.replace("\\", "/")
+        else:
+            name = subprocess.run(["ps", "-ww", "-p", str(pid), "-o", "comm="], capture_output=True, text=True,
+                                  timeout=5).stdout.strip()
     except (OSError, subprocess.SubprocessError):
         return
-    if pid > 1 and pid != os.getpid() and os.path.basename(name) == "turtle-net":
+    if pid > 1 and pid != os.getpid() and os.path.basename(name).lower() == EXE:
         try:
             os.kill(pid, 15)
         except OSError:
@@ -204,6 +239,8 @@ def start() -> dict:
         cmd += ["--peer-relay", r]
     for b in st.get("bind", []):
         cmd += ["--bind", b]
+    if WIN:
+        cmd += ["--pipe-sddl", pipe_sddl()]
     log = os.open(P.net_folder() / "turtle-net.log", os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
     proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=log,
                             start_new_session=True, close_fds=True)

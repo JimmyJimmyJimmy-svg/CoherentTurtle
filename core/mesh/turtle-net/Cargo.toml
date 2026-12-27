@@ -25,6 +25,10 @@ bip39 = { version = "2", default-features = false }
 rand = "0.8"
 libc = "0.2"
 
+# Windows (W7): the control pipe's access list (SDDL -> security descriptor); already in the tree through tokio
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Security", "Win32_Security_Authorization"] }
+
 [profile.release]
 strip = true
 lto = "thin"

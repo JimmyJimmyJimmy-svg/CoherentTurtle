@@ -3,6 +3,8 @@
 //!   F3  nameplate space and claim weighting    F9  cap on incoming handshakes
 //!   F12 rendezvous read timeout                C9  one pull per peer at a time
 //! Each test failed on the 0.1.6.1 code (recorded in the 0.1.7 M3 report) and passes now.
+// Unix control socket only; on Windows the same paths run through net.py's pipe client (tests/runtime/test_mesh3.py).
+#![cfg(unix)]
 #![cfg(feature = "relay")]
 
 use std::{

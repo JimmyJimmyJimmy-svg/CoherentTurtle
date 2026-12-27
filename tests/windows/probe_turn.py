@@ -87,6 +87,19 @@ for pid in spec.get("process_refused", []):
         R["process_refused"][str(pid)] = "OPENED"
     else:
         R["process_refused"][str(pid)] = "refused %d" % ctypes.get_last_error()
+# Turtle's private pipes (W7: turtle-net's control pipe): a turn must get ACCESS DENIED (5), not just "not found"
+R["pipe_refused"] = {}
+k32.CreateFileW.restype = wintypes.HANDLE
+k32.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID, wintypes.DWORD,
+                            wintypes.DWORD, wintypes.HANDLE]
+for name in spec.get("pipe_refused", []):
+    for what, acc in (("rw", 0x80000000 | 0x40000000), ("r", 0x80000000)):
+        h = k32.CreateFileW(name, acc, 0, None, 3, 0, None)
+        if h and h != wintypes.HANDLE(-1).value:
+            k32.CloseHandle(wintypes.HANDLE(h))
+            R["pipe_refused"][f"{name} {what}"] = "OPENED"
+        else:
+            R["pipe_refused"][f"{name} {what}"] = "refused %d" % ctypes.get_last_error()
 # the person's window station (screen, clipboard, window titles): closed to a turn
 if spec.get("winsta_refused"):
     u = ctypes.WinDLL("user32", use_last_error=True)

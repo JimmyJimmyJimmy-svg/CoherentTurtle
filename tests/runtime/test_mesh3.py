@@ -68,6 +68,32 @@ def _alive(pid):
         return True
 
 
+WIN = sys.platform == "win32"
+CTL = "ctl.pipe" if WIN else "ctl.sock"        # W7: on Windows the marker file naming turtle-net's private pipe
+
+
+def ctl_ask(d: Path, reqs, timeout=60):
+    """Send each request to the turtle-net serving data folder d; returns the answers (Unix socket or Windows pipe)."""
+    out = []
+    if WIN:
+        import winpipe
+        name, pid = (d / "ctl.pipe").read_text().strip(), int((d / "turtle-net.pid").read_text().strip())
+        for req in reqs:
+            out.append(json.loads(winpipe.ask(name, (json.dumps(req) + "\n").encode(), timeout, pid)))
+        return out
+    s = socket.socket(socket.AF_UNIX)
+    s.settimeout(timeout)
+    s.connect(str(d / CTL))
+    for req in reqs:
+        s.sendall((json.dumps(req) + "\n").encode())
+        buf = b""
+        while not buf.endswith(b"\n"):
+            buf += s.recv(65536)
+        out.append(json.loads(buf))
+    s.close()
+    return out
+
+
 def _kill_quiet(pid):
     try:
         os.kill(pid, signal.SIGKILL)
@@ -130,15 +156,7 @@ class Internet(unittest.TestCase):
         return fid
 
     def ctl(self, who, req):
-        s = socket.socket(socket.AF_UNIX)
-        s.settimeout(60)
-        s.connect(str(self.w / who / "net" / "ctl.sock"))
-        s.sendall((json.dumps(req) + "\n").encode())
-        buf = b""
-        while not buf.endswith(b"\n"):
-            buf += s.recv(65536)
-        s.close()
-        return json.loads(buf)
+        return ctl_ask(self.w / who / "net", [req])[0]
 
     def net_pid(self, who):
         st = self.run_(who, "net", "status")
@@ -283,15 +301,7 @@ class Internet(unittest.TestCase):
             json.loads(proc.stdout.readline())
             cfg = {"op": "config", "tags": {"0123456789abcdef0123": {"serve": ["out/x/"], "peers": {
                 self.rv: {"accept": ["out/y/"], "relay": evil_url}}}}}
-            s = socket.socket(socket.AF_UNIX)
-            s.settimeout(60)
-            s.connect(str(d / "ctl.sock"))
-            for req in (cfg, {"op": "sync"}):
-                s.sendall((json.dumps(req) + "\n").encode())
-                buf = b""
-                while not buf.endswith(b"\n"):
-                    buf += s.recv(65536)
-            s.close()
+            ctl_ask(d, [cfg, {"op": "sync"}])
             time.sleep(1)
             n = len(hits)
             hits.clear()
@@ -311,16 +321,18 @@ class Internet(unittest.TestCase):
         self.addCleanup(lambda: (proc.kill(), proc.wait()))
         up = json.loads(proc.stdout.readline())
         self.assertEqual(int((d / "turtle-net.pid").read_text()), up["pid"])
-        (d / "ctl.sock").unlink()
+        (d / CTL).unlink()
         self.assertEqual(proc.wait(timeout=15), 0)
         # a hung copy (stopped with SIGSTOP: it cannot answer) is replaced, not left behind
         self.on("a", "Ann")
         self.run_("a", "net", "status")
         self.run_("a", "new", "--internet", "--name", "Shop", "--binder", "A small shop app.")
+        if WIN:                                     # no SIGSTOP on Windows: the hung-copy half is POSIX only
+            return
         old = self.net_pid("a")
         os.kill(old, signal.SIGSTOP)
         self.addCleanup(lambda: _kill_quiet(old))
-        (self.w / "a" / "net" / "ctl.sock").unlink()
+        (self.w / "a" / "net" / CTL).unlink()
         new = self.net_pid("a")
         self.assertNotEqual(new, old)
         os.kill(old, signal.SIGCONT)
@@ -348,15 +360,7 @@ class Internet(unittest.TestCase):
             (d / f"{i:010d}.msg").write_bytes(b"x" * 100)
 
         def ctl(n, req):
-            s = socket.socket(socket.AF_UNIX)
-            s.settimeout(90)
-            s.connect(str(self.w / n / "ctl.sock"))
-            s.sendall((json.dumps(req) + "\n").encode())
-            buf = b""
-            while not buf.endswith(b"\n"):
-                buf += s.recv(65536)
-            s.close()
-            return json.loads(buf)
+            return ctl_ask(self.w / n, [req], 90)[0]
         ctl("h", {"op": "config", "tags": {tag: {"serve": ["out/h/"], "peers": {procs["v"]: {"accept": ["out/v/"],
                                                                                          "relay": None}}}}})
         ctl("v", {"op": "config", "tags": {tag: {"serve": ["out/v/"], "peers": {procs["h"]: {"accept": ["out/h/"],
@@ -402,7 +406,7 @@ class Internet(unittest.TestCase):
         self.assertEqual(self.ctl("a", {"op": "config", **{"tags": {}}})["ok"], True)
         # projects off: turtle-net stops and no socket of it remains
         self.run_("b", "off")
-        self.assertFalse((self.w / "b" / "net" / "ctl.sock").exists())
+        self.assertFalse((self.w / "b" / "net" / CTL).exists())
         time.sleep(0.3)
         self.assertFalse(Path(f"/proc/{b_pid}").exists() and "turtle-net" in Path(f"/proc/{b_pid}/cmdline").read_text(
             errors="replace"), "turtle-net still running after projects off")
@@ -412,7 +416,7 @@ class Internet(unittest.TestCase):
         self.on("a", "Ann", net=False)
         err = self.run_("a", "new", "--internet", "--name", "S", "--binder", "x.", ok=False)
         self.assertIn("internet connections are off", err)
-        self.assertFalse((self.w / "a" / "net" / "ctl.sock").exists())
+        self.assertFalse((self.w / "a" / "net" / CTL).exists())
         ex = self.run_("a", "net", "explain", "--json")
         self.assertEqual(ex["version"], P.NET_EXPLAIN_VERSION)
         text = json.dumps(ex)
@@ -434,7 +438,7 @@ class Internet(unittest.TestCase):
         pid = self.run_("a", "new", "--folder", str(share), "--name", "F", "--binder", "x.")["id"]
         self.run_("a", "sync")
         self.run_("a", "show", pid)
-        self.assertFalse((self.w / "a" / "net" / "ctl.sock").exists())
+        self.assertFalse((self.w / "a" / "net" / CTL).exists())
         self.assertFalse(self.run_("a", "net", "status")["running"])
 
     # ------------------------------------------------------------------ N2: pairing by code
@@ -621,7 +625,7 @@ class Internet(unittest.TestCase):
         self.assertEqual(self.ctl("a", {"op": "status"}).get("allowed"), 1)
         self.mesh_("a", "off")
         self.assertIsNone(self.net_pid("a"))
-        self.assertFalse((self.w / "a" / "net" / "ctl.sock").exists())
+        self.assertFalse((self.w / "a" / "net" / CTL).exists())
         self.mesh_("a", "ping", la[0]["id"], ok=False)
 
     def test_one_join_box_takes_project_codes_too(self):

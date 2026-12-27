@@ -19,6 +19,7 @@
 //! Control: JSON lines over <dir>/ctl.sock (mode 0600, in a 0700 directory). Spec: docs/mesh/NET.md.
 
 mod pair;
+mod plat;
 #[cfg(feature = "relay")]
 mod relay;
 mod wire;
@@ -27,7 +28,6 @@ use std::{
     collections::{HashMap, HashSet},
     io::Write,
     net::SocketAddr,
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -38,10 +38,7 @@ use iroh::{
     Endpoint, EndpointAddr, EndpointId, RelayMode, RelayUrl, SecretKey, TransportAddr,
 };
 use serde_json::{json, Value};
-use tokio::{
-    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
-    net::UnixListener,
-};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 pub const SYNC_ALPN: &[u8] = b"turtle-net/sync/1";
 pub const KNOCK_ALPN: &[u8] = b"turtle-net/knock/1";
@@ -213,7 +210,7 @@ impl Shared {
         for step in rel {
             p.push(step);
             if make {
-                let _ = std::fs::DirBuilder::new().mode(0o700).create(&p);
+                let _ = plat::mkdir_private(&p);
             }
             match std::fs::symlink_metadata(&p) {
                 Ok(m) if m.is_dir() => {}
@@ -253,7 +250,7 @@ impl Shared {
         let mut steps = vec!["turtle-project", tag];
         steps.extend(dir.split('/'));
         let d = self.plain_dir(&steps, false)?;
-        let f = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW).open(d.join(name)).ok()?;
+        let f = plat::open_read_nofollow(&d.join(name)).ok()?;
         let m = f.metadata().ok()?;
         if !m.is_file() || m.len() as usize > MAX_FILE {
             return None;
@@ -276,13 +273,7 @@ impl Shared {
         }
         let tmp = d.join(format!(".{name}.{:016x}.tmp", rand::random::<u64>()));
         {
-            let mut f = std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .custom_flags(libc::O_NOFOLLOW)
-                .open(&tmp)
-                .map_err(|e| e.to_string())?;
+            let mut f = plat::create_new_private(&tmp).map_err(|e| e.to_string())?;
             f.write_all(data).map_err(|e| e.to_string())?;
             f.sync_all().map_err(|e| e.to_string())?;
         }
@@ -784,7 +775,7 @@ fn load_key(dir: &Path) -> std::io::Result<SecretKey> {
         }
     }
     let k = SecretKey::generate();
-    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&p)?;
+    let mut f = plat::create_new_private(&p)?;
     f.write_all(&k.to_bytes())?;
     f.sync_all()?;
     Ok(k)
@@ -800,8 +791,7 @@ fn args_all(args: &[String], flag: &str) -> Vec<String> {
 
 async fn run(args: Vec<String>) -> Result<(), String> {
     let dir = PathBuf::from(arg(&args, "--dir").ok_or("--dir is required")?);
-    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir).map_err(|e| e.to_string())?;
-    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())?;
+    plat::mkdir_all_private(&dir).map_err(|e| e.to_string())?;
     let relay: Option<RelayUrl> = match arg(&args, "--relay") {
         Some(r) => Some(r.parse().map_err(|_| "bad --relay")?),
         None => None,
@@ -861,24 +851,21 @@ async fn run(args: Vec<String>) -> Result<(), String> {
         knock_slots: Arc::new(tokio::sync::Semaphore::new(KNOCKS_AT_ONCE)),
         last_pull: Mutex::new(HashMap::new()),
     });
-    let sock = dir.join("ctl.sock");
-    let _ = std::fs::remove_file(&sock);
-    let listener = UnixListener::bind(&sock).map_err(|e| format!("control socket: {e}"))?;
-    std::fs::set_permissions(&sock, std::fs::Permissions::from_mode(0o600)).map_err(|e| e.to_string())?;
-    // F7 (0.1.6.1): a pid file so the toolkit can stop a stale copy, and a watchdog: we exit when our control socket
-    // is removed or replaced (stopped, or a newer turtle-net took over) or our own program file is gone (app deleted)
+    // the private control channel: a Unix socket (ctl.sock, 0600) on macOS/Linux, a named pipe on Windows whose name
+    // is written to ctl.pipe (plat.rs). F7 (0.1.6.1): a pid file so the toolkit can stop a stale copy, and a watchdog:
+    // we exit when our control channel's marker is removed or replaced (stopped, or a newer turtle-net took over) or
+    // our own program file is gone (app deleted)
+    let mut ctl = plat::Control::bind(&dir, arg(&args, "--pipe-sddl").as_deref())?;
     let _ = std::fs::write(dir.join("turtle-net.pid"), format!("{}\n", std::process::id()));
     {
-        use std::os::unix::fs::MetadataExt;
-        let ino = std::fs::symlink_metadata(&sock).map(|m| (m.dev(), m.ino())).ok();
+        let mark = ctl.marker();
         let exe = std::env::current_exe().ok();
-        let (sock, ep) = (sock.clone(), ep.clone());
+        let ep = ep.clone();
         tokio::spawn(async move {
             loop {
                 tokio::time::sleep(WATCH_EVERY).await;
-                let now = std::fs::symlink_metadata(&sock).map(|m| (m.dev(), m.ino())).ok();
                 let exe_gone = exe.as_ref().map(|e| !e.exists()).unwrap_or(false);
-                if now.is_none() || now != ino || exe_gone {
+                if !mark.still_ours() || exe_gone {
                     let _ = tokio::time::timeout(Duration::from_secs(2), ep.close()).await;
                     std::process::exit(0);
                 }
@@ -927,10 +914,10 @@ async fn run(args: Vec<String>) -> Result<(), String> {
         });
     }
     loop {
-        let (stream, _) = listener.accept().await.map_err(|e| e.to_string())?;
+        let stream = ctl.accept().await?;
         let (ep, sh) = (ep.clone(), sh.clone());
         tokio::spawn(async move {
-            let (r, mut w) = stream.into_split();
+            let (r, mut w) = tokio::io::split(stream);
             let mut lines = BufReader::new(r.take(1 << 20)).lines();
             while let Ok(Some(line)) = lines.next_line().await {
                 let resp = control(ep.clone(), sh.clone(), &line).await;

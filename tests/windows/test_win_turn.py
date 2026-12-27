@@ -388,6 +388,46 @@ class KeysOutOfReach(unittest.TestCase):
         self.assertFalse(proc.alive(kid), f"a child started with breakaway outlived the turn's jail (pid {kid})")
 
 
+    def test_turn_cannot_open_mesh_control_pipe(self):
+        """W7: turtle-net's control pipe (core/mesh/net.py pipe_sddl) refuses a turn with ACCESS DENIED, while the
+        person's own process can ask it (positive control). Needs TURTLE_NET_BIN (the windows workflow builds it)."""
+        b = os.environ.get("TURTLE_NET_BIN", "")
+        if not b and os.environ.get("CI"):
+            self.fail("TURTLE_NET_BIN is not set: the W7 pipe gate must run on CI")
+        if not b:
+            self.skipTest("TURTLE_NET_BIN not set")
+        sys.path.insert(0, str(KIT / "core" / "mesh"))
+        import net
+        import winpipe
+        nd = self.h / "netdir"
+        nd.mkdir(mode=0o700)
+        tn = subprocess.Popen([b, "run", "--dir", str(nd), "--relay", "https://relay.example.com/", "--bind",
+                               "127.0.0.1:0", "--pipe-sddl", net.pipe_sddl()], stdin=subprocess.DEVNULL,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            up = json.loads(tn.stdout.readline() or "{}")
+            self.assertTrue(up.get("ok"), tn.stderr.read() if tn.poll() is not None else up)
+            name = (nd / "ctl.pipe").read_text().strip()
+            self.assertTrue(winpipe.local_name(name), name)
+            st = json.loads(winpipe.ask(name, b'{"op": "status"}\n', 30, up["pid"]))
+            self.assertTrue(st.get("ok"), st)                              # the person's process: allowed
+            with self.assertRaises(OSError):                               # a wrong server pid is refused
+                winpipe.ask(name, b'{"op": "status"}\n', 10, up["pid"] + 4)
+            self.oid = "w7-" + os.urandom(3).hex()
+            res = self.probe({"pipe_refused": [name]}, [])
+            print("\nW7 control pipe from a turn: " + json.dumps(res["pipe_refused"]), file=sys.stderr)
+            self.assertEqual(len(res["pipe_refused"]), 2, res)
+            for k, v in res["pipe_refused"].items():
+                self.assertEqual(v, "refused 5", (k, v))
+            # removing the marker stops turtle-net (watchdog, as removing ctl.sock does on macOS)
+            (nd / "ctl.pipe").unlink()
+            tn.wait(timeout=30)
+        finally:
+            if tn.poll() is None:
+                tn.kill()
+                tn.wait(timeout=10)
+
+
 class Rules(unittest.TestCase):
     """Pure path rules (every OS)."""
 

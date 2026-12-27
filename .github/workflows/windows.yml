@@ -65,6 +65,24 @@ jobs:
           if ($got -ne $want.sha256) { Write-Host "cached model does not match its sha256: $got"; Remove-Item -Recurse -Force "$env:SEEDLING_DATA_HOME/models"; exit 1 }
           "W4_DATA=$env:SEEDLING_DATA_HOME" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
+      # W7: turtle-net (the mesh's network helper) built for Windows with the relay feature: the loopback mesh gates
+      # below and test_win_turn's control-pipe gate run it (a relay and turtles on 127.0.0.1 only, C1)
+      - name: turtle-net build cache (W7)
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ${{ runner.temp }}/turtle-net-target
+          key: win-turtle-net-relay-${{ hashFiles('core/mesh/turtle-net/Cargo.lock', 'core/mesh/turtle-net/src/*.rs') }}
+          restore-keys: win-turtle-net-relay-
+
+      - name: turtle-net for Windows (W7; relay feature, for the loopback mesh gates)
+        run: |
+          $t = Join-Path $env:RUNNER_TEMP "turtle-net-target"
+          cargo build --locked --features relay --manifest-path core/mesh/turtle-net/Cargo.toml --target-dir $t
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          "TURTLE_NET_BIN=$t\debug\turtle-net.exe" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
       - name: Windows gates (tests/windows/test_*.py must pass)
         env:
           W3_OUT: ${{ runner.temp }}/w3.json
@@ -81,6 +99,21 @@ jobs:
             '```json' | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
             Get-Content $env:W3_OUT | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
             '```' | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          }
+          exit $fail
+
+      # W7 gate: the mesh suites on Windows, everything on loopback (test_mesh3: projects and pings over turtle-net;
+      # test_share_020: sharing over folder links and turtle-net; test_mesh/test_mesh2: links, pings, messages)
+      - name: W7 mesh suites on Windows (gate)
+        if: success() || failure()
+        env:
+          TURTLE_NET_BIND: "127.0.0.1:0"
+        run: |
+          $fail = 0
+          foreach ($t in @('test_mesh.py', 'test_mesh2.py', 'test_mesh3.py', 'test_share_020.py')) {
+            Write-Host "== $t"
+            & $env:PINNED_PY -B -u "tests/runtime/$t" 2>&1 | Select-Object -Last 60
+            if ($LASTEXITCODE -ne 0) { $fail = 1; Write-Host "FAILED: $t" }
           }
           exit $fail
 
@@ -363,3 +396,122 @@ jobs:
           sw_vers; swift --version
           swift test --package-path mac --filter PresenterParityTests 2>&1 | tail -40
           exit ${PIPESTATUS[0]}
+
+  # W7 cross-OS: a Windows turtle and a Mac turtle link through the turtle relay (core/mesh/relay_default.json) in one
+  # run, then ping, message and share both ways (tests/runtime/cross_os_mesh.py). The single-use pairing code crosses
+  # as a run artifact. macOS runners are scarce: these two jobs run only when a commit in the push says "[mesh-xos]".
+  mesh-windows:
+    if: contains(join(github.event.commits.*.message, ' '), '[mesh-xos]')
+    runs-on: windows-latest
+    timeout-minutes: 150
+    permissions:
+      contents: read
+      actions: read
+    env:
+      PYTHONUTF8: "1"
+      GITHUB_TOKEN: ${{ github.token }}
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - name: Pinned Python (tools.lock windows-x64, sha256 checked)
+        run: |
+          $py = python tests/windows/fetch_tools.py "$PWD" --bash
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          "PINNED_PY=$py" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ${{ runner.temp }}/turtle-net-rel
+          key: win-turtle-net-rel-${{ hashFiles('core/mesh/turtle-net/Cargo.lock', 'core/mesh/turtle-net/src/*.rs') }}
+          restore-keys: win-turtle-net-rel-
+      - name: turtle-net for Windows (release build, as the app ships it)
+        run: |
+          $t = Join-Path $env:RUNNER_TEMP "turtle-net-rel"
+          cargo build --locked --release --manifest-path core/mesh/turtle-net/Cargo.toml --target-dir $t
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          "TURTLE_NET_BIN=$t\release\turtle-net.exe" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          New-Item -ItemType Directory -Force "$env:RUNNER_TEMP/xos" | Out-Null
+          "ready" | Out-File "$env:RUNNER_TEMP/xos/ready.txt"
+      - name: Turtle on Windows (consent, one finished picture)
+        run: |
+          & $env:PINNED_PY -B tests/runtime/cross_os_mesh.py setup "$env:RUNNER_TEMP/w" Win
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: w7-win-ready
+          path: ${{ runner.temp }}/xos/ready.txt
+      - name: Wait for the Mac turtle (up to 75 min; Mac runners can queue)
+        run: |
+          & $env:PINNED_PY -B tests/runtime/cross_os_mesh.py wait-artifact w7-mac-ready "$env:RUNNER_TEMP/peer" 75
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+      - name: Invite (pairing code)
+        run: |
+          New-Item -ItemType Directory -Force "$env:RUNNER_TEMP/code" | Out-Null
+          & $env:PINNED_PY -B tests/runtime/cross_os_mesh.py invite "$env:RUNNER_TEMP/w" "$env:RUNNER_TEMP/code/code.txt"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: w7-code
+          path: ${{ runner.temp }}/code/code.txt
+          retention-days: 1
+      - name: Link, ping, message and share with the Mac turtle
+        run: |
+          & $env:PINNED_PY -B -u tests/runtime/cross_os_mesh.py exchange "$env:RUNNER_TEMP/w" "$env:RUNNER_TEMP/xos/win-result.json" 25
+          exit $LASTEXITCODE
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: w7-win-result
+          path: |
+            ${{ runner.temp }}/xos/win-result.json
+            ${{ runner.temp }}/w/mesh/net/turtle-net.log
+          if-no-files-found: ignore
+
+  mesh-mac:
+    if: contains(join(github.event.commits.*.message, ' '), '[mesh-xos]')
+    runs-on: macos-15
+    timeout-minutes: 150
+    permissions:
+      contents: read
+      actions: read
+    env:
+      GITHUB_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ${{ runner.temp }}/turtle-net-rel
+          key: mac-turtle-net-rel-${{ hashFiles('core/mesh/turtle-net/Cargo.lock', 'core/mesh/turtle-net/src/*.rs') }}
+          restore-keys: mac-turtle-net-rel-
+      - name: turtle-net for macOS (release build)
+        run: |
+          command -v cargo >/dev/null || { curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal; . "$HOME/.cargo/env"; }
+          cargo build --locked --release --manifest-path core/mesh/turtle-net/Cargo.toml --target-dir "$RUNNER_TEMP/turtle-net-rel"
+          echo "TURTLE_NET_BIN=$RUNNER_TEMP/turtle-net-rel/release/turtle-net" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/xos"; echo ready > "$RUNNER_TEMP/xos/ready.txt"
+      - name: Turtle on the Mac (consent, one finished picture)
+        run: python3 -B tests/runtime/cross_os_mesh.py setup "$RUNNER_TEMP/m" Mac
+      - uses: actions/upload-artifact@v4
+        with:
+          name: w7-mac-ready
+          path: ${{ runner.temp }}/xos/ready.txt
+      - name: Wait for the Windows turtle's code (up to 100 min)
+        run: python3 -B tests/runtime/cross_os_mesh.py wait-artifact w7-code "$RUNNER_TEMP/code" 100
+      - name: Join with the code
+        run: python3 -B tests/runtime/cross_os_mesh.py join "$RUNNER_TEMP/m" "$RUNNER_TEMP/code/code.txt"
+      - name: Link, ping, message and share with the Windows turtle
+        run: python3 -B -u tests/runtime/cross_os_mesh.py exchange "$RUNNER_TEMP/m" "$RUNNER_TEMP/xos/mac-result.json" 25
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: w7-mac-result
+          path: |
+            ${{ runner.temp }}/xos/mac-result.json
+            ${{ runner.temp }}/m/mesh/net/turtle-net.log
+          if-no-files-found: ignore
