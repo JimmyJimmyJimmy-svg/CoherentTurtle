@@ -114,6 +114,17 @@ jobs:
           path: ${{ runner.temp }}/w7
           if-no-files-found: ignore
 
+      # W8 own browser end to end (tests/windows/test_win_own_browser_chrome.py): branded Chrome ignores --load-extension
+      # (b-measure 51508114839), so the gate's browser is Chrome for Testing (same engine); Edge is measured as installed
+      - name: Chrome for Testing (W8 own-browser gate)
+        if: success() || failure()
+        run: |
+          npx -y @puppeteer/browsers@2 install chrome@stable --path "$env:RUNNER_TEMP/cft" *> "$env:RUNNER_TEMP/cft-install.log"
+          $c = Get-ChildItem -Recurse "$env:RUNNER_TEMP/cft" -Filter chrome.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $c) { Get-Content "$env:RUNNER_TEMP/cft-install.log" | Select-Object -Last 20; Write-Error "Chrome for Testing was not installed"; exit 1 }
+          "Chrome for Testing: $($c.FullName)"
+          "OWN_BROWSER_CHROME=$($c.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
       - name: Windows gates (tests/windows/test_*.py must pass)
         if: success() || failure()     # also when the W7 mesh step above failed
         env:
