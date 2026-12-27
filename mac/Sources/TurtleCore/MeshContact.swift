@@ -65,6 +65,36 @@ public enum MeshContactMenu {
     public static func bytesLeft(_ text: String) -> Int { textMax - text.utf8.count }
 }
 
+/// Messages from the window's mesh menu (owner 2026-12-27: "I can ping. I don't have a way to actually send a
+/// message"; "Should be doable from the main screen under mesh"): each connection that can read messages has
+/// Message... right there (the Settings row keeps its own entry), and unread messages show on the mesh button and on
+/// that connection. Jimmy-only connections carry no messages (mesh.py need_messages).
+public enum MeshMenuMessages {
+    /// Message... is offered when a message can be sent, and also when unread ones wait (to read them).
+    public static func offers(state: String, readsMessages: Bool, jimmyOnly: Bool, unread: Int) -> Bool {
+        if jimmyOnly { return false }
+        return (state == "live" && readsMessages) || unread > 0
+    }
+
+    public static func itemTitle(unread: Int) -> String {
+        unread > 0 ? "Message... (\(unread) new)" : "Message..."
+    }
+
+    /// The count on the mesh button: unread messages of every connection that carries messages.
+    public static func total(_ links: [(unread: Int, jimmyOnly: Bool)]) -> Int {
+        links.reduce(0) { $0 + ($1.jimmyOnly ? 0 : max(0, $1.unread)) }
+    }
+
+    public static func buttonTitle(_ base: String, unread: Int) -> String {
+        unread > 0 ? "\(base) · \(unread) new" : base
+    }
+
+    /// What the connection's entry in the menu adds after its name.
+    public static func entrySuffix(unread: Int) -> String? {
+        unread <= 0 ? nil : unread == 1 ? "1 new message" : "\(unread) new messages"
+    }
+}
+
 /// The own-relay rule of 0.1.6.1 (project.relay_ok + net.parse_relay): https and a public DNS name, an optional port
 /// and an optional "#<64-character pairing id>". Returns why the text is not usable, or nil.
 public enum RelayInput {

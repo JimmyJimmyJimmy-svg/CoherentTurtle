@@ -17,8 +17,8 @@ The broker holds every gate (harness, never prompt text; SW-11):
      batch job the person approved once for this task (0.2.2, owner 2026-12-27: "When you want to do a batch job ...
      you accept the whole batch job"): named sites (or any site), up to N actions; sending, posting, submitting,
      deleting, cancelling and other buttons then run without a per-click yes, each logged and counted; paying/buying,
-     passwords/security settings and file uploads still ask per click unless the approval names them; the batch ends
-     with the task and on Stop;
+     passwords/security settings and file uploads still ask per click unless the approval names them; the batch
+     belongs to the job (its later sessions continue it) and ends when its actions are used up, on Stop, or after 24 h;
   5. every call is written to the activity log; the first page read puts the member in safe mode (core/turtle/taint).
 Nothing here reads cookies, saved passwords or history: the extension has no permission for them.
 

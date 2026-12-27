@@ -563,21 +563,39 @@ struct MeshAdvanced: View {
 struct MeshMenuPicture: View {
     let on: Bool
     let links: [(String, String, Bool)]      // name, dot, verified
+    var unread: [Int] = []                   // per link (Message... and the count; owner 2026-12-27)
+    var expanded: Int? = nil                 // draw this link's submenu items under it
+
+    func n(_ i: Int) -> Int { i < unread.count ? unread[i] : 0 }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
+            let total = MeshMenuMessages.total(unread.map { (unread: $0, jimmyOnly: false) })
+            if total > 0 {
+                Label(MeshMenuMessages.buttonTitle("Mesh · \(links.count)", unread: total), systemImage: "envelope.badge")
+                    .font(.callout.bold()).padding(.horizontal, 10).padding(.bottom, 4)
+            }
             row(on ? "Turn Mesh Off" : "Turn Mesh On...")
             Divider().padding(.vertical, 4)
             if on && links.isEmpty { row("No connections yet", dim: true) }
             ForEach(links.indices, id: \.self) { i in
                 HStack(spacing: 8) {
                     StatusDot(dot: links[i].1)
-                    Text(links[i].0)
+                    Text([links[i].0, MeshMenuMessages.entrySuffix(unread: n(i))].compactMap { $0 }.joined(separator: " · "))
                     if links[i].2 { Image(systemName: "checkmark.seal.fill").foregroundColor(.green).font(.caption) }
                     Spacer()
                     Image(systemName: "chevron.right").font(.caption).foregroundColor(.secondary)
                 }
                 .padding(.horizontal, 10).padding(.vertical, 3)
+                if expanded == i {
+                    VStack(alignment: .leading, spacing: 0) {
+                        row(MeshMenuMessages.itemTitle(unread: n(i)))
+                        row("Ping")
+                        row("Block")
+                        row("Remove...")
+                    }
+                    .padding(.leading, 24)
+                }
             }
             if on || !links.isEmpty { Divider().padding(.vertical, 4) }
             row("New Connection...")

@@ -45,4 +45,21 @@ final class MeshContactTests: XCTestCase {
         for s in refused { XCTAssertNotNil(RelayInput.problem(s), s) }
         XCTAssertEqual(RelayInput.problem("http://relay.example.com"), "A relay address starts with https://.")
     }
+
+    func testMessagesFromTheMeshMenu() {
+        XCTAssertTrue(MeshMenuMessages.offers(state: "live", readsMessages: true, jimmyOnly: false, unread: 0))
+        XCTAssertFalse(MeshMenuMessages.offers(state: "live", readsMessages: false, jimmyOnly: false, unread: 0))
+        XCTAssertFalse(MeshMenuMessages.offers(state: "waiting", readsMessages: true, jimmyOnly: false, unread: 0))
+        XCTAssertTrue(MeshMenuMessages.offers(state: "paused", readsMessages: true, jimmyOnly: false, unread: 2))
+        XCTAssertFalse(MeshMenuMessages.offers(state: "live", readsMessages: true, jimmyOnly: true, unread: 3))
+        XCTAssertEqual(MeshMenuMessages.itemTitle(unread: 0), "Message...")
+        XCTAssertEqual(MeshMenuMessages.itemTitle(unread: 2), "Message... (2 new)")
+        XCTAssertEqual(MeshMenuMessages.total([(unread: 2, jimmyOnly: false), (unread: 5, jimmyOnly: true),
+                                               (unread: 1, jimmyOnly: false), (unread: -1, jimmyOnly: false)]), 3)
+        XCTAssertEqual(MeshMenuMessages.buttonTitle("Mesh · 2", unread: 0), "Mesh · 2")
+        XCTAssertEqual(MeshMenuMessages.buttonTitle("Mesh · 2", unread: 3), "Mesh · 2 · 3 new")
+        XCTAssertNil(MeshMenuMessages.entrySuffix(unread: 0))
+        XCTAssertEqual(MeshMenuMessages.entrySuffix(unread: 1), "1 new message")
+        XCTAssertEqual(MeshMenuMessages.entrySuffix(unread: 4), "4 new messages")
+    }
 }

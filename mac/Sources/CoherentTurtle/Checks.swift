@@ -640,7 +640,8 @@ enum Checks {
                 case 13, 19:
                     shot = await Snapshot.png(MeshMenuPicture(on: kind == 19,
                                                               links: kind == 19 ? [("Bob", "green", true),
-                                                                                   ("Jimmy · Originator turtle", "gray", false)] : [])
+                                                                                   ("Jimmy · Originator turtle", "gray", false)] : [],
+                                                              unread: kind == 19 ? [2, 0] : [], expanded: kind == 19 ? 0 : nil)
                                                 .background(Color(nsColor: .underPageBackgroundColor)),
                                               model: m, dark: dark)
                 case 14, 20:
