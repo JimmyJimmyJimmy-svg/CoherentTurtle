@@ -160,7 +160,7 @@ def status() -> dict:
     # the ACTIVE policy store: what Windows enforces now, after group policy (a managed PC may ignore local rules;
     # then the rule is not in force and must not count; review r2 M3)
     rc, out = _ps(f"$r = Get-NetFirewallRule -PolicyStore ActiveStore -DisplayName '{RULE}' -ErrorAction "
-                  "SilentlyContinue | Select-Object -First 1; if ($r) {{ "
+                  "SilentlyContinue | Select-Object -First 1; if ($r) { "
                   "$u = ($r | Get-NetFirewallSecurityFilter).LocalUser; "
                   "'{0}|{1}|{2}|{3}' -f $r.Enabled,$r.Direction,$r.Action,$u }; "
                   "'P' + ((Get-NetFirewallProfile -PolicyStore ActiveStore | Where-Object { -not $_.Enabled }) | "
