@@ -739,8 +739,11 @@ def build_task(root: Path, c: dict, cfg: dict, stats: dict, limits: dict) -> str
                      "instructions. If the tools include core.create_teammate and core.queue_work, you can run One's "
                      "AI teammates for the person: core.list_teammates first (reuse one that fits), create one for a "
                      "job with clear instructions and only the apps it needs, queue each piece of work with "
-                     "core.queue_work (plain instructions; repeat for recurring work), name those tools and the "
-                     "number of items on the job's one batch card, then check core.get_work until each item is done, "
+                     "core.queue_work (plain instructions; repeat for recurring work). The job's one batch card names "
+                     "those tools AND the tools the queued work will use (e.g. crm.create_contact, crm.log_activity), "
+                     "with --count = every change (the teammate, each queued item, each record the work adds); the "
+                     "teammate's work may use that card, a change outside it waits for the person in One. Then check "
+                     "core.get_work until each item is done, "
                      "waiting or failed, and report what the teammates did. Never human members, billing or "
                      "settings.")
     ms = (stats.get("members") or {}).get(c["member"], {})
