@@ -68,6 +68,7 @@ usage: organism <command> [args]   (every command takes --help)
   env-example                       print the generated env.example (integrations)
   smoke <name>|all                  run integration smoke tests
   browser <command>                 headless Chromium checks: setup, check, capture, runtime, flow, review, slot
+  one status|tools|run|batch        (inside a Turtle task) act in One for Mac through Turtle's broker; see core/one/one.py
 EOF
 }
 
@@ -157,6 +158,7 @@ case "$cmd" in
     esac ;;
   cron)      exec bash "$KIT/core/cron/cron.sh" "$@" ;;
   browser)   exec bash "$KIT/integrations/browser/browser" "$@" ;;
+  one)       exec $PY "$KIT/core/one/one.py" "$@" ;;
   backup|restore) exec $PY "$KIT/core/backup/backup.py" "$cmd" "$@" ;;
   env-example|smoke)
     tool="$KIT/core/integrations-cli/${cmd//-/_}"

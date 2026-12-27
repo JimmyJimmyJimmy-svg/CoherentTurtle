@@ -443,7 +443,9 @@ def sandbox_profile(state_dir: Path, org_root: Path, kit: Path, keychain: bool =
     if mdir != own_state and own_state not in mdir.parents:
         lines.append(f"(deny file-write* (subpath {_q(str(mdir))}))")
     # 0.2 B: the own-browser broker's socket (the native host Chrome starts connects there): no task reaches it
-    for f in {str(mdir / "browser_own"), str((mdir / "browser_own").absolute())}:
+    # Turtle x One: the One broker's control socket (Turtle's window hands it One's key there): no task reaches it
+    for f in {str(mdir / "browser_own"), str((mdir / "browser_own").absolute()), str(mdir / "one"),
+              str((mdir / "one").absolute())}:
         lines.append(f"(deny file-read* file-write* (subpath {_q(f)}))")
         lines.append(f"(deny network-outbound (subpath {_q(f)}))")
     # a program started through launchd, Launch Services or AppleScript runs outside this sandbox and without the

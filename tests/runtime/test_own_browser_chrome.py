@@ -90,6 +90,7 @@ class RealChrome(unittest.TestCase):
         access.set_cap(cls.sd, "own_browser", True)
         cls.marked = []
         sock = Path(os.environ["ORGANISM_MACHINE_DIR"]) / "browser_own" / "host.sock"
+        os.environ["ORGANISM_OWN_BROWSER_LOOPBACK_TEST"] = "1"     # its fixture pages are on 127.0.0.1
         cls.b = own.Broker(cls.a, sock, taint_mark=lambda m, t: cls.marked.append(m))
         cls.b.start()
         ud = cls.w / "ud"

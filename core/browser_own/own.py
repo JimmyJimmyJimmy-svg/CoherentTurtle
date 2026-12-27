@@ -346,17 +346,21 @@ def batch_class(why: str, words: str = "", page: str = "", visible: str | None =
     return "other"
 
 
-def batch_spec(body: dict) -> dict:
-    """A task's batch request, checked: what (plain words), sites (host names, or ["any"]), count, source, also."""
+def batch_spec(body: dict, one: dict | None = None) -> dict:
+    """A task's batch request, checked: what (plain words), sites (host names, or ["any"]), count, source, also.
+    one: the One part of the card (core/one/one.py one_spec, kinds from One itself; never from the task's body).
+    With a One part the browser part may be empty (no sites, count 0)."""
     what = " ".join(str(body.get("what") or "").split())[:300]
     if len(what) < 3:
         raise ValueError("say in plain words what the batch job does (--what)")
     raw = body.get("sites")
     raw = raw.split(",") if isinstance(raw, str) else raw
-    if not isinstance(raw, list) or not raw:
+    if one is not None and (raw is None or raw == "" or raw == []):
+        raw = []
+    elif not isinstance(raw, list) or not raw:
         raise ValueError("name the site(s) the batch works on (--sites a.com,b.com) or --sites any")
     sites = sorted({str(x).strip().lower().rstrip(".") for x in raw if str(x).strip()})
-    if sites != ["any"]:
+    if sites and sites != ["any"]:
         if "any" in sites or len(sites) > 10:
             raise ValueError("--sites: up to 10 site names, or any")
         for x in sites:
@@ -364,18 +368,23 @@ def batch_spec(body: dict) -> dict:
                     site_of("https://" + x + "/") != x:
                 raise ValueError(f"not a site name: {x[:60]}")
     try:
-        count = int(body.get("count"))
+        count = int(body.get("count") or 0) if one is not None else int(body.get("count"))
     except (TypeError, ValueError):
         raise ValueError(f"--count: how many actions, 1 to {BATCH_MAX}") from None
-    if not 1 <= count <= BATCH_MAX:
+    if not (1 if one is None else 0) <= count <= BATCH_MAX:
         raise ValueError(f"--count: how many actions, 1 to {BATCH_MAX}")
+    if one is not None and not sites and count:
+        raise ValueError("--browser-count needs --sites (the browser part of the card)")
     also = body.get("also") or []
     also = also.split(",") if isinstance(also, str) else also
     also = sorted({str(x).strip().lower() for x in also if str(x).strip()}) if isinstance(also, list) else []
     if any(x not in BATCH_EXTRA for x in also):
         raise ValueError("--also: payment, account, upload")
     source = " ".join(str(body.get("source") or "").split())[:200]
-    return {"what": what, "sites": sites, "count": count, "source": source, "also": also}
+    out = {"what": what, "sites": sites, "count": count, "source": source, "also": also}
+    if one is not None:
+        out["one"] = {"tools": list(one["tools"]), "kinds": dict(one["kinds"]), "count": int(one["count"])}
+    return out
 
 
 def batch_details(spec: dict) -> str:
@@ -384,6 +393,20 @@ def batch_details(spec: dict) -> str:
     named = {"payment": "paying or buying", "account": "passwords, codes, card numbers, security settings and signing out",
              "upload": "uploading files"}
     lines = []
+    one = spec.get("one") or {}
+    money = [t for t in one.get("tools") or [] if (one.get("kinds") or {}).get(t) == "money"]
+    if money:
+        lines.append("ALSO ALLOWED WITHOUT ASKING: money in One (" + ", ".join(money) + ").")
+    if one:
+        lines.append(f"In One: up to {one['count']} changes without asking each time, only with: " + ", ".join(
+            f"{t} ({one['kinds'].get(t)})" for t in one["tools"]) + ". Reading in One does not ask. Every change "
+            "is logged in Turtle and in One.")
+    if not spec["sites"]:
+        if spec.get("source"):
+            lines.append(f"Works from: {spec['source']}.")
+        lines.append("It lasts until the changes are used up, you press Stop, or 24 hours pass; later sessions of "
+                     "this same job continue it.")
+        return " ".join(lines)
     if spec["also"]:
         lines.append("ALSO ALLOWED WITHOUT ASKING: " + ", ".join(named[x] for x in spec["also"]) + ".")
     left = [named[x] for x in BATCH_EXTRA if x not in spec["also"]]
@@ -515,14 +538,21 @@ def spec_key(member: str, spec: dict) -> str:
     """An approval belongs to the approved JOB (this helper + exactly this description, sites, count, file, extras),
     not to one session: a later session of the same job asks with the same words and continues it, sharing the count.
     Nothing a session can write elsewhere links it to another job (final check B1: request files are writable)."""
-    raw = json.dumps({"member": member, **{k: spec.get(k) for k in ("what", "sites", "count", "source", "also")}},
-                     sort_keys=True)
+    raw = json.dumps({"member": member, **{k: spec.get(k) for k in ("what", "sites", "count", "source", "also")},
+                      **({"one": spec["one"]} if spec.get("one") else {})}, sort_keys=True)
     return "job:" + hashlib.sha256(raw.encode()).hexdigest()[:24]
 
 
 def bkey(root: Path, turn: str) -> str:
     """The approved job this turn attached to (by asking for it with `batch`), or ''."""
     return str(state(root).get("batch_active", {}).get(turn) or "")
+
+
+def has_room(b: dict) -> bool:
+    """Actions left in the browser part, or changes left in the One part (core/one)."""
+    one = b.get("one") if isinstance(b.get("one"), dict) else None
+    return int(b.get("used", 0)) < int(b.get("count", 0)) or bool(
+        one and int(b.get("one_used", 0)) < int(one.get("count", 0)))
 
 
 def batch_alive(root: Path, b: dict) -> bool:
@@ -582,6 +612,47 @@ def risky_subject(site: str, step: dict, url: str, fingerprint: str = "") -> dic
     return {"site": site, "step": step, "url": url, "element": fingerprint}
 
 
+LOCAL_REFUSED = ("this page is on this Mac itself (a local address): Turtle never drives local apps such as One "
+                 "through your browser")
+
+
+def local_target(host: str) -> bool:
+    """The host is, or resolves to, this computer or its local link (127.0.0.0/8, 0.0.0.0, ::1, ::, IPv4-mapped forms,
+    fe80::/10, 169.254/16), or is a *.localhost name. Checked on every navigation and before every step (the page
+    address is looked up again each time: a name that moves to 127.0.0.1 later is caught then). One for Mac's approve
+    buttons live on such an address (design T1); a lookup that fails is left to Chrome (it cannot load it either)."""
+    import ipaddress
+    h = (host or "").strip("[]").lower().rstrip(".")
+    if h == "localhost" or h.endswith(".localhost"):
+        return True
+
+    def bad(a: str) -> bool:
+        try:
+            ip = ipaddress.ip_address(a.split("%")[0])
+        except ValueError:
+            return False
+        if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
+            ip = ip.ipv4_mapped
+        return ip.is_loopback or ip.is_unspecified or ip.is_link_local
+    try:
+        import ipaddress as _i
+        _i.ip_address(h.split("%")[0])
+        return bad(h)                          # an address literal (also 2130706433-style forms Chrome normalises)
+    except ValueError:
+        pass
+    try:
+        infos = socket.getaddrinfo(h, None)
+    except (OSError, UnicodeError):
+        return False
+    return any(bad(str(i[4][0])) for i in infos)
+
+
+def _local_ok() -> bool:
+    # tests only: the real-Chrome suites serve their fixture pages on 127.0.0.1 (the loop's own environment; a task
+    # cannot set it)
+    return os.environ.get("ORGANISM_OWN_BROWSER_LOOPBACK_TEST") == "1"
+
+
 def gate_site(root: Path, member: str, turn: str, url: str, tainted: bool = False) -> str:
     """The site of url may be used by this turn now (returns it), else Paused / PermissionError."""
     if not enabled(root):
@@ -592,6 +663,8 @@ def gate_site(root: Path, member: str, turn: str, url: str, tainted: bool = Fals
     site = site_of(url)
     if not site:
         raise PermissionError("only http:// and https:// pages")
+    if not _local_ok() and local_target(site):
+        raise PermissionError(LOCAL_REFUSED)
     rule = d["sites"].get(site)
     if rule == "never":
         raise PermissionError(f"the person said never for {site}")
@@ -619,16 +692,16 @@ def need_yes(root: Path, member: str, turn: str, why: str | None, site: str, ste
                           what or ("open " + url[:150]), typed))
 
 
-def batch_request(root: Path, member: str, turn: str, body: dict) -> dict:
+def batch_request(root: Path, member: str, turn: str, body: dict, one: dict | None = None) -> dict:
     """A task asks for one approval of its whole batch job (the person answers in the app). Returns the approved batch,
     or raises Paused (waiting) / PermissionError / ValueError. A second, different request replaces nothing: it asks
-    again, and the newer approval replaces the older one for this task."""
-    if not enabled(root):
+    again, and the newer approval replaces the older one for this task. one: the One part (core/one, trusted)."""
+    spec = batch_spec(body, one)
+    if spec["sites"] and not enabled(root):
         raise PermissionError("the person has not switched on 'Use your own browser' (Settings > What Turtle can do)")
     d = state(root)
     if d.get("stopped"):
         raise PermissionError("the person pressed Stop: Turtle does not use the browser until they resume it")
-    spec = batch_spec(body)
     never = [x for x in spec["sites"] if d["sites"].get(x) == "never"]
     if never:
         raise PermissionError("the person said never for " + ", ".join(never))
@@ -636,22 +709,34 @@ def batch_request(root: Path, member: str, turn: str, body: dict) -> dict:
     with state_lock(root):
         d = state(root)
         b = d["batches"].get(key)
-        if isinstance(b, dict) and batch_alive(root, b) and int(b.get("used", 0)) < int(b.get("count", 0)):
+        if isinstance(b, dict) and batch_alive(root, b) and has_room(b):
             d["batch_active"][turn] = key                  # this session continues the approved job
             _wj(_sd(root) / STATE, d)
-            return {"approved": True, **{k: b.get(k) for k in ("what", "sites", "count", "used", "source", "also")}}
+            return {"approved": True, **{k: b.get(k) for k in ("what", "sites", "count", "used", "source", "also",
+                                                                 "one", "one_used") if k in b}}
     raise Paused("waiting for the person to approve the batch job",
-                 _ask(root, "batch", ",".join(spec["sites"]), member, turn, "", {"batch": spec, "key": key},
+                 _ask(root, "batch", ",".join(spec["sites"]) or "One", member, turn, "", {"batch": spec, "key": key},
                       "it is a batch job", "", "do a batch job: " + spec["what"], batch_details(spec)))
 
 
-def answer(root: Path, ask_id: str, choice: str) -> dict:
-    """The person's answer (the app; never from a session). site: once | always | never (no). risky: yes | no."""
+def answer(root: Path, ask_id: str, choice: str, keys: dict | None = None) -> dict:
+    """The person's answer (the app; never from a session). site: once | always | never (no). risky: yes | no.
+    keys: the app's One approval key (one_app), needed to say yes to a card or call that changes something in One."""
     import owner_seal
     if owner_seal.in_session():
         raise PermissionError("answers come from the person, not from a task")
     with state_lock(root):
-        return _answer_locked(root, ask_id, choice, owner_seal)
+        return _answer_locked(root, ask_id, choice, owner_seal, keys or {})
+
+
+def _one_register(root: Path, keys: dict, tools: list, count: int, reason: str, ref: str) -> None:
+    """The same yes as an approval in One (core/one): One lets Turtle's teammate make exactly these changes."""
+    sys.path.insert(0, str(KIT / "core" / "one"))
+    import one as onemod
+    ws = str(onemod.state(root).get("workspace") or "")
+    if not ws:
+        raise PermissionError("Turtle is not connected to One any more")
+    onemod.register_in_one(str(keys.get("one_app") or ""), ws, list(tools), int(count), reason, ref)
 
 
 def turn_alive(root: Path, turn: str) -> bool:
@@ -660,7 +745,7 @@ def turn_alive(root: Path, turn: str) -> bool:
                for v in _rj(_sd(root) / TOKENS, {}).values())
 
 
-def _answer_locked(root: Path, ask_id: str, choice: str, owner_seal) -> dict:
+def _answer_locked(root: Path, ask_id: str, choice: str, owner_seal, keys: dict | None = None) -> dict:
     d = state(root)
     a = d["asks"].get(ask_id)
     if not a:
@@ -682,8 +767,13 @@ def _answer_locked(root: Path, ask_id: str, choice: str, owner_seal) -> dict:
             spec = stp.get("batch") or {}
             key = spec_key(str(a.get("member") or ""), spec)
             old = d["batches"].get(key)
-            if not (batch_alive(root, old) and int(old.get("used", 0)) < int(old.get("count", 0))):   # a 2nd card
-                d["batches"][key] = {**spec, "used": 0, "at": time.time(), "member": a.get("member")}  # keeps the count
+            if not (batch_alive(root, old) and has_room(old)):                    # a 2nd card keeps the count
+                if spec.get("one"):                        # One must hold the same approval (before it counts here)
+                    _one_register(root, keys or {}, spec["one"]["tools"], spec["one"]["count"], spec.get("what") or "",
+                                  key)
+                d["batches"][key] = {**spec, "used": 0, "at": time.time(), "member": a.get("member")}
+                if spec.get("one"):
+                    d["batches"][key]["one_used"] = 0
             if turn_alive(root, a["turn"]):
                 d["batch_active"][a["turn"]] = key
             for k2, a2 in d["asks"].items():               # other open cards of this same job: answered by this yes
@@ -696,6 +786,11 @@ def _answer_locked(root: Path, ask_id: str, choice: str, owner_seal) -> dict:
             raise ValueError("batch answers: yes | no")
     else:
         if choice == "yes":
+            one_call = (a.get("step") or {}).get("one") if isinstance(a.get("step"), dict) else None
+            if isinstance(one_call, dict):                 # a change in One: One must hold the yes too (count 1)
+                _one_register(root, keys or {}, [str(one_call.get("tool") or "")], 1, "yes to: " + str(a.get("what")
+                                                                                                       or "")[:200],
+                              "ask:" + ask_id)
             owner_seal.grant(root, "browser_risky", risky_subject(a["site"], a["step"], a["url"],
                                                                   a.get("fingerprint") or ""))
         elif choice != "no":
@@ -1116,8 +1211,14 @@ def owner_cli(argv: list[str]) -> int:
     try:
         if v == "app-state":
             out = {"ok": True, **app_state(root)}
-        elif v == "answer":
-            out = {"ok": True, "answer": answer(root, argv[1], argv[2])}
+        elif v == "answer":                       # --keys-stdin: {"keys": {"one_app": ...}} for a yes that reaches One
+            keys = {}
+            if "--keys-stdin" in argv[3:]:
+                try:
+                    keys = (json.loads(sys.stdin.readline(8192) or "{}") or {}).get("keys") or {}
+                except (ValueError, AttributeError):
+                    keys = {}
+            out = {"ok": True, "answer": answer(root, argv[1], argv[2], keys if isinstance(keys, dict) else {})}
         elif v == "stop":            # let go now and stay off until the person resumes (review 020 B8)
             with state_lock(root):
                 d = state(root)
