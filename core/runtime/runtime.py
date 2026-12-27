@@ -530,10 +530,11 @@ def model_limits(root: Path) -> dict:
 
 
 def register_outside(root: Path, key: str) -> tuple[dict, str]:
-    """The person is pairing an outside program (Turtle's window, outside any task). Reserves its port and a code and
-    returns (row, code) for the pairing call, but the row stays PENDING (not served, its code opens nothing) until
-    activate_outside, after the program accepted the pairing (review T4 M2). The pairing polls reuse the pending row
-    and code; a new pairing (no row, or an active one from before) gets a new code (review T4 m3)."""
+    """The person is pairing an outside program (Turtle's window, outside any task). Returns (row, code) for the
+    pairing call. The code is a NEXT code: it opens nothing until activate_outside(code), after the program accepted
+    the pairing (review T4 M2). A row that is already served keeps serving with its current code meanwhile (a new
+    pairing that fails or is abandoned never cuts the paired program off; T4 recheck Major 1). The pairing polls reuse
+    the next code; a new pairing after an accepted one gets a new code (m3)."""
     owner_only("pairing")
     if key not in OUTSIDE:
         raise SystemExit(f"unknown outside app {key!r}")
@@ -541,34 +542,53 @@ def register_outside(root: Path, key: str) -> tuple[dict, str]:
     with apps_lock(root):
         d = load_apps(root)
         row = next((a for a in d["apps"] if a.get("id") == aid), None)
-        fresh = row is None or not row.get("pending")
         if row is None:
             used = set(d.get("ports_used") or []) | {a.get("port") for a in d["apps"]}
             port = free_port(used)
             d["ports_used"] = sorted(used | {port})[-5000:]
             row = {"id": aid, "outside": True, "dir": None, "port": port, "created_at": oc.utc_now(),
-                   "created_by": "owner", "owner_off": [], "paid": False, "daily_tokens": 0}
+                   "created_by": "owner", "owner_off": [], "paid": False, "daily_tokens": 0, "pending": True,
+                   "name": OUTSIDE[key], "uses": ["text"], "granted": {"text": True}, "revoked": False,
+                   "updated_at": oc.utc_now()}
             d["apps"].append(row)
-        if fresh:
-            row.update(name=OUTSIDE[key], uses=["text"], granted={"text": True}, revoked=False, owner_off=[],
-                       pending=True, paid=False, daily_tokens=0, updated_at=oc.utc_now())
             _wj(apps_path(root), d)
-    return row, app_token(root, aid, new=fresh)
+    nxt = peek_token(root, aid + "+next")
+    return row, nxt or app_token(root, aid + "+next")
 
 
-def activate_outside(root: Path, key: str) -> bool:
-    """The program accepted the pairing: serve the pending row (its code now opens Turtle's text model)."""
+def activate_outside(root: Path, key: str, code: str) -> bool:
+    """The program accepted the pairing with `code`: that code becomes the row's code and the row is served. A code
+    that is not the waiting next code (an unpair and a new pairing ran meanwhile; T4 recheck Minor 3) changes
+    nothing."""
     aid = f"{key}-outside"
     with apps_lock(root):
+        nxt = peek_token(root, aid + "+next")
         d = load_apps(root)
         row = next((a for a in d["apps"] if a.get("id") == aid), None)
-        if row is None or not row.get("pending"):
+        if row is None or not nxt or not hmac.compare_digest(nxt.encode(), str(code).encode()):
             return False
-        row["pending"] = False
-        row["updated_at"] = oc.utc_now()
+        kp = keys_path(root)
+        t = _rj(kp, {})
+        t[aid] = nxt
+        t.pop(aid + "+next", None)
+        _wj(kp, t)
+        row.update(pending=False, revoked=False, granted={"text": True}, owner_off=[], paid=False, daily_tokens=0,
+                   updated_at=oc.utc_now())
         _wj(apps_path(root), d)
     kick(root)
     return True
+
+
+def drop_next_outside(root: Path, key: str) -> None:
+    """A pairing attempt ended without being accepted: its next code is gone; a row never served goes too."""
+    aid = f"{key}-outside"
+    drop_token(root, aid + "+next")
+    with apps_lock(root):
+        d = load_apps(root)
+        n = len(d["apps"])
+        d["apps"] = [a for a in d["apps"] if not (a.get("id") == aid and a.get("pending"))]
+        if len(d["apps"]) != n:
+            _wj(apps_path(root), d)
 
 
 def remove_outside(root: Path, key: str) -> bool:
@@ -581,6 +601,7 @@ def remove_outside(root: Path, key: str) -> bool:
         if len(d["apps"]) != n:
             _wj(apps_path(root), d)
     drop_token(root, aid)
+    drop_token(root, aid + "+next")
     kick(root)
     return True
 
@@ -1504,6 +1525,7 @@ def make_handler(rt: Runtime, aid: str):
                     return
                 data = r.read(8 << 20)
                 ok = r.status == 200
+                retried = False
                 if ok and retry_unthought and be.get("local") and unthought(data) and \
                         (req.get("chat_template_kwargs") or {}).get("enable_thinking") is not False:
                     # T4 (measured, Qwen3.5-4B in One): a thinking model used the caller's whole answer budget on
@@ -1517,8 +1539,7 @@ def make_handler(rt: Runtime, aid: str):
                         d2 = r2.read(8 << 20)
                         if r2.status == 200:
                             data = d2
-                        log_call(rt.root, aid, "text", r2.status == 200, int((time.time() - t0) * 1000),
-                                 "asked again without thinking (the first answer was all reasoning)")
+                            retried = True
                     except (OSError, http.client.HTTPException):
                         pass              # the first (empty) answer stands
                     finally:
@@ -1532,7 +1553,8 @@ def make_handler(rt: Runtime, aid: str):
                     msg = scrub(data.decode("utf-8", "replace"), be)[:300]
                     log_call(rt.root, aid, "text", False, int((time.time() - t0) * 1000), f"model said {r.status}")
                     return self.err(502 if r.status >= 500 else 400, f"Turtle's model answered {r.status}: {msg}")
-                log_call(rt.root, aid, "text", True, int((time.time() - t0) * 1000))
+                log_call(rt.root, aid, "text", True, int((time.time() - t0) * 1000),
+                         **({"retried_without_thinking": True} if retried else {}))
                 self.send(200, scrub(data.decode("utf-8", "replace"), be).encode(), "application/json")
             finally:
                 c.close()

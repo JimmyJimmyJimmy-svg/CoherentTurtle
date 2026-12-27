@@ -797,16 +797,17 @@ def pair(root: Path, d: dict) -> dict:
     if st == 404 and out.get("code") == "no_pairing":
         return {"ok": True, "waiting": True}           # the reserved model address stays pending (not served)
     if st != 200:
-        _model_drop(root)                              # this pairing ended (wrong code etc.): nothing reserved stays
+        _next_drop(root)                               # this attempt ended (wrong code etc.): its code opens nothing
         return {"ok": False, "error": _err(st, out), "code": out.get("code")}
     ws, agent, app, aid = (str(out.get(k) or "") for k in ("workspace", "agentToken", "appToken", "agentId"))
     if not (ws and agent.startswith("one_agent_") and app.startswith("one_turtle_") and aid):
+        _next_drop(root)
         return {"ok": False, "error": "One's pairing answer was incomplete"}
     with _lock(root):                                  # one lock with unpair: never a served model address unpaired
         _wj(_sd(root) / STATE, {"paired": True, "on": True, "workspace": ws, "agent_id": aid,
                                 "paired_at": time.time(), "batch_hours": out.get("batchHours")})
-        if body.get("modelUrl"):
-            _runtime().activate_outside(root, "one")
+        if body.get("modelKey"):
+            _runtime().activate_outside(root, "one", body["modelKey"])
     log(root, member="you", tool="", kind="pair", result="paired with One workspace " + ws[:80])
     handed = _ctl_send(root, {"cmd": "key", "agent_token": agent})
     return {"ok": True, "paired": True, "workspace": ws, "agent_id": aid, "turtle_has_key": bool(handed.get("ok")),
@@ -823,6 +824,13 @@ def _model_drop(root: Path) -> None:
     try:
         _runtime().remove_outside(root, "one")
     except (Exception, SystemExit):                   # noqa: BLE001 -- never block pairing or unpairing
+        pass
+
+
+def _next_drop(root: Path) -> None:
+    try:
+        _runtime().drop_next_outside(root, "one")
+    except (Exception, SystemExit):                   # noqa: BLE001
         pass
 
 

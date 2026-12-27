@@ -28,6 +28,7 @@ W = Path(tempfile.mkdtemp(prefix="test-one-t4-")).resolve()
 FAILS: list[str] = []
 N = 0
 SEEN: list[dict] = []
+USAGE = dict(zip(("prompt_tokens", "completion_tokens", "total_tokens"), (4, 1, 5)))   # the stub model's counts
 
 
 def check(name: str, cond, detail="") -> None:
@@ -51,7 +52,7 @@ class Stub(http.server.BaseHTTPRequestHandler):
         else:
             msg, fin = {"role": "assistant", "content": "<tool>crm.search</tool>"}, "stop"
         out = json.dumps({"choices": [{"message": msg, "finish_reason": fin}],
-                          "usage": {"prompt_tokens": 40, "completion_tokens": 10, "total_tokens": 50}}).encode()
+                          "usage": USAGE}).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(out)))
@@ -144,8 +145,9 @@ def main() -> int:
     except OSError:
         served = False
     check("pending (One has not accepted yet): the port is not served (review T4 M2)", not served)
-    check("only after One accepts is it served", rt.activate_outside(root, "one") and
-          not rt.activate_outside(root, "one"))
+    check("a code One did not get activates nothing (T4 recheck m3)", not rt.activate_outside(root, "one", "x" * 32))
+    check("only after One accepts (with that code) is it served", rt.activate_outside(root, "one", code) and
+          not rt.activate_outside(root, "one", code))
     try:
         rt.register_outside(root, "evil")
         check("only known outside apps", False)
@@ -248,11 +250,24 @@ def main() -> int:
     check("pairing offers One its own address, a NEW code, model name and context", offered.get("modelUrl") ==
           f"http://127.0.0.1:{port}" and len(offered.get("modelKey") or "") >= 20 and offered.get("modelKey") != code
           and offered.get("modelName") == "qwen-4b" and offered.get("contextTokens") == 16384, offered)
-    code = offered["modelKey"]
     check("the engine's own key is never offered", "engine-key-never-leaves" not in json.dumps(offered))
+    st, _, _ = req(port, "POST", "/v1/chat/completions", body, one)
+    check("a new pairing under way: the paired One keeps working with its code (T4 recheck Major 1)", st == 200, st)
+    onemod._next_drop(root)
+    st, _, _ = req(port, "POST", "/v1/chat/completions", body, one)
+    check("that pairing fails: the paired One still works, the new code opens nothing", st == 200 and
+          req(port, "POST", "/v1/chat/completions", body, {**one, "Authorization": f"Bearer {offered['modelKey']}"})[0]
+          == 401, st)
+    offered = onemod.share_model(root)
+    rt.activate_outside(root, "one", offered["modelKey"])
+    st_old, _, _ = req(port, "POST", "/v1/chat/completions", body, one)
+    code = offered["modelKey"]
+    one = {**one, "Authorization": f"Bearer {code}"}
+    st_new, _, _ = req(port, "POST", "/v1/chat/completions", body, one)
+    check("the new pairing accepted: the new code works, the old one stops", st_old == 401 and st_new == 200,
+          (st_old, st_new))
 
     # ---- unpair closes it
-    one = {**one, "Authorization": f"Bearer {code}"}
     rt.remove_outside(root, "one")
     R.sync()
     time.sleep(0.3)
@@ -264,7 +279,7 @@ def main() -> int:
           rt.peek_token(root, "one-outside") is None, st)
     _row3, code3 = rt.register_outside(root, "one")
     check("a new pairing gets a new code", code3 != code)
-    rt.activate_outside(root, "one")
+    rt.activate_outside(root, "one", code3)
     _row4, code4 = rt.register_outside(root, "one")
     check("pairing again while paired: a new code too (review T4 m3)", code4 != code3)
     rt.remove_outside(root, "one")
@@ -274,9 +289,10 @@ def main() -> int:
     check("an endpoint that is not Turtle's own engine is never offered", onemod.share_model(root) == {})
     rt.text_backend = lambda _root: dict(BE)
     rowx, _c = rt.register_outside(root, "one")
-    rt.activate_outside(root, "one")
+    rt.activate_outside(root, "one", _c)
     env_owner = {k: v for k, v in os.environ.items() if k != "ORGANISM_TURN"}
-    r = subprocess.run([str(KIT / "bin" / "organism"), "app", "allow", "one-outside", "paid", "--daily-tokens", "100"],
+    DAILY = str(len("one hundred"))
+    r = subprocess.run([str(KIT / "bin" / "organism"), "app", "allow", "one-outside", "paid", "--daily-tokens", DAILY],
                        env=env_owner, capture_output=True, text=True, timeout=60)
     check("organism app allow paid: refused for an outside program", r.returncode != 0 and "never a paid" in
           (r.stderr + r.stdout), r.stderr[-300:])
