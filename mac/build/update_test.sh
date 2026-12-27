@@ -40,19 +40,30 @@ finish() {
 }
 trap 'finish' EXIT
 
-B="$($PB -c 'Print :CFBundleVersion' "$APP/Contents/Info.plist")"; NB=$((B + 1)); BID="$($PB -c 'Print :CFBundleIdentifier' "$APP/Contents/Info.plist")"
+# FROM_APP (optional, cross-version test): the installed copy is that older app (e.g. the published 0.2.0) with its own
+# build number, and the offered copy is APP with its own; without FROM_APP both come from APP (builds B and B+1)
+SRC_OLD="${FROM_APP:-$APP}"
+B="$($PB -c 'Print :CFBundleVersion' "$SRC_OLD/Contents/Info.plist")"; BID="$($PB -c 'Print :CFBundleIdentifier' "$APP/Contents/Info.plist")"
+if [[ -n "${FROM_APP:-}" ]]; then
+  NB="$($PB -c 'Print :CFBundleVersion' "$APP/Contents/Info.plist")"
+  [[ "$($PB -c 'Print :CFBundleIdentifier' "$FROM_APP/Contents/Info.plist")" == "$BID" ]] || { rec "same bundle id" false; exit 1; }
+  [[ "$NB" -gt "$B" ]] || { rec "offered build $NB above installed $B" false; exit 1; }
+  rec "cross-version: installed $($PB -c 'Print :CFBundleShortVersionString' "$FROM_APP/Contents/Info.plist") build $B, offered $($PB -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist") build $NB" true
+else
+  NB=$((B + 1))
+fi
 python3 -m venv "$W/venv" && "$W/venv/bin/pip" install -q "cryptography==46.0.4" || { rec "python cryptography for the signer" false; exit 1; }
 PY="$W/venv/bin/python"
 PUB="$("$PY" -I "$MAC/release/appcast.py" keygen --key-file "$W/key/test.key")" || { rec "test key" false; exit 1; }
 
-mk() {   # mk DEST_APP BUILD
-  ditto "$APP" "$1"
+mk() {   # mk DEST_APP BUILD [SOURCE_APP]
+  ditto "${3:-$APP}" "$1"
   $PB -c "Set :CFBundleVersion $2" "$1/Contents/Info.plist"
   $PB -c "Delete :SUFeedURL" "$1/Contents/Info.plist" 2>/dev/null; $PB -c "Add :SUFeedURL string http://127.0.0.1:8765/appcast.xml" "$1/Contents/Info.plist"
   $PB -c "Delete :SUPublicEDKey" "$1/Contents/Info.plist" 2>/dev/null; $PB -c "Add :SUPublicEDKey string $PUB" "$1/Contents/Info.plist"
   codesign --force --sign - "$1" && codesign --verify --deep --strict "$1"
 }
-mk "$W/installed/$APP_NAME.app" "$B" && rec "installed copy (build $B) made and sealed" true || { rec "installed copy" false; exit 1; }
+mk "$W/installed/$APP_NAME.app" "$B" "$SRC_OLD" && rec "installed copy (build $B) made and sealed" true || { rec "installed copy" false; exit 1; }
 mk "$W/offered/$APP_NAME.app" "$NB" && rec "offered copy (build $NB) made and sealed" true || { rec "offered copy" false; exit 1; }
 /bin/bash "$MAC/build/make_dmg.sh" "$W/offered/$APP_NAME.app" "$W/serve/offered.dmg" > "$W/dmg.log" 2>&1 || { rec "offered disk image" false "$(tail -3 "$W/dmg.log")"; exit 1; }
 "$PY" -I "$MAC/release/appcast.py" update --appcast "$W/serve/appcast.xml" --key-file "$W/key/test.key" \
