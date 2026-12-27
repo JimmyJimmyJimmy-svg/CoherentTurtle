@@ -1,0 +1,70 @@
+# windows-prerelease: a tag v<version>-win-test.<n> publishes the Windows TESTER zip as a GitHub PRE-RELEASE, never
+# the latest release (the Mac "Download" link and the update feed keep pointing at the Mac release).
+# The zip comes only from a GREEN windows run of the tag's own commit on win-022: win/tools/make_test_zip.py --commit
+# (app + baseline jobs green, the gate steps green, every file checked against PACKAGE.json). Actions' own token; no
+# personal token. Owner go: walls 2026-12-27T05-10-53Z / 05-21-23Z (one-oss).
+name: windows-prerelease
+permissions:
+  contents: read
+on:
+  push:
+    tags: ['v*-win-test.*']
+concurrency:
+  group: winpre-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  prerelease:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write      # create the pre-release
+      actions: read        # find the green windows run of this commit and download its artifact
+    steps:
+      - uses: actions/checkout@v4
+      - name: The tester zip from the green windows run of this commit
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          [[ "$TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)-win-test\.([0-9]+)$ ]] || { echo "'$TAG' is not like v0.2.1-win-test.1"; exit 1; }
+          python3 -I win/tools/make_test_zip.py --repo "$GITHUB_REPOSITORY" --commit "$GITHUB_SHA" --out "$RUNNER_TEMP/out"
+          VER="${TAG#v}"
+          ZIP="$RUNNER_TEMP/out/CoherentTurtle-$VER-x64.zip"
+          [ -f "$ZIP" ] && [ -f "$ZIP.sha256" ] || { echo "no zip for version $VER (PACKAGE.json version must equal the tag)"; ls -la "$RUNNER_TEMP/out"; exit 1; }
+          (cd "$RUNNER_TEMP/out" && sha256sum -c "$(basename "$ZIP").sha256")
+          mkdir -p "$RUNNER_TEMP/docs"
+          unzip -j -o "$ZIP" "README-BETA.txt" "TESTER_CHECKLIST.txt" -d "$RUNNER_TEMP/docs"
+          cat "$ZIP.sha256"
+      - name: Publish as a pre-release (not latest)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          VER="${TAG#v}"
+          BASE="${VER%%-win-test.*}"
+          N="${VER##*-win-test.}"
+          ZIP="$RUNNER_TEMP/out/CoherentTurtle-$VER-x64.zip"
+          SHA="$(cut -d' ' -f1 "$ZIP.sha256")"
+          LATEST_BEFORE="$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName -q .tagName || true)"
+          cat > "$RUNNER_TEMP/notes.md" <<EOF
+          **Beta for testers. Not guaranteed to be stable.** Windows 11 24H2 or newer, x64 PC (ARM PCs not supported). No administrator rights needed.
+
+          **Install:** download \`CoherentTurtle-$VER-x64.zip\`, right-click > Extract All, then double-click "Install Coherent Turtle". This build is not signed yet: on "Windows protected your PC" click **More info > Run anyway**. If **Smart App Control** is on, Windows blocks it completely; please don't turn it off, just tell us.
+
+          **Before setup:** Start menu > Coherent Turtle > "Make machine report" (read it before you send it).
+
+          **In this build:** local AI model download and tasks, each task closed off to its own folders, snapshots on this PC, uninstall. **Not yet:** connecting turtles (mesh) and sharing, your own browser for tasks, pictures, online models, automatic updates. Full details and the safety limits on Windows: README-BETA.txt; what to try and send back: TESTER_CHECKLIST.txt.
+
+          sha256 of the zip: \`$SHA\` (built from the green windows run of commit $GITHUB_SHA)
+          EOF
+          sed -i 's/^          //' "$RUNNER_TEMP/notes.md"
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease --latest=false \
+            --title "Coherent Turtle for Windows $BASE test $N (BETA, testers)" --notes-file "$RUNNER_TEMP/notes.md" \
+            "$ZIP" "$ZIP.sha256" "$RUNNER_TEMP/docs/README-BETA.txt" "$RUNNER_TEMP/docs/TESTER_CHECKLIST.txt"
+          [ "$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isPrerelease -q .isPrerelease)" = "true" ] || { echo "not marked pre-release"; exit 1; }
+          LATEST_AFTER="$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName -q .tagName || true)"
+          echo "latest before: $LATEST_BEFORE  after: $LATEST_AFTER"
+          [ "$LATEST_BEFORE" = "$LATEST_AFTER" ] || { echo "the latest release changed"; exit 1; }
+          echo "Release: https://github.com/$GITHUB_REPOSITORY/releases/tag/$TAG"
+          echo "Zip: https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/$(basename "$ZIP")"
