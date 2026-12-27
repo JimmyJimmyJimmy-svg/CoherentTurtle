@@ -84,7 +84,8 @@ The report tells us your Windows version, graphics card, memory and processor, w
 whether Turtle's task protection works on your account. It does not measure speed yet: how fast the model runs on
 your PC is something you write down yourself (checklist step E3). It should hold no user name, no computer name, no
 file names and no serial numbers. Read it before you send it, and remove anything personal you see.
-- Start menu > Coherent Turtle > "Make machine report". It takes up to a few minutes, then saves
+- Make it right after installing, before setup (once Turtle runs, its protection check does not run).
+- Start menu > Coherent Turtle > "Make machine report" (click once). It takes up to a few minutes, then saves
   "Coherent Turtle machine report.txt" on your Desktop and opens it in Notepad.
 Send the file back the way the checklist says.
 

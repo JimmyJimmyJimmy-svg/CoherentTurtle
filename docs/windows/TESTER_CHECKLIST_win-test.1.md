@@ -52,6 +52,7 @@ B3. SEE: a black window that copies Turtle and ends with "Done". The Turtle wind
 
 B4. DO: open the Start menu > All apps > "Coherent Turtle" folder.
     SEE: "Coherent Turtle", "Make machine report", "Uninstall Coherent Turtle", "Read me (beta)".
+B5. DO: now, before setup, do section D (the machine report). Leave the Turtle window as it is meanwhile.
 
 
 C. SETUP (20 to 60 minutes, mostly the download)
@@ -79,10 +80,12 @@ C4. SEE: "Almost done": you may give your turtle a name, and choose whether it s
     WRITE DOWN: anything confusing in setup, in your own words.
 
 
-D. THE MACHINE REPORT (5 minutes)
----------------------------------
-D1. DO: Start menu > All apps > Coherent Turtle > "Make machine report". A black window says "Making the machine
-    report"; wait (up to a few minutes).
+D. THE MACHINE REPORT (5 minutes; right after B4, BEFORE setup)
+---------------------------------------------------------------
+D1. DO: Start menu > All apps > Coherent Turtle > "Make machine report". Click it once only. A black window says
+    "Making the machine report"; wait (up to a few minutes). Do it before setup: once Turtle is set up it keeps
+    running, and the protection check then does not run (it says "not checked"), so that it never changes folders
+    while a task may be running.
     SEE: Notepad opens "Coherent Turtle machine report.txt" (also saved on your Desktop). It starts with the verdict
     for your PC and ends with "Task confinement on this PC": the check that Turtle's task protection works on your
     account. Press a key to close the black window.
@@ -135,6 +138,8 @@ F4. DO (optional, at the very end, only if you do not want to keep Turtle): Star
     and never deletes your Turtle folder unless you type DELETE. WRITE DOWN: anything left behind (Start menu entry,
     the turtle near the clock, the folder Coherent Turtle in %LOCALAPPDATA%\Programs). To check the folder: type
     %LOCALAPPDATA%\Programs in the File Explorer address bar and press Enter.
+    If Uninstall says it could not undo everything and asks you to restart and run it again, do that once. If it
+    says the same after the restart, stop and send us the text of that window (Turtle stays installed meanwhile).
 
 
 G. SEND IT BACK
