@@ -397,6 +397,15 @@ def secret_path(sock: Path) -> Path:
     return sock.parent / "secret"
 
 
+def pipe_path(sock: Path) -> Path:
+    """Windows (no Unix sockets in Windows' Python): the file naming the broker's private pipe, next to the secret."""
+    return sock.parent / "host.pipe"
+
+
+def pid_path(sock: Path) -> Path:
+    return sock.parent / "broker.pid"
+
+
 # ------------------------------------------------------------------ host link (the native host connects here)
 class HostLink:
     """One native host at a time (Chrome starts it). The host proves itself first with the secret next to the socket
@@ -420,6 +429,19 @@ class HostLink:
         with os.fdopen(fd, "w") as f:
             f.write(self.secret)
         os.replace(tmp, sp)
+        if sys.platform == "win32":
+            # a private named pipe (lib/win/winpipe.private_sddl: no task turn, no Low-integrity process; this account
+            # only), named at random in host.pipe; the host checks the server is the pid in broker.pid
+            import winpipe
+            name = "\\\\.\\pipe\\turtle-browser-" + secrets.token_hex(16)
+            self._server = winpipe.serve(name, lambda c: self._read(c))
+            for p, text in ((pid_path(self.path), str(os.getpid())), (pipe_path(self.path), name)):
+                tmp = p.with_suffix(".tmp")
+                fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+                with os.fdopen(fd, "w") as f:
+                    f.write(text)
+                os.replace(tmp, p)
+            return
         try:
             self.path.unlink()
         except FileNotFoundError:

@@ -123,12 +123,10 @@ def sock_path() -> Path:
 
 
 def pipe_sddl() -> str:
-    """Windows: who may open turtle-net's control pipe. Turtle's task turns are refused first (their token carries
-    TURNS_SID; they also run at Low integrity, below the pipe's default label), then SYSTEM and this account only."""
-    import winacl                  # noqa: E402  (lib/win, Windows only)
-    import winjail                 # noqa: E402
-    # S: Medium no-write-up AND no-read-up: no Low-integrity process (a turn or anything else) opens it at all
-    return f"D:P(D;;GA;;;{winacl.TURNS_SID})(A;;GA;;;SY)(A;;GA;;;{winjail.user_sid()})S:(ML;;NWNR;;;ME)"
+    """Windows: who may open turtle-net's control pipe (lib/win/winpipe.private_sddl: no task turn, no Low-integrity
+    process; SYSTEM and this account only)."""
+    import winpipe                 # noqa: E402  (lib/win, Windows only)
+    return winpipe.private_sddl()
 
 
 def _ask_pipe(req: dict, timeout) -> bytes:

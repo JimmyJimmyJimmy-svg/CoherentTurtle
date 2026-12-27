@@ -376,7 +376,7 @@ class Proc:
 class _PipeServer:
     """Serves one pipe name: always one instance waiting; each connection goes to on_conn(PipeEnd) in a thread."""
 
-    def __init__(self, name: str, container_sid: str, on_conn, verify=None):
+    def __init__(self, name: str, container_sid: str, on_conn, verify=None, sddl: str | None = None):
         self.name, self.on_conn, self.verify = name, on_conn, verify
         # the container may read/write data, never make instances (no GENERIC_WRITE: m1). An AppContainer's access
         # check also needs its user to pass (run 51949620325: without a user entry the container was refused), so the
@@ -386,8 +386,9 @@ class _PipeServer:
         # user: FILE_GENERIC_READ|FILE_GENERIC_WRITE (0x12019F): Windows checks Turtle's own CreateNamedPipe of each
         # further instance against this list for its open mode (review W3 r2 N1: with less, only one instance at a
         # time could exist and parallel connections waited)
-        sddl = (f"D:P(A;;0x12019f;;;{user_sid()})(A;;0x{jailrelay.PIPE_CLIENT_ACCESS:x};;;{container_sid})"
-                "S:(ML;;NW;;;LW)")
+        # sddl given (own browser, W8): the caller's list instead of the container's
+        sddl = sddl or (f"D:P(A;;0x12019f;;;{user_sid()})(A;;0x{jailrelay.PIPE_CLIENT_ACCESS:x};;;{container_sid})"
+                        "S:(ML;;NW;;;LW)")
         self.errors: list[str] = []
         self._sd = ctypes.c_void_p()
         if not ConvertSDDL(sddl, 1, ctypes.byref(self._sd), None):

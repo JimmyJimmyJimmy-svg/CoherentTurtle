@@ -64,16 +64,32 @@ def relay() -> int:
     origin = sys.argv[1] if len(sys.argv) > 1 else ""
     if origin != f"chrome-extension://{EXT_ID}/":
         return 2                                            # only Turtle's own extension (Chrome checks this too)
+    if sys.platform == "win32":                             # bytes on stdio: the C runtime would turn \n into \r\n
+        import msvcrt
+        msvcrt.setmode(0, os.O_BINARY)
+        msvcrt.setmode(1, os.O_BINARY)
     out = sys.stdout.buffer
     lock = threading.Lock()
     conn: list[socket.socket | None] = [None]
 
+    def connect():
+        if sys.platform == "win32":                         # the broker's private pipe (own.py HostLink.serve)
+            import winpipe
+            d = sock_path().parent
+            return winpipe.connect((d / "host.pipe").read_text().strip(), int((d / "broker.pid").read_text().strip()))
+        s = socket.socket(socket.AF_UNIX)
+        try:
+            s.connect(str(sock_path()))
+        except OSError:
+            s.close()
+            raise
+        return s
+
     def broker_reader():
         while True:
-            s = socket.socket(socket.AF_UNIX)
             try:
-                s.connect(str(sock_path()))
-            except OSError:
+                s = connect()
+            except (OSError, ValueError):
                 time.sleep(2)                               # the turtle is not running yet: try again
                 continue
             try:                                            # prove this is Turtle's host (the broker's secret)
@@ -125,8 +141,40 @@ def extension_home() -> Path:
     in a folder tasks cannot write (~/Library is private to tasks; Linux: the data folder)."""
     if sys.platform == "darwin":
         return Path.home() / "Library" / "Application Support" / "Coherent Turtle" / "Chrome extension"
+    if sys.platform == "win32":                             # AppData\Local: closed to task turns (core/turtle/winturn.py)
+        return local_appdata() / "Coherent Turtle" / "Chrome extension"
     return Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share") / "coherent-turtle" / \
         "chrome-extension"
+
+
+def local_appdata() -> Path:
+    return Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
+
+
+# Windows: Chrome and Edge find a host through these keys (default value = the manifest's path), per user (HKCU)
+REG_KEYS = {"chrome": r"Software\Google\Chrome\NativeMessagingHosts", "edge": r"Software\Microsoft\Edge\NativeMessagingHosts",
+            "chromium": r"Software\Chromium\NativeMessagingHosts"}
+
+
+def install_windows(browsers: list[str]) -> dict:
+    """The manifest in AppData\\Local (closed to task turns), the launcher host.cmd (Chrome and Edge start hosts through
+    cmd.exe), and one registry key per browser under HKCU (no admin)."""
+    import winreg
+    d = local_appdata() / "Coherent Turtle" / "NativeMessagingHosts"
+    d.mkdir(parents=True, exist_ok=True)
+    man = {"name": NAME, "description": "Coherent Turtle: use your own browser", "path": str(HERE / "host.cmd"),
+           "type": "stdio", "allowed_origins": [f"chrome-extension://{EXT_ID}/"]}
+    p = d / f"{NAME}.json"
+    tmp = p.with_suffix(".tmp")
+    tmp.write_text(json.dumps(man, indent=1) + "\n")
+    os.replace(tmp, p)
+    keys = []
+    for b in browsers:
+        k = REG_KEYS[b] + "\\" + NAME
+        with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, k, 0, winreg.KEY_SET_VALUE) as h:
+            winreg.SetValueEx(h, "", 0, winreg.REG_SZ, str(p))
+        keys.append("HKCU\\" + k)
+    return {"manifest": str(p), "registry": keys}
 
 
 def install_extension_copy() -> Path:
@@ -149,6 +197,15 @@ def install(argv: list[str]) -> int:
         print("host install: the person's own shell or the app, never a task", file=sys.stderr)
         return 2
     browser = argv[argv.index("--browser") + 1] if "--browser" in argv else "chrome"
+    if sys.platform == "win32" and "--dir" not in argv:
+        ext = install_extension_copy()
+        if browser not in REG_KEYS:
+            print(f"host install: on Windows --browser is one of {', '.join(REG_KEYS)}", file=sys.stderr)
+            return 2
+        # Chrome is the person's usual choice; Edge is on every Windows PC: both keys unless one is named
+        out = install_windows([browser] if "--browser" in argv else ["chrome", "edge"])
+        print(json.dumps({"ok": True, **out, "extension_id": EXT_ID, "extension_folder": str(ext)}))
+        return 0
     if "--dir" in argv:
         d = Path(argv[argv.index("--dir") + 1])
     elif sys.platform == "darwin":

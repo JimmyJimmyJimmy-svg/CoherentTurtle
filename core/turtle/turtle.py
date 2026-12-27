@@ -4566,13 +4566,24 @@ def own_browser_sock() -> Path:
 def start_own_browser(root: Path):
     """The own-browser broker (core/browser_own/own.py) in this loop, on macOS; None when another turtle already serves
     the person's Chrome or it cannot start. Never raises."""
-    if sys.platform != "darwin" and not os.environ.get("ORGANISM_OWN_BROWSER_ANY_OS"):
+    if sys.platform not in ("darwin", "win32") and not os.environ.get("ORGANISM_OWN_BROWSER_ANY_OS"):
         return None
     try:
         sys.path.insert(0, str(KIT / "core" / "browser_own"))
         import own as ownmod
         sock = own_browser_sock()
-        if sock.exists():
+        if sys.platform == "win32":
+            # W8: the broker's private pipe (own.py HostLink.serve). A browser turn must be network-locked, which
+            # Windows turns cannot be yet (winturn.NET_LOCKED_REFUSAL): the broker runs, browser turns stay refused
+            try:
+                import winpipe
+                c = winpipe.connect(ownmod.pipe_path(sock).read_text().strip(),
+                                    int(ownmod.pid_path(sock).read_text().strip()), timeout=1)
+                c.close()
+                return None                 # a live broker of another turtle has it
+            except (OSError, ValueError):
+                pass
+        elif sock.exists():
             try:
                 t = socket.socket(socket.AF_UNIX)
                 t.settimeout(1)

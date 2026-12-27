@@ -124,3 +124,69 @@ def ask(name: str, line: bytes, timeout: float, server_pid: int | None) -> bytes
         return box["out"]
     finally:
         CloseHandle(h)
+
+
+# ------------------------------------------------------------------ private pipes for Turtle's own links (W7, W8)
+
+def private_sddl() -> str:
+    """Who may open a private Turtle pipe: Turtle's task turns are refused first (their token carries TURNS_SID), then
+    SYSTEM and this Windows account only; Medium no-read-up/no-write-up, so no Low-integrity process opens it at all.
+    turtle-net's control pipe (core/mesh/net.py) and the own-browser link (core/browser_own) use it."""
+    import winacl
+    import winjail
+    return f"D:P(D;;GA;;;{winacl.TURNS_SID})(A;;GA;;;SY)(A;;GA;;;{winjail.user_sid()})S:(ML;;NWNR;;;ME)"
+
+
+class Stream:
+    """A connected pipe end (jailrelay.PipeEnd: overlapped, so one thread can read while another writes) with the socket
+    calls the own-browser link uses: recv, sendall, close, settimeout."""
+
+    def __init__(self, end):
+        self.end = end
+
+    def recv(self, n: int) -> bytes:
+        return self.end.read(n)
+
+    def sendall(self, data: bytes) -> None:
+        if not self.end.write_all(bytes(data)):
+            raise OSError(32, "the pipe is closed")
+
+    def close(self) -> None:
+        self.end.close()
+
+    def settimeout(self, _t) -> None:
+        """No read timeout on a pipe; only this account's own programs can connect (private_sddl)."""
+
+
+def serve(name: str, on_conn, sddl: str | None = None):
+    """Serve `name` (claimed now: first instance) with private_sddl(); each connection -> on_conn(Stream) in a thread.
+    Returns the server (close() to stop)."""
+    import winjail
+    if not local_name(name):
+        raise OSError(22, "not a local pipe name")
+    return winjail._PipeServer(name, "", lambda end: on_conn(Stream(end)), sddl=sddl or private_sddl())
+
+
+def connect(name: str, server_pid: int, timeout: float = 10.0) -> Stream:
+    """Open `name` for a lasting duplex link; the serving process must be server_pid (read from Turtle's private
+    folder), else refused."""
+    import _winapi
+    import time
+    import jailrelay
+    if not local_name(name):
+        raise OSError(22, "not a local pipe name")
+    end = time.time() + timeout
+    while True:
+        try:
+            h = _winapi.CreateFile(name, jailrelay.PIPE_CLIENT_ACCESS, 0, 0, OPEN_EXISTING,
+                                   jailrelay.FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, 0)
+        except OSError as e:
+            if getattr(e, "winerror", None) not in (ERROR_PIPE_BUSY, 2) or time.time() > end:
+                raise
+            time.sleep(0.05)
+            continue
+        pid = wintypes.ULONG()
+        if not GetNamedPipeServerProcessId(h, ctypes.byref(pid)) or pid.value != server_pid:
+            _winapi.CloseHandle(h)
+            raise OSError(13, "the pipe is served by another process")
+        return Stream(jailrelay.PipeEnd(h))
