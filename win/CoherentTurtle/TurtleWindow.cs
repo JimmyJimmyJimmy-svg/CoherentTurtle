@@ -109,6 +109,7 @@ internal sealed partial class TurtleWindow : Window
         BuildLoopEditor();
         BuildArtifactsHead();
         scroll.Content = body;
+        AutomationProperties.SetAutomationId(scroll, "window-scroll");      // the UI check measures what is in view
         // Pause, Folder and More stay at the bottom, outside the scrolling part (always reachable)
         var root = new GroupGrid();
         AutomationProperties.SetAutomationId(root, "turtle-window");
@@ -1467,9 +1468,43 @@ internal sealed partial class TurtleWindow : Window
         artifactDialog = null;
     }
 
+    /// More (Settings, Advanced, Check for Updates, Quit): built once and never taken out of the footer, so a redraw
+    /// while its menu is open does not close the menu under the pointer (the rest of the footer is rebuilt).
+    Button? moreBtn;
+
+    Button MoreButton()
+    {
+        if (moreBtn != null) return moreBtn;
+        var more = new MenuFlyout();
+        void Item(string text, string id, Action a)
+        {
+            var it = new MenuFlyoutItem { Text = text };
+            AutomationProperties.SetAutomationId(it, id);
+            it.Click += (_, _) => a();
+            more.Items.Add(it);
+        }
+        Item("Settings...", "more-settings", () => OpenSettings(SettingsFocus.None));
+        Item("Advanced...", "more-advanced", () => _ = m.OpenAdvanced());
+        Item("Check for Updates...", "more-updates", () => m.Say("Automatic updates come in a later Windows test build. To update now, install the next test build over this one: your tasks and settings stay."));
+        more.Items.Add(new MenuFlyoutSeparator());
+        Item("Quit Coherent Turtle", "more-quit", m.Quit);
+        moreBtn = new Button
+        {
+            Content = new FontIcon { Glyph = "\uE712", FontSize = 14 }, Flyout = more,
+            Background = new SolidColorBrush(Colors.Transparent), BorderThickness = new Thickness(0),
+        };
+        AutomationProperties.SetName(moreBtn, "More");
+        AutomationProperties.SetAutomationId(moreBtn, "more");
+        Grid.SetColumn(moreBtn, 3);
+        footer.Children.Add(moreBtn);
+        return moreBtn;
+    }
+
     void RenderFooter(string name)
     {
-        footer.Children.Clear();
+        var keep = MoreButton();
+        for (int i = footer.Children.Count - 1; i >= 0; i--)
+            if (!ReferenceEquals(footer.Children[i], keep)) footer.Children.RemoveAt(i);
         footer.ColumnDefinitions.Clear();
         footer.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         footer.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -1503,26 +1538,6 @@ internal sealed partial class TurtleWindow : Window
         Grid.SetColumn(folder, 1);
         footer.Children.Add(folder);
 
-        var more = new MenuFlyout();
-        void Item(string text, string id, Action a)
-        {
-            var it = new MenuFlyoutItem { Text = text };
-            AutomationProperties.SetAutomationId(it, id);
-            it.Click += (_, _) => a();
-            more.Items.Add(it);
-        }
-        Item("Settings...", "more-settings", () => OpenSettings(SettingsFocus.None));
-        Item("Advanced...", "more-advanced", () => _ = m.OpenAdvanced());
-        Item("Check for Updates...", "more-updates", () => m.Say("Automatic updates come in a later Windows test build. To update now, install the next test build over this one: your tasks and settings stay."));
-        more.Items.Add(new MenuFlyoutSeparator());
-        Item("Quit Coherent Turtle", "more-quit", m.Quit);
-        var moreBtn = new Button
-        {
-            Content = new FontIcon { Glyph = "", FontSize = 14 }, Flyout = more,
-            Background = new SolidColorBrush(Colors.Transparent), BorderThickness = new Thickness(0),
-        };
-        AutomationProperties.SetName(moreBtn, "More");
-        AutomationProperties.SetAutomationId(moreBtn, "more");
         if (m.State is { } s && Presenter.SpendLine(s) is string spend)
         {
             var sp = Text(spend, 11, secondary: true);
@@ -1531,8 +1546,6 @@ internal sealed partial class TurtleWindow : Window
             Grid.SetColumn(sp, 2);
             footer.Children.Add(sp);
         }
-        Grid.SetColumn(moreBtn, 3);
-        footer.Children.Add(moreBtn);
     }
 
     // ---------- the Abandon question (a dialog inside this window, like the Mac sheet)

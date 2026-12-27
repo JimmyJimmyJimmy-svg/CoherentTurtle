@@ -163,6 +163,46 @@ AutomationElement? ById(AutomationElement root, string id)
     return el;
 }
 
+/// A control by its AutomationId, wholly inside the window's scrolling area (UI Automation clips the bounds of a
+/// control scrolled partly or wholly out of view: run 52083823914 measured 0x0 and 56 px); scrolls toward it.
+AutomationElement? InView(AutomationElement root, string id)
+{
+    var el = ById(root, id);
+    for (int i = 0; i < 16 && el != null; i++)
+    {
+        var vp = Find(root, "window-scroll")?.BoundingRectangle ?? root.BoundingRectangle;
+        var r = el.BoundingRectangle;
+        if (!r.IsEmpty && r.Top >= vp.Top && r.Bottom <= vp.Bottom) return el;
+        var w = root.BoundingRectangle;
+        Mouse.MoveTo(new Point(w.Left + w.Width / 2, w.Top + w.Height / 3));
+        Mouse.Scroll(r.IsEmpty || r.Top < vp.Top ? 2 : -2);          // above (or clipped to nothing): up; below: down
+        Thread.Sleep(200);
+        el = Find(root, id);
+    }
+    return el;
+}
+
+/// The on-screen menu item with this id (a closed menu's items are not taken).
+AutomationElement? VisibleItem(string id) =>
+    desktop.FindAllDescendants(cf => cf.ByAutomationId(id)).FirstOrDefault(e => !e.IsOffscreen && !e.BoundingRectangle.IsEmpty);
+
+/// Opens a menu with a real click on its button and presses one item, as a person does: the item is clicked only once
+/// it is on screen and its menu has finished opening (a click while it opens only hovers it). When nothing happened
+/// (done() stays false), the item is pressed once more: in the menu still open, or the menu is opened again.
+bool PickMenu(AutomationElement root, string buttonId, string itemId, Func<bool> done)
+{
+    for (int attempt = 0; attempt < 2; attempt++)
+    {
+        if (VisibleItem(itemId) == null) ById(root, buttonId)?.Click(true);
+        var it = Wait(() => VisibleItem(itemId), 4);
+        if (it == null) continue;
+        Thread.Sleep(500);
+        it.Click(true);
+        if (WaitTrue(done, 3)) return true;
+    }
+    return false;
+}
+
 void Type(string text)
 {
     Keyboard.Type(text);
@@ -420,15 +460,15 @@ Rec("Artifacts: Share is on a card, and off with its reason for a safe-mode item
 if (TurtleWindow(app.Id) is { } aw) Shot(aw, "artifacts");
 // owner 2026-12-27: All / Mine / Shared with me is one small menu at the top left (no second row of tabs); calm cards
 {
-    var flt = Find(tw, "artifact-filter");
-    var addR = Find(tw, "add-artifact")?.BoundingRectangle ?? Rectangle.Empty;
-    var fR = flt?.BoundingRectangle ?? Rectangle.Empty;
+    var flt = InView(tw, "artifact-filter");
+    var addR = InView(tw, "add-artifact")?.BoundingRectangle ?? Rectangle.Empty;
+    var fR = Find(tw, "artifact-filter")?.BoundingRectangle ?? Rectangle.Empty;
     bool oneMenu = flt != null && flt.Nm() == "Show artifacts: All" && flt.ControlType != ControlType.Tab
         && Find(tw, "filter-all") == null && Find(tw, "filter-mine") == null && Find(tw, "filter-shared") == null;
     bool sameRow = !fR.IsEmpty && !addR.IsEmpty && Math.Abs((fR.Top + fR.Bottom) / 2 - (addR.Top + addR.Bottom) / 2) < 6 && fR.Right < addR.Left;
     Rec("Artifacts: All / Mine / Shared with me is one small menu at the left of Add a file... (its choices only when opened)",
         oneMenu && sameRow, $"filter \"{flt?.Nm()}\" {flt?.ControlType} {fR}, Add {addR}");
-    var heights = new[] { "card-a1", "card-a2", "card-a3", "card-a4" }.Select(id => Find(tw, id)?.BoundingRectangle.Height ?? 0).ToArray();
+    var heights = new[] { "card-a1", "card-a2", "card-a3", "card-a4" }.Select(id => InView(tw, id)?.BoundingRectangle.Height ?? 0).ToArray();
     Rec("Artifacts: the cards share one height", heights.All(h => h > 0 && Math.Abs(h - heights[0]) <= 2), string.Join(", ", heights), critical: false);
 }
 ById(tw, "artifact-a3")?.Click(true);
@@ -498,14 +538,13 @@ Rec("Artifacts: a missing item can only be removed (`artifacts demote a4`)", noO
 ById(tw, "artifact-a6")?.Click(true);
 bool heldSaid = WaitTrue(() => tw.FindFirstDescendant(cf => cf.ByName("Made in safe mode: it opens only after you clear safe mode.")) is { IsOffscreen: false }, 4);
 Rec("Artifacts: a safe-mode card says why it does not open, and opens nothing", heldSaid && !Commands().Any(c => c.Length > 2 && c[0] == "(app)" && c[2].Contains("notes.md")), "");
-ById(tw, "artifact-filter")?.Click(true);
-MenuItem("filter-shared")?.Click(true);
+PickMenu(tw, "artifact-filter", "filter-shared", () => Ran("turtle", "artifacts", "--json", "--limit", "21", "--which", "shared"));
 Rec("Artifacts: the menu's Shared with me reads `--which shared`; the menu says what it shows",
     WaitRan(5, "turtle", "artifacts", "--json", "--limit", "21", "--which", "shared")
     && WaitTrue(() => ById(tw, "artifacts-empty") != null, 4) && WaitTrue(() => Find(tw, "artifact-filter").Nm() == "Show artifacts: Shared with me", 3),
     $"\"{Find(tw, "artifact-filter").Nm()}\"");
-ById(tw, "artifact-filter")?.Click(true);
-MenuItem("filter-all")?.Click(true);
+int beforeAll = Commands().Count;
+PickMenu(tw, "artifact-filter", "filter-all", () => Commands().Skip(beforeAll).Any(c => c.SequenceEqual(new[] { "turtle", "artifacts", "--json", "--limit", "21" })));
 Rec("Artifacts: the menu's All shows every artifact again", WaitTrue(() => Find(tw, "artifact-filter").Nm() == "Show artifacts: All", 4)
     && Wait(() => ById(tw, "artifact-a1"), 5) != null, $"\"{Find(tw, "artifact-filter").Nm()}\"");
 // Add a file...: Windows' own file picker; a program is refused in plain words
@@ -1057,11 +1096,7 @@ if (sw != null)
 
 // More > Advanced...: makes a new sign-in code (`serve token revoke` then `create --name win-app --scope owner`) and
 // starts the console; sample mode records the commands and starts no server and no browser
-ById(tw, "more")?.Click(true);
-MenuItem("more-advanced")?.Click(true);
-if (!WaitRan(3, "serve", "token", "revoke", "--name", "win-app")
-    && desktop.FindFirstDescendant(cf => cf.ByAutomationId("more-advanced")) is { IsOffscreen: false } again3)
-    again3.Click(true);
+PickMenu(tw, "more", "more-advanced", () => Ran("serve", "token", "revoke", "--name", "win-app"));
 bool revoked = WaitRan(5, "serve", "token", "revoke", "--name", "win-app");
 bool created = WaitRan(5, "serve", "token", "create", "--name", "win-app", "--scope", "owner");
 bool serve = WaitRan(5, "serve", "--port", "7420");
