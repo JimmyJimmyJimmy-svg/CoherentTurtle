@@ -5429,7 +5429,10 @@ def _win_uninstall(a: list[str]) -> int:
     replay = winundo.replay_selfcheck(base, turns)
     home = winturn.profile_home()
     places = winturn.private_dirs(home, True) + [(p, False) for p in winturn.closed_places(home, KIT)]
-    roots = sorted(x for x in home.glob("Turtle*") if x.is_dir() and not winundo.is_link(x))
+    # every folder directly in the user folder, not only Turtle*: an organism made elsewhere there whose state was
+    # lost is found only by Turtle's allow + deny pair on its own folder (CI run 52044722940: "Second" kept both).
+    # Only explicit entries naming Turtle's ids (or that exact pair) are touched; never through a link.
+    roots = sorted(x for x in home.iterdir() if x.is_dir() and not winundo.is_link(x))
     roots += [Path(a[i + 1]) for i, x in enumerate(a) if x == "--org" and i + 1 < len(a)]
     r = winundo.uninstall(base, places, wj.turn_sid, turns, keys=[winturn.REG_LOW], roots=roots)
     # what could not be removed: errors, items behind a link (their record is kept), the self-check's leftovers,

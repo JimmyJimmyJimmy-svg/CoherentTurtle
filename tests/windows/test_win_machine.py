@@ -218,6 +218,15 @@ class SelfCheck(unittest.TestCase):
                 jp.unlink()
             self.assertFalse(left, f"the self-check's undo journal was left and could not be replayed: {r}")
 
+    def assertSameAccess(self, before, now):
+        """Every place has the same access as before: same entries in the same order, same protection, same label;
+        only Windows' AI bookkeeping flag may differ (winundo.same_acl; CI run 52044722940)."""
+        import winundo
+        self.assertEqual(set(before), set(now))
+        diff = {k: (before[k], now[k]) for k in before
+                if not (winundo.same_acl(before[k][0], now[k][0]) and before[k][1] == now[k][1])}
+        self.assertEqual(diff, {})
+
     def snapshot(self):
         import winjail as wj
         import winturn
@@ -253,7 +262,7 @@ class SelfCheck(unittest.TestCase):
         self.assertTrue(c["pass"], c)
         self.assertEqual(c["cleanup"], "complete", c)
         # nothing left: private places exactly as before, no temporary folder, no test key
-        self.assertEqual(self.snapshot(), before)
+        self.assertSameAccess(before, self.snapshot())
         self.assertEqual({p.name for p in Path(tempfile.gettempdir()).glob("coherent-turtle-selfcheck-*")},
                          tmp_before)
         import ctypes
@@ -288,7 +297,7 @@ class SelfCheck(unittest.TestCase):
             c = H.selfcheck()
             self.assertFalse(c["ran"], c)
             self.assertIn("a Turtle loop", c["why"])
-            self.assertEqual(self.snapshot(), before)
+            self.assertSameAccess(before, self.snapshot())
         finally:
             fh.close()
             if old is None:
@@ -327,7 +336,7 @@ class SelfCheck(unittest.TestCase):
         c = H.selfcheck()
         self.assertTrue(c["ran"], c)
         self.assertEqual(c["cleanup"], "complete", c)
-        self.assertEqual(self.snapshot(), before)
+        self.assertSameAccess(before, self.snapshot())
         self.assertFalse(winundo.journal_path(base).exists())
 
 

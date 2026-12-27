@@ -267,7 +267,10 @@ jobs:
           $run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
           Set-ItemProperty -Path $run -Name 'Coherent Turtle' -Value '"C:\x\CoherentTurtle.exe" --background'
           & $env:PKG_PY -B -c "import sys; sys.path.insert(0, r'$env:RUNNER_TEMP\pkg\kit\lib\win'); import winsecret; winsecret.cred_put('Coherent Turtle w9b-e2e', b'bait'); winsecret.cred_put('Coherent Turtle router/w9b-e2e', b'bait')"
-          cmdkey /generic:"Other app w9b-e2e" /user:someone /pass:keep-me | Out-Null
+          # another program's key, planted and read the way Turtle reads keys (cmdkey on the runner did not list it,
+          # so the check failed even when uninstall removed nothing: runs 52041245317, 52044722940)
+          & $env:PKG_PY -B -c "import sys; sys.path.insert(0, r'$env:RUNNER_TEMP\pkg\kit\lib\win'); import winsecret; import ctypes; W=winsecret; c=W.CREDENTIALW(); c.Type, c.TargetName, c.UserName, c.Persist = W.CRED_TYPE_GENERIC, 'Other app w9b-e2e', 'someone', W.CRED_PERSIST_LOCAL_MACHINE; b=(ctypes.c_ubyte*7).from_buffer_copy(b'keep-me'); c.CredentialBlobSize, c.CredentialBlob = 7, b; W.CredWriteW(ctypes.byref(c), 0) or sys.exit(2); sys.exit(0 if winsecret.cred_get('Other app w9b-e2e') == b'keep-me' else 1)"
+          if ($LASTEXITCODE -ne 0) { Write-Error "planting another program's key failed" }
 
           & "$env:RUNNER_TEMP/unzipped/Install Coherent Turtle.cmd" --yes --no-start
           if ($LASTEXITCODE -ne 0) { Write-Error "install failed ($LASTEXITCODE)" }
@@ -314,11 +317,11 @@ jobs:
           if ((Get-ItemProperty $run).PSObject.Properties.Name -contains 'Coherent Turtle') { $bad += 'start-at-sign-in value still there' }
           if (Get-Process -Id $app.Id -ErrorAction SilentlyContinue) { $bad += 'the app still runs' }
           if (Get-Process -Id $sleeper.Id -ErrorAction SilentlyContinue) { $bad += 'a program from the install folder still runs' }
-          $creds = cmdkey /list | Out-String
-          if ($creds -notmatch 'Other app w9b-e2e') { $bad += "someone else's saved key was removed" }
+          & $env:PKG_PY -B -c "import sys; sys.path.insert(0, r'$env:RUNNER_TEMP\pkg\kit\lib\win'); import winsecret; sys.exit(0 if winsecret.cred_get('Other app w9b-e2e') == b'keep-me' else 1)"
+          if ($LASTEXITCODE -ne 0) { $bad += "someone else's saved key was removed" }
           if (-not (Test-Path "$org/my-work.txt")) { $bad += 'the Turtle folder was touched' }
           if (Test-Path "$env:LOCALAPPDATA/Coherent Turtle") { $bad += "the app's settings folder is still there" }
-          cmdkey /delete:"Other app w9b-e2e" | Out-Null
+          & $env:PKG_PY -B -c "import sys; sys.path.insert(0, r'$env:RUNNER_TEMP\pkg\kit\lib\win'); import winsecret; winsecret.cred_delete('Other app w9b-e2e')"
           # nothing of Turtle's left: loops, tasks, access entries and labels, saved keys (but the snapshot key)
           & $env:PKG_PY -B win/tools/test_package.py e2e check --kit "$env:RUNNER_TEMP\pkg\kit" --state $e2e
           if ($LASTEXITCODE -ne 0) { $bad += 'something of Turtle is left after uninstall (e2e check above)' }
