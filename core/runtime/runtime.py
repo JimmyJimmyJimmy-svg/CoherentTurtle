@@ -85,8 +85,10 @@ HIDDEN_BUILD = {"node_modules", "__pycache__"}
 OUTSIDE = {"one": "One"}
 GAP_WAIT = 20.0                    # CONVENTIONAL: how long an outside call waits for a gap between a turn's steps
 BUSY_RETRY = 10                    # seconds; the Retry-After an outside app gets while the turn holds the model
-QUEUE_WAIT = 600.0                 # CONVENTIONAL: an outside call waits this long behind the program's own earlier
-                                   # call (below One's 14-min call limit; measured: a 20 s wait starved a second job)
+QUEUE_WAIT = 240.0                 # CONVENTIONAL: an outside call waits this long behind the program's own earlier
+                                   # call (measured: a 20 s wait starved a second job). Under 300 s: Node's fetch
+                                   # (undici) drops a call with no response headers after 300 s whatever its own
+                                   # timeout (measured UND_ERR_HEADERS_TIMEOUT at 301 s); raise once One sets its own
 TYPES = {".html": "text/html; charset=utf-8", ".htm": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
          ".mjs": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".json": "application/json",
          ".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
