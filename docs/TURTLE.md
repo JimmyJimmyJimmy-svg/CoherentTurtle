@@ -274,7 +274,8 @@ swarm continue. Your answer is run next.
 - **Machine**: low memory makes it careful; a nearly full disk parks it; old session logs are compressed after 2 days
   and removed after 30.
 - **Safety checks (0.2)**: Turtle watches for something that is not you, and not Turtle doing what you asked, acting
-  on it, and tells you in plain words with one suggested action (`core/turtle/immune.py`; the app's Safety place;
+  on it, and tells you in plain words with one suggested action (`core/turtle/immune.py`; Settings > Safety in the app,
+  with one line in the Turtle window while an alert is open;
   `organism turtle immune ...`). Checked: the files that make your turtle itself (charters, the helper roster, the
   organism settings, the rules, and what the AI programs load: `AGENTS.md` links, `.claude/settings.json` hooks,
   `.mcp.json`, `GEMINI.md`, `CLAUDE.local.md`, `opencode.json`) changing while no task runs, changing in a task in
@@ -305,8 +306,8 @@ swarm continue. Your answer is run next.
   its instructions, Turtle's settings, git's own hooks and settings (`git init` fails; `git add` and `git commit`
   work), the common hook managers' files, `.envrc` or editor settings. Other tools can still run files it wrote (a
   project's scripts, lint configs), so look at what a safe-mode helper changed before you commit or run it; what it made is marked **Made in safe mode** in Artifacts and opens only as a preview
-  (or in the sealed window for a page) and cannot be shared until you clear safe mode. Clear it under Safety (the
-  shield) > In safe mode, or `organism turtle clear-taint <helper>`, which lists the files it lets go. Clear it only if
+  (or in the sealed window for a page) and cannot be shared until you clear safe mode. Clear it under Settings >
+  Safety > In safe mode, or `organism turtle clear-taint <helper>`, which lists the files it lets go. Clear it only if
   you trust what the helper read: a file or page can still have steered what it made. In your browser, a site you
   already allowed can still receive data a page talked the helper into putting in the address itself (not in `?...`,
   which waits for your yes), and a link or redirect can reach a site you never allowed before Turtle pauses to ask:
@@ -320,8 +321,8 @@ swarm continue. Your answer is run next.
   (charters, the helper roster, settings, rules, your settings in Turtle's private folder, its identity and
   connections to other turtles), never your work files, models, logs or the API keys you connected in Turtle (they
   stay in your Keychain; a key or token written into an AI tool's own settings file, such as `.mcp.json`,
-  `.claude/settings.json` or `opencode.json`, is in the snapshot with that file) (`core/turtle/dna.py`; the app's
-  Snapshots place; `organism turtle dna ...`). Each one is encrypted and signed with keys the Mac app keeps in your
+  `.claude/settings.json` or `opencode.json`, is in the snapshot with that file) (`core/turtle/dna.py`; Settings >
+  Snapshots in the app; `organism turtle dna ...`). Each one is encrypted and signed with keys the Mac app keeps in your
   Keychain. One is taken within the hour after something changed, never while a task runs or a safety alert about
   these files is open; Turtle keeps the ten newest, plus one for each day of the last week and each week of the last
   month; the safety checks run first, and a change they have not looked at is never snapshotted. **Restore** puts
@@ -525,6 +526,20 @@ proxy), and a helper that read pages works in safe mode. It never reads your sav
 nothing from your browser is shared with other turtles. **Also with cloud models** (off by default) extends it to
 Claude; see Safety for what that means.
 
+**Batch jobs (0.2.2).** For work with many steps of the same kind (send one email per row of a list, delete old
+posts, cancel all your subscriptions), the task asks once: Turtle shows what the job is, where (named sites, or any
+site it finds), how many actions at most and the file it works from. "Approve the whole batch" lets sending, posting,
+submitting, deleting and cancelling on those sites run without asking each time, up to that number, and other
+buttons there (Compose, Next, Continue) run without asking and are not counted; every step is in Recent activity.
+Paying or buying (also any step on a payment or checkout page that is not a cancellation), passwords, codes and
+security settings (also on sign-in and security pages), signing out and uploading files still ask each time unless
+the task named them and you approved that. With "any site", each new site it finds still asks you once (Allow once or
+Always), because pages it reads could steer it elsewhere; a site you said Never to stays refused. The approval belongs
+to that job (the same helper asking for exactly the same job): its later sessions continue it and share the count. It
+lasts until the actions are used up, you press Stop, or 24 hours pass. Limits: a task that read a received file or a page is in safe
+mode, and a helper on a cloud model in safe mode waits for you at its next turn (local models keep going); Turtle
+reads CSV lists directly (save an Excel sheet as CSV first).
+
 ### Apps Turtle builds, and Open
 
 An app Turtle builds can use Turtle's own text model, picture model and browser with nothing set up by you: Turtle
@@ -567,11 +582,11 @@ first, and the turtle clears such links after every task. Inside a task, the com
   that calls macOS's own system services directly to start a program is not ruled out.
   A task can start, reach (on this Mac's own addresses) and stop the programs it starts itself, for example the
   Python server of an app it is building, also from a later step and also when a script started it in a session of
-  its own (`kill`, `pkill`, `lsof -ti :PORT | xargs kill`; measured in every Mac build, 0.2.1). It cannot stop anything
+  its own (`kill`, `pkill`, `lsof -ti :PORT | xargs kill`; measured in every Mac build since 0.2.2). It cannot stop anything
   outside its own task: the app, the loop, the model engine, another task, a program you started in Terminal. It can
   stop its own task's runner, which only ends that task early. When a task ends, the programs it started end too (except one it
   detached into a session of its own, which can outlive it). A task without
-  internet (safe mode, or one that may use your Chrome) can use 8080 and 8888 for its own server since 0.2.1.
+  internet (safe mode, or one that may use your Chrome) can use 8080 and 8888 for its own server since 0.2.2.
 - **Linux**: there is no task sandbox. A task runs as your user. The refusals above catch a task that simply runs
   the kit's commands, but a task that sets out to get around them (for example by starting a detached process
   without the task's markers, or by writing files in `~/.local/state` directly) is not stopped. If that matters to

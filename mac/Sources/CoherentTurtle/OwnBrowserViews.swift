@@ -18,8 +18,9 @@ struct OwnBrowserBar: View {
                         Spacer()
                         Button("Resume") { Task { await m.resumeOwnBrowser() } }
                     }
-                } else if let line = OwnBrowser.drivingLine(s, turtle: m.turtleName) ?? ((s.asks ?? []).isEmpty ? nil
-                            : "\(m.turtleName) is waiting for your answer about your Chrome") {
+                } else if let line = OwnBrowser.drivingLine(s, turtle: m.turtleName)
+                            ?? OwnBrowser.batchLines(s).first
+                            ?? ((s.asks ?? []).isEmpty ? nil : "\(m.turtleName) is waiting for your answer about your Chrome") {
                     HStack(spacing: 8) {
                         Image(systemName: "globe").foregroundColor(.green)
                         Text(line).font(.callout)
@@ -28,6 +29,11 @@ struct OwnBrowserBar: View {
                             .help("Turtle lets go of Chrome now, closes its Turtle tabs and stays off until you resume. Your other tabs are untouched.")
                     }
                     .accessibilityElement(children: .combine)
+                }
+                if s.stopped != true {
+                    ForEach(OwnBrowser.batchLines(s), id: \.self) { l in
+                        Text(l).font(.caption).foregroundColor(.secondary)
+                    }
                 }
                 ForEach(s.asks ?? []) { a in OwnBrowserAskCard(ask: a) }
                 if let n = m.ownBrowserNote {
@@ -48,7 +54,7 @@ struct OwnBrowserAskCard: View {
             Text(OwnBrowser.question(ask, turtle: m.turtleName)).font(.callout.weight(.semibold))
                 .fixedSize(horizontal: false, vertical: true)
             if let t = OwnBrowser.typedLine(ask) {
-                Text(t).font(.system(.callout, design: .monospaced)).lineLimit(8)
+                Text(t).font(.system(.callout, design: .monospaced)).lineLimit(ask.kind == "batch" ? nil : 8)
                     .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                     .accessibilityLabel(t)
             }
@@ -57,7 +63,10 @@ struct OwnBrowserAskCard: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             HStack(spacing: 8) {
-                if ask.kind == "site" {
+                if ask.kind == "batch" {
+                    Button("Approve the whole batch") { Task { await m.answerOwnBrowser(ask.id, "yes") } }
+                    Button("No") { Task { await m.answerOwnBrowser(ask.id, "no") } }
+                } else if ask.kind == "site" {
                     Button("Allow once") { Task { await m.answerOwnBrowser(ask.id, "once") } }
                     Button("Always for this site") { Task { await m.answerOwnBrowser(ask.id, "always") } }
                     Button("Never for this site") { Task { await m.answerOwnBrowser(ask.id, "never") } }
@@ -71,6 +80,8 @@ struct OwnBrowserAskCard: View {
             if more {
                 Text(ask.kind == "site"
                      ? "Turtle opens pages only in its own Turtle tab group in your Chrome, signed in as you. It asks once per site; you can change your answer later in Settings."
+                     : ask.kind == "batch"
+                     ? "One yes covers the whole job: sending, posting, submitting, deleting and cancelling on the sites shown, up to the number shown; other buttons there run without asking and are not counted. Paying, passwords, signing out and uploads still ask unless the card says otherwise. Every step is logged (Settings > Use your own browser > Recent activity). Press Stop at any time; the batch also ends when the task ends."
                      : "Paying, sending, posting, deleting, account settings, passwords and codes always wait for your yes, and each yes is used once. The page was \(ask.url ?? "-").")
                     .font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
             }

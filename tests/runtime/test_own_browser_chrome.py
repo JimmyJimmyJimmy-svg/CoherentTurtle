@@ -199,6 +199,22 @@ class RealChrome(unittest.TestCase):
         time.sleep(1)
         self.assertNotIn("/paid-evil", self.posts, "the page's own click() or querySelectorAll ran")
 
+    def test_b1_an_approved_batch_sends_without_per_click_asks(self):     # 0.2.2 batch approval
+        self.allow_site()
+        self.assertTrue(self.call(verb="read", url=self.base + "/msg")["ok"])
+        r = self.call(verb="batch", what="send 2 messages from list.csv", sites="127.0.0.1", count=2,
+                      source="list.csv")
+        self.assertIn("paused", r)
+        self.own.answer(self.a, r["paused"]["ask_id"], "yes")
+        n0 = self.posts.count("/sent")
+        send = {"click": {"role": "button", "name": "Send"}}
+        for _ in range(2):
+            self.assertTrue(self.call(verb="step", step={"fill": {"label": "To", "value": "a@example.com"}})["ok"])
+            self.assertTrue(self.call(verb="step", step=send)["ok"])
+        self.assertIn("paused", self.call(verb="step", step=send), "a third send went through a batch of 2")
+        time.sleep(1)
+        self.assertEqual(self.posts.count("/sent") - n0, 2)
+
     def test_7_activity_log(self):
         rows = [json.loads(x) for x in (self.sd / self.own.LOG).read_text().splitlines()]
         self.assertTrue(any(r["action"] == "read" and r["result"] == "ok" for r in rows))

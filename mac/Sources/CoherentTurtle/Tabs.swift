@@ -220,7 +220,6 @@ struct ArtifactsView: View {
     var content: some View {
         VStack(alignment: .leading, spacing: 8) {
             header
-            filter
             if let n = m.artifactsNote {
                 Text(n).font(.caption).foregroundColor(.red).fixedSize(horizontal: false, vertical: true)
             }
@@ -298,9 +297,10 @@ struct ArtifactsView: View {
     /// One surface since 0.2.0-test.9 (the Turtle window is the menu-bar window): sheets open where they are asked.
     func here(_ kind: String, _ a: Artifact, _ now: () -> Void) { now() }
 
+    /// 0.2.2 owner 2026-12-27: All / Mine / Shared with me is a small menu here, not a second row of tabs.
     var header: some View {
         HStack {
-            Text("Artifacts").font(.caption).foregroundColor(.secondary).textCase(.uppercase)
+            filter
             Spacer()
             if m.artifactAdding { ProgressView().controlSize(.small) }
             Button { Task { await m.addArtifact() } } label: { Label("Add a file...", systemImage: "plus") }
@@ -311,12 +311,24 @@ struct ArtifactsView: View {
     }
 
     var filter: some View {
-        Picker("Show", selection: $m.artifactFilter) {
-            ForEach(ArtifactFilter.allCases) { f in Text(f.title).tag(f) }
+        Menu {
+            Picker("Show", selection: $m.artifactFilter) {
+                ForEach(ArtifactFilter.allCases) { f in Text(f.title).tag(f) }
+            }
+            .pickerStyle(.inline)
+            .labelsHidden()
+        } label: {
+            HStack(spacing: 3) {
+                Image(systemName: "line.3.horizontal.decrease.circle").accessibilityHidden(true)
+                Text(m.artifactFilter.title)
+            }
+            .font(.callout)
         }
-        .pickerStyle(.segmented)
-        .labelsHidden()
-        .accessibilityLabel("Show artifacts")
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .help("Show all artifacts, only yours, or only what other turtles shared with you")
+        .accessibilityLabel("Show artifacts: \(m.artifactFilter.title)")
+        .uiProbe("artifact-filter") {}
     }
 
     @ViewBuilder var list: some View {
@@ -339,7 +351,9 @@ struct ArtifactsView: View {
     /// Cards about 150-170 pt wide: two side by side in the panel.
     static let cardWidth: ClosedRange<CGFloat> = 150...170
     static let columns = [GridItem(.adaptive(minimum: cardWidth.lowerBound, maximum: cardWidth.upperBound),
-                                   spacing: 10, alignment: .top)]
+                                   spacing: 12, alignment: .top)]
+    /// one height for every card so the grid reads calm (owner 2026-12-27); extra lines are capped inside the card
+    static let cardHeight: CGFloat = 236
 
     func grid(_ items: [Artifact]) -> some View {
         let rows = CGFloat((items.count + 1) / 2)
@@ -347,7 +361,7 @@ struct ArtifactsView: View {
             // Lazy: cards (and their pictures) are made only when scrolled into view; 20 a page, the next page when
             // the end comes into view
             LazyVStack(alignment: .leading, spacing: 10) {
-                LazyVGrid(columns: Self.columns, alignment: .leading, spacing: 10) {
+                LazyVGrid(columns: Self.columns, alignment: .leading, spacing: 12) {
                     ForEach(items) { a in ArtifactCard(a: a) { x in run(x, a) } }
                 }
                 if m.artifactsMore {
@@ -360,7 +374,7 @@ struct ArtifactsView: View {
                 }
             }
         }
-        .frame(minHeight: min(rows * 190, 420), maxHeight: 420)
+        .frame(minHeight: min(rows * (Self.cardHeight + 12), 424), maxHeight: 424)
     }
 
     var workFiles: some View {
@@ -410,10 +424,11 @@ struct ArtifactCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             about
+            Spacer(minLength: 0)
             actionRow
         }
-        .padding(8)
-        .frame(maxWidth: .infinity, alignment: .topLeading)
+        .padding(10)
+        .frame(maxWidth: .infinity, minHeight: ArtifactsView.cardHeight, alignment: .topLeading)
         .background(RoundedRectangle(cornerRadius: 9)
             .fill(Color.primary.opacity(hover && a.isThere ? 0.09 : 0.045)))
         .contentShape(Rectangle())
@@ -428,17 +443,15 @@ struct ArtifactCard: View {
     var about: some View {
         VStack(alignment: .leading, spacing: 4) {
             picture
-            Text(Presenter.artifactTitle(a)).font(.callout.weight(.medium)).lineLimit(2)
+            Text(Presenter.artifactTitle(a)).font(.callout.weight(.semibold)).lineLimit(2)
                 .fixedSize(horizontal: false, vertical: true)
             Text(Presenter.artifactMeta(a)).font(.caption).foregroundColor(.secondary).lineLimit(1)
             if a.isShared { sharedLine }
-            if let h = Presenter.artifactHeldLine(a) {
-                Text(h).font(.caption2).foregroundColor(.orange).lineLimit(2)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            if let w = Presenter.artifactWarning(a) {
-                Text(w).font(.caption2).foregroundColor(.orange).lineLimit(2)
-                    .fixedSize(horizontal: false, vertical: true)
+            // one notice line at most (the content-vs-name warning first); the pointer shows every notice in full
+            let notes = [Presenter.artifactWarning(a), Presenter.artifactHeldLine(a)].compactMap { $0 }
+            if let h = notes.first {
+                Text(h).font(.caption2).foregroundColor(.orange).lineLimit(1).truncationMode(.tail)
+                    .help(notes.joined(separator: "\n"))
             }
         }
         .frame(maxWidth: .infinity, alignment: .topLeading)
@@ -505,7 +518,7 @@ struct ArtifactCard: View {
             }
         }
         .frame(maxWidth: .infinity)
-        .frame(height: 96)
+        .frame(height: 88)
         .clipShape(RoundedRectangle(cornerRadius: 6))
     }
 
