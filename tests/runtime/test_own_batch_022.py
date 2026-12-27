@@ -6,7 +6,8 @@ whole batch job"; cancellations included). Fake native host, no Chrome needed.
     each logged; counted actions stop at the approved number, then the per-click yes is back;
   - paying/buying, passwords/codes/security settings, sign-out and uploads still ask unless the approval names them;
   - cancel flows (subscriptions, memberships, renewals, orders) are covered, also under account/billing pages;
-  - the batch ends with the task and on Stop; a site the person said never to stays refused.
+  - the approval belongs to the job (same helper, same words): later sessions continue it, sharing the count; it ends
+    when the count is used, on Stop, or after 24 hours; a site the person said never to stays refused.
 """
 import json
 import os
@@ -63,7 +64,7 @@ class Batch(T.Base):
         ask = next(a for a in own.app_state(self.a)["asks"] if a["id"] == r["paused"]["ask_id"])
         self.assertEqual(ask["kind"], "batch")
         for words in ("mail.google.com", "Up to 3 actions", "leads.csv", "Still asks you each time for: paying",
-                      "not counted", "ends when this task ends"):
+                      "not counted", "24 hours pass"):
             self.assertIn(words, ask["typed"])
         with mock.patch.dict(os.environ, {"ORGANISM_TURN": "id-a/t1"}):
             with self.assertRaises(PermissionError):
@@ -131,12 +132,12 @@ class Batch(T.Base):
         r = self.call(verb="read", url="https://other.example/")
         self.assertIn("asks the person", r["paused"]["why"])
 
-    def test_batch_ends_with_the_task_and_on_stop(self):
+    def test_the_job_outlives_a_session_and_ends_on_stop(self):
         self.approve()
         own.revoke_turn(self.a, "t1")
-        self.assertEqual(own.app_state(self.a)["batches"], [])
-        self.tok = own.issue_token(self.a, "t1", "helper")
-        self.approve()
+        self.assertEqual(len(own.app_state(self.a)["batches"]), 1)  # the job stays for its next session
+        self.tok = own.issue_token(self.a, "t1b", "helper")
+        self.assertTrue(self.ask_batch()["ok"])
         with mock.patch.dict(os.environ, {"ORGANISM_ROOT": str(self.a)}):
             with mock.patch("builtins.print"):
                 own.owner_cli(["stop"])
@@ -188,7 +189,7 @@ class Batch(T.Base):
         r = self.ask_batch(sites=long, also="payment", source="y" * 200)
         ask = next(a for a in own.app_state(self.a)["asks"] if a["id"] == r["paused"]["ask_id"])
         self.assertTrue(ask["typed"].startswith("ALSO ALLOWED WITHOUT ASKING: paying or buying"), ask["typed"][:80])
-        self.assertIn("ends when this task ends", ask["typed"])
+        self.assertIn("24 hours pass", ask["typed"])
 
     def test_review_m2_cancel_never_beats_pay_or_security(self):
         self.approve(sites="any", what="cancel all my subscriptions", count=5, source="")
@@ -211,36 +212,54 @@ class Batch(T.Base):
         r = self.call(verb="step", step={"goto": "https://shop.example/account/password/reset?next=cancel"})
         self.assertIn("paused", r, "an address whose query says cancel passed as a cancellation")
 
-    def test_review_m2b_ended_task_and_stop(self):
-        r = self.ask_batch()
-        own.revoke_turn(self.a, "t1")
-        with self.assertRaises(LookupError):
-            own.answer(self.a, r["paused"]["ask_id"], "yes")
-        self.assertEqual(own.state(self.a)["batches"], {})
-        self.tok = own.issue_token(self.a, "t1", "helper")
+    def test_review_stop_ends_jobs_and_open_questions(self):
+        self.approve()
         r = self.ask_batch(count=2)
         with mock.patch.dict(os.environ, {"ORGANISM_ROOT": str(self.a)}):
             with mock.patch("builtins.print"):
                 own.owner_cli(["stop"])
+        self.assertEqual(own.state(self.a)["batches"], {})
         with self.assertRaises(LookupError):                         # open questions go with Stop
             own.answer(self.a, r["paused"]["ask_id"], "yes")
 
-    def test_batch_belongs_to_the_task_across_sessions(self):
-        req = self.w / "owner-req.json"
-        req.write_text("{}")
-        self.tok = own.issue_token(self.a, "t1", "helper", task=["owner-requests/r1.json"], task_files=[str(req)])
-        self.approve()
-        own.revoke_turn(self.a, "t1")                                  # the session ends; the task goes on
-        self.tok = own.issue_token(self.a, "t2", "helper", task=["owner-requests/r1.json"], task_files=[str(req)])
-        self.assertTrue(self.ask_batch()["ok"], "a later session of the same task lost the approval")
+    def test_final_check_query_and_page_words(self):
+        self.approve(sites="shop.example,acct.example", what="clean up my shop", count=9, source="")
+        f = dict(el("Go", submits=True))
+        f["form_action"] = "/do?op=pay"
+        g = dict(el("Confirm", submits=True, id_="cancel-guard", aria="Confirm - cancel anytime"))
+        self.at("https://shop.example/list", Out=el("Log", tag="a", href="/index.php?action=logout"),
+                Buy=el("Get it", tag="a", href="/shop?action=purchase"), F=f)
+        for n in ("Out", "Buy", "F"):
+            self.assertIn("paused", self.step(click={"role": "button", "name": n}), n)
+        self.assertIn("paused", self.call(verb="step", step={"goto": "https://shop.example/x?logout=1"}))
+        self.at("https://shop.example/checkout", G=g)
+        self.assertIn("paused", self.step(click={"role": "button", "name": "G"}), "aria 'cancel' on a checkout page")
+        self.at("https://acct.example/settings/email", Save=el("Save"))
+        self.assertIn("paused", self.step(click={"role": "button", "name": "Save"}))
+        ask = self.ask_batch(sites="shop.example", what="sign out of old sessions", count=1, source="", also="account")
+        ask = next(a for a in own.app_state(self.a)["asks"] if a["id"] == ask["paused"]["ask_id"])
+        self.assertIn("signing out", ask["typed"].split("Still asks")[0])
+
+    def test_the_approval_belongs_to_the_job_across_sessions(self):
+        r = self.ask_batch()
+        own.revoke_turn(self.a, "t1")                                  # the session ended before the person answered
+        own.answer(self.a, r["paused"]["ask_id"], "yes")
+        self.tok = own.issue_token(self.a, "t2", "helper")
         self.at(GMAIL, Send=el("Send", tag="div", role="button", aria="Send (Ctrl-Enter)"))
+        self.assertIn("paused", self.step(click={"role": "button", "name": "Send"}), "covered before it asked")
+        self.assertTrue(self.ask_batch()["ok"], "a later session of the same job lost the approval")
         self.assertTrue(self.step(click={"role": "button", "name": "Send"})["ok"])
-        other = own.issue_token(self.a, "t3", "helper", task=["owner-requests/r2.json"], task_files=[str(req)])
-        self.assertIn("paused", self.b.handle(other, {"verb": "step", "step": {"click": {"role": "button",
-                                                                                        "name": "Send"}}}))
-        req.unlink()                                                   # the person's request is done
-        self.assertIn("paused", self.step(click={"role": "button", "name": "Send"}))
-        self.assertEqual(own.app_state(self.a)["batches"], [])
+        self.assertIn("paused", self.ask_batch(count=4), "a different job (count) took the approval")
+        other = own.issue_token(self.a, "t3", "writer")
+        self.assertIn("paused", self.b.handle(other, {"verb": "batch", "what": "send the 3 emails in leads.csv",
+                                                      "sites": "mail.google.com", "count": 3, "source": "leads.csv"}),
+                      "another helper took the approval")
+        own.revoke_turn(self.a, "t2")
+        self.tok = own.issue_token(self.a, "t4", "helper")
+        self.assertTrue(self.ask_batch()["ok"])
+        for _ in range(2):
+            self.assertTrue(self.step(click={"role": "button", "name": "Send"})["ok"])
+        self.assertIn("used up", self.step(click={"role": "button", "name": "Send"})["paused"]["why"])
 
     def test_batch_ends_after_24_hours(self):
         self.approve()
@@ -269,36 +288,6 @@ class Batch(T.Base):
         self.assertEqual(c("a helper in safe mode would send data in the address", "/mail/"), "query")
         self.assertEqual(c("Turtle asks before pressing a button it does not know is harmless", "compose"), "other")
         self.assertEqual(c("pressing Enter or another key can send a form", ""), "send")
-
-
-class TaskOf(unittest.TestCase):
-    """abandon.task_of: the person's request a turn works for, followed up through 'again' continuations and steps."""
-
-    def test_walks_up_to_the_owner_request(self):
-        import tempfile
-        import types
-        sys.path.insert(0, str(HERE.parents[1] / "core" / "turtle"))
-        import abandon
-        w = Path(tempfile.mkdtemp(prefix="tof-", dir="/tmp"))
-        od, rd = w / "owner-requests", w / ".organism" / "turtle" / "requests"
-        for d in (od, rd, od / "done"):
-            d.mkdir(parents=True, exist_ok=True)
-        (od / "r1.json").write_text(json.dumps({"by": "owner", "task": "send the list"}))
-        (od / "done" / "r0.json").write_text(json.dumps({"by": "owner", "task": "older"}))
-        (rd / "q2.json").write_text(json.dumps({"by": "helper", "from_turn": "id-x/T1"}))     # 'again' from T1
-        (rd / "q3.json").write_text(json.dumps({"by": "helper", "turn": "T2"}))               # a step queued by T2
-        turns = [{"turn_id": "T1", "refs": ["owner-requests/r1.json"]},
-                 {"turn_id": "T2", "refs": [".organism/turtle/requests/q2.json"]},
-                 {"turn_id": "T9", "refs": ["owner-requests/r0.json"]}]
-        T = types.SimpleNamespace(
-            sense=types.SimpleNamespace(owner_requests_dir=lambda r: od, requests_dir=lambda r: rd),
-            rj=lambda f, d: json.loads(Path(f).read_text()), turns=lambda r, n: turns, cur_of=lambda r: {})
-        refs, files = abandon.task_of(w, [".organism/turtle/requests/q3.json"], T)
-        self.assertEqual(refs, ["owner-requests/r1.json"])
-        self.assertEqual(files, [str(od / "r1.json")])
-        refs, files = abandon.task_of(w, ["owner-requests/r0.json"], T)       # done: the task is closed
-        self.assertEqual((refs, files), (["owner-requests/r0.json"], []))
-        self.assertEqual(abandon.task_of(w, [], T), ([], []))
 
 
 if __name__ == "__main__":

@@ -263,15 +263,26 @@ SECURITY_WORDS = (r"\b(password|passcode|2fa|two-factor|security|recovery|sign o
 SIGNOUT_WORDS = (r"(sign ?-?out|log ?-?out|log ?off|switch account|abmelden|d(é|e)connexion|se d(é|e)connecter|"
                  r"cerrar sesi(ó|o)n|desconectar|sair|esci|uitloggen|ログアウト|ログオフ|退出登录|登出|로그아웃)")
 PAY_PAGE = r"(^|[^a-z])(pay|buy|checkout|check out|purchase|transfer|withdraw|cart|billing|payment|order|upgrade|wallet|invoice)"
-SEC_PAGE = r"(password|security|2fa|two-factor|recovery|sign-?in|log-?in|mfa|credential|api-?key|token)"
+SEC_PAGE = (r"(password|security|2fa|two factor|recovery|sign ?in|log ?in|mfa|credential|api ?key|token|"
+            r"(settings|account)/(e ?mail|email address)|change e ?mail)")
+
+
+QMARK = " \x00q "                                      # marks an address's query in the words (cancel is never read there)
 
 
 def _path_words(url: str) -> str:
-    """An address judged by its path only (a query can say anything: '?next=cancel')."""
+    """An address's words: its path, then its query after QMARK. A query can say anything ('?next=cancel'), so it can
+    make a step riskier (pay, sign-out, security) but never make it a cancellation (final check M2)."""
     try:
-        return urllib.parse.unquote(urllib.parse.urlsplit(url).path).lower().replace("-", " ").replace("_", " ")
+        u = urllib.parse.urlsplit(url)
+        w = lambda x: urllib.parse.unquote(x).lower().replace("-", " ").replace("_", " ")
+        return w(u.path) + (QMARK + w(u.query) + QMARK if u.query else "")
     except ValueError:
         return ""
+
+
+def _no_query(t: str) -> str:
+    return re.sub(re.escape(QMARK) + ".*?" + re.escape(QMARK), " ", t)
 
 
 def _host_words(url: str) -> str:
@@ -283,14 +294,18 @@ def _host_words(url: str) -> str:
     return " ".join(h[:-2] + ([h[-2]] if len(h) >= 2 and re.match(r"(pay|buy|checkout|bill)", h[-2]) else []))
 
 
-def batch_class(why: str, words: str = "", page: str = "") -> str:
+def batch_class(why: str, words: str = "", page: str = "", visible: str | None = None) -> str:
     """What kind of risky step this is, for a batch approval: send | delete | cancel | other (covered by every batch),
     query (a safe-mode address carrying data: covered only on sites the person named), payment | account | upload
     (covered only when named). Unsure between a covered and a named-only kind = named-only (review batch B2/M2).
     why = the gate's reason; words = the element's own words (links: their address's path only) or, for a goto, the
     address's path; page = the address of the page the step is on."""
     w, t = (why or "").lower(), (words or "").lower()
-    path = _path_words(page) + " " + _host_words(page)
+    path = _no_query(_path_words(page)) + " " + _host_words(page)
+    risky_page = bool(re.search(SEC_PAGE, path) or (re.search(PAY_PAGE, path) and not re.search(CANCEL_WORDS, path)))
+    # what may say "cancel": not the query, and on a payment or security page only the text the person sees (final
+    # check M3: an id or aria label is the page's to choose)
+    says = _no_query(t) if visible is None or not risky_page else (visible or "").lower()
     if "send data in the address" in w:
         return "query"
     if "password, code or card" in w:
@@ -301,13 +316,13 @@ def batch_class(why: str, words: str = "", page: str = "") -> str:
         return "payment"
     pay_el = bool(re.search(STRONG_PAY, t))
     sec_el = bool(re.search(SECURITY_WORDS, t) or re.search(SIGNOUT_WORDS, t))
-    if re.search(CANCEL_WORDS, t) and not pay_el and not sec_el:
+    if re.search(CANCEL_WORDS, says) and not pay_el and not sec_el:
         return "cancel"
     if sec_el or "account or security settings" in w:
         return "account"
     address = w.startswith("this address may do something") or w.startswith("this link may sign out")
     if pay_el or (not address and (re.search(RISKY_WORDS["payment"], t) or w == "it may pay or buy")) or \
-            (address and re.search(r"pay|purchase|checkout|transfer|withdraw", t)):
+            (address and re.search(r"pay|purchase|checkout|transfer|withdraw|buy|place ?order|order/place", t)):
         return "payment"
     if address:                                            # opening an address: judged by its own path words above
         return "delete" if re.search(r"delete|remove", t) else "other"
@@ -357,14 +372,14 @@ def batch_spec(body: dict) -> dict:
 def batch_details(spec: dict) -> str:
     """The lines the person reads before approving (plain words, all of the scope; what is allowed beyond the usual
     comes FIRST so nothing can push it out of sight, review batch M1)."""
-    named = {"payment": "paying or buying", "account": "passwords, codes, card numbers and security settings",
+    named = {"payment": "paying or buying", "account": "passwords, codes, card numbers, security settings and signing out",
              "upload": "uploading files"}
     lines = []
     if spec["also"]:
         lines.append("ALSO ALLOWED WITHOUT ASKING: " + ", ".join(named[x] for x in spec["also"]) + ".")
     left = [named[x] for x in BATCH_EXTRA if x not in spec["also"]]
     if left:
-        lines.append("Still asks you each time for: " + ", ".join(left) + ", and signing out.")
+        lines.append("Still asks you each time for: " + ", ".join(left) + ".")
     lines.append(f"Up to {spec['count']} actions (send, post, submit, delete, cancel) without asking each time. Other "
                  "buttons on these sites (for example Compose, Next, Continue) also run without asking and are not "
                  "counted. Every step is logged.")
@@ -375,7 +390,8 @@ def batch_details(spec: dict) -> str:
         lines.append("Where: " + ", ".join(spec["sites"]) + ".")
     if spec.get("source"):
         lines.append(f"Works from: {spec['source']}.")
-    lines.append("It ends when this task ends, when you press Stop, or after 24 hours.")
+    lines.append("It lasts until the actions are used up, you press Stop, or 24 hours pass; later sessions of this "
+                 "same job continue it.")
     return " ".join(lines)
 
 
@@ -384,9 +400,12 @@ def batch_of(root: Path, turn: str) -> dict | None:
     return b if isinstance(b, dict) else None
 
 
-def batch_covers(root: Path, turn: str, site: str, why: str, words: str, page: str = "") -> tuple[bool, str]:
+def batch_covers(root: Path, turn: str, site: str, why: str, words: str, page: str = "",
+                 visible: str | None = None) -> tuple[bool, str]:
     """(covered, note). Covered steps on a counted kind use one of the batch's actions (persisted under the lock)."""
     key = bkey(root, turn)
+    if not key:
+        return False, ""
     with state_lock(root):
         d = state(root)
         b = d.get("batches", {}).get(key)
@@ -399,7 +418,7 @@ def batch_covers(root: Path, turn: str, site: str, why: str, words: str, page: s
         named = b["sites"] != ["any"]
         if named and site not in b["sites"]:
             return False, ""
-        cls = batch_class(why, words, page)
+        cls = batch_class(why, words, page, visible)
         if cls == "query" and not named:          # safe mode: data in an address goes only to sites the person named
             return False, ""
         if cls in BATCH_EXTRA and cls not in b.get("also", []):
@@ -450,7 +469,8 @@ def state(root: Path) -> dict:
     d.setdefault("sites", {})        # host -> "always" | "never"
     d.setdefault("once", {})         # host -> turn id (allowed for that turn only)
     d.setdefault("asks", {})         # ask id -> {kind, site, step, url, member, turn, at, answer?}
-    d.setdefault("batches", {})      # turn -> approved batch job {what, sites, count, used, source, also, at, member}
+    d.setdefault("batches", {})      # job key (spec_key) -> approved batch job {what, sites, count, used, source, also, at, member}
+    d.setdefault("batch_active", {}) # turn -> job key it attached to (by asking with `batch`)
     return d
 
 
@@ -472,18 +492,14 @@ def log(root: Path, **row) -> None:
 
 
 # ------------------------------------------------------------------ per-turn tokens (outside sessions only)
-def issue_token(root: Path, turn: str, member: str, task=None, task_files=None) -> str:
-    """task: the person's request(s) this turn works for (abandon.task_of); a batch approval belongs to that task."""
+def issue_token(root: Path, turn: str, member: str) -> str:
     tok = secrets.token_urlsafe(32)
     p = _sd(root) / TOKENS
     with state_lock(root):
         d = _rj(p, {})
         now = time.time()
         d = {k: v for k, v in d.items() if isinstance(v, dict) and v.get("until", 0) > now}
-        d[hashlib.sha256(tok.encode()).hexdigest()] = {
-            "turn": turn, "member": member, "until": now + 6 * 3600,
-            "task": ("task:" + "|".join(sorted(str(x) for x in task))) if task else "",
-            "task_files": [str(x) for x in (task_files or [])][:10]}
+        d[hashlib.sha256(tok.encode()).hexdigest()] = {"turn": turn, "member": member, "until": now + 6 * 3600}
         _wj(p, d)
     return tok
 
@@ -491,40 +507,35 @@ def issue_token(root: Path, turn: str, member: str, task=None, task_files=None) 
 BATCH_TTL = 24 * 3600
 
 
-def _tok_of(root: Path, turn: str) -> dict:
-    """The newest live key of this turn."""
-    now = time.time()
-    hits = [v for v in _rj(_sd(root) / TOKENS, {}).values()
-            if isinstance(v, dict) and v.get("turn") == turn and v.get("until", 0) > now]
-    return max(hits, key=lambda v: v.get("until", 0)) if hits else {}
+def spec_key(member: str, spec: dict) -> str:
+    """An approval belongs to the approved JOB (this helper + exactly this description, sites, count, file, extras),
+    not to one session: a later session of the same job asks with the same words and continues it, sharing the count.
+    Nothing a session can write elsewhere links it to another job (final check B1: request files are writable)."""
+    raw = json.dumps({"member": member, **{k: spec.get(k) for k in ("what", "sites", "count", "source", "also")}},
+                     sort_keys=True)
+    return "job:" + hashlib.sha256(raw.encode()).hexdigest()[:24]
 
 
 def bkey(root: Path, turn: str) -> str:
-    """The key a batch approval is kept under: the person's request the turn works for, else the turn alone."""
-    return _tok_of(root, turn).get("task") or ("turn:" + turn)
+    """The approved job this turn attached to (by asking for it with `batch`), or ''."""
+    return str(state(root).get("batch_active", {}).get(turn) or "")
 
 
 def batch_alive(root: Path, b: dict) -> bool:
-    """A batch lives while its task's request is open (or, without one, while its turn runs), at most 24 hours."""
-    if not isinstance(b, dict) or time.time() - float(b.get("at") or 0) > BATCH_TTL:
-        return False
-    files = b.get("files") or []
-    if files:
-        return any(os.path.isfile(f) for f in files)
-    return turn_alive(root, str(b.get("turn") or ""))
+    """An approved job lasts at most 24 hours (and until Stop, or until its count is used)."""
+    return isinstance(b, dict) and time.time() - float(b.get("at") or 0) <= BATCH_TTL
 
 
 def revoke_turn(root: Path, turn: str) -> None:
     p = _sd(root) / TOKENS
-    d = _rj(p, {})
-    _wj(p, {k: v for k, v in d.items() if isinstance(v, dict) and v.get("turn") != turn})
+    with state_lock(root):
+        d = _rj(p, {})
+        _wj(p, {k: v for k, v in d.items() if isinstance(v, dict) and v.get("turn") != turn})
     with state_lock(root):
         st = state(root)
-        n = len(st["batches"])
-        st["batches"].pop("turn:" + turn, None)            # a batch of this turn alone ends with it
-        st["batches"] = {k: b for k, b in st["batches"].items() if batch_alive(root, b)}   # and a task's, with the task
-        if len(st["batches"]) != n:
-            _wj(_sd(root) / STATE, st)
+        st["batch_active"].pop(turn, None)                 # this session lets go; the approved job stays for the next
+        st["batches"] = {k: b for k, b in st["batches"].items() if batch_alive(root, b)}
+        _wj(_sd(root) / STATE, st)
 
 
 def who(root: Path, token: str) -> dict | None:
@@ -588,10 +599,10 @@ def gate_site(root: Path, member: str, turn: str, url: str, tainted: bool = Fals
 
 
 def need_yes(root: Path, member: str, turn: str, why: str | None, site: str, step: dict, url: str,
-             fingerprint: str = "", what: str = "", typed: str = "", words: str = "") -> None:
+             fingerprint: str = "", what: str = "", typed: str = "", words: str = "", visible: str | None = None) -> None:
     if not why:
         return
-    ok, note = batch_covers(root, turn, site, why, words, url)
+    ok, note = batch_covers(root, turn, site, why, words, url, visible)
     if ok:
         log(root, member=member, site=site, action="batch: " + (what or ("open " + url[:150]))[:150], result=note)
         return
@@ -616,15 +627,16 @@ def batch_request(root: Path, member: str, turn: str, body: dict) -> dict:
     never = [x for x in spec["sites"] if d["sites"].get(x) == "never"]
     if never:
         raise PermissionError("the person said never for " + ", ".join(never))
-    key = bkey(root, turn)
-    b = d["batches"].get(key)
-    if isinstance(b, dict) and batch_alive(root, b) and \
-            all(b.get(k) == spec[k] for k in ("what", "sites", "count", "source", "also")):
-        return {"approved": True, **{k: b.get(k) for k in ("what", "sites", "count", "used", "source", "also")}}
-    tk = _tok_of(root, turn)
+    key = spec_key(member, spec)
+    with state_lock(root):
+        d = state(root)
+        b = d["batches"].get(key)
+        if isinstance(b, dict) and batch_alive(root, b):
+            d["batch_active"][turn] = key                  # this session continues the approved job
+            _wj(_sd(root) / STATE, d)
+            return {"approved": True, **{k: b.get(k) for k in ("what", "sites", "count", "used", "source", "also")}}
     raise Paused("waiting for the person to approve the batch job",
-                 _ask(root, "batch", ",".join(spec["sites"]), member, turn, "",
-                      {"batch": spec, "key": key, "files": tk.get("task_files") or []},
+                 _ask(root, "batch", ",".join(spec["sites"]), member, turn, "", {"batch": spec, "key": key},
                       "it is a batch job", "", "do a batch job: " + spec["what"], batch_details(spec)))
 
 
@@ -659,12 +671,12 @@ def _answer_locked(root: Path, ask_id: str, choice: str, owner_seal) -> dict:
             raise ValueError("site answers: once | always | never")
     elif a["kind"] == "batch":
         stp = a.get("step") or {}
-        rec = {**(stp.get("batch") or {}), "used": 0, "at": time.time(), "member": a.get("member"),
-               "turn": a["turn"], "files": stp.get("files") or []}
-        if choice == "yes" and not batch_alive(root, rec):
-            raise LookupError("that task has ended; nothing was approved")
-        if choice == "yes":
-            d["batches"][stp.get("key") or ("turn:" + a["turn"])] = rec
+        if choice == "yes":                                # a later session of the job attaches by asking again
+            spec = stp.get("batch") or {}
+            key = spec_key(str(a.get("member") or ""), spec)
+            d["batches"][key] = {**spec, "used": 0, "at": time.time(), "member": a.get("member")}
+            if turn_alive(root, a["turn"]):
+                d["batch_active"][a["turn"]] = key
         elif choice != "no":
             raise ValueError("batch answers: yes | no")
     else:
@@ -1009,7 +1021,8 @@ class Broker:
                          typed=_typed(kind, step, el),
                          words=(" ".join(str(el.get(k) or "") for k in ("visible_text", "aria", "text", "name", "id"))
                                 + " " + _path_words(str(el.get("href") or ""))
-                                + " " + _path_words(str(el.get("form_action") or ""))) if kind != "press" else "")
+                                + " " + _path_words(str(el.get("form_action") or ""))) if kind != "press" else "",
+                         visible=str(el.get("visible_text") or "") if kind != "press" else "")
                 r = self.link.call({"cmd": "act", "step": step, "site": site, "fingerprint": el.get("fingerprint"),
                                     "tab": body.get("tab")})
             if r.get("ok") and r.get("landed") and r.get("landed") != site_of(url):
@@ -1059,7 +1072,8 @@ def app_state(root: Path) -> dict:
             "driving": int(beat.get("driving") or 0) if fresh else 0, "asks": asks,
             "sites": {k: v for k, v in d["sites"].items()}, "activity": rows[::-1],
             "batches": [{"what": str(b.get("what") or "")[:300], "sites": list(b.get("sites") or [])[:10],
-                         "count": int(b.get("count") or 0), "used": int(b.get("used") or 0)}
+                         "count": int(b.get("count") or 0), "used": int(b.get("used") or 0),
+                         "also": list(b.get("also") or [])}
                         for b in d["batches"].values() if isinstance(b, dict) and batch_alive(root, b)],
             "extension_id": (HERE / "extension" / "ID").read_text().strip(),
             "extension_folder": str(_ext_folder())}
@@ -1092,9 +1106,10 @@ def owner_cli(argv: list[str]) -> int:
                 d["stopped"] = True
                 d["once"] = {}
                 d["batches"] = {}                          # every approved batch job ends
+                d["batch_active"] = {}
                 d["asks"] = {}                             # and no open question can be approved later
                 _wj(_sd(root) / STATE, d)
-            _wj(_sd(root) / TOKENS, {})                    # every running task loses its key at once
+                _wj(_sd(root) / TOKENS, {})                # every running task loses its key at once
             log(root, member="you", site="", action="stop", result="asked")
             out = {"ok": True, "stopping": True}
         elif v == "resume":

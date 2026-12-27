@@ -174,35 +174,6 @@ def find_request(root: Path, rid: str, T) -> tuple[str, Path, bool, dict] | None
     return None
 
 
-def task_of(root: Path, refs, T, depth: int = 8) -> tuple[list[str], list[str]]:
-    """The person's request(s) a turn with these refs works for (lineage() walked upward: a request queued by a turn
-    -> that turn's refs -> ...), as (owner request refs, files of those still open). 0.2.2: a batch approval belongs to
-    the task, so a later turn of the same task keeps it and it ends when the person's request is closed."""
-    reqs = _requests(root, T)
-    by_ref = {ref: (f, o, q) for ref, f, o, q in reqs}
-    tmap = {t.get("turn_id"): t for t in T.turns(root, 4000) if isinstance(t, dict)}
-    cur = T.cur_of(root)
-    if cur.get("turn_id"):
-        tmap[cur["turn_id"]] = {"turn_id": cur["turn_id"], "refs": cur.get("refs") or []}
-    owners, seen = set(), set()
-    frontier = {r for r in (refs or []) if is_request_ref(r)}
-    for _ in range(depth):
-        nxt = set()
-        for r in frontier - seen:
-            seen.add(r)
-            f, _o, q = by_ref.get(r, (None, False, {}))
-            if r.startswith(OWNER_REF) and q.get("by") == "owner":
-                owners.add(r)
-                continue
-            for t in queued_by(q):
-                nxt |= {x for x in ((tmap.get(t) or {}).get("refs") or []) if is_request_ref(x)}
-        if not nxt - seen:
-            break
-        frontier = nxt
-    files = [str(by_ref[r][0]) for r in sorted(owners) if by_ref.get(r, (None, False))[1]]
-    return sorted(owners), files
-
-
 def lineage(root: Path, ref0: str, T) -> dict:
     """{refs, turns, members, files: [(ref, file, is_open)]} of the task whose owner request is ref0."""
     reqs = _requests(root, T)
