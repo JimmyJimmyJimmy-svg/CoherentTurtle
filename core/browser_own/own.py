@@ -1239,9 +1239,12 @@ def owner_cli(argv: list[str]) -> int:
                 d["stop_at"] = time.time()
                 d["stopped"] = True
                 d["once"] = {}
-                d["batches"] = {}                          # every approved batch job ends
-                d["batch_active"] = {}
-                d["asks"] = {}                             # and no open question can be approved later
+                # every approved batch job that uses the browser ends, and no open browser question can be approved
+                # later; One-only cards and One questions are not the browser's (One has its own switch, core/one)
+                d["batches"] = {k: b for k, b in d["batches"].items() if isinstance(b, dict) and not b.get("sites")}
+                d["batch_active"] = {t: k for t, k in d["batch_active"].items() if k in d["batches"]}
+                d["asks"] = {k: a for k, a in d["asks"].items() if a.get("kind") == "one" or (
+                    a.get("kind") == "batch" and not ((a.get("step") or {}).get("batch") or {}).get("sites"))}
                 _wj(_sd(root) / STATE, d)
                 _wj(_sd(root) / TOKENS, {})                # every running task loses its key at once
             log(root, member="you", site="", action="stop", result="asked")

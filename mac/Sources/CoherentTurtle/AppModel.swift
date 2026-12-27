@@ -256,6 +256,7 @@ final class AppModel: ObservableObject {
     @Published var oneNote: String?
     @Published var onePairing: OneCode?              // the code shown while the person types it in One
     var onePairTask: Task<Void, Never>?
+    var oneKeyRefused = false                        // the Keychain did not give One's key: no retry every tick
     // 0.2 M4: Turtle's safety checks (SafetyViews.swift; the rules are TurtleCore Safety.swift)
     /// the Turtle window shows the Safety place instead of Now / Loops / Artifacts
     @Published var safetyShown = false
@@ -1417,8 +1418,8 @@ final class AppModel: ObservableObject {
 
     func answerOwnBrowser(_ id: String, _ choice: String) async {
         guard !preview else { return }
-        // a yes that reaches One carries the approval key (this app's Keychain item), on stdin only
-        let app = one?.paired == true ? KeyStore.get(OneLink.appAccount, service: KeyStore.oneService) : nil
+        // a yes that reaches One carries the approval key (this app's Keychain item, if it has one), on stdin only
+        let app = KeyStore.get(OneLink.appAccount, service: KeyStore.oneService)
         let input = OneLink.answerInput(app: app)
         let r = await toolkit.run(OneLink.answerArgs(id, choice, withKey: input != nil), timeout: 30, input: input)
         ownBrowserNote = r.ok ? nil : "That answer didn't reach \(turtleName): \(r.message)"

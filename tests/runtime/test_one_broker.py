@@ -282,10 +282,23 @@ class ReviewT1(Base):
         self.answer(aid)
         self.assertEqual(self.fake.batches, [])
 
+    def test_a_program_that_cannot_prove_it_is_one_gets_no_key(self):
+        self.fake.liar = True
+        one._PROVEN.clear()
+        self.assertIn("not running", self.call(verb="tools")["error"])
+        self.assertFalse(any(p.startswith("/api/core/tools") for _, p, _, _ in self.fake.requests))
+        self.fake.liar = False
+        self.assertTrue(self.call(verb="tools")["ok"])
+
+    def test_marks_flow_back_in_ones_r5b_shape(self):
+        self.assertTrue(one.marked_safe({"result": {"id": "x"}, "marks": {"x": {"via": "turtle", "safeMode": True}}}))
+        self.assertFalse(one.marked_safe({"result": {"id": "x"}, "marks": {}}))
+
     def test_posing_as_one_after_a_crash_gets_no_key(self):
         d = json.loads((self.w / "OneHome" / "run" / "server.json").read_text())
         d["server_pid"] = 999999                                                     # the file names a dead server
         (self.w / "OneHome" / "run" / "server.json").write_text(json.dumps(d))
+        one._PROVEN.clear()
         self.assertIn("not running", self.call(verb="tools")["error"])
         self.assertFalse(any(p.startswith("/api/core/tools") for _, p, _, _ in self.fake.requests))
 
@@ -315,6 +328,16 @@ class ReviewT1(Base):
             d["stopped"] = True
             own._wj(self.sd / own.STATE, d)
         self.assertIn("paused", self.call(verb="batch", what="add 2 people", tools="crm.create_contact", count=2))
+
+    def test_browser_stop_keeps_one_cards_and_one_asks(self):
+        r = self.call(verb="batch", what="add 2 people", tools="crm.create_contact", count=2)
+        self.answer(r["paused"]["ask_id"])
+        q = self.call(verb="run", tool="crm.send_message", input={"to": "a@x.org"})
+        env = {k: v for k, v in os.environ.items() if k != "ORGANISM_TURN"}
+        subprocess.run([sys.executable, "-B", str(KIT / "core" / "browser_own" / "own.py"), "stop"], env=env,
+                       capture_output=True, timeout=30)
+        self.assertTrue(self.call(verb="run", tool="crm.create_contact", input={"email": "k@x.org"})["ok"])
+        self.assertIn(q["paused"]["ask_id"], [a["id"] for a in own.app_state(self.a)["asks"]])
 
     def test_control_socket_is_per_organism(self):
         self.assertIn(slot.org_id(self.a)[:40], one.ctl_path(self.a).name)

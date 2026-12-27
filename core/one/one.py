@@ -156,12 +156,42 @@ def one_url() -> str:
         port = u.port
     except ValueError:
         port = None
-    if u.scheme != "http" or u.hostname not in ("127.0.0.1", "localhost", "::1") or u.path not in ("",) or u.query \
-            or not port:
+    if u.scheme != "http" or u.hostname != "127.0.0.1" or u.path not in ("",) or u.query or not port:
         raise Refused("One for Mac is not running on this Mac (open One, then try again)")
-    if not listener_is(port, d.get("server_pid")):
+    if not proven(url, port, d):
         raise Refused("One for Mac is not running on this Mac (its address is held by another program; reopen One)")
     return url
+
+
+_PROVEN: dict = {}
+PROOF_TTL = 60
+
+
+def proven(url: str, port: int, d: dict) -> bool:
+    """The program on One's port is the One that wrote server.json (R6): it answers /hello with HMAC-SHA256 keyed by
+    the per-launch turtle_check (a user-only file the sandbox denies to every task, access.py), and the pid named in
+    the file holds the port. Checked again each minute and whenever the file changes."""
+    import hmac as _h
+    check, pid = str(d.get("turtle_check") or ""), d.get("server_pid")
+    if len(check) < 32:
+        return False
+    key = (url, str(pid), hashlib.sha256(check.encode()).hexdigest())
+    if time.time() - _PROVEN.get(key, 0) < PROOF_TTL:
+        return True
+    nonce = secrets.token_urlsafe(32)
+    req = urllib.request.Request(f"{url}/api/core/turtle/_/hello?nonce={nonce}", method="GET",
+                                 headers={"Accept": "application/json", "User-Agent": "coherent-turtle"})
+    try:
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=10) as r:
+            got = str(json.loads(r.read(4096) or b"{}").get("hmac") or "")
+    except (urllib.error.URLError, OSError, ValueError, AttributeError):
+        return False
+    want = _h.new(check.encode(), nonce.encode(), hashlib.sha256).hexdigest()
+    if not (_h.compare_digest(got, want) and listener_is(port, pid)):
+        return False
+    _PROVEN.clear()
+    _PROVEN[key] = time.time()
+    return True
 
 
 def listener_is(port: int, pid) -> bool:
@@ -305,8 +335,12 @@ TYPED_MAX = 1800                   # own.py keeps 2000 characters of a "one" ask
 
 
 def typed_line(inp) -> str:
-    """The whole input as the person reads it before a yes (a longer one is refused, never cut)."""
-    return json.dumps(inp, ensure_ascii=False, sort_keys=True, indent=1)
+    """The whole input as the person reads it before a yes (a longer one is refused, never cut). Invisible and
+    direction-changing characters are shown as \\u codes, so nothing can disguise what is approved."""
+    import unicodedata
+    raw = json.dumps(inp, ensure_ascii=False, sort_keys=True, indent=1)
+    return "".join(c if c == "\n" or unicodedata.category(c) not in ("Cc", "Cf", "Co", "Cn", "Cs", "Zl", "Zp")
+                   else f"\\u{ord(c):04x}" for c in raw)
 
 
 # ------------------------------------------------------------------ approval in One (the APP's key, never a task's)
@@ -375,8 +409,8 @@ class Broker:
         return bool(self._key)
 
     def start(self) -> None:
+        self._serve_ctl()                              # refuses first when another loop of this organism serves One
         threading.Thread(target=self.http.serve_forever, daemon=True).start()
-        self._serve_ctl()
         self._write_beat()
 
     def stop(self) -> None:
@@ -553,11 +587,12 @@ class Broker:
                     if len(typed_line(inp)) > TYPED_MAX:   # the person must see the whole input before a yes
                         return {"ok": False, "error": "this input is too long to show the person for a yes; ask for "
                                                       "the change on a card: organism one batch --tools " + tool}
-                    why = f"waiting for the person's yes: {tool} {'changes' if kind == 'write' else kind + 's'} " \
-                          f"something in One{note}"
+                    verb = {"write": "change something", "send": "send something", "delete": "delete something",
+                            "money": "move money"}.get(kind, "change something")
+                    why = f"waiting for the person's yes: {tool} would {verb} in One{note}"
                     aid = own._ask(self.root, "one", "One", member, turn, "one:" + ws,
                                    {"one": {"tool": tool, "input": inp}}, why, "",
-                                   f"{tool} in One ({kind})", typed_line(inp))
+                                   f"{tool} ({kind})", typed_line(inp))
                     log(self.root, member=member, tool=tool, kind=kind, result="paused: asks the person")
                     return {"ok": False, "paused": {"why": why, "ask_id": aid}}
                 note = "the person's yes"
@@ -613,6 +648,9 @@ class Broker:
 
 def marked_safe(out) -> bool:
     """A read result that holds a record One marks as written in safe mode (made after a helper read web pages)."""
+    marks = out.get("marks") if isinstance(out, dict) else None      # One's R5b answer: {<id>: {via, safeMode}}
+    if isinstance(marks, dict) and any(isinstance(v, dict) and v.get("safeMode") is True for v in marks.values()):
+        return True
     stack, n = [out], 0
     while stack and n < 50_000:
         x = stack.pop()
@@ -689,7 +727,8 @@ def app_state(root: Path) -> dict:
                for b in own.state(root)["batches"].values()
                if isinstance(b, dict) and isinstance(b.get("one"), dict) and own.batch_alive(root, b)]
     return {"paired": bool(st.get("paired")), "on": bool(st.get("on")), "workspace": st.get("workspace"),
-            "one_running": running, "turtle_has_key": bool(beat.get("has_key")) and _pid_alive(beat.get("pid")),
+            "one_running": running, "turtle_running": _pid_alive(beat.get("pid")),
+            "turtle_has_key": bool(beat.get("has_key")) and _pid_alive(beat.get("pid")),
             "batches": batches, "activity": rows[::-1]}
 
 
@@ -749,7 +788,10 @@ def pair(root: Path, d: dict) -> dict:
     for k in ("modelUrl", "modelKey", "modelName", "contextTokens"):
         if d.get(k) is not None:
             body[k] = d[k]
-    st, out = call_one("POST", "/api/core/turtle/_/pair", "", body, timeout=20)
+    try:
+        st, out = call_one("POST", "/api/core/turtle/_/pair", "", body, timeout=20)
+    except Refused as e:                               # One closed or restarting: the pairing in One is still open
+        return {"ok": True, "waiting": True, "one_running": False, "note": str(e)}
     if st == 404 and out.get("code") == "no_pairing":
         return {"ok": True, "waiting": True}
     if st != 200:

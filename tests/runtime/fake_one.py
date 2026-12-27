@@ -51,8 +51,11 @@ class FakeOne:
         self.srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
         threading.Thread(target=self.srv.serve_forever, daemon=True).start()
         (self.home / "run").mkdir(parents=True, exist_ok=True)
+        self.check = secrets.token_urlsafe(32)          # R6: per-launch value One proves itself with
+        self.liar = False                                # answer /hello wrongly (a program posing as One)
         (self.home / "run" / "server.json").write_text(json.dumps({"url": self.url, "port": self.port,
-                                                                  "server_pid": os.getpid()}))
+                                                                  "server_pid": os.getpid(),
+                                                                  "turtle_check": self.check}))
 
     @property
     def port(self):
@@ -75,6 +78,13 @@ class FakeOne:
         if "origin" in h:
             return 403, {"error": "Not accepted from web pages.", "code": "bad_origin"}
         parts = [p for p in path.split("?")[0].split("/") if p]
+        if parts == ["api", "core", "turtle", "_", "hello"] and m == "GET":
+            import hashlib
+            import hmac
+            import urllib.parse
+            nonce = urllib.parse.parse_qs(path.split("?", 1)[1] if "?" in path else "").get("nonce", [""])[0]
+            key = b"wrong" if self.liar else self.check.encode()
+            return 200, {"hmac": hmac.new(key, nonce.encode(), hashlib.sha256).hexdigest()}
         if parts[:3] == ["api", "core", "turtle"] and len(parts) == 5:
             what = parts[4]
             if what == "pair" and m == "POST":
@@ -133,8 +143,11 @@ class FakeOne:
             origin = {"via": "turtle", "job": body.get("sourceRef"), "safeMode": h.get("x-turtle-safe-mode") == "1"}
             if tool == "crm.search_contacts":
                 q = str(inp.get("q") or "")
-                return 200, {"result": {"contacts": [c for c in self.contacts if q in c["email"] or q in c["name"]]},
-                             "batchId": None, "usesLeft": None}
+                found = [{k: v for k, v in c.items() if k != "origin"} for c in self.contacts
+                         if q in c["email"] or q in c["name"]]
+                marks = {c["id"]: {"via": "turtle", "safeMode": True} for c in self.contacts
+                         if c["origin"]["safeMode"] and any(f["id"] == c["id"] for f in found)}     # R5b read side
+                return 200, {"result": {"contacts": found}, "batchId": None, "usesLeft": None, "marks": marks}
             if tool == "crm.create_contact":
                 if any(c["email"] == inp.get("email") for c in self.contacts):
                     res = {"created": False, "duplicate": True}

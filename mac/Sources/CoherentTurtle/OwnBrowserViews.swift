@@ -25,15 +25,15 @@ struct OwnBrowserBar: View {
                         Image(systemName: "globe").foregroundColor(.green)
                         Text(line).font(.callout)
                         Spacer()
-                        Button("Stop") { Task { await m.stopOwnBrowser() } }
-                            .help("Turtle lets go of Chrome now, closes its Turtle tabs and stays off until you resume. Your other tabs are untouched.")
+                        if s.enabled == true {          // Stop is the browser's; One has its own switch (Settings)
+                            Button("Stop") { Task { await m.stopOwnBrowser() } }
+                                .help("Turtle lets go of Chrome now, closes its Turtle tabs and stays off until you resume. Your other tabs are untouched.")
+                        }
                     }
                     .accessibilityElement(children: .combine)
                 }
-                if s.stopped != true {
-                    ForEach(OwnBrowser.batchLines(s) + OneLink.batchLines(m.one), id: \.self) { l in
-                        Text(l).font(.caption).foregroundColor(.secondary)
-                    }
+                ForEach((s.stopped == true ? [] : OwnBrowser.batchLines(s)) + OneLink.batchLines(m.one), id: \.self) { l in
+                    Text(l).font(.caption).foregroundColor(.secondary)
                 }
                 ForEach(s.asks ?? []) { a in OwnBrowserAskCard(ask: a) }
                 if let n = m.ownBrowserNote {
@@ -54,7 +54,8 @@ struct OwnBrowserAskCard: View {
             Text(OwnBrowser.question(ask, turtle: m.turtleName)).font(.callout.weight(.semibold))
                 .fixedSize(horizontal: false, vertical: true)
             if let t = OwnBrowser.typedLine(ask) {
-                Text(t).font(.system(.callout, design: .monospaced)).lineLimit(ask.kind == "batch" ? nil : 8)
+                Text(t).font(.system(.callout, design: .monospaced))
+                    .lineLimit(ask.kind == "batch" || ask.kind == "one" ? nil : 8)     // a One yes shows all it approves
                     .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                     .accessibilityLabel(t)
             }

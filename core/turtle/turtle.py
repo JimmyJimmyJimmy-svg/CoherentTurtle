@@ -721,13 +721,10 @@ def build_task(root: Path, c: dict, cfg: dict, stats: dict, limits: dict) -> str
     try:                  # Turtle x One: the person paired One for Mac and left it on; this loop runs the broker
         one_st = rj(slotmod.state_dir(root) / "one.json", {})
         one_beat = rj(slotmod.state_dir(root) / "one_beat.json", {})
-        caps1 = access.caps_on(slotmod.state_dir(root))
         one_on = bool(one_st.get("paired") and one_st.get("on") and one_beat.get("pid") == os.getpid()
                       and one_beat.get("has_key")) and (
             (sys.platform == "darwin" and str(cfg.get("sandbox", "on")) != "off")
-            or os.environ.get("ORGANISM_ONE_ANY_OS") == "1") and (
-            c.get("billing") == "local" or (bool(caps1.get("own_browser_cloud"))
-                                             and str(c.get("pipe") or "").split(":")[0] == "claude"))
+            or os.environ.get("ORGANISM_ONE_ANY_OS") == "1") and c.get("billing") == "local"
     except Exception:      # noqa: BLE001
         one_on = False
     if one_on:
@@ -2332,9 +2329,10 @@ class Loop:
         # Turtle x One: a turn that may act in the person's One is network-locked the same way (what it reads in the
         # CRM can never leave through curl or web tools in the same turn; review T1 #5), so the same models qualify
         one_turn = False
-        if self.one and (str(cfg.get("sandbox", "on")) != "off" or os.environ.get("ORGANISM_ONE_ANY_OS") == "1") and (
-                c.get("billing") == "local" or (cap.get("own_browser_cloud") and self.proxy
-                                                and str(c.get("pipe") or "").split(":")[0] == "claude")):
+        # Only turns on the local model (what they read in the person's CRM never goes to a model company; a cloud
+        # model needs its own consent, owner decision)
+        if self.one and (str(cfg.get("sandbox", "on")) != "off" or os.environ.get("ORGANISM_ONE_ANY_OS") == "1") \
+                and c.get("billing") == "local":
             try:
                 sys.path.insert(0, str(KIT / "core" / "one"))
                 import one as onemod

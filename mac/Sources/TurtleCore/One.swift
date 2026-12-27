@@ -22,13 +22,14 @@ public struct OneState: Codable, Equatable {
     public var on: Bool?
     public var workspace: String?
     public var oneRunning: Bool?
+    public var turtleRunning: Bool?
     public var turtleHasKey: Bool?
     public var batches: [Batch]?
     public var activity: [Row]?
 
     enum CodingKeys: String, CodingKey {
         case ok, paired, on, workspace, batches, activity
-        case oneRunning = "one_running", turtleHasKey = "turtle_has_key"
+        case oneRunning = "one_running", turtleRunning = "turtle_running", turtleHasKey = "turtle_has_key"
     }
 
     public static func decode(_ d: Data) -> OneState? { try? JSONDecoder().decode(OneState.self, from: d) }
@@ -96,8 +97,14 @@ public enum OneLink {
         guard let s = s, s.paired == true else { return "Not connected." }
         if s.on != true { return "Connected, switched off: \(turtle) does not use One." }
         if s.oneRunning != true { return "Connected. One is not open on this Mac." }
+        if s.turtleRunning != true { return "Connected. \(turtle) is not running." }
         if s.turtleHasKey != true { return "Connected. \(turtle) is getting One's key from this window..." }
         return "Connected to One (\(s.workspace ?? "your workspace")). \(turtle) works there as the teammate \"Turtle\"."
+    }
+
+    /// Whether the window should hand the running Turtle One's key now (connected, Turtle runs without the key).
+    public static func needsKey(_ s: OneState?) -> Bool {
+        s?.paired == true && s?.turtleRunning == true && s?.turtleHasKey != true
     }
 
     /// The pairing error in plain words (nil = keep waiting).

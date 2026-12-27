@@ -443,6 +443,19 @@ def sandbox_profile(state_dir: Path, org_root: Path, kit: Path, keychain: bool =
     if mdir != own_state and own_state not in mdir.parents:
         lines.append(f"(deny file-write* (subpath {_q(str(mdir))}))")
     # 0.2 B: the own-browser broker's socket (the native host Chrome starts connects there): no task reaches it
+    # Turtle x One: One for Mac's launcher file holds the per-launch check One proves itself with (R6): no task reads
+    # it, so no task can pose as One after a crash and receive Turtle's key
+    # The whole One data folder is denied: its database files, secrets and Postgres socket (trusted for this user) are
+    # One's, never a task's; One moves the socket to the private temp folder when the path is long (one-local.mjs)
+    import hashlib as _hl
+    one_home = home / "Library" / "Application Support" / "One"
+    one_dirs = {str(one_home)}
+    tmp = os.environ.get("TMPDIR")
+    if tmp:
+        one_dirs.add(str(Path(tmp) / f"one-{os.getuid()}-{_hl.sha256(str(one_home).encode()).hexdigest()[:10]}"))
+    for f in one_dirs:
+        lines.append(f"(deny file-read* file-write* (subpath {_q(f)}))")
+        lines.append(f"(deny network-outbound (subpath {_q(f)}))")
     # Turtle x One: the One broker's control socket (Turtle's window hands it One's key there): no task reaches it
     for f in {str(mdir / "browser_own"), str((mdir / "browser_own").absolute()), str(mdir / "one"),
               str((mdir / "one").absolute())}:

@@ -12,10 +12,14 @@ extension AppModel {
         let r = await toolkit.run(OneLink.stateArgs, timeout: 30)
         let s = r.ok ? OneState.decode(Data(r.out.utf8)) : nil
         if s != one { one = s }
-        // Turtle (re)started without the key: hand it over from the Keychain
-        if s?.paired == true, s?.turtleHasKey != true,
-           let agent = KeyStore.get(OneLink.agentAccount, service: KeyStore.oneService) {
-            _ = await toolkit.run(OneLink.keysArgs, timeout: 30, input: OneLink.keysInput(agent: agent))
+        // Turtle (re)started without the key: hand it over from the Keychain (once; a refusal is said, not retried)
+        if OneLink.needsKey(s) && !oneKeyRefused {
+            if let agent = KeyStore.get(OneLink.agentAccount, service: KeyStore.oneService) {
+                _ = await toolkit.run(OneLink.keysArgs, timeout: 30, input: OneLink.keysInput(agent: agent))
+            } else {
+                oneKeyRefused = true
+                oneNote = "The Keychain did not give \(turtleName) One's key (locked, or not allowed). Unlock it and reopen this window, or unpair and pair again."
+            }
         }
     }
 
@@ -47,7 +51,8 @@ extension AppModel {
                 let kept = KeyStore.put(OneLink.agentAccount, k.oneAgent, service: KeyStore.oneService)
                     && KeyStore.put(OneLink.appAccount, k.oneApp, service: KeyStore.oneService)
                 onePairing = nil
-                oneNote = kept ? nil : "Paired, but the Keychain did not keep One's keys. Unpair and pair again."
+                oneKeyRefused = false
+                oneNote = kept ? nil : "Paired, but the Keychain did not keep One's keys. In One, open AI team > Turtle on this Mac and press Unpair, then pair again here."
                 await readOne()
                 return
             }
@@ -112,7 +117,7 @@ struct OneSection: View {
             } else if s?.paired == true {
                 Toggle("Use One", isOn: Binding(get: { s?.on == true }, set: { v in Task { await m.setOne(on: v) } }))
                     .uiProbe("one-switch") {}
-                Text("\(m.turtleName) reads in One at once. Changes wait for your yes: one card for a whole job, or a yes for one change. You see every card here.")
+                Text("\(m.turtleName) reads in One at once. Changes wait for your yes: one card for a whole job, or a yes for one change. While connected, tasks on this Mac's model work without internet, so what they read in One stays on this Mac.")
                     .font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
                 ForEach(OneLink.batchLines(s), id: \.self) { l in Text(l).font(.caption) }
                 DisclosureGroup("Recent One activity", isExpanded: $showActivity) {

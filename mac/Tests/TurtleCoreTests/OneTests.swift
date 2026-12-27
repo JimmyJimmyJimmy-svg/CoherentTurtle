@@ -3,7 +3,7 @@ import XCTest
 
 final class OneTests: XCTestCase {
     func testStateDecodesToolkitAnswer() {
-        let j = #"{"ok": true, "paired": true, "on": true, "workspace": "my-business", "one_running": true, "turtle_has_key": true, "batches": [{"what": "add the people", "tools": ["crm.create_contact"], "count": 20, "used": 18}], "activity": [{"ts": "2026-12-27T18:00:00Z", "tool": "crm.create_contact", "kind": "send", "result": "ok", "member": "helper"}]}"#
+        let j = #"{"ok": true, "paired": true, "on": true, "workspace": "my-business", "one_running": true, "turtle_running": true, "turtle_has_key": true, "batches": [{"what": "add the people", "tools": ["crm.create_contact"], "count": 20, "used": 18}], "activity": [{"ts": "2026-12-27T18:00:00Z", "tool": "crm.create_contact", "kind": "send", "result": "ok", "member": "helper"}]}"#
         let s = OneState.decode(Data(j.utf8))
         XCTAssertEqual(s?.workspace, "my-business")
         XCTAssertEqual(OneLink.status(s, turtle: "Turtle"),
@@ -11,8 +11,13 @@ final class OneTests: XCTestCase {
         XCTAssertEqual(OneLink.batchLines(s), ["One: add the people (18 of 20 changes)"])
         var off = s; off?.on = false
         XCTAssertTrue(OneLink.status(off, turtle: "Turtle").contains("switched off"))
-        var nokey = s; nokey?.turtleHasKey = false
+        var nokey = s; nokey?.turtleHasKey = false; nokey?.turtleRunning = true
         XCTAssertTrue(OneLink.status(nokey, turtle: "Turtle").contains("getting One's key"))
+        XCTAssertTrue(OneLink.needsKey(nokey))
+        var stopped = nokey; stopped?.turtleRunning = false
+        XCTAssertFalse(OneLink.needsKey(stopped))                     // nothing to hand the key to
+        XCTAssertTrue(OneLink.status(stopped, turtle: "Turtle").contains("not running"))
+        XCTAssertFalse(OneLink.needsKey(s))
         XCTAssertEqual(OneLink.status(nil, turtle: "Turtle"), "Not connected.")
     }
 
@@ -41,10 +46,10 @@ final class OneTests: XCTestCase {
 
     func testOneAskWording() {
         let ask = OwnBrowserState.Ask(id: "x", kind: "one", site: "One", url: "one:w", why: "w",
-                                      member: "helper", what: "crm.create_contact in One (write)",
+                                      member: "helper", what: "crm.create_contact (write)",
                                       typed: "{\n \"email\": \"ada@x.org\"\n}")
         XCTAssertEqual(OwnBrowser.question(ask, turtle: "Turtle"),
-                       "Turtle wants to make a change in One: crm.create_contact in One (write).")
+                       "Turtle wants to make a change in One: crm.create_contact (write).")
         XCTAssertEqual(OwnBrowser.typedLine(ask), "{\n \"email\": \"ada@x.org\"\n}")
         let card = OwnBrowserState.Ask(id: "y", kind: "batch", site: "One", url: "", why: "", member: "h",
                                        what: "do a batch job: add the people", typed: "In One: up to 20 changes")
