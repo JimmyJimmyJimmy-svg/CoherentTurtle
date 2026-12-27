@@ -200,7 +200,7 @@ def main() -> int:
     with cf.ThreadPoolExecutor(2) as ex:
         fs = [ex.submit(req, port, "POST", "/v1/chat/completions", body, one) for _ in range(2)]
         sts = [f.result()[0] for f in fs]
-    check("two teammate calls at once: both answered (queued in Turtle, not refused)", sts == [200, 200], sts)
+    check("two teammate calls at once: both answered (queued in Turtle, not refused)", all(x == 200 for x in sts) and len(sts) == 2, sts)
 
     # ---- D-T4: while a turn thinks with the engine, One waits for a gap between the turn's steps
     tap = model_live.tap_file(root)
