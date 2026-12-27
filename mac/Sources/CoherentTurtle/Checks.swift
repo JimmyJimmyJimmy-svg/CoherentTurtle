@@ -323,6 +323,23 @@ enum Checks {
         let safeS = UIProbe.find("settings-safety", in: sw)
         rec("Settings: Safety is a section there, reached by Open", safeS.count == 1 && sm.settingsFocus == nil,
             "Safety \(safeS.count), focus cleared \(sm.settingsFocus == nil)")
+        // Turtle x One T2: Settings > Connect to One offers the pairing; once paired it shows the on/off switch instead
+        // (the section itself in a Form: Settings is a long lazy list, so the section may not be built off screen)
+        let cm = model(st)
+        let cw = host(Form { OneSection() }, cm, CGSize(width: 560, height: 600))
+        await settle(1.5)
+        let oneC = UIProbe.find("one-connect", in: cw)
+        rec("Settings: Connect to One offers pairing when not paired", oneC.count == 1
+            && UIProbe.find("one-switch", in: cw).isEmpty, "Connect \(oneC.count), on \(oneC.first?.enabled ?? false)")
+        cw.close()
+        let pm = model(st)
+        pm.one = OneState.decode(Data(#"{"ok": true, "paired": true, "on": true, "workspace": "my-business", "one_running": true, "turtle_running": true, "turtle_has_key": true}"#.utf8))
+        let pw = host(Form { OneSection() }, pm, CGSize(width: 560, height: 600))
+        await settle(1.5)
+        rec("Settings: paired with One shows Use One, not Connect", UIProbe.find("one-switch", in: pw).count == 1
+            && UIProbe.find("one-connect", in: pw).isEmpty,
+            "switch \(UIProbe.find("one-switch", in: pw).count), connect \(UIProbe.find("one-connect", in: pw).count)")
+        pw.close()
         // the window's one safety line opens Settings
         var at = st
         at.safety = SafetySamples.safety(late: false, alerts: true)
