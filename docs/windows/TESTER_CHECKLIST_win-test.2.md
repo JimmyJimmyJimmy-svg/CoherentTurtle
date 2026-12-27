@@ -134,7 +134,8 @@ F2. DO: open More > Settings... and scroll to the "Safety" section. SEE: under "
     WRITE DOWN: whether each sentence was clear to you.
 F3. DO: if "Start <name> when I sign in" is on (Settings > Background), restart the PC. SEE: the turtle is back near
     the clock after you sign in. WRITE DOWN: whether it came back.
-F4. DO (optional, at the very end, only if you do not want to keep Turtle): Start menu > Coherent Turtle >
+F4. DO (optional, at the very end, after section G if you do it, only if you do not want to keep Turtle):
+    Start menu > Coherent Turtle >
     "Uninstall Coherent Turtle". SEE: it asks before removing anything, asks before deleting the downloaded models,
     and never deletes your Turtle folder unless you type DELETE. WRITE DOWN: anything left behind (Start menu entry,
     the turtle near the clock, the folder Coherent Turtle in %LOCALAPPDATA%\Programs). To check the folder: type
@@ -143,24 +144,27 @@ F4. DO (optional, at the very end, only if you do not want to keep Turtle): Star
     says the same after the restart, stop and send us the text of that window (Turtle stays installed meanwhile).
 
 
-G. CONNECT WITH A MAC (optional, 20 minutes; needs a Mac with Coherent Turtle 0.2.2 and a second person or device)
--------------------------------------------------------------------------------------------------------------------
+G. CONNECT WITH A MAC (optional, 20 minutes; needs a Mac with Coherent Turtle 0.2.2, or a second PC with this build)
+---------------------------------------------------------------------------------------------------------------------
 Both turtles need their model set up (section C). Write down how long each step took and anything that looked odd.
 
-G1. DO (on the PC): click the Mesh button under the turtle's name > "New Connection...". If Turtle asks first, read
-    what connecting means and agree. Click "Join".
-G2. DO (on the Mac): in the Turtle window, the mesh menu > "New Connection..." > "Invite". SEE: a code such as
-    "472-amber-falcon". Type it into the PC's Join box (or send it to yourself) and press Join on the PC.
+G1. DO (on the PC): click the Mesh button under the turtle's name (it says "Mesh off" at first) > "New
+    Connection...". If Turtle asks first, read what connecting means and press "Turn On". Then click "Join".
+G2. DO (on the Mac): in the Turtle window, the mesh menu > "New Connection..." (agree first if the Mac asks) >
+    "Invite". SEE: a code such as "472-amber-falcon" (it works once, for 10 minutes). Type it into the PC's Code
+    box (or send it to yourself) and press "Connect" on the PC.
     SEE: after a short while the Mac turtle is listed under Mesh on the PC, and the PC turtle on the Mac.
-    WRITE DOWN: how long it took from Join until both showed each other.
-G3. DO (on the PC): Mesh > next to the Mac turtle, "Ping". SEE: a few seconds later, hovering over the Mac turtle's
-    line (or its "..." menu) says "Last answered" with the time.
+    WRITE DOWN: how long it took from Connect until both showed each other.
+G3. DO (on the PC): Mesh > next to the Mac turtle, "Ping". Close the Mesh panel, wait a few seconds and open it again.
+    SEE: hovering over the Mac turtle's line (or its "..." menu) says "Last answered" with the time.
 G4. DO (on the PC): Mesh > next to the Mac turtle, "Message...". Type a short message and press Send.
-    On the Mac (0.2.2), open Settings > Turtle mesh > the "..." next to the PC turtle > "Send Message..." to read it
-    and answer. SEE: on the PC, the Mesh button shows a number for the new message; open Message... to read it.
+    On the Mac (0.2.2), open Settings > Turtle mesh: next to the PC turtle, click "1 new message" (or the round "..."
+    button > "Send Message...") to read it and answer. SEE: on the PC, the Mesh button shows a number for the new
+    message; open Message... to read it.
 G5. DO (on the PC): Artifacts > a finished file (for example groceries.txt) > "Share" > choose the Mac turtle >
     read what will be removed from the copy > Send. SEE (on the Mac): Artifacts > "Shared with me" shows it.
-G6. DO (on the Mac): share a file to the PC the same way. SEE (on the PC): Artifacts > the menu > "Shared with me".
+G6. DO (on the Mac): share a file to the PC the same way. SEE (on the PC): Artifacts > the menu > "Shared with me"
+    shows it with Accept and Decline (on a PC a shared item waits for you). Press Accept; SEE it arrive.
     WRITE DOWN: whether each step worked, how long it took, and what any message said.
 
 

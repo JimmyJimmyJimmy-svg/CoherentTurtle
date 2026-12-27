@@ -81,11 +81,12 @@ CONNECTING YOUR TURTLES (NEW IN THIS BUILD)
 ------------------------------------------
 The Mesh button under the turtle's name connects your turtle with turtles of people you choose, on a Mac or a PC,
 with a one-time code (New Connection... > Invite on one side, Join on the other). Connected turtles can ping, send
-short messages (Message...) and share finished work (Share on a card in Artifacts). A shared item arrives under
-Artifacts > Shared with me as a copy with hidden details removed; Turtle never runs it. Your PC connects to the
-other turtle directly where it can, otherwise through the turtle relay; the other side can see your internet
-address. Not in this build on Windows: projects with other turtles, your own relay, sharing through a shared folder,
-and notices for new messages (the number on the Mesh button shows them).
+short messages (Message...) and share finished work (Share on a card in Artifacts). A shared item appears under
+Artifacts > Shared with me; on this PC it comes in only after you press Accept, as a copy with hidden details
+removed. Turtle does not run it, and programs and scripts are refused. Your PC connects to the other turtle
+directly where it can, otherwise through the turtle relay; the other side can see your internet address.
+Not in this build on Windows: projects with other turtles, your own relay, hiding your internet address (relay
+only), linking through a shared folder, and notices for new messages (the number on the Mesh button shows them).
 
 
 MACHINE REPORT
