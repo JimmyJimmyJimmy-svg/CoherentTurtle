@@ -5505,10 +5505,6 @@ def _win_uninstall(a: list[str]) -> int:
     return 1 if left else 0
 
 
-if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
-
-
 def _win_locked_ready() -> bool:
     """Windows: tasks without internet can run here (the installer's admin step; winturn.locked_ready)."""
     try:
@@ -5521,3 +5517,7 @@ def _win_locked_ready() -> bool:
 # Windows: the toolkit needs Python's UTF-8 mode, and -I drops PYTHONUTF8 (W8 RealTurnBrowser, run 52119511055: the
 # switch's host install failed with "the toolkit needs Python's UTF-8 mode")
 _WIN_UTF8 = ["-X", "utf8"] if os.name == "nt" else []
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

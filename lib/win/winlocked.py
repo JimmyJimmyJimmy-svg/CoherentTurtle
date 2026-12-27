@@ -35,6 +35,8 @@ RULE = "Coherent Turtle: tasks without internet"
 CRED = "Coherent Turtle/tasks-account"
 USERLIST = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\SpecialAccounts\UserList"
 CREATE_NO_WINDOW = 0x08000000
+READ_ATTRIBUTES = "0x100080"                     # FILE_READ_ATTRIBUTES | SYNCHRONIZE: see a folder, not its contents
+_SEEN: set = set()                               # folders see_path() looked at in this process
 LOGON_CMD_MAX = 1000                             # CreateProcessWithLogonW: lpCommandLine at most 1024 characters
 
 _net = ctypes.WinDLL("netapi32", use_last_error=True)
@@ -174,6 +176,34 @@ def status() -> dict:
 
 # ------------------------------------------------------------------ a process AS the account
 
+def _add_attr_entry(wj, path: str, sid: str) -> bool:
+    """One allow entry (attributes only, this folder only) through SetFileSecurityW, which writes this folder's list
+    and nothing below it: SetNamedSecurityInfo would walk the whole tree under the folder (a profile: everything in
+    it). Inherited entries keep their flags; the list keeps its protected state. False if sid has an explicit allow."""
+    import re
+    sddl, _protected = wj._dacl_sddl(path)
+    if re.search(rf"\(A;(?![^;]*ID)[^;]*;[^;]*;;;{re.escape(sid)}\)", sddl):
+        return False
+    head = sddl[:sddl.index("(")] if "(" in sddl else sddl
+    aces = re.findall(r"\([^()]*\)", sddl[len(head):])
+    if "".join(aces) != sddl[len(head):]:
+        raise OSError(f"access list of {path} has entries Turtle cannot edit safely")
+    n = 0
+    while n < len(aces) and aces[n].startswith("(D;") and "ID" not in aces[n].split(";")[1]:
+        n += 1                                   # after the explicit denies (canonical order)
+    aces.insert(n, f"(A;;{READ_ATTRIBUTES};;;{sid})")
+    sd = ctypes.c_void_p()
+    if not wj.ConvertSDDL(head + "".join(aces), 1, ctypes.byref(sd), None):
+        raise OSError(ctypes.get_last_error(), f"access list for {path}")
+    try:
+        _adv.SetFileSecurityW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, ctypes.c_void_p]
+        if not _adv.SetFileSecurityW(path, 4, sd):           # DACL_SECURITY_INFORMATION
+            raise OSError(ctypes.get_last_error(), f"write access list of {path}")
+    finally:
+        wj.LocalFree(sd)
+    return True
+
+
 class STARTUPINFO(ctypes.Structure):
     _fields_ = [("cb", wintypes.DWORD), ("lpReserved", wintypes.LPWSTR), ("lpDesktop", wintypes.LPWSTR),
                 ("lpTitle", wintypes.LPWSTR), ("dwX", wintypes.DWORD), ("dwY", wintypes.DWORD),
@@ -205,6 +235,25 @@ class Locked:
         """Let the account into one of the person's folders (organism, given folder: modify; the kit: read+run).
         The person owns these, so no admin is needed."""
         self._wj.ensure_grant(path, self.sid, rights)
+
+    def see_path(self, path) -> list[str]:
+        """Let the account read the ATTRIBUTES (not the contents) of each folder above `path`: programs resolve a
+        path by looking at every folder on the way (OpenCode: lstat), and the person's profile folders deny other
+        accounts even that (run 52124796220: EPERM, lstat 'C:\\Users\\<person>\\AppData'). One entry per folder,
+        this folder only, never inherited. Folders whose list Turtle may not change (C:\\, C:\\Users, another
+        person's) are left alone: they are readable already or not Turtle's to open. Returns the folders changed."""
+        changed = []
+        p = Path(path).resolve()
+        for a in p.parents:
+            if a == Path(a.anchor) or str(a) in _SEEN:
+                continue
+            try:
+                if _add_attr_entry(self._wj, str(a), self.sid):
+                    changed.append(str(a))
+                _SEEN.add(str(a))
+            except OSError:
+                _SEEN.add(str(a))
+        return changed
 
     def spawn(self, argv: list[str], cwd: str, env: dict, stdout: int | None = None, stderr: int | None = None,
               argdir: str | None = None):

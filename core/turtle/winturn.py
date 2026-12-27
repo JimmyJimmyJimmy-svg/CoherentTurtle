@@ -598,6 +598,8 @@ def start_locked(root: Path, kit: Path, cmd: list[str], env: dict, folders: list
         for f in folders:
             jail.grant(f, "M")
         jail.grant(kit, "RX")
+        for f in (root, *folders, kit):      # the folders above them: attributes only (programs walk the path)
+            jail.see_path(f)
         tmp = agent_home(root) / "tmp"
         e = {k: v for k, v in env.items() if v is not None}
         e.update(TEMP=str(tmp), TMP=str(tmp), TMPDIR=str(tmp), ORGANISM_JAILED="1", ORGANISM_NET_LOCKED="1")

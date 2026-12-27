@@ -211,6 +211,39 @@ class Locked(unittest.TestCase):
         finally:
             L3.close()
 
+    def test_2c_folders_above_seen_not_opened(self):
+        """Programs walk a path folder by folder (OpenCode lstat; run 52124796220: EPERM on C:\\Users\\<person>\\
+        AppData). see_path lets the account read the attributes of each folder above, nothing more: lstat works on
+        every one, listing the profile is still refused, and nothing below the folders changed (this folder only)."""
+        work = self.d / "deep" / "er" / "organism"
+        work.mkdir(parents=True)
+        out = work / "out.json"
+        prof = Path(os.environ["USERPROFILE"])
+        code = ("import json, os, sys; r = {}\n"
+                "for a in sys.argv[2:]:\n"
+                "    try: os.lstat(a); r[a] = 'ok'\n"
+                "    except OSError as e: r[a] = 'refused %s' % e.errno\n"
+                "try: os.listdir(sys.argv[2]); r['list'] = 'LISTED'\n"
+                "except OSError as e: r['list'] = 'refused %s' % e.errno\n"
+                "json.dump(r, open(sys.argv[1], 'w'))")
+        ups = [str(a) for a in work.parents if a != Path(a.anchor)]
+        L = self.wl.Locked()
+        try:
+            L.grant(work, "M")
+            L.grant(Path(sys.executable).parent, "RX")
+            changed = L.see_path(work)
+            print("\nsee_path changed: " + json.dumps(changed), file=sys.stderr)
+            env = {"SYSTEMROOT": os.environ.get("SYSTEMROOT", r"C:\Windows"), "PATH": os.environ.get("PATH", ""),
+                   "TEMP": str(work), "TMP": str(work)}
+            p = L.spawn([sys.executable, "-I", "-S", "-c", code, str(out), str(prof), *ups], cwd=str(work), env=env)
+            self.assertEqual(p.wait(120), 0)
+        finally:
+            L.close()
+        r = json.loads(out.read_text())
+        print("lstat as the account: " + json.dumps(r), file=sys.stderr)
+        self.assertTrue(all(r[a] == "ok" for a in ups), r)
+        self.assertTrue(r["list"].startswith("refused"), r)
+
     def test_3_remove(self):
         r = self.wl.remove()
         self.assertTrue(r["ok"], r)
