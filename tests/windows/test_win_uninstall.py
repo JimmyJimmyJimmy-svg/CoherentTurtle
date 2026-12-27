@@ -280,7 +280,10 @@ class Uninstall(unittest.TestCase):
                 # uninstall's, and the equality with the state before (below) covers inherited entries
                 self.assertFalse(wj.explicit_aces(p, sid), (str(p), sid))
             lab = wj.label_of(p)
-            self.assertIsNone(U.label_kind(lab), (str(p), lab))
+            # Temp\Low and LocalLow carry Windows' own Low label from before Turtle (setUp, as on every PC): kept,
+            # and the exact equality with the state before (below) proves it is the same label (CI run 52046243038)
+            if U.label_kind(self.before[str(p)][1]) is None:
+                self.assertIsNone(U.label_kind(lab), (str(p), lab))
             self.assertNotIn("NR", lab, str(p))
             self.assertEqual(self.state(p), self.before[str(p)], f"{p}: entries or label changed")
         # the registry's AppDataLow: Turtle's entry gone, nothing else changed (other gates may have closed it before)
