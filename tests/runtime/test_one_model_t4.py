@@ -46,7 +46,11 @@ class Stub(http.server.BaseHTTPRequestHandler):
         n = int(self.headers.get("Content-Length") or 0)
         b = json.loads(self.rfile.read(n) or b"{}")
         SEEN.append({"path": self.path, "body": b})
-        out = json.dumps({"choices": [{"message": {"role": "assistant", "content": "<tool>crm.search</tool>"}}],
+        if "THINKLONG" in json.dumps(b) and (b.get("chat_template_kwargs") or {}).get("enable_thinking") is not False:
+            msg, fin = {"role": "assistant", "content": "", "reasoning_content": "hmm " * 300}, "length"
+        else:
+            msg, fin = {"role": "assistant", "content": "<tool>crm.search</tool>"}, "stop"
+        out = json.dumps({"choices": [{"message": msg, "finish_reason": fin}],
                           "usage": {"prompt_tokens": 40, "completion_tokens": 10, "total_tokens": 50}}).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
@@ -109,6 +113,7 @@ def main() -> int:
           "engine": True}
     rt.text_backend = lambda _root: dict(BE)
     rt.Runtime.ensure_engine = lambda self: None
+    rt.ensure = lambda _root, wait=5.0: None      # the pairing would start a real server process: this test runs one in-process
     TURN = {"on": False}
     rt.turn_on_engine = lambda _root: TURN["on"]
     rt.current_turn = lambda _root: ({"status": "RUNNING", "started_at": TURN.get("started_at"), "pipe": "open"}
@@ -167,6 +172,14 @@ def main() -> int:
     check("status: context_tokens from the loaded engine + max_output_tokens (N2)", st == 200 and
           j.get("context_tokens") == 16384 and j.get("max_output_tokens") == 4096, j)
 
+    # ---- T4 measured: a thinking model spent One's whole answer budget on reasoning -> asked once more without it
+    n0 = len(SEEN)
+    st, j, _ = req(port, "POST", "/v1/chat/completions", {**body, "messages": [{"role": "user", "content": "THINKLONG"}]},
+                   one)
+    check("empty answer cut at the cap: asked again without thinking, One gets the answer", st == 200 and
+          j["choices"][0]["message"]["content"] == "<tool>crm.search</tool>" and len(SEEN) == n0 + 2 and
+          SEEN[-1]["body"].get("chat_template_kwargs") == {"enable_thinking": False}, (st, j, SEEN[-2:]))
+
     # ---- D-T4: while a turn thinks with the engine, One waits for a gap between the turn's steps
     tap = model_live.tap_file(root)
     tap.parent.mkdir(parents=True, exist_ok=True)
@@ -206,6 +219,11 @@ def main() -> int:
     st, _, _ = req(arow["port"], "POST", "/_turtle/v1/chat", {"prompt": "hi"},
                    {"Authorization": f"Bearer {acode}", "X-Turtle": "1"})
     check("parity: a built app's call during a turn is unchanged (not held for a gap)", st == 200, st)
+    n0 = len(SEEN)
+    st, j, _ = req(arow["port"], "POST", "/_turtle/v1/chat", {"prompt": "THINKLONG"},
+                   {"Authorization": f"Bearer {acode}", "X-Turtle": "1"})
+    check("parity: a built app gets the model's answer as it is (no second call)", st == 200 and len(SEEN) == n0 + 1,
+          (st, len(SEEN) - n0))
     TURN["on"] = False
 
     # ---- a paid model is never offered to One (no silent cloud use)

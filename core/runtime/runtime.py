@@ -1423,11 +1423,11 @@ def make_handler(rt: Runtime, aid: str):
             if not sem.acquire(timeout=300):
                 return self.err(429, "the app's earlier text calls are still running", {"Retry-After": "10"})
             try:
-                self.relay(be, req, t0, paid=not be.get("local"))
+                self.relay(be, req, t0, paid=not be.get("local"), retry_unthought=bool(row.get("outside")))
             finally:
                 sem.release()
 
-        def relay(self, be: dict, req: dict, t0: float, paid: bool):
+        def relay(self, be: dict, req: dict, t0: float, paid: bool, retry_unthought: bool = False):
             u = urllib.parse.urlsplit(be["base"])
             conn_cls = http.client.HTTPSConnection if u.scheme == "https" else http.client.HTTPConnection
             hd = {"Content-Type": "application/json"}
@@ -1462,6 +1462,22 @@ def make_handler(rt: Runtime, aid: str):
                     return
                 data = r.read(8 << 20)
                 ok = r.status == 200
+                if ok and retry_unthought and be.get("local") and unthought(data) and \
+                        (req.get("chat_template_kwargs") or {}).get("enable_thinking") is not False:
+                    # T4 (measured, Qwen3.5-4B in One): a thinking model used the caller's whole answer budget on
+                    # its reasoning and wrote nothing. Ask once more without thinking: a slower answer, not an empty one
+                    c.close()
+                    c2 = conn_cls(u.hostname, u.port, timeout=3600)
+                    try:
+                        c2.request("POST", u.path.rstrip("/") + "/chat/completions", headers=hd,
+                                   body=json.dumps(dict(req, chat_template_kwargs={"enable_thinking": False})).encode())
+                        r2 = c2.getresponse()
+                        d2 = r2.read(8 << 20)
+                        if r2.status == 200:
+                            data = d2
+                    except OSError:
+                        pass              # the first (empty) answer stands
+                    c = c2
                 if ok and paid:
                     try:
                         rt.add_daily(aid, int((json.loads(data).get("usage") or {}).get("total_tokens") or 0))
@@ -1534,6 +1550,15 @@ def scrub(text: str, be: dict) -> str:
 
 
 ALLOWED_ROLES = {"system", "user", "assistant"}
+
+
+def unthought(data: bytes) -> bool:
+    """An answer cut off at the output cap with no text: the model spent it all on reasoning."""
+    try:
+        ch = (json.loads(data).get("choices") or [{}])[0]
+        return ch.get("finish_reason") == "length" and not str((ch.get("message") or {}).get("content") or "").strip()
+    except (ValueError, AttributeError, IndexError, TypeError):
+        return False
 
 
 def chat_request(b: dict, be: dict) -> dict:
