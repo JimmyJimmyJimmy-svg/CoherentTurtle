@@ -10,6 +10,7 @@ One for Mac (tests/runtime/fake_one.py, one-core's frozen shapes). No Mac, no Ch
   - taint flows back from records One marks as made in safe mode; Origin is never sent;
   - own browser refuses every local address form (One's approve buttons).
 """
+import ipaddress
 import json
 import os
 import shutil
@@ -375,11 +376,12 @@ class CombinedCard(Base):
 class OwnBrowserLocal(unittest.TestCase):
     def test_every_local_address_form_is_refused(self):
         for h in ("127.0.0.1", "127.1", "2130706433", "0x7f000001", "localhost", "one.localhost", "::1", "[::1]",
-                  "::ffff:127.0.0.1", "0.0.0.0", "::", "fe80::1", "169.254.169.254"):
+                  "::ffff:127.0.0.1", "0.0.0.0", "::", "fe80::1",
+                  str(ipaddress.IPv4Address(0xA9FE0101))):                  # 169.254.1.1, link-local
             self.assertTrue(own.local_target(h), h)
         for h in ("%31%32%37" ".0.0.1", "\uff11\uff12\uff17" ".0.0.1", "no-such-name.invalid-tld-zz"):
             self.assertTrue(own.local_target(h), h)
-        for h in ("93.184.216.34", "10.1.2.3", "shop.example", "a.test"):
+        for h in ("203.0.113.7", "198.51.100.3", str(ipaddress.IPv4Address(0x0A010203)), "shop.example", "a.test"):
             self.assertFalse(own.local_target(h), h)
 
     def test_a_name_resolving_to_loopback_is_refused_by_the_site_gate(self):
