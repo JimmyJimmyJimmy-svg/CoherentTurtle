@@ -171,6 +171,9 @@ final class AppModel: ObservableObject {
     @Published var artifactsFlash: String?
     /// a mesh action chosen in the menu-bar window, done by the Turtle window (sheets need an ordinary window)
     @Published var meshAction: String?
+    /// Bumped after every mesh sync and whenever the window comes on screen: the window's mesh button reads the
+    /// mesh again (new messages and their count, 0.2.3; review: its own MeshModel otherwise read only once)
+    @Published var meshSyncedAt = 0
     /// 0.2 M3: `mesh share list` (what you shared, what others share with you). Read after each mesh sync while
     /// something travels or Shared with me / a Share sheet is shown; otherwise at most once a minute (notices).
     @Published var shares: ShareList?
@@ -486,6 +489,7 @@ final class AppModel: ObservableObject {
                 // 0.2 M3: a sync that completes a shared item checks the whole file (up to ~60 s after a 40 s pull)
                 _ = await Mesh.call(toolkit, ["sync"], as: MeshOK.self, timeout: 150)
                 self.meshSyncing = false
+                self.meshSyncedAt &+= 1
                 if SharePoll.listAfterSync(active: shareActive, watching: self.sharesWatched)
                     || SharePoll.listDue(last: self.sharesReadAt) {
                     await self.loadShares()
@@ -805,6 +809,7 @@ final class AppModel: ObservableObject {
         let showing = panelShowing
         defer { panelWasShowing = showing }
         guard showing, !panelWasShowing, !preview else { return }
+        meshSyncedAt &+= 1
         Task { await self.tabOpened() }
     }
 

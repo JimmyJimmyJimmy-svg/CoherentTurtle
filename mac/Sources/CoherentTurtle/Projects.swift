@@ -1071,7 +1071,11 @@ struct MeshBar: View {
         .task { await reload() }
         .onAppear { take(m.meshAction) }
         .onChangeOf(m.meshAction) { a in take(a) }
-        .sheet(item: $sheet, onDismiss: { Task { await reload() } }) { s in sheetView(s) }
+        .onChangeOf(m.meshSyncedAt) { _ in Task { await reload() } }   // new messages show without a click
+        .sheet(item: $sheet, onDismiss: {
+            messageAfterConsent = nil      // consent closed without a yes: nothing waits to open (a yes ran `then`)
+            Task { await reload() }
+        }) { s in sheetView(s) }
         .background(Color.clear.sheet(item: $openProject, onDismiss: { Task { await reload() } }) { r in
             ProjectSheet(pid: r.id, pm: pm, open: $openProject).environmentObject(m)
         })
@@ -1206,7 +1210,6 @@ struct MeshBar: View {
     var thenAfter: (() -> Void)? {
         if let id = messageAfterConsent {
             return {
-                messageAfterConsent = nil
                 Task {
                     await reload()
                     messageLink = mm.status?.links.first { $0.id == id }

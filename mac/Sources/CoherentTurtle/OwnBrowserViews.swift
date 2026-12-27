@@ -81,7 +81,7 @@ struct OwnBrowserAskCard: View {
                 Text(ask.kind == "site"
                      ? "Turtle opens pages only in its own Turtle tab group in your Chrome, signed in as you. It asks once per site; you can change your answer later in Settings."
                      : ask.kind == "batch"
-                     ? "One yes covers the whole job: sending, posting, submitting, deleting and cancelling on the sites shown, up to the number shown; other buttons there run without asking and are not counted. Paying, passwords, signing out and uploads still ask unless the card says otherwise. Every step is logged (Settings > Use your own browser > Recent activity). The approval belongs to this job (its later sessions continue it) and lasts until the actions are used up, you press Stop, or 24 hours pass."
+                     ? "One yes covers the whole job: sending, posting, submitting, deleting and cancelling on the sites shown, up to the number shown; other buttons there run without asking and are not counted. Paying, passwords, signing out and uploads still ask unless the card says otherwise. Every step is logged (Settings > Use your own browser > Recent activity). The approval belongs to this job (its later sessions continue it) and lasts until its counted actions are used up, you press Stop, or 24 hours pass."
                      : "Paying, sending, posting, deleting, account settings, passwords and codes always wait for your yes, and each yes is used once. The page was \(ask.url ?? "-").")
                     .font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
             }

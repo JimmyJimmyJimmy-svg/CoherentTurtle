@@ -49,6 +49,7 @@ final class MeshContactTests: XCTestCase {
     func testMessagesFromTheMeshMenu() {
         XCTAssertTrue(MeshMenuMessages.offers(state: "live", readsMessages: true, jimmyOnly: false, unread: 0))
         XCTAssertFalse(MeshMenuMessages.offers(state: "live", readsMessages: false, jimmyOnly: false, unread: 0))
+        XCTAssertTrue(MeshMenuMessages.offers(state: "live", readsMessages: false, jimmyOnly: false, unread: 1))
         XCTAssertFalse(MeshMenuMessages.offers(state: "waiting", readsMessages: true, jimmyOnly: false, unread: 0))
         XCTAssertTrue(MeshMenuMessages.offers(state: "paused", readsMessages: true, jimmyOnly: false, unread: 2))
         XCTAssertFalse(MeshMenuMessages.offers(state: "live", readsMessages: true, jimmyOnly: true, unread: 3))
