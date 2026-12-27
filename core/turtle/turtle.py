@@ -2344,7 +2344,11 @@ class Loop:
             sys.path.insert(0, str(KIT / "core" / "browser_own"))
             import own as ownmod
             env[ownmod.URL_ENV] = self.browser.url
-            env[ownmod.TOKEN_ENV] = ownmod.issue_token(root, tid, mid)
+            try:                     # 0.2.2: the person's request this turn works for (a batch approval belongs to it)
+                task_refs, task_files = abandon.task_of(root, c.get("refs") or [], sys.modules[__name__])
+            except Exception:      # noqa: BLE001 -- unknown task: the batch is this turn's only
+                task_refs, task_files = [], []
+            env[ownmod.TOKEN_ENV] = ownmod.issue_token(root, tid, mid, task=task_refs, task_files=task_files)
         if net_locked:     # 0.2 M0 G0.5 / B: own-Mac-only network; web tools would only fail (and cost prompt tokens)
             env.update({"ORGANISM_WEB_SEARCH": "0", "ORGANISM_WEB_FETCH": "0", "ORGANISM_CAP_BROWSER": "0"})
             env["ORGANISM_NET_LOCKED"] = "1"     # lib/pipes/claude.sh: Claude's own web tools off too

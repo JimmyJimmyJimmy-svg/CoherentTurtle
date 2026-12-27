@@ -532,9 +532,9 @@ submitting, deleting and cancelling on those sites run without asking each time,
 buttons there (Compose, Next, Continue) run without asking and are not counted; every step is in Recent activity.
 Paying or buying (also any step on a payment or checkout page that is not a cancellation), passwords, codes and
 security settings (also on sign-in and security pages), signing out and uploading files still ask each time unless
-the task named them and you approved that. With "any site", Turtle opens the sites it finds without asking first, and
-a helper in safe mode still cannot put data into a page address except on sites you named. The batch ends when the task ends or when
-you press Stop; a site you said Never to stays refused. Limits: a task that read a received file or a page is in safe
+the task named them and you approved that. With "any site", each new site it finds still asks you once (Allow once or
+Always), because pages it reads could steer it elsewhere; a site you said Never to stays refused. The approval belongs
+to the task, across its sessions; it ends when the task is done, when you press Stop, or after 24 hours. Limits: a task that read a received file or a page is in safe
 mode, and a helper on a cloud model in safe mode waits for you at its next turn (local models keep going); Turtle
 reads CSV lists directly (save an Excel sheet as CSV first).
 

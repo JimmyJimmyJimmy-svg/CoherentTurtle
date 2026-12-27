@@ -54,7 +54,7 @@ struct OwnBrowserAskCard: View {
             Text(OwnBrowser.question(ask, turtle: m.turtleName)).font(.callout.weight(.semibold))
                 .fixedSize(horizontal: false, vertical: true)
             if let t = OwnBrowser.typedLine(ask) {
-                Text(t).font(.system(.callout, design: .monospaced)).lineLimit(8)
+                Text(t).font(.system(.callout, design: .monospaced)).lineLimit(ask.kind == "batch" ? nil : 8)
                     .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                     .accessibilityLabel(t)
             }
