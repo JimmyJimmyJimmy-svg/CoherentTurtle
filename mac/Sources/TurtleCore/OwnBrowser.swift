@@ -79,7 +79,8 @@ public enum OwnBrowser {
     /// Approved batch jobs running now, one plain line each ("Batch: send the emails in leads.csv (3 of 24 done)").
     public static func batchLines(_ s: OwnBrowserState?) -> [String] {
         (s?.batches ?? []).map { b in
-            "Batch: \(b.what ?? "a batch job") (\(b.used ?? 0) of \(b.count ?? 0) done)"
+            let w = (b.sites ?? []) == ["any"] ? "any site" : (b.sites ?? []).joined(separator: ", ")
+            return "Batch: \(b.what ?? "a batch job") on \(w.isEmpty ? "-" : w) (\(b.used ?? 0) of \(b.count ?? 0) done)"
         }
     }
 

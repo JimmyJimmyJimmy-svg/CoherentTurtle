@@ -528,9 +528,12 @@ Claude; see Safety for what that means.
 **Batch jobs (0.2.2).** For work with many steps of the same kind (send one email per row of a list, delete old
 posts, cancel all your subscriptions), the task asks once: Turtle shows what the job is, where (named sites, or any
 site it finds), how many actions at most and the file it works from. "Approve the whole batch" lets sending, posting,
-submitting, deleting, cancelling and other buttons on those sites run without asking each time, up to that number;
-every step is in Recent activity. Paying or buying, passwords, codes and security settings, signing out and uploading
-files still ask each time unless the task named them and you approved that. The batch ends when the task ends or when
+submitting, deleting and cancelling on those sites run without asking each time, up to that number, and other
+buttons there (Compose, Next, Continue) run without asking and are not counted; every step is in Recent activity.
+Paying or buying (also any step on a payment or checkout page that is not a cancellation), passwords, codes and
+security settings (also on sign-in and security pages), signing out and uploading files still ask each time unless
+the task named them and you approved that. With "any site", Turtle opens the sites it finds without asking first, and
+a helper in safe mode still cannot put data into a page address except on sites you named. The batch ends when the task ends or when
 you press Stop; a site you said Never to stays refused. Limits: a task that read a received file or a page is in safe
 mode, and a helper on a cloud model in safe mode waits for you at its next turn (local models keep going); Turtle
 reads CSV lists directly (save an Excel sheet as CSV first).
