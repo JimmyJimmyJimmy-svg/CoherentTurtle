@@ -701,19 +701,25 @@ def build_task(root: Path, c: dict, cfg: dict, stats: dict, limits: dict) -> str
     try:
         beat = rj(slotmod.state_dir(root) / "own_browser_beat.json", {})
         caps = access.caps_on(slotmod.state_dir(root))
-        own_on = sys.platform == "darwin" and (c.get("billing") == "local" or (
+        # Windows (W8): only with the installer's admin step (browser turns run as the tasks account, winturn)
+        own_on = (sys.platform == "darwin" or (sys.platform == "win32" and _win_locked_ready())) and (
+            c.get("billing") == "local" or (
             bool(caps.get("own_browser_cloud")) and str(c.get("pipe") or "").split(":")[0] == "claude")) \
             and bool(caps.get("own_browser")) and \
             str(cfg.get("sandbox", "on")) != "off" and beat.get("pid") == os.getpid()   # this loop runs the broker
     except Exception:      # noqa: BLE001
         own_on = False
     if own_on:            # 0.2 B (owner-sanctioned Turtle capability): how to use the person's Chrome
-        parts.append("You can use the person's own Chrome, signed in as them: `organism browser own read URL` and "
-                     "`organism browser own step '<one JSON step>'` (goto URL, click {role,name}, fill {label,value}, "
+        # Windows: a turn's shell has no `organism` command (winturn.agent PATH); own.py is the same verbs
+        bc = "organism browser own" if sys.platform != "win32" else \
+            'python "' + (KIT / "core" / "browser_own" / "own.py").as_posix() + '"'
+        who = "Chrome" if sys.platform != "win32" else "browser (Chrome or Edge)"
+        parts.append(f"You can use the person's own {who}, signed in as them: `{bc} read URL` and "
+                     f"`{bc} step '<one JSON step>'` (goto URL, click {{role,name}}, fill {{label,value}}, "
                      "select, check, press, scroll; names must match exactly). A new site or a risky step pauses for "
                      "the person (exit 3): say so in your report and go on with other work. For a batch job (many "
                      "sends, posts, deletions or cancellations, e.g. one email per row of a list), first ask once: "
-                     "`organism browser own batch --what \"<plain words>\" --sites <site,site|any> --count N "
+                     f"`{bc} batch --what \"<plain words>\" --sites <site,site|any> --count N "
                      "--source <file>`; when the person approves, those steps on those sites run without asking each "
                      "time, up to N; paying, passwords, signing out and uploads still ask unless you add --also payment,account,upload "
                      "and the person approves that. A later session of the same job runs the same batch command "
@@ -2347,8 +2353,12 @@ class Loop:
         env["ORGANISM_CAP_BROWSER"] = "1" if cap.get("browser") else "0"
         env["ORGANISM_CAP_PICTURES"] = "1" if cap.get("pictures") else "0"
         # 0.2 B: this turn's own key to the browser broker (dies with it); only for a sandboxed turn, where the task
-        # cannot reach the host socket or its secret (review 020 B9)
-        if browser_turn and sbx:
+        # cannot reach the host socket or its secret (review 020 B9). Windows (W8): a browser turn is network-locked,
+        # so it runs AS the tasks account (winturn.start_locked; refused when that is not set up), which can neither
+        # open the host's private pipe (winpipe.private_sddl: this account only) nor read the secret in the person's
+        # private state
+        win_locked_turn = os.name == "nt" and str(cfg.get("sandbox", "on")) != "off" and net_locked
+        if browser_turn and (sbx or win_locked_turn):
             sys.path.insert(0, str(KIT / "core" / "browser_own"))
             import own as ownmod
             env[ownmod.URL_ENV] = self.browser.url
@@ -4593,8 +4603,8 @@ def start_own_browser(root: Path):
         import own as ownmod
         sock = own_browser_sock()
         if sys.platform == "win32":
-            # W8: the broker's private pipe (own.py HostLink.serve). A browser turn must be network-locked, which
-            # Windows turns cannot be yet (winturn.NET_LOCKED_REFUSAL): the broker runs, browser turns stay refused
+            # W8: the broker's private pipe (own.py HostLink.serve). A browser turn is network-locked: it runs as the
+            # tasks account (winturn.start_locked), and is refused where the installer's admin step was not done
             try:
                 import winpipe
                 c = winpipe.connect(ownmod.pipe_path(sock).read_text().strip(),
@@ -5497,3 +5507,12 @@ def _win_uninstall(a: list[str]) -> int:
 
 if __name__ == "__main__":
     sys.exit(main(sys.argv[1:]))
+
+
+def _win_locked_ready() -> bool:
+    """Windows: tasks without internet can run here (the installer's admin step; winturn.locked_ready)."""
+    try:
+        import winturn
+        return winturn.locked_ready()
+    except Exception:      # noqa: BLE001 -- fail closed
+        return False

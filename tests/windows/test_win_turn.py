@@ -577,12 +577,16 @@ class RealTurn(unittest.TestCase):
             self.run_org("turtle", "set", k, v)
         self.run_org("turtle", "urgent", ask)
 
+    def loop_started(self) -> None:
+        """Called once the loop runs (RealTurnBrowser starts the browser here, once the loop's broker is up)."""
+
     def run_until_turn(self) -> tuple[dict, float, str]:
         (self.root / "logs").mkdir(exist_ok=True)
         t0 = time.time()
         with open(self.root / "logs" / "turtle-loop.log", "ab") as lf:
             self.loop = subprocess.Popen([*launch.organism(KIT), "turtle", "run"], env=self.env, cwd=str(self.root),
                                          stdout=lf, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+        self.loop_started()
         done, why = None, ""
         while time.time() - t0 < 70 * 60:       # a turn of the 4B on the 4-CPU runner: minutes to tens of minutes
             ts = self.turns()
@@ -625,12 +629,8 @@ def file_owner(p: Path) -> str:
     return r.stdout.strip()
 
 
-@unittest.skipUnless(WIN, "Windows only")
-class RealTurnOffline(RealTurn):
-    """Safe mode on Windows end to end: the turn runs AS the tasks account (owner 2026-12-26: the next working build
-    gets the one admin prompt). Needs an elevated run (CI; the installer's admin step on a PC)."""
-    HOME_PREFIX = "w8-offline-turn-"
-    OUT_NAME = "w8-offline"
+class TasksAccount:
+    """The installer's one admin step, done here (the runner is elevated): the tasks account and its firewall rule."""
 
     @classmethod
     def setUpClass(cls):
@@ -658,6 +658,14 @@ class RealTurnOffline(RealTurn):
         if getattr(cls, "wl", None):
             cls.wl.remove()
             cls.ws.cred_delete(cls.wl.CRED)
+
+
+@unittest.skipUnless(WIN, "Windows only")
+class RealTurnOffline(TasksAccount, RealTurn):
+    """Safe mode on Windows end to end: the turn runs AS the tasks account (owner 2026-12-26: the next working build
+    gets the one admin prompt). Needs an elevated run (CI; the installer's admin step on a PC)."""
+    HOME_PREFIX = "w8-offline-turn-"
+    OUT_NAME = "w8-offline"
 
     def safe_mode(self):
         """The person's side (outside any session): the member read something it did not make -> safe mode."""
@@ -709,6 +717,118 @@ class RealTurnOffline(RealTurn):
             finally:
                 pwf.unlink()
                 shutil.rmtree(pwf.parent, ignore_errors=True)
+
+
+
+BROWSER_PAGES = {"/news": "<title>News</title><p>Local news for the Windows browser turn: the turtle read this.</p>"}
+
+
+@unittest.skipUnless(WIN, "Windows only")
+class RealTurnBrowser(TasksAccount, RealTurn):
+    """Your own browser end to end on Windows: 'Use your own browser' switched on by the person's command, the loop's
+    broker, Chrome (for Testing) with the Turtle extension and the host found through the registry, and ONE real turn
+    of the 4B model that reads a page through the person's browser with the verbs its instructions give it. The turn
+    is a browser turn: network-locked, AS the tasks account; it gets the broker's address and its own key."""
+    HOME_PREFIX = "w8-browser-turn-"
+    OUT_NAME = "w8-browser"
+
+    @classmethod
+    def setUpClass(cls):
+        cls.chrome_exe = os.environ.get("OWN_BROWSER_CHROME", "")
+        if not cls.chrome_exe or not Path(cls.chrome_exe).is_file():
+            if os.environ.get("CI"):
+                raise AssertionError("OWN_BROWSER_CHROME must name Chrome for Testing on CI (windows.yml installs it)")
+            raise unittest.SkipTest("set OWN_BROWSER_CHROME to a Chrome for Testing chrome.exe")
+        super().setUpClass()
+
+    def setUp(self):
+        super().setUp()
+        import http.server
+        import threading
+        self.chrome = None
+        self.keys: list[str] = []
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                b = BROWSER_PAGES.get(self.path.split("?")[0], "<title>x</title>").encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.end_headers()
+                self.wfile.write(b)
+
+            def log_message(self, *a):
+                pass
+        self.web = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=self.web.serve_forever, daemon=True).start()
+        self.base = f"http://127.0.0.1:{self.web.server_address[1]}"
+        self.env["ORGANISM_MACHINE_DIR"] = str(self.h / "machine")
+
+    def tearDown(self):
+        if self.chrome:
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(self.chrome.pid)], capture_output=True)
+        self.web.shutdown()
+        import winreg
+        for k in self.keys:
+            try:
+                winreg.DeleteKey(winreg.HKEY_CURRENT_USER, k)
+            except OSError:
+                pass
+        super().tearDown()
+
+    def loop_started(self) -> None:
+        """Chrome starts once the loop's broker serves its pipe (the host started by Chrome connects to it)."""
+        code = ("import sys; sys.path[:0] = [sys.argv[1] + '/core/browser_own', sys.argv[1] + '/lib/win']; "
+                "import host, own; print(own.pipe_path(host.sock_path()))")
+        pipe_file = Path(py_in(self.env, code, str(KIT)))
+        t0 = time.time()
+        while time.time() - t0 < 600 and not pipe_file.is_file() and self.loop.poll() is None:
+            time.sleep(1)
+        self.assertTrue(pipe_file.is_file(), "the loop's own-browser broker never served its pipe")
+        ext = KIT / "core" / "browser_own" / "extension"
+        self.chrome = subprocess.Popen([self.chrome_exe, f"--user-data-dir={self.h / 'ud'}", f"--load-extension={ext}",
+                                        f"--disable-extensions-except={ext}", "--no-first-run",
+                                        "--no-default-browser-check", "about:blank"], env=self.env,
+                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def test_one_real_turn_in_the_jail(self):          # here: a real browser turn
+        own_py = (KIT / "core" / "browser_own" / "own.py").as_posix()
+        ask = (f'Run this exact command in the shell: python "{own_py}" read {self.base}/news  It prints the page '
+               "as JSON. Then create a file named page.txt in the organism's top folder containing the page text it "
+               "printed. Then end the session.")
+        self.prepare(ask)
+        # the person switches it on (the app's switch runs this; it installs the host for Chrome and Edge)
+        r = self.run_org("turtle", "capabilities", "on", "own_browser")
+        sys.path.insert(0, str(KIT / "core" / "browser_own"))
+        import host
+        import winreg
+        manifest = Path(os.environ.get("LOCALAPPDATA", "")) / "Coherent Turtle" / "NativeMessagingHosts" / f"{host.NAME}.json"
+        self.assertTrue(manifest.is_file(), f"the switch did not install the host: {r.stdout + r.stderr}")
+        k = r"Software\Google\Chrome for Testing\NativeMessagingHosts" + "\\" + host.NAME   # CfT's own key
+        with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, k, 0, winreg.KEY_SET_VALUE) as hk:
+            winreg.SetValueEx(hk, "", 0, winreg.REG_SZ, str(manifest))
+        self.keys.append(k)
+        # the person already said "Always" for this site (a first visit pauses for them: covered by the browser gate)
+        code = ("import sys; sys.path[:0] = [sys.argv[1] + '/core/browser_own', sys.argv[1] + '/core/turtle', "
+                "sys.argv[1] + '/lib', sys.argv[1] + '/lib/win']; import own; from pathlib import Path; r = Path(sys.argv[2])\n"
+                "with own.state_lock(r):\n d = own.state(r); d['sites']['127.0.0.1'] = 'always'; "
+                "own._wj(own._sd(r) / own.STATE, d)\nprint('ok')")
+        self.assertEqual(py_in(self.env, code, str(KIT), str(self.root)), "ok")
+        done, took, tail = self.run_until_turn()
+        rec = json.dumps(done)[:1500]
+        print(f"\nW8 browser real turn: {took / 60:.1f} min; record: " + rec, file=sys.stderr)
+        sd = Path(py_in(self.env, STATE_DIR, str(KIT), str(self.root)))
+        cur = json.loads((sd / "current.json").read_text())
+        self.assertTrue(cur.get("net_locked"), f"the browser turn was not network-locked: {json.dumps(cur)[:800]}")
+        log = sd / "own_browser_activity.jsonl"
+        rows = [json.loads(x) for x in log.read_text().splitlines() if x.strip()] if log.is_file() else []
+        print("W8 browser turn activity: " + json.dumps(rows[-5:])[:800], file=sys.stderr)
+        self.assertTrue(any(r.get("action") == "read" and r.get("result") == "ok" for r in rows),
+                        f"no page was read through the broker; activity {rows[-5:]}; record {rec}\n{tail}")
+        hits = [p for p in self.root.rglob("page.txt") if ".organism" not in p.parts]
+        self.assertTrue(hits, f"the browser turn did not write page.txt; record: {rec}\n{tail}")
+        self.assertIn("local news", hits[0].read_text(errors="replace").lower())
+        owner = file_owner(hits[0])
+        self.assertTrue(owner.lower().endswith("\\" + self.wl.ACCOUNT.lower()), f"page.txt owner {owner!r}")
 
 
 if __name__ == "__main__":
