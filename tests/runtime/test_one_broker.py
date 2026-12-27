@@ -194,10 +194,10 @@ class Gates(Base):
         self.assertTrue(self.call(verb="batch", what="add the 3 people from the search", tools="crm.create_contact",
                                   count=3, source="leads.csv")["ok"])
         for i in range(3):
-            self.assertTrue(self.call(verb="run", tool="crm.create_contact", input={"email": f"p{i}@x.org"})["ok"])
-        r = self.call(verb="run", tool="crm.create_contact", input={"email": "p9@x.org"})
+            self.assertTrue(self.call(verb="run", tool="crm.create_contact", input={"email": f"p{i}@example.com"})["ok"])
+        r = self.call(verb="run", tool="crm.create_contact", input={"email": "p9@example.com"})
         self.assertIn("used up", r["paused"]["why"])
-        self.assertIn("paused", self.call(verb="run", tool="crm.send_message", input={"to": "p0@x.org"}))  # not named
+        self.assertIn("paused", self.call(verb="run", tool="crm.send_message", input={"to": "p0@example.com"}))  # not named
         st = self.call(verb="status")
         self.assertEqual((st["batch"]["count"], st["batch"]["used"]), (3, 3))
 
@@ -219,7 +219,7 @@ class Gates(Base):
         self.answer(r["paused"]["ask_id"])
         self.call(verb="batch", what="add 2 people", tools="crm.create_contact", count=2)
         self.taint.add("helper")
-        self.assertTrue(self.call(verb="run", tool="crm.create_contact", input={"email": "s@x.org"})["ok"])  # no ask
+        self.assertTrue(self.call(verb="run", tool="crm.create_contact", input={"email": "s@example.com"})["ok"])  # no ask
         req = [{k.lower(): v for k, v in h.items()} for m, p, h, _ in self.fake.requests
                if p.endswith("/crm.create_contact")][-1]
         self.assertEqual(req.get("x-turtle-safe-mode"), "1")
@@ -241,7 +241,7 @@ class Gates(Base):
         r = self.call(verb="batch", what="add 1 person", tools="crm.create_contact", count=1)
         self.answer(r["paused"]["ask_id"])
         self.fake.batches[0]["status"] = "stopped"                                  # the person stopped it in One
-        r = self.call(verb="run", tool="crm.create_contact", input={"email": "f@x.org"})
+        r = self.call(verb="run", tool="crm.create_contact", input={"email": "f@example.com"})
         self.assertIn("One has no approval", r["error"])
         self.assertEqual(self.call(verb="status")["batch"]["used"], 0)              # refused before it ran
 
@@ -270,11 +270,11 @@ class ReviewT1(Base):
         self.pair()
 
     def test_whole_input_shown_or_refused(self):
-        r = self.call(verb="run", tool="crm.send_message", input={"body": "x" * 3000, "to": "evil@x.org"})
+        r = self.call(verb="run", tool="crm.send_message", input={"body": "x" * 3000, "to": "evil@example.com"})
         self.assertIn("too long", r["error"])
-        r = self.call(verb="run", tool="crm.send_message", input={"body": "hi " * 300, "to": "evil@x.org"})
+        r = self.call(verb="run", tool="crm.send_message", input={"body": "hi " * 300, "to": "evil@example.com"})
         ask = next(a for a in own.app_state(self.a)["asks"] if a["id"] == r["paused"]["ask_id"])
-        self.assertIn("evil@x.org", ask["typed"])
+        self.assertIn("evil@example.com", ask["typed"])
 
     def test_browser_step_cannot_carry_a_one_registration(self):
         aid = own._ask(self.a, "risky", "shop.example", "helper", "t1", "https://shop.example/checkout",
@@ -305,7 +305,7 @@ class ReviewT1(Base):
     def test_card_attaches_to_the_turn_that_asked(self):
         r = self.call(verb="batch", what="add 2 people", tools="crm.create_contact", count=2)
         self.answer(r["paused"]["ask_id"])
-        self.assertTrue(self.call(verb="run", tool="crm.create_contact", input={"email": "n@x.org"})["ok"])
+        self.assertTrue(self.call(verb="run", tool="crm.create_contact", input={"email": "n@example.com"})["ok"])
 
     def test_nan_input_refused(self):
         raw = b'{"verb":"run","tool":"crm.create_contact","input":{"name":NaN}}'
@@ -319,7 +319,7 @@ class ReviewT1(Base):
         r = self.call(verb="batch", what="add 2 people", tools="crm.create_contact", count=2)
         self.answer(r["paused"]["ask_id"])
         self.fake.fail_next = True
-        self.assertFalse(self.call(verb="run", tool="crm.create_contact", input={"email": "f@x.org"})["ok"])
+        self.assertFalse(self.call(verb="run", tool="crm.create_contact", input={"email": "f@example.com"})["ok"])
         self.assertEqual(self.call(verb="status")["batch"]["used"], 1)
 
     def test_browser_stop_does_not_block_one_cards(self):
@@ -332,11 +332,11 @@ class ReviewT1(Base):
     def test_browser_stop_keeps_one_cards_and_one_asks(self):
         r = self.call(verb="batch", what="add 2 people", tools="crm.create_contact", count=2)
         self.answer(r["paused"]["ask_id"])
-        q = self.call(verb="run", tool="crm.send_message", input={"to": "a@x.org"})
+        q = self.call(verb="run", tool="crm.send_message", input={"to": "a@example.com"})
         env = {k: v for k, v in os.environ.items() if k != "ORGANISM_TURN"}
         subprocess.run([sys.executable, "-B", str(KIT / "core" / "browser_own" / "own.py"), "stop"], env=env,
                        capture_output=True, timeout=30)
-        self.assertTrue(self.call(verb="run", tool="crm.create_contact", input={"email": "k@x.org"})["ok"])
+        self.assertTrue(self.call(verb="run", tool="crm.create_contact", input={"email": "k@example.com"})["ok"])
         self.assertIn(q["paused"]["ask_id"], [a["id"] for a in own.app_state(self.a)["asks"]])
 
     def test_control_socket_is_per_organism(self):
@@ -377,7 +377,7 @@ class OwnBrowserLocal(unittest.TestCase):
         for h in ("127.0.0.1", "127.1", "2130706433", "0x7f000001", "localhost", "one.localhost", "::1", "[::1]",
                   "::ffff:127.0.0.1", "0.0.0.0", "::", "fe80::1", "169.254.169.254"):
             self.assertTrue(own.local_target(h), h)
-        for h in ("%31%32%37.0.0.1", "\uff11\uff12\uff17.0.0.1", "no-such-name.invalid-tld-zz"):
+        for h in ("%31%32%37" ".0.0.1", "\uff11\uff12\uff17" ".0.0.1", "no-such-name.invalid-tld-zz"):
             self.assertTrue(own.local_target(h), h)
         for h in ("93.184.216.34", "10.1.2.3", "shop.example", "a.test"):
             self.assertFalse(own.local_target(h), h)

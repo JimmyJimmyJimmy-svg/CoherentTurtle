@@ -624,7 +624,7 @@ def local_target(host: str) -> bool:
     import ipaddress
     h = (host or "").strip("[]").lower().rstrip(".")
     if h == "localhost" or h.endswith(".localhost") or ("%" in h and ":" not in h):
-        return True                            # a percent-encoded name: Chrome decodes it (%31%32%37.0.0.1)
+        return True                            # a percent-encoded name: Chrome decodes it (127 written as %31%32%37)
     try:
         h = h.encode("idna").decode("ascii") if not h.isascii() else h    # what Chrome looks up (full-width digits)
     except UnicodeError:

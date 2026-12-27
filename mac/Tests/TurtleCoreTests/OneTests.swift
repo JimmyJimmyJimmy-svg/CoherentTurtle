@@ -47,10 +47,10 @@ final class OneTests: XCTestCase {
     func testOneAskWording() {
         let ask = OwnBrowserState.Ask(id: "x", kind: "one", site: "One", url: "one:w", why: "w",
                                       member: "helper", what: "crm.create_contact (write)",
-                                      typed: "{\n \"email\": \"ada@x.org\"\n}")
+                                      typed: "{\n \"email\": \"ada@example.com\"\n}")
         XCTAssertEqual(OwnBrowser.question(ask, turtle: "Turtle"),
                        "Turtle wants to make a change in One: crm.create_contact (write).")
-        XCTAssertEqual(OwnBrowser.typedLine(ask), "{\n \"email\": \"ada@x.org\"\n}")
+        XCTAssertEqual(OwnBrowser.typedLine(ask), "{\n \"email\": \"ada@example.com\"\n}")
         let card = OwnBrowserState.Ask(id: "y", kind: "batch", site: "One", url: "", why: "", member: "h",
                                        what: "do a batch job: add the people", typed: "In One: up to 20 changes")
         XCTAssertEqual(OwnBrowser.question(card, turtle: "Turtle"), "Turtle asks to do a batch job in One: add the people")
