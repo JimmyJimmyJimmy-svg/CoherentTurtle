@@ -3750,12 +3750,12 @@ def p26_cli(root: Path, cmd: str, a: list[str]) -> int:
                                "step (tasks without internet). Run the installer again to allow it.", 2)
                 access.set_cap(s, a[1], sub == "on")
                 if a[1] == "own_browser" and sub == "on":     # 0.2 B: the native host manifest, so Chrome can start it
-                    hr = subprocess.run([sys.executable, "-I", "-B", str(KIT / "core" / "browser_own" / "host.py"),
+                    hr = subprocess.run([sys.executable, "-I", "-B", *_WIN_UTF8, str(KIT / "core" / "browser_own" / "host.py"),
                                          "install"], capture_output=True, text=True, timeout=30)
                     if hr.returncode != 0:
                         print(f"turtle: the Chrome connection could not be set up: {hr.stderr.strip()[-200:]}",
                               file=sys.stderr)
-                    subprocess.run([sys.executable, "-B", str(KIT / "core" / "browser_own" / "own.py"), "resume"],
+                    subprocess.run([sys.executable, "-B", *_WIN_UTF8, str(KIT / "core" / "browser_own" / "own.py"), "resume"],
                                    capture_output=True, timeout=30, env={**os.environ, "ORGANISM_ROOT": str(root)})
                 elif a[1] == "own_browser":                    # off: Turtle lets go of the person's Chrome now
                     subprocess.run([sys.executable, "-B", str(KIT / "core" / "browser_own" / "own.py"), "stop"],
@@ -5516,3 +5516,8 @@ def _win_locked_ready() -> bool:
         return winturn.locked_ready()
     except Exception:      # noqa: BLE001 -- fail closed
         return False
+
+
+# Windows: the toolkit needs Python's UTF-8 mode, and -I drops PYTHONUTF8 (W8 RealTurnBrowser, run 52119511055: the
+# switch's host install failed with "the toolkit needs Python's UTF-8 mode")
+_WIN_UTF8 = ["-X", "utf8"] if os.name == "nt" else []

@@ -1169,7 +1169,8 @@ def owner_cli(argv: list[str]) -> int:
             out = {"ok": True}
         else:                                              # install-host [--browser B]
             import subprocess
-            r = subprocess.run([sys.executable, "-I", "-B", str(HERE / "host.py"), "install", *argv[1:]],
+            r = subprocess.run([sys.executable, "-I", "-B", *(["-X", "utf8"] if os.name == "nt" else []), str(HERE / "host.py"),
+                                "install", *argv[1:]],
                                capture_output=True, text=True)
             out = json.loads(r.stdout) if r.returncode == 0 else {"ok": False, "error": r.stderr.strip()[-300:]}
     except (IndexError, LookupError, ValueError, PermissionError) as e:

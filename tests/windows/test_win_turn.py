@@ -544,7 +544,7 @@ class RealTurn(unittest.TestCase):
         org(self.env, "model", "stop", "--org", str(self.root), timeout=120)
         out = os.environ.get("W4_OUT")
         if out:          # what CI uploads: the turn's record and logs, read when the gate fails
-            dst = Path(out) / self.OUT_NAME
+            dst = Path(out) / (self.OUT_NAME if type(self) is RealTurn else f"{self.OUT_NAME}-{self._testMethodName}")
             shutil.rmtree(dst, ignore_errors=True)
             shutil.copytree(self.root / "logs", dst / "logs", dirs_exist_ok=True,
                             ignore=shutil.ignore_patterns("*.gguf")) if (self.root / "logs").is_dir() else None
@@ -557,6 +557,11 @@ class RealTurn(unittest.TestCase):
         r = org(self.env, *a, cwd=self.root, timeout=timeout)
         self.assertEqual(r.returncode, 0, (a, r.stdout + r.stderr))
         return r
+
+    def session_tail(self, n: int = 3000) -> str:
+        """The newest session log (OpenCode's own lines with ORGANISM_OPENCODE_DEBUG): read when a turn did nothing."""
+        logs = sorted((self.root / "logs").glob("root-*.jsonl"), key=lambda p: p.stat().st_mtime)
+        return logs[-1].read_text(errors="replace")[-n:] if logs else "(no session log)"
 
     def turns(self) -> list:
         p = self.root / "logs" / "turns.jsonl"
@@ -689,7 +694,8 @@ class RealTurnOffline(TasksAccount, RealTurn):
         self.assertTrue(cur.get("net_locked") and cur.get("tainted"), f"the turn was not in safe mode: "
                                                                       f"{json.dumps(cur)[:800]}")
         hits = [p for p in self.root.rglob("hello.txt") if ".organism" not in p.parts]
-        self.assertTrue(hits, f"the offline turn did not write hello.txt; turn record: {rec}\n{tail}")
+        self.assertTrue(hits, f"the offline turn did not write hello.txt; turn record: {rec}\n{tail}\nsession log:\n"
+                              f"{self.session_tail()}")
         self.assertIn("hello from windows", hits[0].read_text(errors="replace").lower())
         owner = file_owner(hits[0])
         print(f"W8 offline turn: hello.txt owner = {owner}", file=sys.stderr)
@@ -823,9 +829,11 @@ class RealTurnBrowser(TasksAccount, RealTurn):
         rows = [json.loads(x) for x in log.read_text().splitlines() if x.strip()] if log.is_file() else []
         print("W8 browser turn activity: " + json.dumps(rows[-5:])[:800], file=sys.stderr)
         self.assertTrue(any(r.get("action") == "read" and r.get("result") == "ok" for r in rows),
-                        f"no page was read through the broker; activity {rows[-5:]}; record {rec}\n{tail}")
+                        f"no page was read through the broker; activity {rows[-5:]}; record {rec}\n{tail}\n"
+                        f"session log:\n{self.session_tail()}")
         hits = [p for p in self.root.rglob("page.txt") if ".organism" not in p.parts]
-        self.assertTrue(hits, f"the browser turn did not write page.txt; record: {rec}\n{tail}")
+        self.assertTrue(hits, f"the browser turn did not write page.txt; record: {rec}\n{tail}\nsession log:\n"
+                              f"{self.session_tail()}")
         self.assertIn("local news", hits[0].read_text(errors="replace").lower())
         owner = file_owner(hits[0])
         self.assertTrue(owner.lower().endswith("\\" + self.wl.ACCOUNT.lower()), f"page.txt owner {owner!r}")
