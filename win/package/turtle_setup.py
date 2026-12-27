@@ -218,6 +218,18 @@ def uninstall(ops, install: Path, yes: bool = False) -> int:
         say(f"What to do: restart this PC, then run Uninstall {APP} again (Start menu > {APP} > Uninstall {APP}). "
             "If it stops here again, send us the text in this window.")
         return 3
+    # the tasks account's entries on the person's folders (attributes above the Turtle folders, grants a crashed
+    # turn left): taken off as the person before anything is deleted (the journal lives in the settings folder) and
+    # before the account goes (its SID names them); if that fails, nothing is removed, as above (review r3 D4)
+    if ops.offline_tasks_account():
+        ok_f, left_f = ops.forget_offline_entries()
+        if not ok_f:
+            say(f"Turtle could not take its tasks account off some of your folders ({left_f}).")
+            say(f"{APP} is NOT removed: the app, its saved keys, your Turtle folder and the models are all still here, "
+                "so it can try again. It will no longer start by itself when you sign in.")
+            say(f"What to do: restart this PC, then run Uninstall {APP} again (Start menu > {APP} > Uninstall {APP}). "
+                "If it stops here again, send us the text in this window.")
+            return 3
     say("Turtle's loops are stopped, and the access settings it put on your folders are removed.")
 
     data = data_home(ops)
@@ -254,10 +266,6 @@ def uninstall(ops, install: Path, yes: bool = False) -> int:
 
     # the tasks account for tasks without internet (made by the installer's administrator step), if there is one
     if ops.offline_tasks_account():
-        ok_f, left_f = ops.forget_offline_entries()      # whether the account goes or stays: Turtle's entries go
-        if not ok_f:
-            problems.append(f"Some folders still name the tasks account ({left_f}); it can do nothing there once Turtle "
-                            "is gone. To remove the entries: run Uninstall again.")
         if yes or ask("Also remove the hidden Windows account Turtle made for tasks without internet, and its firewall "
                       "rule? Windows asks for administrator permission. y = remove, Enter = keep it (unused): "):
             ok, why = ops.remove_offline_tasks(install)

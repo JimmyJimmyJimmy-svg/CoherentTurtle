@@ -84,12 +84,13 @@ async function waitLoad(tabId, ms) {
 // first read of a turn failed, its retry worked)
 async function navigated(tabId, before, target) {
   const strip = u => String(u || "").split("#")[0];
-  if (target !== undefined && strip(target) === strip(before)) return;   // same page: nothing starts loading
-  const end = Date.now() + 5000;
+  // the same page: Chrome reloads it (a fragment-only change does not): wait briefly for the reload to begin
+  const same = target !== undefined && strip(target) === strip(before);
+  const end = Date.now() + (same ? 1000 : 5000);
   while (Date.now() < end) {
     try {
       const x = await chrome.tabs.get(tabId);
-      if (x.status === "loading" || (x.url !== before && !x.pendingUrl)) return;
+      if (x.status === "loading" || (!same && x.url !== before && !x.pendingUrl)) return;
     } catch (e) { return; }
     await new Promise(r => setTimeout(r, 100));
   }

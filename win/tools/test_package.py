@@ -450,7 +450,7 @@ class FakeOps:
 
     def forget_offline_entries(self):
         self.offline_calls.append("forget")
-        return True, ""
+        return (True, "") if getattr(self, "forget_ok", True) else (False, "C:\\somewhere")
 
     def remove_offline_tasks(self, install):
         self.offline_calls.append("remove")
@@ -647,6 +647,15 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(ts.uninstall(o, to, yes=True), 0)
         self.assertEqual(o.offline_calls, ["forget", "remove"])     # Turtle's entries first, then the account
         self.assertFalse(o.account)
+
+    def test_uninstall_stops_when_the_tasks_account_entries_stay(self):
+        to, org, models = self._installed()
+        o = FakeOps(self.td)
+        o.account, o.forget_ok = True, False
+        self.assertEqual(ts.uninstall(o, to, yes=True), 3)
+        self.assertEqual(o.offline_calls, ["forget"])                 # the account is not removed either
+        self.assertTrue(o.account and models.exists() and (to / ts.EXE).exists())
+        self.assertTrue(any("is NOT removed" in x for x in o.said), o.said)
 
     def test_uninstall_asks_and_deletes_only_with_the_word(self):
         to, org, models = self._installed()

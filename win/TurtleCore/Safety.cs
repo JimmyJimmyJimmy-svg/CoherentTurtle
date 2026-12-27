@@ -261,7 +261,7 @@ public static class SafetyWindows
         : "On this PC a helper in safe mode starts no tasks until you clear safe mode, or until you run the installer "
           + "again and allow tasks without internet.";
 
-    /// Next to "Stop using your browser" and "Use your own browser" while browser work cannot run here.
+    /// Under "Use your own browser" while browser work cannot run here (tasks without internet not ready).
     public const string StopBrowserRefused = "Refused on this PC: work in your own browser must run with its internet "
         + "off, which needs the one-time administrator step when you install Turtle, so Turtle does not use your browser here.";
 

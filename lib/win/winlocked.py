@@ -35,6 +35,7 @@ RULE = "Coherent Turtle: tasks without internet"
 CRED = "Coherent Turtle/tasks-account"
 USERLIST = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\SpecialAccounts\UserList"
 CREATE_NO_WINDOW = 0x08000000
+OWNER_RIGHTS = "OW"                              # S-1-3-4 (SDDL alias)
 READ_ATTRIBUTES = "0x100080"                     # FILE_READ_ATTRIBUTES | SYNCHRONIZE: see a folder, not its contents
 _SEEN: set = set()                               # folders see_path() looked at in this process
 LOGON_CMD_MAX = 1000                             # CreateProcessWithLogonW: lpCommandLine at most 1024 characters
@@ -189,23 +190,45 @@ def _journal() -> Path:
 
 
 def _note(kind: str, path: str, add: bool) -> None:
+    """One change to the journal, under a lock (two turns' runners may write it at once; review r3 D5)."""
     j = _journal()
     try:
-        d = json.loads(j.read_text(encoding="utf-8"))
-        if not isinstance(d, dict):
-            d = {}
-    except (OSError, ValueError):
-        d = {}
-    lst = set(d.get(kind) or [])
-    (lst.add if add else lst.discard)(path)
-    d[kind] = sorted(lst)
-    try:
         j.parent.mkdir(parents=True, exist_ok=True)
-        tmp = j.with_suffix(".tmp")
+        lk = os.open(str(j) + ".lock", os.O_RDWR | os.O_CREAT)
+    except OSError:
+        return
+    try:
+        try:
+            import fcntl                                   # the toolkit's Windows stand-in (lib/win/fcntl.py)
+            fcntl.flock(lk, fcntl.LOCK_EX)
+        except (ImportError, OSError):
+            pass
+        try:
+            d = json.loads(j.read_text(encoding="utf-8"))
+            if not isinstance(d, dict):
+                raise ValueError
+        except FileNotFoundError:
+            d = {}
+        except (OSError, ValueError):
+            return                                         # unreadable: never replace it with less (uninstall reads it)
+        lst = set(d.get(kind) or [])
+        (lst.add if add else lst.discard)(path)
+        d[kind] = sorted(lst)
+        tmp = j.with_name(f"{j.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
         tmp.write_text(json.dumps(d, indent=1), encoding="utf-8")
         os.replace(tmp, j)
     except OSError:
         pass
+    finally:
+        os.close(lk)
+
+
+def _explicit_for(wj, path: str, sid: str) -> list[str]:
+    """The explicit (not inherited) entries of a folder's own list that name sid."""
+    import re
+    sddl = wj._dacl_sddl(path)[0]
+    return [a for a in re.findall(r"\([^()]*\)", sddl) if a.upper().endswith(f";;;{sid.upper()})")
+            and "ID" not in a.split(";")[1]]
 
 
 def forget_entries() -> dict:
@@ -222,15 +245,24 @@ def forget_entries() -> dict:
     if sid and isinstance(d, dict):
         import winjail
         for p in d.get("seen") or []:
+            if not os.path.exists(p):
+                continue
             try:
                 _remove_attr_entry(winjail, p, sid)
-            except OSError:
-                if os.path.exists(p):
+                if _explicit_for(winjail, p, sid):
                     left.append(p)
+            except OSError:
+                left.append(p)
         for p in d.get("granted") or []:
             if os.path.exists(p):
                 winjail.revoke(p, sid)
                 if winjail.names_sid(p, sid):          # (icacls prints the account's NAME, so not granted())
+                    left.append(p)
+        for p in d.get("owner_rights") or []:
+            if os.path.exists(p):
+                try:
+                    winjail.remove_aces(p, OWNER_RIGHTS, kind="A", rights="RC")
+                except OSError:
                     left.append(p)
     if not left:
         try:
@@ -335,9 +367,16 @@ class Locked:
         the turn closes, so a locked turn of one turtle never keeps access to another's folder or to a folder the
         person took back (review r2 M1). Noted in the journal until taken back (uninstall cleans what a crash left)."""
         p = str(path)
-        self._wj.grant(p, self.sid, "M")
-        self._turn_grants.append(p)
+        self._turn_grants.append(p)                  # noted BEFORE the grant: a half-applied grant is still cleaned
         _note("granted", p, True)
+        # what the account creates there it owns, and an owner may always rewrite a file's access list; an
+        # inheritable OWNER RIGHTS entry limits every owner there to reading the list (lasting, once per folder): a
+        # later locked turn of another turtle cannot re-open a file the account made here (review r3 D1). The
+        # person's own access comes from their explicit entries, not from owning.
+        # (fail closed: a folder whose list Turtle cannot extend is not given to the account; the turn does not start)
+        if self._wj.add_ace(p, OWNER_RIGHTS, "RC", inherit=True):
+            _note("owner_rights", p, True)
+        self._wj.grant(p, self.sid, "M")
 
     def grant(self, path, rights: str = "M") -> None:
         """A lasting grant (the kit: read and run Turtle's own programs). The person owns these, so no admin.

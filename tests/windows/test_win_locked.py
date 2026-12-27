@@ -298,6 +298,49 @@ class Locked(unittest.TestCase):
         d = json.loads(j.read_text(encoding="utf-8")) if j.is_file() else {}
         self.assertNotIn(str(work), d.get("granted") or [])
 
+    def test_2f_a_file_made_for_one_turtle_stays_closed_to_the_next(self):
+        """Review r3 D1: the account owns what it creates, and an owner may rewrite a file's access list. A locked
+        turn on turtle A writes a file; after it, a locked turn on turtle B can neither read that file by its full path
+        nor give itself access to it (the OWNER RIGHTS entry limits owners there to reading the list)."""
+        a, b = self.d / "turtleA", self.d / "turtleB"
+        a.mkdir()
+        b.mkdir()
+        secret = a / "made-by-task.txt"
+        env = {"SYSTEMROOT": os.environ.get("SYSTEMROOT", r"C:\Windows"), "PATH": os.environ.get("PATH", ""),
+               "TEMP": str(b), "TMP": str(b)}
+        L1 = self.wl.Locked()
+        try:
+            L1.grant_for_turn(a)
+            L1.grant(Path(sys.executable).parent, "RX")
+            p = L1.spawn([sys.executable, "-I", "-S", "-c", "open(__import__('sys').argv[1], 'w').write('A data')",
+                          str(secret)], cwd=str(a), env=env)
+            self.assertEqual(p.wait(120), 0)
+        finally:
+            L1.close()
+        self.assertEqual(secret.read_text(), "A data")
+        out = b / "out.json"
+        code = ("import json, subprocess, sys\n"
+                "r = {}\n"
+                "try: open(sys.argv[1]).read(); r['read'] = 'READ'\n"
+                "except OSError as e: r['read'] = 'refused %s' % e.errno\n"
+                "x = subprocess.run(['icacls', sys.argv[1], '/grant', '*' + sys.argv[3] + ':F'], capture_output=True)\n"
+                "r['regrant_rc'] = x.returncode\n"
+                "try: open(sys.argv[1]).read(); r['read_after'] = 'READ'\n"
+                "except OSError as e: r['read_after'] = 'refused %s' % e.errno\n"
+                "json.dump(r, open(sys.argv[2], 'w'))")
+        L2 = self.wl.Locked()
+        try:
+            L2.grant_for_turn(b)
+            p = L2.spawn([sys.executable, "-I", "-S", "-c", code, str(secret), str(out), L2.sid], cwd=str(b), env=env)
+            self.assertEqual(p.wait(120), 0)
+        finally:
+            L2.close()
+        r = json.loads(out.read_text())
+        print("\nturtle B's task on A's file: " + json.dumps(r), file=sys.stderr)
+        self.assertTrue(r["read"].startswith("refused"), r)
+        self.assertNotEqual(r["regrant_rc"], 0, r)
+        self.assertTrue(r["read_after"].startswith("refused"), r)
+
     def test_3_remove(self):
         f = self.wl.forget_entries()                       # the person's side first (2c left attributes entries)
         self.assertTrue(f["ok"], f)
@@ -305,8 +348,10 @@ class Locked(unittest.TestCase):
         seen = getattr(type(self), "seen_changed", [])
         self.assertTrue(seen, "2c changed no folder above (nothing to forget was measured)")
         for a in seen:
-            sddl = winjail._dacl_sddl(a)[0].upper()
-            self.assertNotIn(f"(A;;{self.wl.READ_ATTRIBUTES};;;{f['sid']})".upper(), sddl, a)
+            self.assertEqual(self.wl._explicit_for(winjail, a, f["sid"]), [], a)     # nothing of the account's left
+        for a in (self.d / "turtleA", self.d / "turtleB"):
+            self.assertEqual(self.wl._explicit_for(winjail, str(a), "OW"), [], a)
+            self.assertEqual(self.wl._explicit_for(winjail, str(a), f["sid"]), [], a)
         r = self.wl.remove()
         self.assertTrue(r["ok"], r)
         self.assertIsNone(self.wl.account_sid())

@@ -4,8 +4,7 @@ namespace TurtleCore;
 
 /// Safety with its actions (Mac SafetyViews.swift's AppModel part + SafeModeSection). W6b-2b unit: Safety.
 /// The place reads the whole safety object (`turtle immune app-state`) when it opens, every 30 s while it shows, and
-/// after every action; the actions are the Mac's commands. Windows refuses "Stop using your browser" in this beta
-/// (SafetyWindows.Refused): it says so and runs nothing.
+/// after every action; the actions are the Mac's commands (none is refused on Windows: SafetyWindows.Refused).
 public sealed partial class AppModel
 {
     readonly DateTimeOffset safetyAppStarted = DateTimeOffset.UtcNow;
