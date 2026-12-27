@@ -252,6 +252,10 @@ final class AppModel: ObservableObject {
     @Published var routerWaiting = 0
     @Published var ownBrowser: OwnBrowserState?          // 0.2 B: the person's Chrome (indicator, asks, activity)
     @Published var ownBrowserNote: String?
+    @Published var one: OneState?                    // Turtle x One: the connection to One for Mac (OneViews.swift)
+    @Published var oneNote: String?
+    @Published var onePairing: OneCode?              // the code shown while the person types it in One
+    var onePairTask: Task<Void, Never>?
     // 0.2 M4: Turtle's safety checks (SafetyViews.swift; the rules are TurtleCore Safety.swift)
     /// the Turtle window shows the Safety place instead of Now / Loops / Artifacts
     @Published var safetyShown = false
@@ -505,9 +509,11 @@ final class AppModel: ObservableObject {
         if routerActive || meshTick % 12 == 3 { Task { await self.readRouter() } }
         // own browser (0.2 B, opt-in): every tick while it is on, so the indicator, Stop and asks stay current
         let ownBrowserOn = capabilities?.first(where: { $0.id == "own_browser" })?.on == true
-        if ownBrowserOn || ownBrowser != nil || meshTick % 12 == 5 {
+        if ownBrowserOn || ownBrowser != nil || one?.paired == true || meshTick % 12 == 5 {
             Task { await self.readOwnBrowser() }
         }
+        // Turtle x One: every tick while connected (hands the key to a restarted Turtle), about once a minute otherwise
+        if one?.paired == true || meshTick % 12 == 9 { Task { await self.readOne() } }
         // an engine problem: look once per problem for Unsloth Studio's server (offered as a fix)
         if let i = Presenter.engineIssue(s) {
             if i.line != unslothCheckedFor {
@@ -1404,12 +1410,17 @@ final class AppModel: ObservableObject {
         guard !preview else { return }
         let r = await toolkit.run(OwnBrowser.stateArgs, timeout: 30)
         let s = r.ok ? OwnBrowserState.decode(Data(r.out.utf8)) : nil
-        if s != ownBrowser { ownBrowser = (s?.enabled == true) ? s : nil }
+        // shown while the browser is on, and whenever something waits for an answer (One's asks come here too)
+        let keep = s?.enabled == true || !(s?.asks ?? []).isEmpty || !(s?.batches ?? []).isEmpty
+        if s != ownBrowser { ownBrowser = keep ? s : nil }
     }
 
     func answerOwnBrowser(_ id: String, _ choice: String) async {
         guard !preview else { return }
-        let r = await toolkit.run(OwnBrowser.answerArgs(id, choice), timeout: 30)
+        // a yes that reaches One carries the approval key (this app's Keychain item), on stdin only
+        let app = one?.paired == true ? KeyStore.get(OneLink.appAccount, service: KeyStore.oneService) : nil
+        let input = OneLink.answerInput(app: app)
+        let r = await toolkit.run(OneLink.answerArgs(id, choice, withKey: input != nil), timeout: 30, input: input)
         ownBrowserNote = r.ok ? nil : "That answer didn't reach \(turtleName): \(r.message)"
         await readOwnBrowser()
     }

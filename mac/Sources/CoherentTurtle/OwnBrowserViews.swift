@@ -20,7 +20,7 @@ struct OwnBrowserBar: View {
                     }
                 } else if let line = OwnBrowser.drivingLine(s, turtle: m.turtleName)
                             ?? OwnBrowser.batchLines(s).first
-                            ?? ((s.asks ?? []).isEmpty ? nil : "\(m.turtleName) is waiting for your answer about your Chrome") {
+                            ?? OwnBrowser.waitingLine(s, turtle: m.turtleName) {
                     HStack(spacing: 8) {
                         Image(systemName: "globe").foregroundColor(.green)
                         Text(line).font(.callout)
@@ -31,7 +31,7 @@ struct OwnBrowserBar: View {
                     .accessibilityElement(children: .combine)
                 }
                 if s.stopped != true {
-                    ForEach(OwnBrowser.batchLines(s), id: \.self) { l in
+                    ForEach(OwnBrowser.batchLines(s) + OneLink.batchLines(m.one), id: \.self) { l in
                         Text(l).font(.caption).foregroundColor(.secondary)
                     }
                 }
@@ -63,7 +63,10 @@ struct OwnBrowserAskCard: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             HStack(spacing: 8) {
-                if ask.kind == "batch" {
+                if ask.kind == "one" {
+                    Button("Yes, this change") { Task { await m.answerOwnBrowser(ask.id, "yes") } }
+                    Button("No") { Task { await m.answerOwnBrowser(ask.id, "no") } }
+                } else if ask.kind == "batch" {
                     Button("Approve the whole batch") { Task { await m.answerOwnBrowser(ask.id, "yes") } }
                     Button("No") { Task { await m.answerOwnBrowser(ask.id, "no") } }
                 } else if ask.kind == "site" {
@@ -80,6 +83,8 @@ struct OwnBrowserAskCard: View {
             if more {
                 Text(ask.kind == "site"
                      ? "Turtle opens pages only in its own Turtle tab group in your Chrome, signed in as you. It asks once per site; you can change your answer later in Settings."
+                     : ask.kind == "one"
+                     ? "Turtle reads in One without asking. A change it makes there waits for your yes; this yes covers exactly the change shown, once, and One records it as made by Turtle."
                      : ask.kind == "batch"
                      ? "One yes covers the whole job: sending, posting, submitting, deleting and cancelling on the sites shown, up to the number shown; other buttons there run without asking and are not counted. Paying, passwords, signing out and uploads still ask unless the card says otherwise. Every step is logged (Settings > Use your own browser > Recent activity). The approval belongs to this job (its later sessions continue it) and lasts until its counted actions are used up, you press Stop, or 24 hours pass."
                      : "Paying, sending, posting, deleting, account settings, passwords and codes always wait for your yes, and each yes is used once. The page was \(ask.url ?? "-").")

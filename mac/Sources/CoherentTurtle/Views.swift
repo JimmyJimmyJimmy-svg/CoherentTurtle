@@ -1304,6 +1304,7 @@ struct SettingsView: View {
             .id("settings-safety")
             FoldersSection()
             CapabilitiesSection()
+            OneSection()
             AppsSection()
             MeshSection()
             ProjectsSection()

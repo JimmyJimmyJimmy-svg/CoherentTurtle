@@ -1389,6 +1389,7 @@ struct AccessSettings: View {
         Form {
             FoldersSection()
             CapabilitiesSection()
+            OneSection()
             AppsSection()
         }
         .formStyle(.grouped)
