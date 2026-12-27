@@ -1259,6 +1259,23 @@ struct SettingsView: View {
     @State private var picker: PickerMode?
 
     var body: some View {
+        // 0.2.2: Open in the Turtle window's safety line (or a notice) lands on the section it is about
+        ScrollViewReader { proxy in
+            settingsForm
+                .onAppear { focus(proxy) }
+                .onChangeOf(m.settingsFocus) { _ in focus(proxy) }
+        }
+    }
+
+    func focus(_ proxy: ScrollViewProxy) {
+        guard let f = m.settingsFocus else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+            withAnimation { proxy.scrollTo(f, anchor: .top) }
+            m.settingsFocus = nil
+        }
+    }
+
+    var settingsForm: some View {
         Form {
             Section("Name") {
                 let typed = m.nameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1280,9 +1297,11 @@ struct SettingsView: View {
             Section("Snapshots") {
                 SnapshotsView(embedded: true).uiProbe("settings-snapshots") {}
             }
+            .id("settings-snapshots")
             Section("Safety") {
                 SafetyView(embedded: true).uiProbe("settings-safety") {}
             }
+            .id("settings-safety")
             FoldersSection()
             CapabilitiesSection()
             AppsSection()

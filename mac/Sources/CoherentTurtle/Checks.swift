@@ -310,14 +310,19 @@ enum Checks {
         } else {
             rec("Settings: Set Password... opens the password sheet", false, "control \(setP != nil), on \(setP?.enabled ?? false)")
         }
-        // 0.2.2: Snapshots and Safety are sections of Settings, right under Password (one Set Password... only)
-        let snapS = UIProbe.find("settings-snapshots", in: sw).first, safeS = UIProbe.find("settings-safety", in: sw).first
-        let below = snapS != nil && safeS != nil && setP != nil && setP!.frame.minY > snapS!.frame.maxY
-            && snapS!.frame.minY > safeS!.frame.maxY && (folders == nil || safeS!.frame.minY > folders!.frame.maxY)
-        rec("Settings: Snapshots then Safety, under Password and above Folders", below
-            && UIProbe.find("set-password", in: sw).count == 1,
-            "Snapshots y \(snapS.map { Int($0.frame.midY) } ?? -1), Safety y \(safeS.map { Int($0.frame.midY) } ?? -1), "
+        // 0.2.2: Snapshots and Safety are sections of Settings, right under Password (one Set Password... only);
+        // Safety is further down: Open (settingsFocus) scrolls Settings to it
+        let snapS = UIProbe.find("settings-snapshots", in: sw).first
+        let snapBelow = snapS != nil && setP != nil && setP!.frame.minY > snapS!.frame.maxY
+        let onePassword = UIProbe.find("set-password", in: sw).count == 1
+        rec("Settings: Snapshots right under Password, one Set Password", snapBelow && onePassword,
+            "Snapshots y \(snapS.map { Int($0.frame.midY) } ?? -1), Set Password y \(setP.map { Int($0.frame.midY) } ?? -1), "
             + "Set Password count \(UIProbe.find("set-password", in: sw).count)")
+        sm.settingsFocus = "settings-safety"
+        await settle(2)
+        let safeS = UIProbe.find("settings-safety", in: sw)
+        rec("Settings: Safety is a section there, reached by Open", safeS.count == 1 && sm.settingsFocus == nil,
+            "Safety \(safeS.count), focus cleared \(sm.settingsFocus == nil)")
         // the window's one safety line opens Settings
         var at = st
         at.safety = SafetySamples.safety(late: false, alerts: true)

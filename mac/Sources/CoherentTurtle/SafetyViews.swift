@@ -18,6 +18,7 @@ extension AppModel {
     /// Settings; the Turtle window only shows a line when something needs the person).
     func showSafety() {
         safetyShown = false
+        settingsFocus = "settings-safety"
         windows.showSettings()
     }
 
@@ -126,50 +127,6 @@ extension SafetyRules.Tone {
     }
 }
 
-/// The shield in the Turtle window's header: opens the Safety place; a count of open alerts (red with a critical one).
-struct SafetyShield: View {
-    @EnvironmentObject var m: AppModel
-
-    var badge: (count: Int, critical: Bool)? { SafetyRules.badge(m.state?.safety) }
-    var stopped: Bool { m.safetyHealth == .late || m.safetyHealth == .unreadable }
-
-    var body: some View {
-        Button { toggle() } label: {
-            HStack(spacing: 3) {
-                Image(systemName: badge != nil || stopped ? "exclamationmark.shield" : "checkmark.shield")
-                    .foregroundColor(tint)
-                Text("Safety")
-                if let b = badge {
-                    Text("\(b.count)")
-                        .font(.caption2.weight(.bold))
-                        .foregroundColor(.white)
-                        .padding(.horizontal, 5).padding(.vertical, 1)
-                        .background(Capsule().fill(b.critical ? Color.red : Color.orange))
-                }
-            }
-        }
-        .buttonStyle(.bordered)
-        .help(m.safetyShown ? "Back to \(m.turtleName)" : "Safety")
-        .uiProbe("safety") { toggle() }
-        .accessibilityLabel(spoken)
-    }
-
-    func toggle() {
-        m.safetyShown.toggle()
-        if m.safetyShown { m.snapshotsShown = false }     // one place at a time (0.2 M5)
-    }
-
-    var tint: Color {
-        if badge?.critical == true || stopped { return .red }
-        return badge != nil ? .orange : .secondary
-    }
-
-    var spoken: String {
-        guard let b = badge else { return "Safety" }
-        return b.count == 1 ? "Safety, 1 alert" : "Safety, \(b.count) alerts"
-    }
-}
-
 /// The Turtle window's only safety line (0.2.2): shown when the checks stopped (with Run Checks Now) or found something
 /// (one sentence + Open, which shows Settings > Safety); nothing at all when all is fine.
 struct SafetyAlertLine: View {
@@ -177,23 +134,28 @@ struct SafetyAlertLine: View {
 
     var body: some View {
         let h = m.safetyHealth
-        if h == .late || h == .unreadable {
-            SafetyStoppedBanner(compact: true)
-        } else if let b = SafetyRules.badge(m.state?.safety) {
-            HStack(spacing: 8) {
-                Image(systemName: "exclamationmark.shield").foregroundColor(b.critical ? .red : .orange)
-                Text(verbatim: line(b.count)).font(.callout).lineLimit(2).fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 4)
-                Button("Open") { m.showSafety() }
-                    .controlSize(.small)
-                    .uiProbe("safety-alert-open") { m.showSafety() }
+        VStack(alignment: .leading, spacing: 6) {
+            if h == .late || h == .unreadable { SafetyStoppedBanner(compact: true) }      // with Run Checks Now
+            if let b = SafetyRules.badge(m.state?.safety) {
+                HStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.shield").foregroundColor(b.critical ? .red : .orange)
+                        .accessibilityHidden(true)
+                    Text(verbatim: line(b.count)).font(.callout).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 4)
+                    Button("Open") { m.showSafety() }
+                        .controlSize(.small)
+                        .accessibilityLabel("Open Safety in Settings")
+                        .uiProbe("safety-alert-open") { m.showSafety() }
+                }
+                .help("Settings > Safety: every alert and what you can do about it")
             }
-            .help("Settings > Safety: every alert and what you can do about it")
         }
     }
 
     func line(_ n: Int) -> String {
-        let first = (m.state?.safety?.alerts.first?.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let alerts = m.state?.safety?.alerts ?? []
+        let pick = alerts.first(where: { $0.severity == "critical" }) ?? alerts.first     // the most serious one
+        let first = (pick?.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let head = n == 1 ? "Safety alert" : "\(n) safety alerts"
         return first.isEmpty ? head + "." : head + ": " + first
     }
@@ -249,16 +211,11 @@ struct SafetyView: View {
             top
             SafetyStoppedBanner()
             note
-            ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    alertList
-                    SafeModeSection()
-                    changes
-                    unasked
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
+            if embedded {
+                inner                                    // Settings scrolls (no scroll area inside a scroll area)
+            } else {
+                ScrollView { inner }.frame(minHeight: min(scrollHeight, 460), maxHeight: 460)
             }
-            .frame(minHeight: min(scrollHeight, 460), maxHeight: 460)
         }
         .alert(SafetyRules.putBackTitle(), isPresented: Binding(get: { putBackAsk != nil },
                                                                      set: { if !$0 { putBackAsk = nil } }),
@@ -268,6 +225,16 @@ struct SafetyView: View {
         } message: { _ in
             Text(SafetyRules.putBackMessage)
         }
+    }
+
+    var inner: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            alertList
+            SafeModeSection()
+            changes
+            unasked
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     /// Roughly what the list needs, so the window is not drawn with an empty scroll area.

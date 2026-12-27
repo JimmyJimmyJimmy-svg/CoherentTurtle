@@ -16,7 +16,14 @@ extension AppModel {
         dnaHighlight = highlight
         safetyShown = false
         snapshotsShown = false
+        settingsFocus = "settings-snapshots"
         windows.showSettings()            // 0.2.2: Snapshots lives in Settings
+        if highlight != nil {             // the pointed-at row stays marked for a little while
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 8_000_000_000)
+                if dnaHighlight == highlight { dnaHighlight = nil }
+            }
+        }
     }
 
     func dnaSay(_ note: String?, error: Bool = false) {
@@ -231,28 +238,6 @@ extension AppModel {
 }
 
 /// The clock in the Turtle window's header: opens Snapshots.
-struct SnapshotsButton: View {
-    @EnvironmentObject var m: AppModel
-
-    var body: some View {
-        Button { toggle() } label: {
-            HStack(spacing: 3) {
-                Image(systemName: "clock.arrow.circlepath").foregroundColor(.secondary)
-                Text(DNAWords.title)
-            }
-        }
-        .buttonStyle(.bordered)
-        .help(m.snapshotsShown ? "Back to \(m.turtleName)" : "Snapshots and the password")
-        .uiProbe("snapshots") { toggle() }
-        .accessibilityLabel(DNAWords.title)
-    }
-
-    func toggle() {
-        if m.snapshotsShown && !m.safetyShown { m.snapshotsShown = false } else { m.showSnapshots() }
-    }
-}
-
-/// The window's banner after a move: this turtle's connections are off here; "It did not move..." undoes that.
 struct MovedBanner: View {
     @EnvironmentObject var m: AppModel
     @State var undoShown = false
@@ -411,18 +396,14 @@ struct SnapshotsView: View {
         VStack(alignment: .leading, spacing: 10) {
             top
             note
-            ScrollViewReader { proxy in
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 14) {
-                        heldSection
-                        list
-                        if !embedded { passwordSection }
-                        otherMacSection
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
+            if embedded {
+                inner                                    // Settings scrolls (no scroll area inside a scroll area)
+            } else {
+                ScrollViewReader { proxy in
+                    ScrollView { inner }
+                        .frame(minHeight: min(scrollHeight, 460), maxHeight: 460)
+                        .onAppear { if let h = m.dnaHighlight { proxy.scrollTo(h, anchor: .center) } }
                 }
-                .frame(minHeight: min(scrollHeight, 460), maxHeight: 460)
-                .onAppear { if let h = m.dnaHighlight { proxy.scrollTo(h, anchor: .center) } }
             }
         }
         .alert(ask?.title ?? "", isPresented: Binding(get: { ask != nil }, set: { if !$0 { ask = nil } }),
@@ -453,6 +434,16 @@ struct SnapshotsView: View {
                 m.dnaPendingCode = nil
             }
         }
+    }
+
+    var inner: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            heldSection
+            list
+            if !embedded { passwordSection }
+            otherMacSection
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     /// Roughly what the list needs, so the window is not drawn with an empty scroll area.
@@ -682,8 +673,8 @@ struct PasswordControls: View {
     }
 }
 
-/// Settings > Password (under Name): PasswordControls with its own sheet host (Settings is an ordinary window), and
-/// a way to Snapshots, where the password is used.
+/// Settings > Password (under Name): PasswordControls with its own sheet host (Settings is an ordinary window);
+/// Snapshots, where the password is used, is the next section.
 struct PasswordSettingsSection: View {
     @EnvironmentObject var m: AppModel
     @State var sheet: SnapshotSheet?
@@ -691,9 +682,6 @@ struct PasswordSettingsSection: View {
     var body: some View {
         Section("Password") {
             PasswordControls { sheet = .secret($0) }
-            Button("Open Snapshots") { m.windows.showPanel(snapshots: true) }
-                .buttonStyle(.link).font(.caption)
-                .help("The password locks snapshots and copies for another Mac")
         }
         .sheet(item: $sheet) { s in
             if case .secret(let p) = s {
