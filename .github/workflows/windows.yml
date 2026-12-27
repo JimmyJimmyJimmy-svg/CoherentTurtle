@@ -137,15 +137,20 @@ jobs:
 
   # W6: the Windows app (WinUI 3) and its UI check. TurtleCore's tests (incl. the parity cases shared with the Mac
   # app) and the app build gate the job; the UI check drives the real app through UI Automation with a sample state.
+  # W9-lite: after the UI check the same job assembles the tester's install folder (artifact windows-test-build; plan
+  # section 3 W9, owner order 2026-12-26): published app + toolkit exported from this commit + pinned
+  # programs, every file traced (provenance gate), then zipped, unzipped, installed, run and uninstalled on this runner.
+  # Nothing is published: the box makes the tester zip from this artifact (win/tools/make_test_zip.py).
   app:
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 90
     defaults:
       run:
         shell: pwsh
     env:
       DOTNET_CLI_TELEMETRY_OPTOUT: "1"
       DOTNET_NOLOGO: "1"
+      TEST_BUILD_LABEL: win-test.1     # the test build's name: <app version>-win-test.N (win/tools/make_package.py)
     steps:
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@v4
@@ -207,6 +212,111 @@ jobs:
           name: windows-w6-ui-check
           path: ${{ runner.temp }}/ui
           if-no-files-found: warn
+
+      - name: Test build - assemble the install folder (published app + toolkit + pinned programs; no engine, no model)
+        env:
+          PYTHONUTF8: "1"
+        run: |
+          python -B win/tools/make_package.py --app "$env:RUNNER_TEMP/app" --repo "$PWD" --out "$env:RUNNER_TEMP/pkg" --label $env:TEST_BUILD_LABEL --fetch | Tee-Object -FilePath "$env:RUNNER_TEMP/pkg-summary.json"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          "PKG_PY=$env:RUNNER_TEMP\pkg\kit\.tools\python\python.exe" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "### W9 test build" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          '```json' | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          Get-Content "$env:RUNNER_TEMP/pkg-summary.json" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          '```' | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+
+      # every file of the install folder traced to this commit, a pinned upstream archive (sha256/sha512 lock) or a
+      # restored NuGet package / SDK pack (win/package/provenance.json); an untraced or changed file fails the job
+      - name: Test build - provenance gate (every file traced)
+        env:
+          PYTHONUTF8: "1"
+        run: |
+          $ng = ((dotnet nuget locals global-packages --list) -replace '^global-packages:\s*', '').Trim()
+          $dr = Split-Path -Parent (Get-Command dotnet).Source
+          python -B win/tools/package_provenance.py "$env:RUNNER_TEMP/pkg" --repo "$PWD" --publish "$env:RUNNER_TEMP/app" --nuget "$ng" --dotnet-root "$dr" --report "$env:RUNNER_TEMP/pkg-provenance/provenance.json"
+          $code = $LASTEXITCODE
+          (Get-Content "$env:RUNNER_TEMP/pkg-provenance/provenance.json" -Raw | ConvertFrom-Json).problems.Count | ForEach-Object { "provenance problems: $_" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8 }
+          exit $code
+
+      - name: Test build - setup and package tests (decisions + this runner's registry, saved keys, processes)
+        env:
+          PYTHONUTF8: "1"
+        run: |
+          & $env:PKG_PY -B win/tools/test_package.py
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      # as a tester does it: the zip the box would make, unzipped, "Install Coherent Turtle", the installed toolkit and
+      # app start, then "Uninstall Coherent Turtle" removes the app, its sign-in start, its saved keys, the Start menu
+      # folder and the install folder, stops what ran from it, and keeps the Turtle folder (unattended = keep)
+      - name: Test build - zip, unzip, install, run, uninstall on this runner
+        env:
+          PYTHONUTF8: "1"
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python -B win/tools/make_test_zip.py --package-dir "$env:RUNNER_TEMP/pkg" --out "$env:RUNNER_TEMP/zip"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          $zip = Get-ChildItem "$env:RUNNER_TEMP/zip/*.zip" | Select-Object -First 1
+          "zip: $($zip.Name) $([math]::Round($zip.Length / 1MB)) MB" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          Expand-Archive -LiteralPath $zip.FullName -DestinationPath "$env:RUNNER_TEMP/unzipped"
+          # what the app and a tester leave behind: start at sign-in, saved keys (and someone else's key), a Turtle folder
+          $run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+          Set-ItemProperty -Path $run -Name 'Coherent Turtle' -Value '"C:\x\CoherentTurtle.exe" --background'
+          & $env:PKG_PY -B -c "import sys; sys.path.insert(0, r'$env:RUNNER_TEMP\pkg\kit\lib\win'); import winsecret; winsecret.cred_put('Coherent Turtle w9b-e2e', b'bait'); winsecret.cred_put('Coherent Turtle router/w9b-e2e', b'bait')"
+          cmdkey /generic:"Other app w9b-e2e" /user:someone /pass:keep-me | Out-Null
+          $org = "$env:RUNNER_TEMP/MyTurtle"; New-Item -ItemType Directory -Force $org | Out-Null; Set-Content "$org/my-work.txt" 'keep'
+          New-Item -ItemType Directory -Force "$env:LOCALAPPDATA/Coherent Turtle" | Out-Null
+          @{ organismPath = $org; createdByApp = $true } | ConvertTo-Json | Set-Content "$env:LOCALAPPDATA/Coherent Turtle/app.json"
+
+          & "$env:RUNNER_TEMP/unzipped/Install Coherent Turtle.cmd" --yes --no-start
+          if ($LASTEXITCODE -ne 0) { Write-Error "install failed ($LASTEXITCODE)" }
+          $inst = Join-Path $env:LOCALAPPDATA 'Programs\Coherent Turtle'
+          $menu = Join-Path ([Environment]::GetFolderPath('Programs')) 'Coherent Turtle'
+          foreach ($f in 'CoherentTurtle.exe', 'kit\bin\organism.py', 'Uninstall Coherent Turtle.cmd', 'PACKAGE.json') { if (-not (Test-Path (Join-Path $inst $f))) { Write-Error "installed copy has no $f" } }
+          $links = (Get-ChildItem $menu -Filter *.lnk).Name | Sort-Object
+          "Start menu: $($links -join ', ')"
+          if ($links.Count -ne 4) { Write-Error "expected 4 Start menu entries, found $($links.Count)" }
+          # the installed toolkit runs from its new place, and so does the app
+          & "$inst\kit\.tools\python\python.exe" -B "$inst\kit\bin\organism.py" machine report
+          if ($LASTEXITCODE -ne 0) { Write-Error "organism machine report failed from the installed copy" }
+          $app = Start-Process -FilePath "$inst\CoherentTurtle.exe" -ArgumentList '--sample', "$PWD\win\UiCheck\sample_state.json", '--record', "$env:RUNNER_TEMP\installed-app.jsonl" -PassThru
+          Start-Sleep 8
+          if ($app.HasExited) { Write-Error "the installed app ended at start (code $($app.ExitCode))" }
+          # something still running from the install folder (the uninstaller must stop it)
+          $sleeper = Start-Process -FilePath "$inst\kit\.tools\python\python.exe" -ArgumentList '-c', '"import time; time.sleep(600)"' -PassThru -WindowStyle Hidden
+
+          & "$inst\Uninstall Coherent Turtle.cmd" --yes
+          Start-Sleep 3
+          $bad = @()
+          if (Test-Path $inst) { $bad += "install folder still there: $((Get-ChildItem -Recurse $inst | Select-Object -First 5).FullName -join '; ')" }
+          if (Test-Path $menu) { $bad += 'Start menu folder still there' }
+          if ((Get-ItemProperty $run).PSObject.Properties.Name -contains 'Coherent Turtle') { $bad += 'start-at-sign-in value still there' }
+          if (Get-Process -Id $app.Id -ErrorAction SilentlyContinue) { $bad += 'the app still runs' }
+          if (Get-Process -Id $sleeper.Id -ErrorAction SilentlyContinue) { $bad += 'a program from the install folder still runs' }
+          $creds = cmdkey /list | Out-String
+          if ($creds -match 'Coherent Turtle') { $bad += 'a Coherent Turtle saved key is still there' }
+          if ($creds -notmatch 'Other app w9b-e2e') { $bad += "someone else's saved key was removed" }
+          if (-not (Test-Path "$org/my-work.txt")) { $bad += 'the Turtle folder was touched' }
+          if (Test-Path "$env:LOCALAPPDATA/Coherent Turtle") { $bad += "the app's settings folder is still there" }
+          cmdkey /delete:"Other app w9b-e2e" | Out-Null
+          if ($bad) { $bad | ForEach-Object { Write-Host "FAIL: $_" }; exit 1 }
+          "install + uninstall on the runner: ok" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+
+      - name: Upload test build provenance report
+        if: success() || failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-test-build-provenance
+          path: ${{ runner.temp }}/pkg-provenance
+          if-no-files-found: ignore
+
+      # the tester's install folder: only from a job where every step above passed
+      - name: Upload test build (windows-test-build)
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-test-build
+          path: ${{ runner.temp }}/pkg
+          if-no-files-found: error
+          retention-days: 30
 
   # The shared decisions file (tests/parity/presenter.json) run by the Mac's own tests with Apple's Foundation (the box
   # runs them only with the Linux toolchain). macOS runners are scarce: this runs only when a commit in the push

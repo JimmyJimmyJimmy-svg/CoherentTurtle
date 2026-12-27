@@ -4971,6 +4971,12 @@ def main(argv: list[str]) -> int:
         import app_update
         if app_update.held():     # launchd's restarts during an update start nothing (app_update.py)
             return app_update.wait_out(under_service()) if cmd == "run" else 0
+    if cmd == "uninstall" and os.name == "nt":
+        # Windows (plan W9): no background service exists here; uninstall removes every access entry and label Turtle
+        # added to this person's folders, for every organism on this PC (they share the PRIVATE places' entries). It
+        # needs no organism: the app's "Uninstall Coherent Turtle.cmd" runs exactly `organism turtle uninstall`.
+        _owner_only("turtle uninstall")
+        return _win_uninstall(a)
     root = oc.org_root()
     if cmd == "gate":
         return gate(root, a)
@@ -5330,6 +5336,51 @@ def main(argv: list[str]) -> int:
         return service.main(root, cmd, a)
     oc.die(f"unknown turtle command '{cmd}' (organism turtle --help)", 2)
     return 2
+
+
+def _win_uninstall(a: list[str]) -> int:
+    """`organism turtle uninstall` on Windows (plan W9; lib/win/winundo.py): refuse while Turtle runs (a running loop
+    would keep its own memory of what it closed and could start a task with the private places open again), then
+    remove what Turtle added, from its records and by scanning the PRIVATE places, and say what was removed."""
+    import winturn
+    import winjail as wj
+    import winundo
+    base = slotmod.state_base()
+    busy = []
+    if base.is_dir():
+        for d in base.iterdir():
+            if d.is_dir() and slotmod.flock_held(d / "turtle" / "loop.lock"):
+                busy.append("a Turtle loop")
+    me = os.getpid()
+    for n in proc.pids():
+        if n != me and f"{slotmod.MARK}=".encode() in (proc.environ(n) or b""):
+            busy.append("a Turtle task")
+            break
+    if busy:
+        print(f"turtle: not uninstalled: {' and '.join(dict.fromkeys(busy))} is running. Quit Coherent Turtle (or end "
+              "`organism turtle run`), then run this again.", file=sys.stderr)
+        return 2
+    home = Path(os.environ.get("USERPROFILE") or Path.home())
+    r = winundo.uninstall(base, winturn.private_dirs(home, True), wj.turn_sid, wj.turns_sid())
+    if "--json" in a:
+        print(json.dumps(r, indent=1))
+    else:
+        for c in r["changed"]:
+            what = [f"{len(c['removed'])} access entr{'y' if len(c['removed']) == 1 else 'ies'}"] if c["removed"] else []
+            what += [f"its {c['label']} label"] if c["label"] else []
+            print(f"turtle: removed {' and '.join(what)} from {c['path']}")
+        for c in r["skipped"]:
+            print(f"turtle: left {c['path']} alone: {c['skipped']}")
+        for c in r["left"]:
+            print(f"turtle: {c['path']} has {len(c['entries'])} entr{'y' if len(c['entries']) == 1 else 'ies'} for an id "
+                  "Turtle does not recognise as its own; not changed")
+        for c in r["errors"]:
+            print(f"turtle: could not change {c['path']}: {c['error']}", file=sys.stderr)
+        if r["capped"]:
+            print("turtle: very many folders inside your private places: the deepest were not scanned")
+        print(f"turtle: uninstall done: {len(r['changed'])} folder(s) changed, {r['scanned']} private place(s) and "
+              f"folders in them checked{', ' + str(len(r['errors'])) + ' could not be changed' if r['errors'] else ''}.")
+    return 1 if r["errors"] else 0
 
 
 if __name__ == "__main__":

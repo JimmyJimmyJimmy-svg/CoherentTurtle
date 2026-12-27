@@ -614,10 +614,310 @@ if (ww != null)
 }
 
 // [W6b-2b snapshots] Snapshots + password steps (unit: Snapshots)
+{
+    const string snSentence = "I understand that if I lose this password my turtle cannot be recovered";
+    const string snLater = "Saving a copy for another PC, moving this turtle and bringing a turtle from another PC come in a later Windows test build.";
+    var snHex = new System.Text.RegularExpressions.Regex("[0-9a-f]{32}");
+    // keys, passwords and the typed sentence go on stdin only: never in a recorded command's arguments
+    bool SnNoSecrets() => Commands().All(c => c.All(a => !snHex.IsMatch(a) && !a.Contains("\"dna\"") && !a.Contains("sample-pw")
+                                                         && !a.Contains("I understand")));
+    AutomationElement? SnDialog(string id, string namePrefix) =>
+        tw.FindFirstDescendant(cf => cf.ByAutomationId(id))
+        ?? tw.FindAllDescendants(cf => cf.ByControlType(ControlType.Window)).FirstOrDefault(w => w.Nm().StartsWith(namePrefix, StringComparison.Ordinal));
+    AutomationElement? SnButton(AutomationElement? dlg, string name) =>
+        dlg?.FindFirstDescendant(cf => cf.ByName(name).And(cf.ByControlType(ControlType.Button)));
+    void SnNoDialog(string id, string namePrefix)
+    {
+        for (int k = 0; k < 3 && SnDialog(id, namePrefix) != null; k++) { Keyboard.Type(VirtualKeyShort.ESCAPE); Thread.Sleep(600); }
+    }
+    void SnTypeInto(AutomationElement? field, string text)
+    {
+        if (field == null) return;
+        field.Click(true);
+        Thread.Sleep(250);
+        Type(text);
+    }
+
+    // the place, in this same window, with the sample snapshots
+    ById(tw, "snapshots")?.Click(true);
+    var snPlace = Wait(() => ById(tw, "snapshots-place"), 5);
+    var snRows = new[] { "000004-20261226T143000Z", "000003-20261226T120000Z", "000002-20261225T090000Z", "000001-20261224T080000Z" };
+    bool snListed = snPlace != null && snRows.All(r => Wait(() => ById(tw, "snapshot-" + r), 2) != null);
+    var snLocked = ById(tw, "snapshot-000002-20261225T090000Z");
+    var snDamaged = ById(tw, "snapshot-000001-20261224T080000Z");
+    Rec("Snapshots: the list shows the snapshots; a protected one says so; a damaged one says so and has no Restore",
+        snListed && snLocked.Nm().Contains("Protected with your password") && snDamaged.Nm().Contains("damaged")
+        && ById(tw, "restore-000001-20261224T080000Z") == null && ById(tw, "restore-000003-20261226T120000Z") != null
+        && TurtleWindow(app.Id) != null && ById(tw, "tabs") is null or { IsOffscreen: true },
+        $"place {snPlace != null}, rows {snListed}, locked \"{snLocked.Nm()}\", damaged \"{snDamaged.Nm()}\"");
+    if (snPlace != null) { Thread.Sleep(400); Shot(tw, "snapshots"); }
+
+    // Take a snapshot now: `turtle dna snapshot --keys-stdin` (the keys on stdin, never in the arguments)
+    ById(tw, "snapshot-take")?.Click(true);
+    bool snTook = WaitRan(5, "turtle", "dna", "snapshot", "--keys-stdin");
+    var snSaid = Wait(() => tw.FindFirstDescendant(cf => cf.ByName("Snapshot taken: 48 files.")), 4);
+    Rec("Snapshots: Take a snapshot now runs `turtle dna snapshot --keys-stdin`, keys never in the arguments, and says so",
+        snTook && snSaid != null && SnNoSecrets(), $"recorded {snTook}, said {snSaid != null}, no secrets in args {SnNoSecrets()}");
+
+    // Restore an older snapshot: asked first; the toolkit says it is older; asked again; then --older-ok
+    Thread.Sleep(600);
+    ById(tw, "restore-000003-20261226T120000Z")?.Click(true);
+    var snQ = Wait(() => SnDialog("restore-dialog", "Put your turtle back as it was on"), 5);
+    bool snAskedFirst = snQ != null && !Commands().Any(c => c.Length > 2 && c[1] == "dna" && c[2] == "restore");
+    if (snQ != null) { Thread.Sleep(600); Shot(tw, "snapshot-restore-question"); SnButton(snQ, "Restore")?.Click(true); }
+    bool snRan1 = WaitRan(5, "turtle", "dna", "restore", "000003-20261226T120000Z", "--keys-stdin", "--secret-stdin");
+    var snOlder = Wait(() => SnDialog("older-dialog", "Go back to this older snapshot?"), 6);
+    if (snOlder != null) { Thread.Sleep(600); SnButton(snOlder, "Go Back")?.Click(true); }
+    bool snRan2 = WaitRan(5, "turtle", "dna", "restore", "000003-20261226T120000Z", "--older-ok", "--keys-stdin", "--secret-stdin");
+    var snRestored = Wait(() => tw.FindAllDescendants(cf => cf.ByAutomationId("snapshots-note")).FirstOrDefault(e => e.Nm().StartsWith("Restored. Undo:", StringComparison.Ordinal)), 5);
+    Rec("Snapshots: Restore asks first, then the older-snapshot question, then runs restore with --older-ok and says how to undo",
+        snAskedFirst && snRan1 && snOlder != null && snRan2 && snRestored != null,
+        $"asked first {snAskedFirst}, restore {snRan1}, older question {snOlder != null}, --older-ok {snRan2}, said {snRestored?.Nm()}");
+    SnNoDialog("restore-dialog", "Put your turtle back");
+    SnNoDialog("older-dialog", "Go back to this older snapshot?");
+    Thread.Sleep(1200);
+
+    // the password: the toolkit's warning and sentence first, named fields, Set Password runs `dna password set`
+    var snSet = ById(tw, "password-set");
+    snSet?.Click(true);
+    var snPw = Wait(() => SnDialog("password-dialog", "Protect snapshots with a password"), 5);
+    if (snPw != null) Thread.Sleep(600);
+    var snSentenceBox = snPw?.FindFirstDescendant(cf => cf.ByAutomationId("password-sentence"));
+    var snContinue = SnButton(snPw, "Continue");
+    bool snWarned = snPw?.FindFirstDescendant(cf => cf.ByAutomationId("password-warning")) is { } w0 && w0.Nm().StartsWith("If you lose this password", StringComparison.Ordinal);
+    bool snOffFirst = snContinue is { IsEnabled: false };
+    if (snPw != null) Shot(tw, "password-warning");
+    SnTypeInto(snSentenceBox, snSentence);
+    bool snOn = WaitTrue(() => SnButton(snPw, "Continue")?.IsEnabled == true, 3);
+    SnButton(snPw, "Continue")?.Click(true);
+    var snNew = snPw == null ? null : Wait(() => snPw.FindFirstDescendant(cf => cf.ByAutomationId("password-new")) is { IsOffscreen: false } f ? f : null, 4);
+    var snAgain = snPw?.FindFirstDescendant(cf => cf.ByAutomationId("password-again"));
+    bool snNamed = snSentenceBox?.Nm() == "Type the sentence" && snNew?.Nm() == "New password" && snAgain?.Nm() == "New password again";
+    SnTypeInto(snNew, "sample-pw-1");
+    SnTypeInto(snAgain, "sample-pw-1");
+    if (snPw != null) Shot(tw, "password-fields");
+    WaitTrue(() => SnButton(snPw, "Set Password")?.IsEnabled == true, 3);
+    SnButton(snPw, "Set Password")?.Click(true);
+    bool snSetRan = WaitRan(5, "turtle", "dna", "password", "set", "--keys-stdin", "--secret-stdin");
+    bool snClosed = WaitTrue(() => SnDialog("password-dialog", "Protect snapshots") == null, 5);
+    bool snProtected = WaitTrue(() => ById(tw, "password-state")?.Nm() == "Snapshots are protected with your password.", 4);
+    Rec("Password: the warning and the sentence first (Continue off until it matches), named fields, Set Password runs `dna password set` (secrets on stdin)",
+        snWarned && snOffFirst && snOn && snNamed && snSetRan && snClosed && snProtected && SnNoSecrets(),
+        $"warning {snWarned}, Continue off first {snOffFirst}, on after typing {snOn}, named {snNamed} (\"{snSentenceBox?.Nm()}\", \"{snNew?.Nm()}\", \"{snAgain?.Nm()}\"), "
+        + $"ran {snSetRan}, closed {snClosed}, state {snProtected}, no secrets in args {SnNoSecrets()}");
+    SnNoDialog("password-dialog", "Protect snapshots");
+    Thread.Sleep(1200);
+
+    // Remove asks for the current password (named); Cancel removes nothing
+    ById(tw, "password-remove")?.Click(true);
+    var snRm = Wait(() => SnDialog("password-dialog", "Remove the password"), 5);
+    if (snRm != null) Thread.Sleep(600);
+    var snOld = snRm?.FindFirstDescendant(cf => cf.ByAutomationId("password-old"));
+    SnButton(snRm, "Cancel")?.Click(true);
+    bool snRmClosed = WaitTrue(() => SnDialog("password-dialog", "Remove the password") == null, 4);
+    Rec("Password: Remove asks for the current password; Cancel removes nothing",
+        snRm != null && snOld?.Nm() == "Current password" && snRmClosed && !Ran("turtle", "dna", "password", "remove", "--keys-stdin", "--secret-stdin"),
+        $"dialog {snRm != null}, field \"{snOld?.Nm()}\", closed {snRmClosed}");
+    SnNoDialog("password-dialog", "Remove the password");
+    Thread.Sleep(1200);
+
+    // held back after a move: asked first, then `dna held --put-back`
+    ById(tw, "dna-put-back")?.Click(true);
+    var snHeld = Wait(() => SnDialog("held-dialog", "Put back what was held?"), 5);
+    if (snHeld != null) { Thread.Sleep(600); SnButton(snHeld, "Put Back")?.Click(true); }
+    Rec("Snapshots: Put Them Back asks first, then runs `turtle dna held --put-back`",
+        snHeld != null && WaitRan(5, "turtle", "dna", "held", "--put-back"), $"question {snHeld != null}");
+    SnNoDialog("held-dialog", "Put back what was held?");
+    Thread.Sleep(1200);
+
+    // another PC (W8): the control is there and says in the window that it comes later
+    ById(tw, "dna-save-copy")?.Click(true);
+    var snLaterSaid = Wait(() => tw.FindFirstDescendant(cf => cf.ByName(snLater)) is { IsOffscreen: false } t ? t : null, 4);
+    Rec("Snapshots: Save a copy for another PC says in the window that it comes in a later Windows test build",
+        snLaterSaid != null && ById(tw, "dna-move") != null && ById(tw, "dna-bring") != null, $"said {snLaterSaid != null}");
+
+    ById(tw, "back")?.Click(true);
+    Rec("Snapshots: Back returns to the tabs", WaitTrue(() => ById(tw, "snapshots-place") == null && ById(tw, "tab-now") is { IsOffscreen: false }, 4), "");
+}
 
 // [W6b-2b safety] Safety actions steps (unit: Safety)
+{
+    ById(tw, "safety")?.Click(true);
+    bool sOpen = Wait(() => ById(tw, "safety-place"), 4) != null;
+    // the place reads `turtle immune app-state` (sample: sample_safety) and shows every sample alert with its actions
+    var sfWant = new (string Alert, string[] Buttons)[]
+    {
+        ("a3", new[] { "put-back:Put back the earlier version", "that-was-me:That was me", "dismiss:Dismiss" }),
+        ("a4", new[] { "stop-browser:Stop using your browser", "dismiss:Dismiss" }),
+        ("a1", new[] { "pause:Pause Shelly", "that-was-me:That was me", "dismiss:Dismiss" }),
+        ("a5", new[] { "pause-link:Pause this connection", "dismiss:Dismiss" }),
+        ("a2", new[] { "dismiss:Dismiss" }),
+    };
+    bool sfRead = WaitRan(5, "turtle", "immune", "app-state") && Wait(() => ById(tw, "alert-a5"), 5) != null;
+    var sfMissing = new List<string>();
+    foreach (var (al, bs) in sfWant)
+    {
+        if (ById(tw, "alert-" + al) == null) { sfMissing.Add("card " + al); continue; }
+        foreach (var b in bs)
+        {
+            var (part, label) = (b[..b.IndexOf(':')], b[(b.IndexOf(':') + 1)..]);
+            if (ById(tw, $"alert-{al}-{part}").Nm() != label) sfMissing.Add($"{al}-{part} \"{ById(tw, $"alert-{al}-{part}").Nm()}\"");
+        }
+        // nothing the Mac does not offer: no other button on the card
+        var extra = new[] { "put-back", "pause", "pause-link", "stop-browser", "that-was-me", "dismiss" }
+            .Where(p => !bs.Any(b => b.StartsWith(p + ":", StringComparison.Ordinal)) && Find(tw, $"alert-{al}-{p}") != null);
+        sfMissing.AddRange(extra.Select(p => $"{al} has extra {p}"));
+    }
+    Rec("Safety: opens in this window; each sample alert has its actions by name (the Mac's rules)",
+        sOpen && sfRead && sfMissing.Count == 0, $"place {sOpen}, read {sfRead}; {string.Join(", ", sfMissing)}");
+    Rec("Safety: Dismiss all names how many it dismisses", ById(tw, "safety-dismiss-all").Nm() == "Dismiss all 5 alerts", $"\"{ById(tw, "safety-dismiss-all").Nm()}\"");
+
+    // the Windows sentences, under their heading (the README quotes the same words)
+    var sfWinTexts = Enumerable.Range(0, 7).Select(i => Find(tw, $"safety-windows-{i}").Nm()).ToList();
+    bool sfReg = sfWinTexts.Any(t => t.Contains("environment variables") && t.Contains("setx") && t.Contains("recent-documents"));
+    bool sfOffline = sfWinTexts.Any(t => t.Contains("refused on Windows in this beta") && t.Contains("safe mode"));
+    bool sfLimits = sfWinTexts.Any(t => t.Contains("FAT or exFAT")) && sfWinTexts.Any(t => t.Contains("moved into a private folder"))
+        && sfWinTexts.Any(t => t.Contains("exact path")) && sfWinTexts.Any(t => t.Contains("reach the internet"));
+    Rec("Safety: \"What tasks can reach on Windows\" says the registry, the refused offline turns and the known limits",
+        Find(tw, "safety-windows").Nm() == "What tasks can reach on Windows" && sfReg && sfOffline && sfLimits,
+        $"heading \"{Find(tw, "safety-windows").Nm()}\", registry {sfReg}, offline {sfOffline}, limits {sfLimits}");
+
+    // an action that needs a network-locked turn: off, says it is refused on Windows, runs nothing
+    var sfStop = ById(tw, "alert-a4-stop-browser");
+    var sfWhy = ById(tw, "alert-a4-refused").Nm();
+    Rec("Safety: \"Stop using your browser\" is off and says it is refused on Windows; nothing runs",
+        sfStop is { IsEnabled: false } && sfWhy.StartsWith("Refused on Windows in this beta", StringComparison.Ordinal)
+        && !Commands().Any(c => c.Length > 1 && c[0] == "browser"), $"enabled {sfStop?.IsEnabled}, \"{sfWhy}\"");
+    bool smLine = (ById(tw, "safe-mode-windows").Nm()).Contains("starts no tasks until you clear safe mode");
+    Rec("Safety: In safe mode lists the sample helper and says it starts no tasks on Windows",
+        WaitRan(3, "turtle", "taint", "--json") && ById(tw, "clear-taint-researcher") != null && smLine, $"line {smLine}");
+
+    // Pause runs exactly the Mac's command; the card says so; "Let Shelly work again" runs the Mac's release
+    ById(tw, "alert-a1-pause")?.Click(true);
+    bool sfHeld = WaitRan(5, "turtle", "hold", "root");
+    bool sfSaid = WaitTrue(() => ById(tw, "alert-a1-done").Nm() == "Shelly is paused." && Find(tw, "alert-a1-pause") == null, 5);
+    Rec("Safety: Pause Shelly runs `turtle hold root`; the card says Shelly is paused and keeps only Dismiss", sfHeld && sfSaid, $"ran {sfHeld}, card {sfSaid}");
+    ById(tw, "safety-release")?.Click(true);
+    Rec("Safety: Let Shelly work again runs `turtle release root`", WaitRan(5, "turtle", "release", "root"), "");
+
+    // Put back asks inside the card: Cancel runs nothing, Put Back runs the Mac's put-back and says what it did
+    ById(tw, "alert-a3-put-back")?.Click(true);
+    bool sfAsked = Wait(() => ById(tw, "alert-a3-putback-question"), 4).Nm() == "Put back the earlier version of the changed files?";
+    ById(tw, "alert-a3-putback-cancel")?.Click(true);
+    bool sfNone = WaitTrue(() => Find(tw, "alert-a3-putback-ask") == null, 4) && !Commands().Any(c => c.Length > 2 && c[2] == "put-back");
+    ById(tw, "alert-a3-put-back")?.Click(true);
+    Wait(() => ById(tw, "alert-a3-putback-yes"), 4)?.Click(true);
+    bool sfPb = WaitRan(5, "turtle", "immune", "put-back", "a3", "--json");
+    bool sfPbSaid = WaitTrue(() => ById(tw, "safety-note").Nm() == "Put back: CLAUDE.md.", 5);
+    Rec("Safety: Put back asks in the card; Cancel runs nothing; Put Back runs `turtle immune put-back a3 --json`",
+        sfAsked && sfNone && sfPb && sfPbSaid, $"asked {sfAsked}, cancel ran nothing {sfNone}, ran {sfPb}, said {sfPbSaid}");
+
+    // Dismiss runs the Mac's ack and the card goes; That was me acks as expected
+    ById(tw, "alert-a2-dismiss")?.Click(true);
+    bool sfAck = WaitRan(5, "turtle", "immune", "ack", "a2", "--as", "handled", "--json");
+    Rec("Safety: Dismiss runs `turtle immune ack a2 --as handled --json`; the card goes", sfAck && WaitTrue(() => Find(tw, "alert-a2") == null, 5), $"ran {sfAck}");
+    ById(tw, "alert-a3-that-was-me")?.Click(true);
+    Rec("Safety: That was me runs `turtle immune ack a3 --as expected --json`", WaitRan(5, "turtle", "immune", "ack", "a3", "--as", "expected", "--json"), "");
+    Shot(tw, "safety-actions");
+
+    ById(tw, "back")?.Click(true);
+    Rec("Safety: Back returns to the tabs", WaitTrue(() => ById(tw, "safety-place") == null && ById(tw, "tab-now") is { IsOffscreen: false }, 4), "");
+}
 
 // [W6b-2b settings] Settings + model choice + Advanced steps (unit: Settings)
+// More > Settings... opens its own Settings window: every section by name; Save name runs `turtle set name`; the model
+// picker lists the sample models and Use runs `model use <id>`; the window closes again (it must not block later steps)
+AutomationElement? MenuItem(string id)
+{
+    // a menu item found while the menu is still opening takes the hover but not the click (run 51970570937)
+    var it = Wait(() => desktop.FindFirstDescendant(cf => cf.ByAutomationId(id)), 4);
+    Thread.Sleep(500);
+    return it;
+}
+AutomationElement? SettingsWin() => desktop.FindAllChildren(cf => cf.ByProcessId(app.Id).And(cf.ByControlType(ControlType.Window)))
+    .FirstOrDefault(w => w.Nm() == "Settings" && !w.IsOffscreen);
+ById(tw, "more")?.Click(true);
+MenuItem("more-settings")?.Click(true);
+if (Wait(SettingsWin, 4) == null && desktop.FindFirstDescendant(cf => cf.ByAutomationId("more-settings")) is { IsOffscreen: false } again2)
+    again2.Click(true);
+var sw = Wait(SettingsWin, 6);
+Rec("More > Settings... opens the Settings window", sw != null, sw == null ? Diag(app) : "");
+if (sw != null)
+{
+    var sections = new[] { ("name", "Name"), ("password", "Password"), ("folders", "Folders Shelly can use"), ("model", "Model"),
+                           ("later", "More settings"), ("background", "Background"), ("where", "Where things are"),
+                           ("fresh", "Start Fresh and Remove") };
+    var found = sections.Select(x => (title: x.Item2, el: Wait(() => ById(sw, "settings-section-" + x.Item1), 4))).ToArray();
+    Rec("Settings: every section is there by name (Spending only with a spend line, as on the Mac)",
+        found.All(f => f.el != null && f.el.Nm() == f.title) && ById(sw, "settings-section-spending") == null,
+        string.Join(", ", found.Select(f => $"{f.title}: {(f.el == null ? "missing" : "\"" + f.el.Nm() + "\"")}")));
+    bool later = (ById(sw, "settings-later")?.Nm() ?? "").Contains("come in a later Windows test build", StringComparison.Ordinal);
+    bool machine = (ById(sw, "machine-check")?.Nm() ?? "").StartsWith("This PC: Not yet tested", StringComparison.Ordinal);
+    bool folderRow = Wait(() => ById(sw, "folder-0") is { } f && f.Nm() == "Notes" ? f : null, 4) != null;
+    bool signIn = ById(sw, "start-at-sign-in") is { } ss && ss.Nm() == "Start Shelly when I sign in";
+    Rec("Settings: what comes later is said; this PC's check; the folders; start when I sign in",
+        later && machine && folderRow && signIn && WaitRan(4, "machine", "check", "--json") && Ran("turtle", "folders", "--json"),
+        $"later {later}, machine {machine}, folder row {folderRow}, sign-in switch {signIn}");
+    if (Wait(SettingsWin, 2) is { } swShot) Shot(swShot, "settings");
+
+    // Name: Save runs `turtle set name <x>`; then the sample's name is put back (later steps find "Shelly")
+    void SaveName(string n)
+    {
+        var nb = ById(sw, "settings-name");
+        nb?.Click(true);
+        Keyboard.TypeSimultaneously(VirtualKeyShort.CONTROL, VirtualKeyShort.KEY_A);
+        Keyboard.Type(VirtualKeyShort.DELETE);
+        Type(n);
+        WaitTrue(() => ById(sw, "name-save")?.IsEnabled == true, 3);
+        ById(sw, "name-save")?.Click(true);
+    }
+    SaveName("Shelly Two");
+    bool named = WaitRan(5, "turtle", "set", "name", "Shelly Two");
+    SaveName("Shelly");
+    bool nameBack = WaitRan(5, "turtle", "set", "name", "Shelly");
+    Rec("Settings: Save name runs `turtle set name <name>`", named && nameBack, $"saved {named}, put back {nameBack}");
+
+    // Model: Change... opens the model picker with the sample's models; Use runs `model use <id>` and the picker closes
+    ById(sw, "model-change")?.Click(true);
+    var pk = Wait(() => ById(sw, "model-picker") is { IsOffscreen: false } x ? x : null, 5);
+    var ids = new[] { "qwen3-4b-q4", "gemma3-4b-q4", "qwen3-8b-q4" };
+    var rowsFound = ids.Select(id => (id, el: Wait(() => ById(sw, "model-row-" + id), 3))).ToArray();
+    bool wontHidden = ById(sw, "model-row-llama3-70b-q4") == null && ById(sw, "show-wont-fit") != null;
+    bool inUse = ById(sw, "model-inuse-qwen3-4b-q4") != null;
+    Rec("Model picker: the sample's models (in use, on this PC, to download); models that don't fit only on request",
+        pk != null && rowsFound.All(r => r.el != null) && wontHidden && inUse && Ran("model", "finder", "--json"),
+        $"picker {pk != null}, rows {string.Join(",", rowsFound.Select(r => r.id + (r.el == null ? " missing" : "")))}, "
+        + $"wont-fit hidden {wontHidden}, in use {inUse}");
+    if (pk != null) Shot(sw, "model-picker");
+    ById(sw, "model-use-gemma3-4b-q4")?.Click(true);
+    bool used = WaitRan(5, "model", "use", "gemma3-4b-q4");
+    bool closed = WaitTrue(() => ById(sw, "settings-section-model") is { IsOffscreen: false }, 5);
+    bool shown = WaitTrue(() => ById(sw, "model-in-use")?.Nm() == "Gemma 3 4B", 5);
+    Rec("Model picker: Use runs `model use <id>`; the picker closes and Settings shows the model in use",
+        used && closed && shown, $"ran {used}, back on the form {closed}, in use \"{ById(sw, "model-in-use")?.Nm()}\"");
+    if (ById(sw, "settings-section-model") is not { IsOffscreen: false }) ById(sw, "picker-done")?.Click(true);
+
+    sw.AsWindow().Close();
+    Rec("Settings: closing hides it", WaitTrue(() => SettingsWin() == null, 4), "");
+}
+
+// More > Advanced...: makes a new sign-in code (`serve token revoke` then `create --name win-app --scope owner`) and
+// starts the console; sample mode records the commands and starts no server and no browser
+ById(tw, "more")?.Click(true);
+MenuItem("more-advanced")?.Click(true);
+if (!WaitRan(3, "serve", "token", "revoke", "--name", "win-app")
+    && desktop.FindFirstDescendant(cf => cf.ByAutomationId("more-advanced")) is { IsOffscreen: false } again3)
+    again3.Click(true);
+bool revoked = WaitRan(5, "serve", "token", "revoke", "--name", "win-app");
+bool created = WaitRan(5, "serve", "token", "create", "--name", "win-app", "--scope", "owner");
+bool serve = WaitRan(5, "serve", "--port", "7420");
+bool browser = WaitRan(5, "(app)", "open-browser", "http://127.0.0.1:7420/");
+var advFlash = Wait(() => ById(tw, "flash") is { } f && f.Nm() == "Advanced opened in your browser." ? f : null, 4);
+Rec("More > Advanced... runs the token commands, then the console and the browser (recorded in sample mode)",
+    revoked && created && serve && browser && advFlash != null
+    && Commands().FindIndex(c => c.Length > 2 && c[0] == "serve" && c[2] == "revoke") < Commands().FindIndex(c => c.Length > 2 && c[0] == "serve" && c[2] == "create"),
+    $"revoke {revoked}, create {created}, console {serve}, browser {browser}, flash {advFlash != null}");
+Rec("the app still runs and answers after the Settings steps", !app.HasExited && TurtleWindow(app.Id) != null && ById(tw, "more") != null, Diag(app));
 
 // More: Settings, Advanced, Check for Updates, Quit
 ById(tw, "more")?.Click(true);

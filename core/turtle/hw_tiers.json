@@ -26,7 +26,7 @@
     "arch": "arm64"
    },
    "measured": null,
-   "note": "not planned for 0.2.x (owner decision D4)"
+   "note": "not planned for 0.2.x (owner decision D4): hwcheck.verdict says not_supported before this row is read; the architecture is the real machine's (IsWow64Process2), so an x64 Turtle under emulation lands here"
   },
   {
    "id": "gpu-24plus",

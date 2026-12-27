@@ -258,5 +258,314 @@
    "safe_mode": true,
    "exists": true
   }
- ]
+ ],
+ "sample_snapshots": {
+  "org_id": "sample-turtle",
+  "password": false,
+  "moved": null,
+  "seq": 4,
+  "keys": "app",
+  "keep": 10,
+  "snapshots": [
+   {
+    "id": "000004-20261226T143000Z",
+    "seq": 4,
+    "created_at": "2026-12-26T14:30:00Z",
+    "reason": "manual",
+    "files": 48,
+    "lock": "keychain"
+   },
+   {
+    "id": "000003-20261226T120000Z",
+    "seq": 3,
+    "created_at": "2026-12-26T12:00:00Z",
+    "reason": "auto",
+    "files": 47,
+    "lock": "keychain"
+   },
+   {
+    "id": "000002-20261225T090000Z",
+    "seq": 2,
+    "created_at": "2026-12-25T09:00:00Z",
+    "reason": "auto",
+    "files": 46,
+    "lock": "password"
+   },
+   {
+    "id": "000001-20261224T080000Z",
+    "damaged": true
+   }
+  ],
+  "held": [
+   "tree/.mcp.json",
+   "private/turtle/folders.json"
+  ],
+  "held_urls": [],
+  "held_notes": [],
+  "sentence": "I understand that if I lose this password my turtle cannot be recovered",
+  "warning": "If you lose this password, nobody can open your turtle's snapshots or exports: not you, not us, not anyone. There is no reset and no back door. Your turtle on this Mac keeps working; its saved copies become useless.",
+  "undo_sentence": "This turtle did not move to another Mac"
+ },
+ "sample_safety": {
+  "immune": {
+   "v": 1,
+   "checks": {
+    "last_at": "2026-12-26T11:58:00Z",
+    "late": false,
+    "took_s": 0.8,
+    "period_s": 300
+   },
+   "open_total": 5,
+   "alerts": [
+    {
+     "id": "a3",
+     "at": "2026-12-26T11:50:00Z",
+     "sensor": "dna",
+     "severity": "critical",
+     "text": "A task changed CLAUDE.md, the file that tells Shelly who it is. If you did not ask for this, put the earlier version back.",
+     "action": {
+      "kind": "put_back"
+     },
+     "can_put_back": true
+    },
+    {
+     "id": "a4",
+     "at": "2026-12-26T11:40:00Z",
+     "sensor": "browser",
+     "severity": "critical",
+     "text": "A page in your browser told Shelly to send your files to a website. Say No unless you asked for it.",
+     "action": {
+      "kind": "stop_browser"
+     },
+     "can_put_back": false
+    },
+    {
+     "id": "a1",
+     "at": "2026-12-26T11:30:00Z",
+     "sensor": "unasked",
+     "severity": "elevated",
+     "text": "A helper changed 40 files nobody asked for in the last day.",
+     "action": {
+      "kind": "pause_member",
+      "member": "root"
+     },
+     "can_put_back": false
+    },
+    {
+     "id": "a5",
+     "at": "2026-12-26T11:20:00Z",
+     "sensor": "received",
+     "severity": "elevated",
+     "text": "Another turtle sent 9 items in one minute over one connection. If you do not expect this, pause that connection.",
+     "action": {
+      "kind": "pause_link",
+      "link": "link-7f3a"
+     },
+     "can_put_back": false
+    },
+    {
+     "id": "a2",
+     "at": "2026-12-26T11:10:00Z",
+     "sensor": "grant",
+     "severity": "info",
+     "text": "Shelly was given the folder Documents\\Taxes.",
+     "action": null,
+     "can_put_back": false
+    }
+   ],
+   "changes": [
+    {
+     "at": "2026-12-26T11:50:00Z",
+     "by": "root",
+     "path": "CLAUDE.md",
+     "how": "changed",
+     "where": "organism"
+    },
+    {
+     "at": "2026-12-26T10:00:00Z",
+     "by": "you",
+     "path": "rules/tone.md",
+     "how": "added",
+     "where": "organism"
+    }
+   ],
+   "unasked_day": {
+    "total": 14,
+    "by_member": {
+     "root": 10,
+     "researcher": 4
+    },
+    "alert_at": 12
+   }
+  },
+  "taint": [
+   {
+    "member": "researcher",
+    "reason": "Read an item another turtle sent."
+   }
+  ]
+ },
+ "sample_settings": {
+  "finder": {
+   "machine": {
+    "total_mb": 16384,
+    "budget_mb": 11000
+   },
+   "current": {
+    "id": "qwen3-4b-q4",
+    "name": "Qwen3-4B-Instruct-Q4_K_M.gguf",
+    "badge": {
+     "key": "qwen",
+     "label": "Qwen",
+     "initial": "Q",
+     "tone": 0
+    },
+    "format": "gguf",
+    "quant": "Q4_K_M",
+    "size_gb": 2.5,
+    "context_max": 131072,
+    "fit": {
+     "state": "fits",
+     "context": 32768
+    },
+    "here": true,
+    "in_use": true,
+    "source": "catalog",
+    "experimental": false,
+    "tested": true,
+    "context": 32768
+   },
+   "rows": [
+    {
+     "id": "qwen3-4b-q4",
+     "name": "Qwen3-4B-Instruct-Q4_K_M.gguf",
+     "badge": {
+      "key": "qwen",
+      "label": "Qwen",
+      "initial": "Q",
+      "tone": 0
+     },
+     "format": "gguf",
+     "quant": "Q4_K_M",
+     "size_gb": 2.5,
+     "context_max": 131072,
+     "fit": {
+      "state": "fits",
+      "context": 32768
+     },
+     "here": true,
+     "in_use": true,
+     "source": "catalog",
+     "experimental": false,
+     "tested": true,
+     "context": 32768
+    },
+    {
+     "id": "gemma3-4b-q4",
+     "name": "gemma-3-4b-it-Q4_K_M.gguf",
+     "badge": {
+      "key": "gemma",
+      "label": "Gemma",
+      "initial": "G",
+      "tone": 1
+     },
+     "format": "gguf",
+     "quant": "Q4_K_M",
+     "size_gb": 2.5,
+     "context_max": 131072,
+     "fit": {
+      "state": "fits",
+      "context": 32768
+     },
+     "here": true,
+     "in_use": false,
+     "source": "catalog",
+     "experimental": false,
+     "tested": true
+    },
+    {
+     "id": "qwen3-8b-q4",
+     "name": "Qwen3-8B-Q4_K_M.gguf",
+     "badge": {
+      "key": "qwen",
+      "label": "Qwen",
+      "initial": "Q",
+      "tone": 0
+     },
+     "format": "gguf",
+     "quant": "Q4_K_M",
+     "size_gb": 5.0,
+     "context_max": 131072,
+     "fit": {
+      "state": "tight",
+      "context": 16384
+     },
+     "here": false,
+     "in_use": false,
+     "source": "catalog",
+     "experimental": false,
+     "tested": true
+    },
+    {
+     "id": "llama3-70b-q4",
+     "name": "Llama-3.3-70B-Instruct-Q4_K_M.gguf",
+     "badge": {
+      "key": "llama",
+      "label": "Llama",
+      "initial": "L",
+      "tone": 2
+     },
+     "format": "gguf",
+     "quant": "Q4_K_M",
+     "size_gb": 42.5,
+     "context_max": 131072,
+     "fit": {
+      "state": "wont_fit",
+      "context": null,
+      "why": "needs about 44 GB of memory; this PC has 16 GB"
+     },
+     "here": false,
+     "in_use": false,
+     "source": "catalog",
+     "experimental": false,
+     "tested": true
+    }
+   ],
+   "work_context": 32768
+  },
+  "machine": {
+   "report": "coherent-turtle-machine/1",
+   "ram_mb": 16384,
+   "disk_free_mb": 120000,
+   "result": {
+    "class": "cpu-16",
+    "class_label": "a computer without a usable graphics card, 16 GB memory or more",
+    "engine": "cpu",
+    "gpu": null,
+    "verdict": "not_yet_tested",
+    "say": "Turtle has not yet been measured on a computer without a usable graphics card, 16 GB memory or more. Turtle would use the processor-only engine; how fast and how well it works there is not known yet, so Turtle does not promise it."
+   }
+  },
+  "recommend": {
+   "model": {
+    "id": "qwen3-4b-q4",
+    "name": "Qwen3 4B",
+    "size": 2684354560
+   },
+   "why": "this machine has 16 GB of memory and no GPU (slow)",
+   "fits": true
+  },
+  "folders": {
+   "folders": [
+    {
+     "path": "C:\\Users\\sample\\Documents\\Notes",
+     "label": null,
+     "access": "ok",
+     "checked_by": "turtle",
+     "checking": false
+    }
+   ],
+   "own": "C:\\Users\\sample\\Turtle"
+  }
+ }
 }

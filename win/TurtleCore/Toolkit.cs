@@ -108,8 +108,12 @@ public sealed class Toolkit
     }
 
     /// Run `organism <args>`. Never throws: a program that cannot start is code 127 with the reason in Err.
+    /// `env`: variables for this command only (e.g. SEEDLING_PROGRESS=json). `killTree`: Cancel or the time limit
+    /// stops the command and what it started (a download runs in a child of bin\organism.py on Windows, which has no
+    /// exec); by default only the command stops, so what it started on purpose (a resumed loop) keeps running.
     public Task<CommandResult> Run(IReadOnlyList<string> args, TimeSpan? timeout = null, byte[]? input = null,
-                                   CancellationToken cancel = default, Action<string>? onLine = null)
+                                   CancellationToken cancel = default, Action<string>? onLine = null,
+                                   IReadOnlyDictionary<string, string>? env = null, bool killTree = false)
     {
         if (Sample)
         {
@@ -120,13 +124,14 @@ public sealed class Toolkit
         }
         var (prog, prefix) = Command();
         var cwd = Organism ?? System.Environment.GetFolderPath(System.Environment.SpecialFolder.UserProfile);
-        return Task.Run(() => Exec(prog, prefix.Concat(args).ToList(), Environment(), cwd,
-            timeout ?? TimeSpan.FromSeconds(120), input, cancel, onLine));
+        return Task.Run(() => Exec(prog, prefix.Concat(args).ToList(), Environment(env), cwd,
+            timeout ?? TimeSpan.FromSeconds(120), input, cancel, onLine, killTree));
     }
 
     public static CommandResult Exec(string program, IReadOnlyList<string> args, IReadOnlyDictionary<string, string> env,
                                      string cwd, TimeSpan timeout, byte[]? input = null,
-                                     CancellationToken cancel = default, Action<string>? onLine = null)
+                                     CancellationToken cancel = default, Action<string>? onLine = null,
+                                     bool killTree = false)
     {
         if (input != null && input.Length > InputMax) return new CommandResult(2, "", "the input is too long", false);
         // Windows takes at most 32,767 characters on a command line; past that Process.Start fails with a message
@@ -195,8 +200,8 @@ public sealed class Toolkit
                 {
                     timedOut = !cancel.IsCancellationRequested;
                     // only the command, as the Mac app's terminate(): what it started on purpose (a resumed loop)
-                    // keeps running (review m12)
-                    try { p.Kill(entireProcessTree: false); } catch (Exception) { /* already gone */ }
+                    // keeps running (review m12); a download asks for its whole tree (killTree)
+                    try { p.Kill(entireProcessTree: killTree); } catch (Exception) { /* already gone */ }
                     p.WaitForExit(5000);
                     break;
                 }
@@ -408,4 +413,194 @@ public sealed class Toolkit
     /// A received item is deleted from this PC (`received delete <id> --json`).
     public async Task<(ArtifactReply? Value, string? Error)> DeleteReceived(string id) =>
         DecodeReply<ArtifactReply>(await Run(new[] { "turtle", "received", "delete", id, "--json" }, TimeSpan.FromSeconds(30)));
+    // ---- Settings (AppModel.swift settings part; Access.swift folders)
+
+    public static List<string> FoldersArguments(string? verb = null, string? path = null) => verb switch
+    {
+        null => new() { "turtle", "folders", "--json" },
+        "check" => new() { "turtle", "folders", "check", "--json" },
+        _ => path == null ? new() { "turtle", "folders", verb } : new() { "turtle", "folders", verb, path },
+    };
+    /// add/check ask the background turtle to open the folders (up to ~20 s): 60 s so a slow answer is not cut off.
+    public static readonly TimeSpan FolderCheckTimeout = TimeSpan.FromSeconds(60);
+
+    public async Task<(FolderList? Value, string? Error)> Folders() =>
+        Parsed(await Run(FoldersArguments(), TimeSpan.FromSeconds(30)), FolderList.Parse);
+    public async Task<(FolderList? Value, string? Error)> AddFolder(string path) =>
+        Parsed(await Run(FoldersArguments("add", path), FolderCheckTimeout), FolderList.Parse);
+    public async Task<(FolderList? Value, string? Error)> RemoveFolder(string path) =>
+        Parsed(await Run(FoldersArguments("remove", path), TimeSpan.FromSeconds(30)), FolderList.Parse);
+    public async Task<(FolderList? Value, string? Error)> CheckFolders() =>
+        Parsed(await Run(FoldersArguments("check"), FolderCheckTimeout), FolderList.Parse);
+
+    /// `turtle set name <name>` (`none` = Turtle again).
+    public static List<string> NameArguments(string? clean) => new() { "turtle", "set", "name", clean ?? "none" };
+    /// `turtle set spend_cap_usd <limit>` (empty = no limit).
+    public static List<string> SpendCapArguments(string text)
+    {
+        var v = text.Trim();
+        return new() { "turtle", "set", "spend_cap_usd", v.Length == 0 ? "none" : v };
+    }
+
+    /// The Advanced console's sign-in code: the old one revoked, a new owner code made (its first line).
+    public const string ConsoleTokenName = "win-app";
+    public static readonly string[] ConsoleRevoke = { "serve", "token", "revoke", "--name", ConsoleTokenName };
+    public static readonly string[] ConsoleCreate = { "serve", "token", "create", "--name", ConsoleTokenName, "--scope", "owner" };
+    public const int ConsolePort = 7420;
+    public static string[] ConsoleServe(int port = ConsolePort) =>
+        new[] { "serve", "--port", port.ToString(System.Globalization.CultureInfo.InvariantCulture) };
+
+    /// Start a long-running command (the Advanced console) and leave it running, its output appended to `log`. On
+    /// Windows it is put in a job that ends it, and everything it started, when the app ends (even by a crash).
+    /// Null (with the reason) when it cannot start. In sample mode the command is recorded and nothing starts.
+    public (Spawned? Child, string? Error) Spawn(IReadOnlyList<string> args, string? log)
+    {
+        if (Sample)
+        {
+            var rc = new RanCommand(args.ToList(), DateTimeOffset.UtcNow);
+            lock (ran) ran.Add(rc);
+            CommandRan?.Invoke(rc);
+            return (null, null);
+        }
+        var (prog, prefix) = Command();
+        var psi = new ProcessStartInfo(prog)
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            RedirectStandardInput = true,
+            WorkingDirectory = Organism is string o && Directory.Exists(o) ? o
+                : System.Environment.GetFolderPath(System.Environment.SpecialFolder.UserProfile),
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8,
+        };
+        foreach (var a in prefix.Concat(args)) psi.ArgumentList.Add(a);
+        psi.Environment.Clear();
+        foreach (var kv in Environment()) psi.Environment[kv.Key] = kv.Value;
+        StreamWriter? w = null;
+        if (log != null)
+        {
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(log)!);
+                w = new StreamWriter(new FileStream(log, FileMode.Append, FileAccess.Write, FileShare.ReadWrite), new UTF8Encoding(false)) { AutoFlush = true };
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { w = null; }
+        }
+        Process p;
+        try { p = Process.Start(psi) ?? throw new InvalidOperationException("no process"); }
+        catch (Exception e)
+        {
+            w?.Dispose();
+            return (null, $"{Path.GetFileName(prog)} could not start: {e.Message}");
+        }
+        var child = new Spawned(p, w);
+        try { p.StandardInput.Close(); } catch (Exception e) when (e is IOException or InvalidOperationException) { }
+        return (child, null);
+    }
+}
+
+/// A long-running command the app started (the Advanced console): running or not, and Stop (it and what it started).
+public sealed class Spawned : IDisposable
+{
+    readonly Process p;
+    readonly StreamWriter? log;
+    readonly IntPtr job;
+    int stopped;
+
+    internal Spawned(Process process, StreamWriter? logWriter)
+    {
+        p = process;
+        log = logWriter;
+        if (OperatingSystem.IsWindows()) job = KillOnCloseJob.Assign(p);
+        p.OutputDataReceived += (_, e) => Write(e.Data);
+        p.ErrorDataReceived += (_, e) => Write(e.Data);
+        p.BeginOutputReadLine();
+        p.BeginErrorReadLine();
+        // the app ends without Quit (a crash, a sign-out): the job closes with it; this covers the normal end too
+        AppDomain.CurrentDomain.ProcessExit += OnExit;
+    }
+
+    void OnExit(object? sender, EventArgs e) => Stop();
+
+    void Write(string? line)
+    {
+        if (line == null || log == null) return;
+        lock (log) { try { log.WriteLine(line); } catch (Exception x) when (x is IOException or ObjectDisposedException) { } }
+    }
+
+    public bool Running { get { try { return !p.HasExited; } catch (InvalidOperationException) { return false; } } }
+    public int Id => p.Id;
+
+    /// Ends it and everything it started.
+    public void Stop()
+    {
+        if (Interlocked.Exchange(ref stopped, 1) == 1) return;
+        AppDomain.CurrentDomain.ProcessExit -= OnExit;
+        try { if (!p.HasExited) p.Kill(entireProcessTree: true); } catch (Exception) { /* already gone */ }
+        try { p.WaitForExit(3000); } catch (Exception) { }
+        if (OperatingSystem.IsWindows() && job != IntPtr.Zero) KillOnCloseJob.Close(job);
+        if (log != null) lock (log) { try { log.Dispose(); } catch (Exception) { } }
+    }
+
+    public void Dispose() { Stop(); p.Dispose(); }
+}
+
+/// A Windows job object that ends its processes when its last handle closes (the app's own handle: when the app
+/// ends, however it ends). Children started later join the job by default.
+[System.Runtime.Versioning.SupportedOSPlatform("windows")]
+static class KillOnCloseJob
+{
+    const int JobObjectExtendedLimitInformation = 9;
+    const uint JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000;
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    struct BasicLimit
+    {
+        public long PerProcessUserTimeLimit, PerJobUserTimeLimit;
+        public uint LimitFlags;
+        public UIntPtr MinimumWorkingSetSize, MaximumWorkingSetSize;
+        public uint ActiveProcessLimit;
+        public UIntPtr Affinity;
+        public uint PriorityClass, SchedulingClass;
+    }
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    struct IoCounters { public ulong R, W, O, RB, WB, OB; }
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    struct ExtendedLimit
+    {
+        public BasicLimit Basic;
+        public IoCounters Io;
+        public UIntPtr ProcessMemoryLimit, JobMemoryLimit, PeakProcessMemoryUsed, PeakJobMemoryUsed;
+    }
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true, CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    static extern IntPtr CreateJobObjectW(IntPtr attributes, string? name);
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool SetInformationJobObject(IntPtr job, int cls, ref ExtendedLimit info, uint size);
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool CloseHandle(IntPtr h);
+
+    /// The process in a new kill-on-close job; IntPtr.Zero when that did not work (Stop still ends the tree).
+    public static IntPtr Assign(Process p)
+    {
+        var job = CreateJobObjectW(IntPtr.Zero, null);
+        if (job == IntPtr.Zero) return IntPtr.Zero;
+        var info = new ExtendedLimit { Basic = new BasicLimit { LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE } };
+        if (!SetInformationJobObject(job, JobObjectExtendedLimitInformation, ref info,
+                (uint)System.Runtime.InteropServices.Marshal.SizeOf<ExtendedLimit>())
+            || !AssignProcessToJobObject(job, p.Handle))
+        {
+            CloseHandle(job);
+            return IntPtr.Zero;
+        }
+        return job;
+    }
+
+    public static void Close(IntPtr job) => CloseHandle(job);
 }

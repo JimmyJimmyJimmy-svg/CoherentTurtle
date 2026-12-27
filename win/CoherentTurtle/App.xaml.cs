@@ -75,6 +75,7 @@ public partial class App : Application
         if (sample != null)
         {
             model = AppModel.Sample(sample, Arg("--record"));
+            model.LoadSampleSnapshots(sample);         // W6b-2b snapshots: the sample's snapshots, keys in memory
         }
         else
         {
@@ -82,6 +83,7 @@ public partial class App : Application
             var cfg = AppConfig.Load(cfgPath);
             var kit = Arg("--kit") ?? Path.Combine(AppContext.BaseDirectory, "kit");
             model = new AppModel(new Toolkit(kit, cfg.OrganismPath), cfg, cfgPath);
+            model.SnapshotKeys = new CredStore();       // W6b-2b snapshots: keys in Credential Manager, this PC only
         }
 
         window = new TurtleWindow(model, assets);
@@ -101,7 +103,7 @@ public partial class App : Application
         {
             timer = window.DispatcherQueue.CreateTimer();
             timer.Interval = TimeSpan.FromSeconds(5);
-            timer.Tick += async (_, _) => await model.Poll();
+            timer.Tick += async (_, _) => { await model.Poll(); await model.DnaAutoIfDue(); };     // + hourly snapshot (W6b-2b)
             timer.Start();
             _ = model.Poll();
         }
@@ -119,6 +121,7 @@ public partial class App : Application
     void Quit()
     {
         timer?.Stop();
+        model?.StopConsole();      // Advanced's console ends with the app (its job ends it on a crash too)
         tray?.Dispose();
         tray = null;
         window?.CloseForQuit();

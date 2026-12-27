@@ -1,18 +1,96 @@
-"""The machine check (core/turtle/hwcheck.py, plan W2) on real Windows: the display-driver registry is read, the CPU
-features come from IsProcessorFeaturePresent, and `organism machine report --json` runs through bin/organism.py.
+"""The machine check (core/turtle/hwcheck.py, plan W2 + W9a) on real Windows: the display-driver registry is read, the
+CPU features come from IsProcessorFeaturePresent, and `organism machine report --json` runs through bin/organism.py.
 On GitHub's windows-latest (Hyper-V VM, no GPU) the verdict must be the processor-only engine, never a GPU class.
-Skips on other systems."""
+
+W9a: Supported      the Windows version rule (current Windows 11 only: 24H2 = build 26100 or newer; Server 2025 is
+                    treated like 24H2) and the ARM rule (an x64 Turtle emulated on Windows on ARM is seen as ARM and
+                    gets "not supported"), fed recorded values: runs on every OS
+     SelfCheck      the confinement self-check on the runner: a jail made exactly as a task turn's, every probe as
+                    expected (keys, Documents, private file, write outside refused; organism write, programs read,
+                    loopback allowed), nothing left behind (test key, temporary folders, private places exactly as
+                    before), and the report holds no personal data
+The Windows classes skip on other systems."""
 from __future__ import annotations
 
 import json
 import os
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
 KIT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(KIT / "core" / "turtle"), str(KIT / "lib")]
+
+
+def osinfo(build, installation="client", display=None):
+    o = {"system": "windows", "version": f"10.0.{build}", "build": build, "installation": installation}
+    if display:
+        o["display_version"] = display
+    return o
+
+
+def mach(build=26100, installation="client", arch="amd64", emulated=False):
+    return {"os": {**osinfo(build, installation), "vulkan_loader": True},
+            "cpu": {"name": "x", "avx2": True, "avx512f": False, "arch": arch, "process_arch": "amd64",
+                    "emulated": emulated},
+            "cpus": 8, "ram_mb": 16384, "ram_free_mb": 8000, "disk_free_mb": 100000, "gpus": []}
+
+
+class Supported(unittest.TestCase):
+    """Recorded values (what sys.getwindowsversion / the CurrentVersion key / IsWow64Process2 report)."""
+
+    def test_versions(self):
+        import hwcheck as H
+        for build, inst, disp, ok, name in (
+                (19045, "client", "22H2", False, "Windows 10 22H2 (build 19045)"),
+                (22000, "client", None, False, "Windows 11 21H2 (build 22000)"),
+                (22631, "client", "23H2", False, "Windows 11 23H2 (build 22631)"),
+                (26100, "client", "24H2", True, "Windows 11 24H2 (build 26100)"),
+                (26200, "client", "25H2", True, "Windows 11 25H2 (build 26200)"),
+                (27000, "client", None, True, "Windows 11 (build 27000)"),
+                (26100, "server", "24H2", True, "Windows Server 2025 (build 26100)"),
+                (20348, "server", None, False, "Windows Server 2022 (build 20348)"),
+                (17763, "server", None, False, "Windows Server 2019 (build 17763)")):
+            o = osinfo(build, inst, disp)
+            self.assertEqual(H.windows_name(o), name)
+            why = H.windows_support(o)
+            self.assertEqual(why is None, ok, (build, inst, why))
+            v = H.verdict(mach(build, inst))
+            if ok:
+                self.assertNotEqual(v["verdict"], "not_supported", v)
+            else:
+                self.assertEqual(v["verdict"], "not_supported")
+                self.assertIn(name, v["say"])                      # names the version found
+                self.assertIn("26100", v["say"])                   # and what is needed
+                self.assertIn("Server 2025" if inst == "server" else "24H2", v["say"])
+        self.assertIn("not a home PC", H.verdict(mach(26100, "server"))["say"])
+        self.assertIsNone(H.windows_support({"system": "linux"}))
+
+    def test_arm_detection(self):
+        import hwcheck as H
+        # an x64 Python emulated on Windows on ARM: IsWow64Process2 gives process UNKNOWN, native ARM64
+        a = H.arch_from_machines(0, 0xAA64, "AMD64")
+        self.assertEqual(a, {"arch": "arm64", "process_arch": "amd64", "emulated": True})
+        self.assertEqual(H.arch_from_machines(0, 0x8664, "AMD64"),
+                         {"arch": "amd64", "process_arch": "amd64", "emulated": False})
+        self.assertEqual(H.arch_from_machines(0x14C, 0x8664, "x86")["emulated"], True)      # 32-bit on x64
+        v = H.verdict(mach(arch=a["arch"], emulated=True))
+        self.assertEqual(v["verdict"], "not_supported")
+        self.assertIn("ARM", v["say"])
+        self.assertIn("will not give good results", v["say"])
+        self.assertIn("emulation", v["say"])
+        self.assertEqual(v["class"], "win-arm64")
+        self.assertIn("Not supported", H.words({**H.report(mach(arch="arm64", emulated=True)), "confinement": None}))
+
+    def test_judge(self):
+        import hwcheck as H
+        j = {x["probe"]: x["ok"] for x in H.judge({"credentials": "refused 1168", "documents": "ok",
+                                                   "write_organism": "ok", "network": "refused 10061",
+                                                   "private_file": "error 2"})}
+        self.assertEqual(j, {"credentials": True, "documents": False, "write_organism": True, "network": False,
+                             "private_file": False})                 # a broken probe is never a "refused"
 
 
 @unittest.skipUnless(sys.platform == "win32", "Windows only")
@@ -28,25 +106,97 @@ class WinMachine(unittest.TestCase):
         for g in p["gpus"]:
             self.assertIn("vendor", g)
             self.assertTrue(g["name"])
+        self.assertGreaterEqual(p["os"]["build"], 26100, p["os"])      # windows-latest = Server 2025
+        self.assertIn(p["cpu"]["arch"], ("amd64", "arm64"))
+        self.assertIn(p["os"]["installation"], ("client", "server"))
         if os.environ.get("GITHUB_ACTIONS") == "true":            # the runner: Hyper-V video only
             self.assertTrue(all(not g["compute"] for g in p["gpus"]), p["gpus"])
             v = H.verdict(p)
             self.assertEqual(v["engine"], "cpu")
             self.assertIn(v["class"], ("cpu-16", "cpu-low"))
             self.assertEqual(v["verdict"], "not_yet_tested")
+            self.assertEqual((p["cpu"]["arch"], p["cpu"]["emulated"]), ("amd64", False))   # IsWow64Process2, real
+
+    def test_native_arch_real_call(self):
+        import hwcheck as H
+        a = H._windows_arch()
+        print("\n[measured] arch " + json.dumps(a))
+        self.assertEqual(a["how"], "IsWow64Process2")             # present on every supported Windows
+        self.assertIn(a["arch"], ("amd64", "arm64"))
 
     def test_cli_report(self):
         from launch import organism
         r = subprocess.run(organism(KIT) + ["machine", "report", "--json"], capture_output=True, text=True,
-                           timeout=120)
+                           timeout=600)
         self.assertEqual(r.returncode, 0, r.stderr)
         j = json.loads(r.stdout)
         self.assertEqual(j["report"], "coherent-turtle-machine/1")
+        c = j["confinement"]                                      # the report runs the self-check on Windows
+        print("\n[measured] confinement (CLI): " + json.dumps(c))
+        self.assertTrue(c["ran"], c)
+        self.assertTrue(c["pass"], c)
+        self.assertEqual(c["cleanup"], "complete", c)
+        for s in (tempfile.gettempdir(), os.environ.get("USERPROFILE")):
+            if s:
+                self.assertNotIn(json.dumps(s.lower())[1:-1], r.stdout.lower())
         for s in {os.environ.get("USERNAME"), os.environ.get("COMPUTERNAME"), str(Path.home())} - {None, ""}:
             self.assertNotIn(s, r.stdout)
         w = subprocess.run(organism(KIT) + ["machine"], capture_output=True, text=True, timeout=120)
         self.assertEqual(w.returncode, 0, w.stderr)
         self.assertIn("Engine:", w.stdout)
+        self.assertNotIn("Task confinement", w.stdout)            # `machine` (check) stays quick: no self-check
+        w = subprocess.run(organism(KIT) + ["machine", "report"], capture_output=True, text=True, timeout=600)
+        self.assertEqual(w.returncode, 0, w.stderr)
+        self.assertIn("Task confinement on this PC", w.stdout)
+        self.assertIn("PASSED", w.stdout)
+
+
+@unittest.skipUnless(sys.platform == "win32", "Windows only")
+class SelfCheck(unittest.TestCase):
+    """The self-check itself, in-process, with what it must leave behind checked from outside."""
+
+    def snapshot(self):
+        import winjail as wj
+        import winturn
+        out = {}
+        for d, _l in winturn.private_dirs(Path(os.environ.get("USERPROFILE") or Path.home()), True):
+            out[str(d)] = (wj._dacl_sddl(str(d))[0], wj.label_of(d))
+        return out
+
+    def test_selfcheck_on_this_pc(self):
+        import hwcheck as H
+        sys.path.insert(0, str(KIT / "lib" / "win"))
+        before = self.snapshot()
+        tmp_before = {p.name for p in Path(tempfile.gettempdir()).glob("coherent-turtle-selfcheck-*")}
+        c = H.selfcheck()
+        print("\n[measured] confinement: " + json.dumps(c))
+        self.assertTrue(c["ran"], c)
+        self.assertIn(c["account"], ("standard", "administrator (not elevated)", "administrator (elevated)"))
+        got = {x["probe"]: x for x in c["probes"]}
+        want = {pid for pid, _w, _e in H.PROBES}
+        if c.get("documents"):                                   # an account without a Documents folder
+            want.discard("documents")
+        self.assertEqual(set(got), want, c)
+        for pid, x in got.items():
+            self.assertTrue(x["ok"], (pid, x))
+            self.assertTrue(x["got"].startswith(x["expected"]), (pid, x))
+        self.assertTrue(c["pass"], c)
+        self.assertEqual(c["cleanup"], "complete", c)
+        # nothing left: private places exactly as before, no temporary folder, no test key
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual({p.name for p in Path(tempfile.gettempdir()).glob("coherent-turtle-selfcheck-*")},
+                         tmp_before)
+        import ctypes
+        from ctypes import wintypes
+        adv = ctypes.WinDLL("advapi32", use_last_error=True)
+        n, arr = wintypes.DWORD(), ctypes.c_void_p()
+        if adv.CredEnumerateW("Coherent Turtle self-check/*", 0, ctypes.byref(n), ctypes.byref(arr)):
+            adv.CredFree(arr)
+            self.fail(f"{n.value} self-check key(s) left in Credential Manager")
+        txt = json.dumps(c).lower()
+        for s in {os.environ.get("USERNAME"), os.environ.get("COMPUTERNAME"), str(Path.home()),
+                  tempfile.gettempdir()} - {None, ""}:
+            self.assertNotIn(json.dumps(s.lower())[1:-1], txt)
 
 
 if __name__ == "__main__":

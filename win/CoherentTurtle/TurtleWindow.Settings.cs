@@ -11,5 +11,18 @@ internal enum SettingsFocus { None, ChooseModel, Folders, Password }
 /// Settings (Mac SettingsView in Views.swift + ModelSettings.swift): its own window, like Watch. W6b-2b unit: Settings.
 internal sealed partial class TurtleWindow
 {
-    void OpenSettings(SettingsFocus focus) => m.Say("Settings on Windows come in the next Windows test build.");
+    SettingsWindow? settings;
+
+    /// Opens Settings (the one Settings window), on the model choice, the folders or the password when asked.
+    void OpenSettings(SettingsFocus focus)
+    {
+        if (settings == null)
+        {
+            if (m.Preview) m.UseSettingsSample();
+            settings = new SettingsWindow(m, assets, (path, folderItself) => Reveal(path, folderItself));
+            // the app quits through this window's Close (TurtleWindow.CloseForQuit): Settings and the console go too
+            Closed += (_, _) => { settings?.CloseForQuit(); m.StopConsole(); };
+        }
+        settings.ShowFor(focus, AppWindow.Position);
+    }
 }
