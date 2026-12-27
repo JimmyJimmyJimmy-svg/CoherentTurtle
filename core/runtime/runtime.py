@@ -85,6 +85,8 @@ HIDDEN_BUILD = {"node_modules", "__pycache__"}
 OUTSIDE = {"one": "One"}
 GAP_WAIT = 20.0                    # CONVENTIONAL: how long an outside call waits for a gap between a turn's steps
 BUSY_RETRY = 10                    # seconds; the Retry-After an outside app gets while the turn holds the model
+QUEUE_WAIT = 600.0                 # CONVENTIONAL: an outside call waits this long behind the program's own earlier
+                                   # call (below One's 14-min call limit; measured: a 20 s wait starved a second job)
 TYPES = {".html": "text/html; charset=utf-8", ".htm": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
          ".mjs": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".json": "application/json",
          ".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
@@ -1474,8 +1476,8 @@ def make_handler(rt: Runtime, aid: str):
             time, sent only while no turn thinks with the engine or the turn is between two model requests (checked
             again after the lock is held, review T4 M1). The engine has one slot: a call sent in a gap delays the
             turn's next request by one answer (and the turn re-reads its prompt); the turn is never interrupted."""
-            if not rt.outside_lock.acquire(timeout=GAP_WAIT):
-                log_call(rt.root, aid, "text", False, 0, "waiting for Turtle's task")
+            if not rt.outside_lock.acquire(timeout=QUEUE_WAIT):
+                log_call(rt.root, aid, "text", False, 0, "waiting for another call from this program")
                 return self.err(503, "Turtle is busy on this Mac; ask again in a moment", {"Retry-After": str(BUSY_RETRY)})
             try:
                 if not rt.turn_gap():

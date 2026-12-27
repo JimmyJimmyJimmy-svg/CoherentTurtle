@@ -195,6 +195,13 @@ def main() -> int:
           j["choices"][0]["message"]["content"] == "<tool>crm.search</tool>" and len(SEEN) == n0 + 2 and
           SEEN[-1]["body"].get("chat_template_kwargs") == {"enable_thinking": False}, (st, j, SEEN[-2:]))
 
+    # ---- two of One's calls at once (two teammate jobs): the second waits its turn in Turtle, both answered
+    import concurrent.futures as cf
+    with cf.ThreadPoolExecutor(2) as ex:
+        fs = [ex.submit(req, port, "POST", "/v1/chat/completions", body, one) for _ in range(2)]
+        sts = [f.result()[0] for f in fs]
+    check("two teammate calls at once: both answered (queued in Turtle, not refused)", sts == [200, 200], sts)
+
     # ---- D-T4: while a turn thinks with the engine, One waits for a gap between the turn's steps
     tap = model_live.tap_file(root)
     tap.parent.mkdir(parents=True, exist_ok=True)
