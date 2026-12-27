@@ -232,6 +232,7 @@ class Locked(unittest.TestCase):
             L.grant(work, "M")
             L.grant(Path(sys.executable).parent, "RX")
             changed = L.see_path(work)
+            type(self).seen_changed = changed
             print("\nsee_path changed: " + json.dumps(changed), file=sys.stderr)
             env = {"SYSTEMROOT": os.environ.get("SYSTEMROOT", r"C:\Windows"), "PATH": os.environ.get("PATH", ""),
                    "TEMP": str(work), "TMP": str(work)}
@@ -244,7 +245,68 @@ class Locked(unittest.TestCase):
         self.assertTrue(all(r[a] == "ok" for a in ups), r)
         self.assertTrue(r["list"].startswith("refused"), r)
 
+    def test_2d_own_desktop_not_the_persons(self):
+        """Review r2 B1: a process of the tasks account (Medium, another account) must never share the person's
+        desktop (it could hook keys, take pictures of the screen, type into their windows). It runs on a window
+        station and desktop of its own: its desktop is not Default, and the person's window station WinSta0 is
+        refused to it."""
+        work = self.d / "desk"
+        work.mkdir()
+        out = work / "out.json"
+        code = ("import ctypes, json, sys\n"
+                "u = ctypes.WinDLL('user32', use_last_error=True); k = ctypes.WinDLL('kernel32')\n"
+                "r = {}\n"
+                "h = u.OpenWindowStationW('WinSta0', False, 0x37F)\n"
+                "r['open_winsta0'] = 'OPENED' if h else 'refused %d' % ctypes.get_last_error()\n"
+                "d = u.GetThreadDesktop(k.GetCurrentThreadId())\n"
+                "b = ctypes.create_unicode_buffer(256); n = ctypes.c_ulong()\n"
+                "u.GetUserObjectInformationW(ctypes.c_void_p(d), 2, b, 512, ctypes.byref(n)); r['desktop'] = b.value\n"
+                "dd = u.OpenDesktopW('Default', 0, False, 0x1 | 0x40 | 0x100)\n"
+                "r['open_default'] = 'OPENED' if dd else 'refused %d' % ctypes.get_last_error()\n"
+                "json.dump(r, open(sys.argv[1], 'w'))")
+        L = self.wl.Locked()
+        try:
+            L.grant(work, "M")
+            L.grant(Path(sys.executable).parent, "RX")
+            env = {"SYSTEMROOT": os.environ.get("SYSTEMROOT", r"C:\Windows"), "PATH": os.environ.get("PATH", ""),
+                   "TEMP": str(work), "TMP": str(work)}
+            self.assertTrue(L.desktop and not L.desktop.lower().startswith("winsta0"), L.desktop)
+            p = L.spawn([sys.executable, "-I", "-S", "-c", code, str(out)], cwd=str(work), env=env)
+            self.assertEqual(p.wait(120), 0)
+        finally:
+            L.close()
+        r = json.loads(out.read_text())
+        print("\ntasks account desktop: " + json.dumps(r), file=sys.stderr)
+        self.assertTrue(r["open_winsta0"].startswith("refused"), r)
+        self.assertNotEqual(r["desktop"].lower(), "default", r)
+        self.assertTrue(r["open_default"].startswith("refused"), r)
+
+    def test_2e_turn_grants_go_back(self):
+        """Review r2 M1: a folder granted for a turn is taken back when the turn closes (no lasting access to a
+        turtle's folder or a folder the person took back); the journal forgets it."""
+        work = self.d / "turnfolder"
+        work.mkdir()
+        L = self.wl.Locked()
+        try:
+            L.grant_for_turn(work)
+            import winjail
+            self.assertTrue(winjail.names_sid(str(work), L.sid))
+        finally:
+            L.close()
+        self.assertFalse(winjail.names_sid(str(work), self.wl.account_sid()))
+        j = self.wl._journal()
+        d = json.loads(j.read_text(encoding="utf-8")) if j.is_file() else {}
+        self.assertNotIn(str(work), d.get("granted") or [])
+
     def test_3_remove(self):
+        f = self.wl.forget_entries()                       # the person's side first (2c left attributes entries)
+        self.assertTrue(f["ok"], f)
+        import winjail
+        seen = getattr(type(self), "seen_changed", [])
+        self.assertTrue(seen, "2c changed no folder above (nothing to forget was measured)")
+        for a in seen:
+            sddl = winjail._dacl_sddl(a)[0].upper()
+            self.assertNotIn(f"(A;;{self.wl.READ_ATTRIBUTES};;;{f['sid']})".upper(), sddl, a)
         r = self.wl.remove()
         self.assertTrue(r["ok"], r)
         self.assertIsNone(self.wl.account_sid())

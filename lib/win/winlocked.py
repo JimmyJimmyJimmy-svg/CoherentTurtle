@@ -146,7 +146,9 @@ def remove() -> dict:
     except OSError:
         pass
     _ps(f"Get-CimInstance Win32_UserProfile | Where-Object {{ $_.LocalPath -like '*\\{ACCOUNT}' }} | Remove-CimInstance")
-    return {"ok": out["account_removed"], **out}
+    rc, left = _ps(f"if (Get-NetFirewallRule -DisplayName '{RULE}' -ErrorAction SilentlyContinue) {{ 'LEFT' }} else {{ 'GONE' }}")
+    out["rule_removed"] = left.strip().endswith("GONE")
+    return {"ok": out["account_removed"] and out["rule_removed"], **out}
 
 
 # ------------------------------------------------------------------ anyone: is it really in place?
@@ -155,15 +157,19 @@ def status() -> dict:
     sid = account_sid()
     if not sid:
         return {"ready": False, "why": "the tasks account is not set up (one administrator step)"}
-    rc, out = _ps(f"$r = Get-NetFirewallRule -DisplayName '{RULE}' -ErrorAction SilentlyContinue; if ($r) {{ "
+    # the ACTIVE policy store: what Windows enforces now, after group policy (a managed PC may ignore local rules;
+    # then the rule is not in force and must not count; review r2 M3)
+    rc, out = _ps(f"$r = Get-NetFirewallRule -PolicyStore ActiveStore -DisplayName '{RULE}' -ErrorAction "
+                  "SilentlyContinue | Select-Object -First 1; if ($r) {{ "
                   "$u = ($r | Get-NetFirewallSecurityFilter).LocalUser; "
                   "'{0}|{1}|{2}|{3}' -f $r.Enabled,$r.Direction,$r.Action,$u }; "
-                  "'P' + ((Get-NetFirewallProfile | Where-Object { -not $_.Enabled }) | Measure-Object).Count")
+                  "'P' + ((Get-NetFirewallProfile -PolicyStore ActiveStore | Where-Object { -not $_.Enabled }) | "
+                  "Measure-Object).Count")
     lines = [ln.strip() for ln in out.splitlines() if ln.strip()]
     rule = next((ln for ln in lines if "|" in ln), "")
     off = next((ln for ln in lines if ln.startswith("P")), "P?")
     if not rule:
-        return {"ready": False, "sid": sid, "why": "the firewall rule for the tasks account is missing"}
+        return {"ready": False, "sid": sid, "why": "the firewall rule for the tasks account is missing or not in force"}
     en, direction, action, lu = rule.split("|", 3)
     if en != "True" or direction != "Outbound" or action != "Block" or sid not in lu:
         return {"ready": False, "sid": sid, "why": f"the firewall rule is not as Turtle made it ({rule[:120]})"}
@@ -172,6 +178,66 @@ def status() -> dict:
     if not password():
         return {"ready": False, "sid": sid, "why": "the tasks account's password is not saved for this Windows user"}
     return {"ready": True, "sid": sid, "why": ""}
+
+
+# ------------------------------------------------------------------ the account's entries on the person's folders
+
+def _journal() -> Path:
+    """Where Turtle notes the folders it gave the account entries on (the person's app data; uninstall reads it)."""
+    base = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
+    return base / "Coherent Turtle" / "tasks-account-entries.json"
+
+
+def _note(kind: str, path: str, add: bool) -> None:
+    j = _journal()
+    try:
+        d = json.loads(j.read_text(encoding="utf-8"))
+        if not isinstance(d, dict):
+            d = {}
+    except (OSError, ValueError):
+        d = {}
+    lst = set(d.get(kind) or [])
+    (lst.add if add else lst.discard)(path)
+    d[kind] = sorted(lst)
+    try:
+        j.parent.mkdir(parents=True, exist_ok=True)
+        tmp = j.with_suffix(".tmp")
+        tmp.write_text(json.dumps(d, indent=1), encoding="utf-8")
+        os.replace(tmp, j)
+    except OSError:
+        pass
+
+
+def forget_entries() -> dict:
+    """The person's side of uninstall (no admin): take the account's entries off every folder Turtle noted: the
+    attributes-only entries above the turtle folders and any folder grant a turn left behind (it crashed before it
+    could take it back). Run BEFORE the account is removed (its SID names the entries)."""
+    sid = account_sid()
+    j = _journal()
+    try:
+        d = json.loads(j.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        d = {}
+    left = []
+    if sid and isinstance(d, dict):
+        import winjail
+        for p in d.get("seen") or []:
+            try:
+                _remove_attr_entry(winjail, p, sid)
+            except OSError:
+                if os.path.exists(p):
+                    left.append(p)
+        for p in d.get("granted") or []:
+            if os.path.exists(p):
+                winjail.revoke(p, sid)
+                if winjail.names_sid(p, sid):          # (icacls prints the account's NAME, so not granted())
+                    left.append(p)
+    if not left:
+        try:
+            j.unlink()
+        except OSError:
+            pass
+    return {"ok": not left, "left": left, "sid": sid}
 
 
 # ------------------------------------------------------------------ a process AS the account
@@ -204,6 +270,27 @@ def _add_attr_entry(wj, path: str, sid: str) -> bool:
     return True
 
 
+def _remove_attr_entry(wj, path: str, sid: str) -> bool:
+    """Undo _add_attr_entry: drop the explicit attributes-only allow for sid (nothing else), same write path."""
+    import re
+    sddl, _protected = wj._dacl_sddl(path)
+    head = sddl[:sddl.index("(")] if "(" in sddl else sddl
+    aces = re.findall(r"\([^()]*\)", sddl[len(head):])
+    keep = [a for a in aces if a != f"(A;;{READ_ATTRIBUTES};;;{sid})" and a.upper() != f"(A;;{READ_ATTRIBUTES};;;{sid})".upper()]
+    if len(keep) == len(aces):
+        return False
+    sd = ctypes.c_void_p()
+    if not wj.ConvertSDDL(head + "".join(keep), 1, ctypes.byref(sd), None):
+        raise OSError(ctypes.get_last_error(), f"access list for {path}")
+    try:
+        _adv.SetFileSecurityW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, ctypes.c_void_p]
+        if not _adv.SetFileSecurityW(path, 4, sd):
+            raise OSError(ctypes.get_last_error(), f"write access list of {path}")
+    finally:
+        wj.LocalFree(sd)
+    return True
+
+
 class STARTUPINFO(ctypes.Structure):
     _fields_ = [("cb", wintypes.DWORD), ("lpReserved", wintypes.LPWSTR), ("lpDesktop", wintypes.LPWSTR),
                 ("lpTitle", wintypes.LPWSTR), ("dwX", wintypes.DWORD), ("dwY", wintypes.DWORD),
@@ -221,20 +308,43 @@ class PROCESS_INFORMATION(ctypes.Structure):
 class Locked:
     """Processes that run as the tasks account, in one kill-on-close job (the same job class as Turtle's jails)."""
 
-    def __init__(self, procs: int = 0, mem_mb: int = 0, job_mem_mb: int = 0):
+    def __init__(self, procs: int = 0, mem_mb: int = 0, job_mem_mb: int = 0, desktop: bool = True):
         import winjail
         self._wj = winjail
-        self.job = winjail._Job(procs, mem_mb, job_mem_mb)
         self.closed = False
         self.spawned = False
+        self._winsta = self._desk = None
+        self.desktop = None
+        self._turn_grants: list[str] = []
         self.sid = account_sid()
         if not self.sid:
             raise OSError("the tasks account is not set up")
+        self.job = winjail._Job(procs, mem_mb, job_mem_mb)
+        try:
+            if desktop:
+                # its own window station and desktop, never the person's (review r2 B1: on WinSta0\Default a process
+                # of another account at Medium can hook keys, take pictures of the screen and type into the person's
+                # windows); the same code as the turn jail's desktop (winjail.TokenJail), with the account's SID
+                winjail.TokenJail._make_desktop(self)
+        except BaseException:
+            self.close()
+            raise
+
+    def grant_for_turn(self, path) -> None:
+        """Modify on one of the person's folders for THIS turn only (the organism, a given folder): taken back when
+        the turn closes, so a locked turn of one turtle never keeps access to another's folder or to a folder the
+        person took back (review r2 M1). Noted in the journal until taken back (uninstall cleans what a crash left)."""
+        p = str(path)
+        self._wj.grant(p, self.sid, "M")
+        self._turn_grants.append(p)
+        _note("granted", p, True)
 
     def grant(self, path, rights: str = "M") -> None:
-        """Let the account into one of the person's folders (organism, given folder: modify; the kit: read+run).
-        The person owns these, so no admin is needed."""
-        self._wj.ensure_grant(path, self.sid, rights)
+        """A lasting grant (the kit: read and run Turtle's own programs). The person owns these, so no admin.
+        Checked through the access list's SIDs (icacls prints the account's name, so winjail.granted never matches
+        it and every turn would walk the whole kit again)."""
+        if not self._wj.names_sid(str(path), self.sid):
+            self._wj.grant(path, self.sid, rights)
 
     def see_path(self, path) -> list[str]:
         """Let the account read the ATTRIBUTES (not the contents) of each folder above `path`: programs resolve a
@@ -250,6 +360,7 @@ class Locked:
             try:
                 if _add_attr_entry(self._wj, str(a), self.sid):
                     changed.append(str(a))
+                    _note("seen", str(a), True)
                 _SEEN.add(str(a))
             except OSError:
                 _SEEN.add(str(a))
@@ -270,17 +381,28 @@ class Locked:
         if len(subprocess.list2cmdline(argv)) > LOGON_CMD_MAX:
             if not argdir:
                 raise OSError("this command is too long to start as the tasks account without a folder for it")
+            import hashlib
             af = Path(argdir) / f"locked-exec-{secrets.token_hex(8)}.json"
-            af.write_text(json.dumps({"argv": list(argv)}), encoding="utf-8")
-            argv = [sys.executable, "-I", "-B", "-X", "utf8", str(Path(__file__).with_name("locked_exec.py")), str(af)]
+            data = json.dumps({"argv": list(argv)}).encode("utf-8")
+            fd = os.open(af, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0))
+            with os.fdopen(fd, "wb") as f:
+                f.write(data)
+            self._argfile = af
+            # the launcher runs only the file whose sha256 it was given (a file swapped in the folder is refused)
+            argv = [sys.executable, "-I", "-B", "-X", "utf8", str(Path(__file__).with_name("locked_exec.py")), str(af),
+                    hashlib.sha256(data).hexdigest()]
             if len(subprocess.list2cmdline(argv)) > LOGON_CMD_MAX:
-                af.unlink()
+                self._drop_argfile()
                 raise OSError("the path to Turtle is too long to start a task as the tasks account")
         pw = password()
         if not pw:
+            self._drop_argfile()
             raise OSError("the tasks account's password is not saved")
         si = STARTUPINFO()
         si.cb = ctypes.sizeof(si)
+        desk = ctypes.create_unicode_buffer(self.desktop) if self.desktop else None
+        if desk is not None:
+            si.lpDesktop = ctypes.cast(desk, wintypes.LPWSTR)
         nul = os.open(os.devnull, os.O_RDONLY)
         hs = []
         try:
@@ -297,7 +419,9 @@ class Locked:
             # LOGON_WITH_PROFILE (1): the account's own profile (its HKCU, its Credential Manager), never the person's
             if not _adv.CreateProcessWithLogonW(ACCOUNT, ".", pw, 1, None, cmd, flags, block, cwd, ctypes.byref(si),
                                                 ctypes.byref(pi)):
-                raise OSError(ctypes.get_last_error(), "starting a task as the tasks account failed")
+                err = ctypes.get_last_error()
+                self._drop_argfile()
+                raise OSError(err, "starting a task as the tasks account failed")
         finally:
             for h in hs:
                 try:
@@ -314,6 +438,15 @@ class Locked:
             _k32.CloseHandle(pi.hThread)
         return self._wj.Proc(pi.hProcess, pi.dwProcessId)
 
+    def _drop_argfile(self) -> None:
+        af = getattr(self, "_argfile", None)
+        if af:
+            try:
+                af.unlink()
+            except OSError:
+                pass
+            self._argfile = None
+
     def pids(self) -> list[int]:
         return self.job.pids()
 
@@ -323,8 +456,25 @@ class Locked:
     def close(self) -> None:
         if not self.closed:
             self.closed = True
-            self.job.terminate(1)
-            self.job.close()
+            job = getattr(self, "job", None)
+            if job:
+                job.terminate(1)
+                job.close()
+            for p in self._turn_grants:              # this turn's folder grants go back
+                try:
+                    self._wj.revoke(p, self.sid)
+                    if not self._wj.names_sid(p, self.sid):
+                        _note("granted", p, False)
+                except OSError:
+                    pass
+            self._turn_grants = []
+            self._drop_argfile()
+            if self._desk:
+                self._wj.CloseDesktop(self._desk)
+                self._desk = None
+            if self._winsta:
+                self._wj.CloseWindowStation(self._winsta)
+                self._winsta = None
 
 
 def main(argv: list[str]) -> int:
@@ -352,8 +502,12 @@ def main(argv: list[str]) -> int:
         return 0 if r.get("ok") else 1
     elif cmd == "status":
         print(json.dumps(status()))
+    elif cmd == "forget":                       # the person's side of uninstall (not elevated)
+        r = forget_entries()
+        print(json.dumps(r))
+        return 0 if r.get("ok") else 1
     else:
-        print("usage: winlocked.py setup <password file> | remove | status", file=sys.stderr)
+        print("usage: winlocked.py setup <password file> | remove | status | forget", file=sys.stderr)
         return 2
     return 0
 

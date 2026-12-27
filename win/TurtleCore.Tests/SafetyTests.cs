@@ -190,10 +190,9 @@ static class SafetyTests
               "safe mode: what clearing lets go");
 
         // ---- Windows: what it refuses and says (owner decisions 2026-12-26)
-        check(SafetyWindows.Refused(SafetyButton.StopBrowser, false) == SafetyWindows.StopBrowserRefused
-              && new[] { SafetyButton.PutBack, SafetyButton.PauseMember("x"), SafetyButton.PauseLink("y"), SafetyButton.ThatWasMe, SafetyButton.Dismiss }.All(b => SafetyWindows.Refused(b, false) == null),
-              "windows: without tasks without internet only Stop using your browser (a network-locked turn) is refused");
-        check(SafetyWindows.Refused(SafetyButton.StopBrowser, true) == null, "windows: with tasks without internet, Stop using your browser runs");
+        check(new[] { SafetyButton.StopBrowser, SafetyButton.PutBack, SafetyButton.PauseMember("x"), SafetyButton.PauseLink("y"), SafetyButton.ThatWasMe, SafetyButton.Dismiss }
+              .All(b => SafetyWindows.Refused(b, false) == null && SafetyWindows.Refused(b, true) == null),
+              "windows: no alert button is refused (Stop using your browser only lets go; it must always work)");
         check(SafetyWindows.StopBrowserRefused.StartsWith("Refused on this PC") && SafetyWindows.StopBrowserRefused.Contains("administrator step"),
               "windows: the refusal says so and what it needs");
         check(SafetyWindows.Registry.Contains("environment variables") && SafetyWindows.Registry.Contains("setx") && SafetyWindows.Registry.Contains("opened recently")
@@ -254,10 +253,11 @@ static class SafetyTests
               && Same(SafetyRules.Buttons(alert("a5")), SafetyButton.PauseLink("link-7f3a"), SafetyButton.Dismiss)
               && Same(SafetyRules.Buttons(alert("a2")), SafetyButton.Dismiss), "model: the sample alerts' buttons (what the UI check finds)");
 
-        // refused on Windows: runs nothing, says why
+        // Stop using your browser runs also without tasks without internet (it only lets go)
         int before = m.Toolkit.Ran.Count;
         m.SafetyAct(SafetyButton.StopBrowser, alert("a4")).Wait();
-        check(m.Toolkit.Ran.Count == before && m.SafetyNote == SafetyWindows.StopBrowserRefused && m.SafetyNoteIsError, "model: Stop using your browser runs nothing on Windows and says why");
+        check(m.Toolkit.Ran.Skip(before).Any(r => string.Join(" ", r.Args) == "browser own stop") && !m.SafetyNoteIsError,
+              "model: Stop using your browser runs `browser own stop` (never refused)");
 
         // with the installer's admin step (the toolkit says offline_tasks ready): Stop runs the Mac's command
         {

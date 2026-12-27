@@ -82,7 +82,9 @@ async function waitLoad(tabId, ms) {
 // after tabs.update: wait until the navigation has started (or the tab is already elsewhere). Until then the old page
 // (a new tab's blank page) still reads "complete", and a read returned it as "moved" (Windows CI run 52126915833: the
 // first read of a turn failed, its retry worked)
-async function navigated(tabId, before) {
+async function navigated(tabId, before, target) {
+  const strip = u => String(u || "").split("#")[0];
+  if (target !== undefined && strip(target) === strip(before)) return;   // same page: nothing starts loading
   const end = Date.now() + 5000;
   while (Date.now() < end) {
     try {
@@ -161,7 +163,7 @@ async function act(tabId, s, expect) {
   const v = s[kind];
   if (kind === "goto") {
     const before = (await chrome.tabs.get(tabId)).url;
-    await chrome.tabs.update(tabId, { url: v }); await navigated(tabId, before); await waitLoad(tabId); return "opened";
+    await chrome.tabs.update(tabId, { url: v }); await navigated(tabId, before, v); await waitLoad(tabId); return "opened";
   }
   if (kind === "wait") { await new Promise(r => setTimeout(r, Math.min(10000, Number(v) || 500))); return "waited"; }
   if (kind === "scroll") { await evaluate(tabId, v === "top" ? "scrollTo(0,0)" : "scrollTo(0,document.body.scrollHeight)"); return "scrolled"; }
@@ -231,7 +233,7 @@ async function handle(m) {
     if (m.cmd === "read") {
       const before = (await chrome.tabs.get(t)).url;
       await chrome.tabs.update(t, { url: m.url });
-      await navigated(t, before);
+      await navigated(t, before, m.url);
       await waitLoad(t);
       const w = await where(t);
       if (siteOf(w.url) !== m.site) return reply(m.id, { ok: false, moved_to: w.url });

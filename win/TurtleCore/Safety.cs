@@ -265,11 +265,10 @@ public static class SafetyWindows
     public const string StopBrowserRefused = "Refused on this PC: work in your own browser must run with its internet "
         + "off, which needs the one-time administrator step when you install Turtle, so Turtle does not use your browser here.";
 
-    /// The sentence a button gets when Windows refuses it (null: it runs as on the Mac). Stop using your browser is
-    /// refused only while browser turns are (no browser alert can arise then; the browser bar's own Stop runs
-    /// `browser own stop`, which only lets go); with the admin step it runs the Mac's command.
-    public static string? Refused(SafetyButton b, bool offlineReady) =>
-        b.Kind == SafetyButtonKind.StopBrowser && !offlineReady ? StopBrowserRefused : null;
+    /// The sentence a button gets when Windows refuses it (null: it runs as on the Mac). None is refused now: Stop
+    /// using your browser only lets go of the browser (`browser own stop`), which must always work, also when tasks
+    /// without internet stopped being ready (firewall turned off) while the browser is still connected (review r2 m4).
+    public static string? Refused(SafetyButton b, bool offlineReady) => null;
 }
 
 public static class SafetyRules

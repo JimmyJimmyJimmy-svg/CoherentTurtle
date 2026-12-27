@@ -54,12 +54,13 @@ NET_LOCKED_REFUSAL = ("Not started: this task must run offline (safe mode or you
 _LOCKED_READY: tuple[float, bool] = (0.0, False)
 
 
-def locked_ready() -> bool:
+def locked_ready(fresh: bool = False) -> bool:
     """Tasks without internet can run here: the tasks account and its firewall rule are in place (lib/win/winlocked
-    .py status(), read at most once a minute). Fail closed: any doubt is 'no'."""
+    .py status(), read at most once a minute; fresh: read now, as right before a locked turn starts). Fail closed:
+    any doubt is 'no'."""
     global _LOCKED_READY
     import time
-    if time.time() - _LOCKED_READY[0] < 60:
+    if not fresh and time.time() - _LOCKED_READY[0] < 60:
         return _LOCKED_READY[1]
     try:
         import winlocked
@@ -552,7 +553,7 @@ def agent(cmd: list[str], spec_json: str, out_fd: int) -> Turn:
     cannot run confined (measured), while the agent's own shell is busybox-w32, which can."""
     sp = json.loads(spec_json)
     locked = not sp.get("internet", True)
-    if locked and not locked_ready():
+    if locked and not locked_ready(fresh=True):       # not the cached answer: the firewall may have just gone off
         raise NetLockedRefused(NET_LOCKED_REFUSAL)       # fail closed: never a 'locked' turn with the network open
     extra, argv = _split_env(cmd)
     bb = KIT / ".tools" / "busybox"
@@ -594,9 +595,11 @@ def start_locked(root: Path, kit: Path, cmd: list[str], env: dict, folders: list
     import winlocked
     jail = winlocked.Locked()
     try:
-        jail.grant(root, "M")
+        # the organism and the given folders for this turn only (taken back at close: a locked turn of one turtle
+        # never keeps another's folder, or one the person took back); the kit: lasting read and run
+        jail.grant_for_turn(root)
         for f in folders:
-            jail.grant(f, "M")
+            jail.grant_for_turn(f)
         jail.grant(kit, "RX")
         for f in (root, *folders, kit):      # the folders above them: attributes only (programs walk the path)
             jail.see_path(f)

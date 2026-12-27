@@ -1066,12 +1066,11 @@ if (Wait(SettingsWin, 6) is { } sfw)
         Find(sfw, "safety-windows").Nm() == "What tasks can reach on Windows" && sfReg && sfOffline && sfLimits,
         $"heading \"{Find(sfw, "safety-windows").Nm()}\", registry {sfReg}, offline {sfOffline}, limits {sfLimits}");
 
-    // an action that needs a network-locked turn: off, says it is refused on Windows, runs nothing
+    // Stop using your browser only lets go of the browser: on even without tasks without internet, no refusal line
+    // (it runs `browser own stop`: clicked in section 7)
     var sfStop = ById(sfw, "alert-a4-stop-browser");
-    var sfWhy = ById(sfw, "alert-a4-refused").Nm();
-    Rec("Safety: \"Stop using your browser\" is off and says it is refused on this PC (no admin step in the sample); nothing runs",
-        sfStop is { IsEnabled: false } && sfWhy.StartsWith("Refused on this PC", StringComparison.Ordinal)
-        && !Commands().Any(c => c.Length > 2 && c[0] == "browser" && c[2] == "stop"), $"enabled {sfStop?.IsEnabled}, \"{sfWhy}\"");
+    Rec("Safety: \"Stop using your browser\" is on (it only lets go), with no refusal line",
+        sfStop is { IsEnabled: true } && Find(sfw, "alert-a4-refused") == null, $"enabled {sfStop?.IsEnabled}");
     bool smLine = (ById(sfw, "safe-mode-windows").Nm()).Contains("starts no tasks until you clear safe mode");
     Rec("Safety: In safe mode lists the sample helper and says it starts no tasks on Windows",
         WaitRan(3, "turtle", "taint", "--json") && ById(sfw, "clear-taint-researcher") != null && smLine, $"line {smLine}");

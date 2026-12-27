@@ -133,7 +133,12 @@ public sealed partial class AppModel
         List<CapabilityRow>? rows = null;
         string? text = null;
         if (r.Ok) foreach (var t in Toolkit.JsonCandidates(r.Out)) if ((rows = CapabilityRow.ParseList(t)) != null) { text = t; break; }
-        if (rows == null) { CapabilitiesNote = "What Turtle can do couldn't be read: " + Why(r); return; }
+        if (rows == null)
+        {
+            CapabilitiesNote = "What Turtle can do couldn't be read: " + Why(r);
+            OfflineTasksNow = null;              // unknown again: not ready (never the last "ready"; review r2 m5)
+            return;
+        }
         CapabilitiesNote = null;
         OfflineTasksNow = OfflineTasks.Parse(text!);     // absent (an older toolkit) = not ready
         OwnBrowserCap = rows.FirstOrDefault(x => x.Id == "own_browser");

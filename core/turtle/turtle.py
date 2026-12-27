@@ -3758,7 +3758,7 @@ def p26_cli(root: Path, cmd: str, a: list[str]) -> int:
                     subprocess.run([sys.executable, "-B", *_WIN_UTF8, str(KIT / "core" / "browser_own" / "own.py"), "resume"],
                                    capture_output=True, timeout=30, env={**os.environ, "ORGANISM_ROOT": str(root)})
                 elif a[1] == "own_browser":                    # off: Turtle lets go of the person's Chrome now
-                    subprocess.run([sys.executable, "-B", str(KIT / "core" / "browser_own" / "own.py"), "stop"],
+                    subprocess.run([sys.executable, "-B", *_WIN_UTF8, str(KIT / "core" / "browser_own" / "own.py"), "stop"],
                                    capture_output=True, timeout=30, env={**os.environ, "ORGANISM_ROOT": str(root)})
             elif sub:
                 oc.die("usage: organism turtle capabilities [on|off <id>] [--json]", 2)
