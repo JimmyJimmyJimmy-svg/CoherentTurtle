@@ -269,7 +269,8 @@ class Uninstall(unittest.TestCase):
         res = json.loads(r.stdout)
         self.assertEqual(len(res["not_removed"]), 1, res["not_removed"])
         self.assertIn(os.path.normcase(str(self.given3)), os.path.normcase(res["not_removed"][0]))
-        self.assertIn(f"NOT removed: {self.given3}", r.stderr)
+        # records keep paths normalised (lower case, as winundo._norm): Windows paths are case-insensitive
+        self.assertIn(f"NOT removed: {self.given3}".lower(), r.stderr.lower())
 
         known = {turns, wj.turn_sid(o1), wj.turn_sid(o2), wj.turn_sid(o3)}
         for p in self.watch:
@@ -308,7 +309,8 @@ class Uninstall(unittest.TestCase):
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)          # the junction still: said again
         self.assertIn("uninstall done", r.stdout)
         self.assertIn("1 could not be removed", r.stdout)
-        self.assertIn(f"NOT removed: {self.given3}", r.stderr)
+        # records keep paths normalised (lower case, as winundo._norm): Windows paths are case-insensitive
+        self.assertIn(f"NOT removed: {self.given3}".lower(), r.stderr.lower())
         # once the junction is gone (the person removed it), nothing is left and the exit code is 0
         os.rmdir(self.given3)
         r = subprocess.run(organism(KIT) + ["turtle", "uninstall"], env=env, cwd=str(self.h), capture_output=True,
