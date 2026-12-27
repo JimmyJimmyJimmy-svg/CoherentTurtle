@@ -175,6 +175,42 @@ class Locked(unittest.TestCase):
         self.assertEqual(person, "CONNECTED")
         srv.close()
 
+    def test_2b_long_command_through_the_launcher(self):
+        """CreateProcessWithLogonW refuses command lines over 1024 characters (a turn's OpenCode command carries its
+        prompt; run 52122108116): spawn goes through lib/win/locked_exec.py, the child gets every argument exactly,
+        its output reaches the given handle, the args file is gone, and the exit code comes back."""
+        work = self.d / "long"
+        work.mkdir()
+        tmp = work / "tmp"
+        tmp.mkdir()
+        out = work / "out.json"
+        long_arg = "word " * 400 + 'and "quotes" and a \\ backslash'
+        code = ("import json, sys; json.dump(sys.argv[1:], open(sys.argv[1], 'w', encoding='utf-8')); "
+                "print('printed by the task'); sys.exit(7)")
+        L = self.wl.Locked()
+        log = work / "log.txt"
+        try:
+            L.grant(work, "M")
+            L.grant(Path(sys.executable).parent, "RX")
+            L.grant(KIT / "lib" / "win", "RX")
+            env = {"SYSTEMROOT": os.environ.get("SYSTEMROOT", r"C:\Windows"), "PATH": os.environ.get("PATH", ""),
+                   "TEMP": str(tmp), "TMP": str(tmp)}
+            with open(log, "wb") as lf:
+                p = L.spawn([sys.executable, "-I", "-S", "-c", code, str(out), long_arg], cwd=str(work), env=env,
+                            stdout=lf.fileno(), stderr=lf.fileno(), argdir=str(tmp))
+                self.assertEqual(p.wait(120), 7)
+        finally:
+            L.close()
+        self.assertEqual(json.loads(out.read_text(encoding="utf-8")), [str(out), long_arg])
+        self.assertIn("printed by the task", log.read_text(errors="replace"))
+        self.assertEqual(list(tmp.iterdir()), [], "the args file was not deleted")
+        L3 = self.wl.Locked()
+        try:
+            with self.assertRaises(OSError):                 # too long and nowhere to put it: refused, not cut
+                L3.spawn([sys.executable, "-c", "pass", "x" * 1100], cwd=str(work), env=env)
+        finally:
+            L3.close()
+
     def test_3_remove(self):
         r = self.wl.remove()
         self.assertTrue(r["ok"], r)

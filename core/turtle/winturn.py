@@ -602,7 +602,7 @@ def start_locked(root: Path, kit: Path, cmd: list[str], env: dict, folders: list
         e = {k: v for k, v in env.items() if v is not None}
         e.update(TEMP=str(tmp), TMP=str(tmp), TMPDIR=str(tmp), ORGANISM_JAILED="1", ORGANISM_NET_LOCKED="1")
         e.pop("ORGANISM_JAIL_PORTS", None)
-        p = jail.spawn(cmd, cwd=cwd or str(root), env=e, stdout=out_fd, stderr=out_fd)
+        p = jail.spawn(cmd, cwd=cwd or str(root), env=e, stdout=out_fd, stderr=out_fd, argdir=str(tmp))
         return Turn(jail, p, None)
     except BaseException:
         jail.close()

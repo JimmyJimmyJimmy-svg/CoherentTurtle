@@ -35,6 +35,7 @@ RULE = "Coherent Turtle: tasks without internet"
 CRED = "Coherent Turtle/tasks-account"
 USERLIST = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\SpecialAccounts\UserList"
 CREATE_NO_WINDOW = 0x08000000
+LOGON_CMD_MAX = 1000                             # CreateProcessWithLogonW: lpCommandLine at most 1024 characters
 
 _net = ctypes.WinDLL("netapi32", use_last_error=True)
 _adv = ctypes.WinDLL("advapi32", use_last_error=True)
@@ -205,14 +206,27 @@ class Locked:
         The person owns these, so no admin is needed."""
         self._wj.ensure_grant(path, self.sid, rights)
 
-    def spawn(self, argv: list[str], cwd: str, env: dict, stdout: int | None = None, stderr: int | None = None):
+    def spawn(self, argv: list[str], cwd: str, env: dict, stdout: int | None = None, stderr: int | None = None,
+              argdir: str | None = None):
         """ONE process per Locked (a turn's agent; what it starts joins the job). The secondary logon puts each
         process it makes in a job of its own; Turtle's job then nests under that one, and a job nests under one
-        parent only (measured, run 52112896713: a second spawn into the same job: access denied)."""
+        parent only (measured, run 52112896713: a second spawn into the same job: access denied).
+        A command line over LOGON_CMD_MAX characters (CreateProcessWithLogonW's limit is 1024; a turn's OpenCode
+        command carries its prompt) goes through lib/win/locked_exec.py: the real command in a file in `argdir`, a
+        folder the account can read (the turn's own TEMP inside the organism)."""
         import msvcrt
         if self.spawned:
             raise RuntimeError("one process per locked job: make a new Locked for another")
         self.spawned = True
+        if len(subprocess.list2cmdline(argv)) > LOGON_CMD_MAX:
+            if not argdir:
+                raise OSError("this command is too long to start as the tasks account without a folder for it")
+            af = Path(argdir) / f"locked-exec-{secrets.token_hex(8)}.json"
+            af.write_text(json.dumps({"argv": list(argv)}), encoding="utf-8")
+            argv = [sys.executable, "-I", "-B", "-X", "utf8", str(Path(__file__).with_name("locked_exec.py")), str(af)]
+            if len(subprocess.list2cmdline(argv)) > LOGON_CMD_MAX:
+                af.unlink()
+                raise OSError("the path to Turtle is too long to start a task as the tasks account")
         pw = password()
         if not pw:
             raise OSError("the tasks account's password is not saved")
