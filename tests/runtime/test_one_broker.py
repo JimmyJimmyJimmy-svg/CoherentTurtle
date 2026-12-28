@@ -158,7 +158,7 @@ class Gates(Base):
         self.assertIn("not a One tool", self.call(verb="run", tool="core.set_members", input={})["error"])
 
     def test_read_runs_change_asks_and_yes_is_registered_in_one(self):
-        self.assertTrue(self.call(verb="run", tool="crm.search_contacts", input={"q": "a"})["ok"])
+        self.assertTrue(self.call(verb="run", tool="crm.search_contacts", input={"query": "a"})["ok"])
         inp = {"email": "ada@example.com", "name": "Ada"}
         r = self.call(verb="run", tool="crm.create_contact", input=inp)
         self.assertIn("paused", r)
@@ -227,7 +227,7 @@ class Gates(Base):
         self.assertTrue(self.fake.contacts[0]["origin"]["safeMode"])
         self.taint.clear()
         self.tok = one.issue_token(self.a, "t2", "other")
-        self.assertTrue(self.call(verb="run", tool="crm.search_contacts", input={"q": "s@"})["ok"])
+        self.assertTrue(self.call(verb="run", tool="crm.search_contacts", input={"query": "s@"})["ok"])
         self.assertEqual(self.marked, [("other", "t2")])                              # taint flows back
 
     def test_never_sends_origin_and_never_the_app_key(self):
@@ -253,13 +253,20 @@ class Gates(Base):
 
     def test_session_cli_through_the_verb(self):
         env = {**os.environ, one.URL_ENV: self.b.url, one.TOKEN_ENV: self.tok}
-        r = subprocess.run(["bash", str(KIT / "bin" / "organism"), "one", "run", "crm.search_contacts", '{"q":"z"}'],
+        r = subprocess.run(["bash", str(KIT / "bin" / "organism"), "one", "run", "crm.search_contacts", '{"query":"z"}'],
                            capture_output=True, text=True, env=env, timeout=60)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertTrue(json.loads(r.stdout)["ok"])
+        # a guessed input (One says 400): the error names the tool's input fields (a 4B guessed them in a real turn)
+        r = subprocess.run(["bash", str(KIT / "bin" / "organism"), "one", "run", "crm.search_contacts", '{"q":"z"}'],
+                           capture_output=True, text=True, env=env, timeout=60)
+        e = json.loads(r.stdout)["error"]
+        self.assertIn("One said 400", e)
+        self.assertIn("crm.search_contacts takes: required query; optional limit", e)
         r = subprocess.run(["bash", str(KIT / "bin" / "organism"), "one", "run", "crm.create_contact", '{"email":"q@x"}'],
                            capture_output=True, text=True, env=env, timeout=60)
         self.assertEqual(r.returncode, 3)                                            # paused for the person
+        self.assertIn("SAME command", json.loads(r.stdout)["next"])
         for k in self.keys.values():
             self.assertNotIn(k, json.dumps(dict(env)))
         # a tool name written as the verb (a 4B did this in a real root turn): the error names the exact command

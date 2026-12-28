@@ -10,7 +10,9 @@ import threading
 from pathlib import Path
 
 TOOLS = [
-    {"id": "crm.search_contacts", "kind": "read", "description": "Find contacts", "inputSchema": {"type": "object"}},
+    {"id": "crm.search_contacts", "kind": "read", "description": "Find contacts",
+     "inputSchema": {"type": "object", "required": ["query"], "properties": {"query": {"type": "string"},
+                                                                          "limit": {"type": "number"}}}},
     {"id": "crm.create_contact", "kind": "write", "description": "Add a contact", "inputSchema": {"type": "object"}},
     {"id": "crm.create_company", "kind": "write", "description": "Add a company", "inputSchema": {"type": "object"}},
     {"id": "crm.send_message", "kind": "send", "description": "Email a contact", "inputSchema": {"type": "object"}},
@@ -140,9 +142,11 @@ class FakeOne:
                     batch["used"] -= 1
                 return 500, {"error": "boom"}
             inp = body.get("input") or {}
+            if tool == "crm.search_contacts" and isinstance(inp, dict) and "q" in inp and "query" not in inp:
+                return 400, {"error": "query is required", "code": "bad_input"}
             origin = {"via": "turtle", "job": body.get("sourceRef"), "safeMode": h.get("x-turtle-safe-mode") == "1"}
             if tool == "crm.search_contacts":
-                q = str(inp.get("q") or "")
+                q = str(inp.get("query") or inp.get("q") or "")
                 found = [{k: v for k, v in c.items() if k != "origin"} for c in self.contacts
                          if q in c["email"] or q in c["name"]]
                 marks = {c["id"]: {"via": "turtle", "safeMode": True} for c in self.contacts

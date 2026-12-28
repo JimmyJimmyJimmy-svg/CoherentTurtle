@@ -594,7 +594,9 @@ class Broker:
                                    {"one": {"tool": tool, "input": inp}}, why, "",
                                    f"{tool} ({kind})", typed_line(inp))
                     log(self.root, member=member, tool=tool, kind=kind, result="paused: asks the person")
-                    return {"ok": False, "paused": {"why": why, "ask_id": aid}}
+                    return {"ok": False, "paused": {"why": why, "ask_id": aid},
+                            "next": "go on with other work; after the person's yes the SAME command with the SAME "
+                                    "input runs once (run it again then), or ask for the whole job on one card"}
                 note = "the person's yes"
         hdr = {"x-turtle-safe-mode": "1"} if tainted else {}
         src = key or ("turn:" + turn)
@@ -609,7 +611,10 @@ class Broker:
                                           "was stopped); ask the person with `organism one batch`"}
         if st_code != 200:
             log(self.root, member=member, tool=tool, kind=kind, result=_err(st_code, out)[:200])
-            return {"ok": False, "error": _err(st_code, out)}
+            err = _err(st_code, out)
+            if st_code == 400:     # a small model guessed the input (measured: {"id", "instruction"} for queue_work)
+                err += " " + input_fields(t)
+            return {"ok": False, "error": err}
         if marked_safe(out):
             if self.taint_mark:
                 self.taint_mark(member, turn)        # it read what a page-steered helper wrote: safe mode
@@ -951,6 +956,19 @@ def _post(url: str, tok: str, body: dict) -> dict:
     except (urllib.error.URLError, OSError, ValueError) as e:
         out = {"ok": False, "error": f"the turtle's One broker did not answer ({e})"}
     return out if isinstance(out, dict) else {"ok": False, "error": "the turtle's One broker gave no object"}
+
+
+def input_fields(t: dict) -> str:
+    """One line naming a tool's input fields (required first), for the error a wrong input gets."""
+    sch = t.get("inputSchema") if isinstance(t.get("inputSchema"), dict) else {}
+    props = sch.get("properties") if isinstance(sch.get("properties"), dict) else {}
+    req = [str(k) for k in (sch.get("required") or []) if isinstance(k, str)][:12]
+    other = [str(k) for k in props if k not in req][:12]
+    if not req and not other:
+        return f"(see `organism one tools {t.get('id')}`)"
+    return (f"{t.get('id')} takes: " + (f"required {', '.join(req)}" if req else "")
+            + ("; " if req and other else "") + (f"optional {', '.join(other)}" if other else "")
+            + f" (details: `organism one tools {t.get('id')}`)")
 
 
 def tools_view(out: dict, ids: list[str]) -> dict:
