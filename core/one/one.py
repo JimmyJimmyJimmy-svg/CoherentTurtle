@@ -976,6 +976,13 @@ def tools_view(out: dict, ids: list[str]) -> dict:
     Mac lists ~44 tools with input schemas (~20,000 characters, measured 2026-12-28), a third of a 16K model's window
     in one read. With ids: those tools in full (description + input fields)."""
     ts = [t for t in out["tools"] if isinstance(t, dict)]
+    known = {t.get("id") for t in ts}
+    if ids and not known & set(ids):
+        # no id matched (a 4B typed `organism one tools list` / `--help`, real root turn 2026-12-28): the short list,
+        # never an empty one
+        short = tools_view(out, [])
+        short["unknown"] = sorted(set(ids))[:10]
+        return short
     if ids:
         want = set(ids)
         full = [t for t in ts if t.get("id") in want]

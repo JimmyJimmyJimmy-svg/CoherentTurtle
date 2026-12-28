@@ -452,6 +452,9 @@ class ToolsView(unittest.TestCase):
         self.assertEqual([t["id"] for t in full["tools"]], ["crm.t3"])
         self.assertIn("inputSchema", full["tools"][0])
         self.assertEqual(full["unknown"], ["crm.nope"])
+        lst = onemod.tools_view(out, ["list", "--help"])               # words, not ids: the short list, not []
+        self.assertEqual(len(lst["tools"]), 44)
+        self.assertEqual(lst["unknown"], ["--help", "list"])
         long1 = onemod._first_sentence("word " * 60)
         self.assertLessEqual(len(long1), 110)
 
