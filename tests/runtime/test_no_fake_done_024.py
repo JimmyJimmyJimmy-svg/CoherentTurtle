@@ -360,17 +360,36 @@ def main() -> int:
        own.state(o.root)["batch_active"])
     cA = {"what": "Import 103 leads into my CRM site", "sites": ["crm.example"], "count": 103, "source": "leads.csv",
           "also": []}
-    cB = {**cA, "what": "Import the leads as contacts only", "source": "/Users/x/leads.csv"}
+    cB = {**cA, "what": "Import the leads as contacts only"}
     k1 = own._ask(o.root, "batch", "One", "root", "tI", "", {"batch": cA, "key": own.spec_key("root", cA)}, "", "", "A", "")
     k2 = own._ask(o.root, "batch", "One", "root", "tJ", "", {"batch": cB, "key": own.spec_key("root", cB)}, "", "", "B", "")
     with own.state_lock(o.root):
         d = own.state(o.root)
         d["resume"] = {}
         own._wj(own._sd(o.root) / own.STATE, d)
+    cC = {**cA, "what": "post 3 reminders named in a wall", "source": ""}
+    k3 = own._ask(o.root, "batch", "One", "root", "tK", "", {"batch": cC, "key": own.spec_key("root", cC)}, "", "", "C", "")
+    own.note_turn_reqs(o.root, "tI", ["R1.json"], False)
+    own.note_turn_reqs(o.root, "tJ", ["R2.json", "R1.json"], False)     # "Approved, go" continues R1
+    own.note_turn_reqs(o.root, "tK", ["R3.json"], True)                 # another task, with a wall
     own.answer(o.root, k1, "yes")
     st = own.state(o.root)
-    ok("a yes also answers the open card of the same job in other words", st["asks"][k2].get("answer") ==
+    ok("a yes also answers the open card of the same work asked in other words", st["asks"][k2].get("answer") ==
        "yes (same job)" and st["resume"].get(k2, {}).get("key") == own.spec_key("root", cA), st["asks"][k2])
+    ok("never a card of other work that merely fits the job", not st["asks"][k3].get("answer"), st["asks"][k3])
+    ok("a file in another folder is another file", not own.job_covers({**cA, "used": 0}, {**cA, "source": "/tmp/w/leads.csv"})
+       and own.job_covers({**cA, "used": 0, "source": "/Users/x/leads.csv"}, {**cA, "source": "leads.csv"}), "")
+    sendjob2 = {**sendjob, "what": "send intro (2)"}
+    own.set_grant(o.root, "root", "add the leads and email each of them", "tL")
+    with own.state_lock(o.root):
+        d = own.state(o.root)
+        d["batches"] = {"job:send2": {**sendjob2, "used": 0, "one_used": 0, "at": time.time() - 5, "member": "root"}}
+        own._wj(own._sd(o.root) / own.STATE, d)
+    own.follow_grant(o.root, "root", "Here is the csv, don't send anything yet\n\nFile: /x/leads.csv", "tM")
+    own.follow_grant(o.root, "root", "continue", "tN", go_on=True)
+    T.continue_batches(o.root, "root", "tN")
+    ok("a refusal in a follow-up that kept the grant still stops the older send job", own.bkey(o.root, "tN") == "",
+       own.state(o.root)["batch_active"])
     spx = {"what": "add 2 people", "sites": [], "count": 2, "source": "", "also": []}
     a1 = own._ask(o.root, "batch", "One", "root", "tX", "", {"batch": spx, "key": own.spec_key("root", spx)},
                   "it is a batch job", "", "do a batch job: add 2 people", "")

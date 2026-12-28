@@ -22,7 +22,7 @@ final class NoFakeDoneTests: XCTestCase {
         XCTAssertTrue(Presenter.requestMeta(r[2], waitingOn: nil).hasPrefix("Did not finish"))
         XCTAssertTrue(Presenter.canAbandon(r[0]))
         // Results and notifications: a turn that ended on a card or changed nothing is not "finished"
-        XCTAssertEqual(Presenter.outcomeText("waiting_for_yes"), "Waiting for your yes")
+        XCTAssertEqual(Presenter.outcomeText("waiting_for_yes"), "Asked for your yes")
         XCTAssertEqual(Presenter.outcomeText("no_change"), "Nothing was changed")
         XCTAssertFalse(Presenter.isGood("waiting_for_yes"))
         XCTAssertFalse(Presenter.isGood("no_change"))

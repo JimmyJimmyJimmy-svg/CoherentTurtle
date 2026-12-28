@@ -606,8 +606,9 @@ def set_grant(root: Path, member: str, words: str, turn: str, mixed: bool = Fals
     words = " ".join(str(words or "").split())[:4000]
     if not words or not member:
         return None
-    g = {"words": words, "kinds": request_kinds(words), "refused": sorted(_negated(_norm_words(words))),
-         "at": time.time(), "turn": turn, "carry": {},
+    refused = sorted(_negated(_norm_words(words)))
+    g = {"words": words, "kinds": request_kinds(words), "refused": refused,
+         "refused_at": {k: time.time() for k in refused}, "at": time.time(), "turn": turn, "carry": {},
          "left": REQUEST_MAX, "left_by": dict(KIND_MAX), "cards": {}, "mixed": bool(mixed),
          "id": hashlib.sha256(f"{member}\0{words}\0{time.time()}".encode()).hexdigest()[:16]}
     with state_lock(root):
@@ -618,6 +619,44 @@ def set_grant(root: Path, member: str, words: str, turn: str, mixed: bool = Fals
 
 
 FILE_LINE = re.compile(r"^File: \S", re.M)
+
+
+def refused_after(g: dict | None, kinds: set, at: float) -> bool:
+    """The person's words refused one of these kinds after `at` (an approval given before then is not carried on).
+    Unknown kinds (a browser step, a site): any refusal after `at` counts."""
+    ra = (g or {}).get("refused_at") if isinstance((g or {}).get("refused_at"), dict) else {}
+    if kinds:
+        return any(float(ra.get(k, 0)) > at for k in kinds)
+    return any(float(v) > at for v in ra.values())
+
+
+def job_kinds(b: dict) -> set:
+    return _card_kinds(b, {"send", "delete"})
+
+
+def job_usable(b: dict, g: dict | None, mixed: bool) -> bool:
+    """An approved job may go on with a later session: never one the person's newer words refuse, and in a session
+    that also serves task-written input never one their request approved (only one they approved on a card)."""
+    if mixed and b.get("by_request"):
+        return False
+    return not refused_after(g, job_kinds(b), float(b.get("at") or 0))
+
+
+def note_turn_reqs(root: Path, turn: str, names: list, mixed: bool) -> None:
+    """(the loop, at a turn's start) The person's requests this session serves (a "continue" also the requests it
+    continues): a yes to one of its cards may answer another open card only for the same requests."""
+    with state_lock(root):
+        d = state(root)
+        tr = d.get("turn_reqs") if isinstance(d.get("turn_reqs"), dict) else {}
+        tr[turn] = {"reqs": sorted({str(n) for n in names})[:20], "mixed": bool(mixed)}
+        d["turn_reqs"] = dict(list(tr.items())[-60:])
+        _wj(_sd(root) / STATE, d)
+
+
+def _same_work(d: dict, t1: str, t2: str) -> bool:
+    tr = d.get("turn_reqs") if isinstance(d.get("turn_reqs"), dict) else {}
+    e1, e2 = tr.get(t1) or {}, tr.get(t2) or {}
+    return t1 == t2 or (not e2.get("mixed") and bool(set(e1.get("reqs") or []) & set(e2.get("reqs") or [])))
 
 
 def follow_grant(root: Path, member: str, words: str, turn: str, mixed: bool = False,
@@ -640,6 +679,10 @@ def follow_grant(root: Path, member: str, words: str, turn: str, mixed: bool = F
             refused = _negated(_norm_words(w))
             g["kinds"] = [k for k in (g.get("kinds") or []) if k not in refused]
             g["refused"] = sorted(set(g.get("refused") or []) | refused)
+            ra = g.get("refused_at") if isinstance(g.get("refused_at"), dict) else {}
+            for k in refused:                     # when each refusal came (a job approved before it is not revived)
+                ra[k] = time.time()
+            g["refused_at"] = ra
             g["turn"], g["mixed"] = turn, bool(g.get("mixed")) or bool(mixed)
             _wj(_sd(root) / STATE, d)
             return g
@@ -959,8 +1002,8 @@ def job_covers(b: dict, spec: dict) -> bool:
         return False
     if not set(spec.get("also") or []) <= set(b.get("also") or []):
         return False
-    src, bsrc = str(spec.get("source") or ""), str(b.get("source") or "")
-    return not src or Path(src.rstrip("/")).name == Path(bsrc.rstrip("/")).name != ""
+    src, bsrc = str(spec.get("source") or "").strip(), str(b.get("source") or "").strip()
+    return not src or src == bsrc or ("/" not in src and bool(bsrc) and Path(bsrc).name == src)
 
 
 def bkey(root: Path, turn: str) -> str:
@@ -1156,7 +1199,10 @@ def batch_request(root: Path, member: str, turn: str, body: dict, one: dict | No
     with state_lock(root):
         d = state(root)
         b = d["batches"].get(key)
-        if isinstance(b, dict) and batch_alive(root, b) and has_room(b):
+        g0 = (d.get("grants") or {}).get(member)
+        g0 = g0 if isinstance(g0, dict) and g0.get("turn") == turn else None
+        mixed0 = bool((g0 or {}).get("mixed")) or tainted
+        if isinstance(b, dict) and batch_alive(root, b) and has_room(b) and job_usable(b, g0, mixed0):
             d["batch_active"][turn] = key                  # this session continues the approved job
             _wj(_sd(root) / STATE, d)
             return {"approved": True, **{k: b.get(k) for k in ("what", "sites", "count", "used", "source", "also",
@@ -1164,7 +1210,7 @@ def batch_request(root: Path, member: str, turn: str, body: dict, one: dict | No
         ak = str(d["batch_active"].get(turn) or "")       # the job the loop attached to this session (a yes resumed,
         b = d["batches"].get(ak) if ak else None           # "continue"): asking again in other words is the same job
         if isinstance(b, dict) and b.get("member") == member and batch_alive(root, b) and has_room(b) and \
-                job_covers(b, spec):
+                job_covers(b, spec) and job_usable(b, g0, mixed0):
             log(root, member=member, site=",".join(spec["sites"]) or "One",
                 action="batch asked again in other words: " + spec["what"][:120],
                 result="the approved job attached to this session covers it (no second ask)")
@@ -1250,7 +1296,8 @@ def _answer_locked(root: Path, ask_id: str, choice: str, owner_seal, keys: dict 
                 s2 = (a2.get("step") or {}).get("batch") or {}       # same job asked in other words): this yes
                 if k2 != ask_id and a2.get("kind") == "batch" and not a2.get("answer") and \
                         a2.get("member") == a.get("member") and \
-                        (spec_key(str(a2.get("member") or ""), s2) == key or job_covers(job, s2)):
+                        (spec_key(str(a2.get("member") or ""), s2) == key or      # in other words: only a card of
+                         job_covers(job, s2) and _same_work(d, str(a.get("turn")), str(a2.get("turn")))):  # same work
                     a2["answer"] = "yes (same job)"
                     note_resume(d, a2, k2, key)
                     for t2 in [a2["turn"]] + [x for x in (a2.get("also_turns") or []) if isinstance(x, str)]:

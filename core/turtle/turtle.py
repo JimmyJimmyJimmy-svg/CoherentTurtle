@@ -797,8 +797,11 @@ def build_task(root: Path, c: dict, cfg: dict, stats: dict, limits: dict) -> str
         try:
             own = _ownmod()
             d = own.state(root)
+            g = (d.get("grants") or {}).get(c["member"]) or {}
+            mixed = any(not (isinstance(r, str) and r.startswith(sense.OWNER_REF)) for r in c["refs"])
             live = sorted((b for b in (d.get("batches") or {}).values() if isinstance(b, dict)
-                           and b.get("member") == c["member"] and own.batch_alive(root, b) and own.has_room(b)),
+                           and b.get("member") == c["member"] and own.batch_alive(root, b) and own.has_room(b)
+                           and own.job_usable(b, g, mixed)),
                           key=lambda b: -float(b.get("at") or 0))
         except Exception:      # noqa: BLE001
             live = []
@@ -2341,6 +2344,12 @@ class Loop:
             go_on = bool(continue_ref(root, c.get("refs") or []))
             if words:      # new change words govern; a follow-up / "continue" / the rerun after a yes keeps the grant
                 _ownmod().follow_grant(root, mid, words, tid, mixed=others or bool(shas), go_on=go_on)
+            names = [Path(r).name for r in c.get("refs") or [] if isinstance(r, str) and r.startswith(sense.OWNER_REF)]
+            if go_on:      # "continue" goes on with the person's requests of this member that wait for their yes
+                names += [f.name for f in sense.owner_requests_dir(root).glob("*.json")
+                          if rj(f, {}).get("member") == mid and rj(f, {}).get("waiting_on") == "approval"]
+            if names:
+                _ownmod().note_turn_reqs(root, tid, names, mixed=others or bool(shas))
             else:
                 rec_from = str(((st.get("members") or {}).get(mid) or {}).get("last_turn_id") or "") \
                     if "recover" in (c.get("kinds") or []) else ""
@@ -3917,7 +3926,7 @@ def continue_attach(root: Path, mid: str, req_name: str) -> None:
         g = (d.get("grants") or {}).get(mid) or {}
         for r in (d.get("resume") or {}).values():
             if isinstance(r, dict) and r.get("member") == mid and r.get("state") in ("new", "queued") and \
-                    not _refused_since(g, _record_kinds(d, r), float(r.get("at") or 0)):
+                    not own.refused_after(g, _record_kinds(d, r), float(r.get("at") or 0)):
                 r.update(state="queued", req=req_name)
                 hit = True
         if hit:
@@ -3925,16 +3934,12 @@ def continue_attach(root: Path, mid: str, req_name: str) -> None:
 
 
 def _record_kinds(d: dict, r: dict) -> set[str]:
-    """The change kinds an approval record stands for (its job's One kinds, or the One change's kind)."""
+    """The change kinds an approval record stands for (its job's kinds, or the One change's kind); empty = unknown."""
+    own = _ownmod()
     b = (d.get("batches") or {}).get(r.get("key") or "") or {}
-    k = {x for x in ((b.get("one") or {}).get("kinds") or {}).values() if x != "read"}
+    k = own.job_kinds(b) if b else set()
     m = re.search(r"\((write|send|delete|money)\)\s*$", str(r.get("what") or ""))
     return k | ({m.group(1)} if m else set())
-
-
-def _refused_since(g: dict, kinds: set, at: float) -> bool:
-    """The person's newer words (their grant, made after this approval) refuse one of its kinds."""
-    return bool(g) and float(g.get("at") or 0) > at and bool(kinds & set(g.get("refused") or []))
 
 
 def continue_batches(root: Path, mid: str, tid: str, mixed: bool = False) -> list[dict]:
@@ -3948,9 +3953,7 @@ def continue_batches(root: Path, mid: str, tid: str, mixed: bool = False) -> lis
         g = (d.get("grants") or {}).get(mid) or {}
         live = [(k, b) for k, b in (d.get("batches") or {}).items()
                 if isinstance(b, dict) and b.get("member") == mid and own.batch_alive(root, b) and own.has_room(b)
-                and not (mixed and (b.get("by_request") or str(k).startswith("asked:")))
-                and not _refused_since(g, {x for x in ((b.get("one") or {}).get("kinds") or {}).values()
-                                           if x != "read"}, float(b.get("at") or 0))]
+                and own.job_usable(b, g, mixed)]
         live.sort(key=lambda kb: -float(kb[1].get("at") or 0))
         if live and not d["batch_active"].get(tid):
             d["batch_active"][tid] = live[0][0]
@@ -4683,7 +4686,7 @@ def results(root: Path, limit: int = 10) -> list[dict]:
         rq = req_end.get(t["turn_id"]) if t.get("outcome") == "ok" else None   # it ended on a card / changed nothing
         if rq:
             ok = False
-            word = {"waiting_for_yes": "Waiting for your yes: ",
+            word = {"waiting_for_yes": "Asked for your yes: ",
                     "continues_after_yes": "Goes on after your yes: "}.get(rq[0], "Did not finish: ")
             t = {**t, "outcome": rq[0], "reason": rq[1]}
         out.append({"turn_id": t["turn_id"], "member": member, "outcome": t.get("outcome"),

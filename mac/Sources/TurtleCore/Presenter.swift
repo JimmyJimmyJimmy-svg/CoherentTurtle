@@ -395,7 +395,7 @@ public enum Presenter {
         case "limit", "rate_limited", "quota", "usage_limit": return "Stopped at a limit"
         case "auth", "auth_error", "no_credit", "billing": return "Could not reach the AI"
         case "crash", "unknown": return "Did not finish"
-        case "waiting_for_yes": return "Waiting for your yes"     // it asked you on a card (0.2.4-test.2)
+        case "waiting_for_yes": return "Asked for your yes"     // that session ended on a card (0.2.4-test.2)
         case "no_change": return "Nothing was changed"
         case "continues_after_yes": return "Goes on after your yes"
         default: return outcome.map { $0.replacingOccurrences(of: "_", with: " ").capitalized } ?? "Finished"
