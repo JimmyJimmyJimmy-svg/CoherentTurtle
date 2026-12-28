@@ -459,6 +459,192 @@ def batch_covers(root: Path, turn: str, site: str, why: str, words: str, page: s
         return True, f"batch {cls}"
 
 
+# ------------------------------------------------------------------ the person's own request is the approval
+# Owner 2026-12-28: "Approvals should only be requested when the user hasn't explicitly given instructions to do that
+# thing. Further, when approval is granted, turtle's session needs to resume to action the approval."
+# The harness (never a task) reads the person's own words: only requests from the person's private queue (Turtle's
+# window, their loops), which a turn cannot write. A card or a One change of a KIND those words ask for is approved
+# without a second ask; anything else (the model chose it, or money / deleting / sending the person did not ask for)
+# still asks. English verbs only: other languages ask as before (fail closed).
+REQUEST_TTL = 24 * 3600            # a request's grant lasts as long as a card (BATCH_TTL), or until the next request
+AUTO_CALLS = 100                   # changes a request covers per One tool when the session asks for no card
+_OBJ = r"(them|him|her|it|this|these|those|everyone|everybody|all|each|every|the|my|our|their|people|leads?|contacts?)"
+REQUEST_VERBS = {
+    "write": r"(add|create|import|set ?up|make|made|log|logged|logging|save|record|update|edit|change|put|enter|fill|"
+             r"tag|tagged|assign|move|rename|schedule|draft|write|wrote|written|note|store|organi[sz]e|merge|mark|"
+             r"track|register|insert|copy|copie|attach|label|load|sync|fix|correct|complete|prepare|build|built|"
+             r"upload|enrich|clean ?up|dedupe|de-?duplicate)",
+    "send": r"(send|sent|reply|replie|respond|publish|invite|share|forward|notify|notifie|submit|tweet|dm|"
+            r"reach(es|ed|ing)? out|follow(s|ed|ing)? up|(e-?mail|message|text|post|ping|contact)(s|ed|ing)? "
+            + _OBJ + r")",
+    "delete": r"(delete|remove|cancel|cancell|unsubscribe|archive|erase|purge|trash|discard|deactivate|get rid of)",
+    "money": r"(pay|paid|buy|bought|purchase|refund|charge|transfer|check ?out|subscribe|donate|renew)",
+}
+_SUFFIX = r"(s|es|ed|d|ing)?"
+_NEG = r"(don'?t|do not|never|without|not|no need to|avoid|stop short of|no)\s+(\w+\s+){0,2}?"
+
+
+def _norm_words(text: str) -> str:
+    t = str(text or "").replace("\u2019", "'").replace("\u2018", "'").lower()
+    return " ".join(t.split())
+
+
+def request_kinds(text: str) -> list[str]:
+    """The change kinds the person's own words ask for (write | send | delete | money). A kind the words also refuse
+    ("don't send anything", "no emails", "without paying") is never granted. Reading never needs a grant."""
+    t = _norm_words(text)
+    out = []
+    for kind, verbs in REQUEST_VERBS.items():
+        v = r"\b" + verbs + _SUFFIX + r"\b"
+        if not re.search(v, t):
+            continue
+        if re.search(r"\b" + _NEG + verbs + _SUFFIX + r"\b", t):
+            continue
+        if kind == "send" and re.search(r"\b(no|nothing|zero) (e-?mails?|messages?|sends?|sending|posts?)\b|"
+                                        r"\bnothing (gets |is |should be |will be )?sent\b|\bdrafts? only\b|"
+                                        r"\bonly drafts?\b|\bdon'?t (actually )?send\b", t):
+            continue
+        if kind == "delete" and re.search(r"\b(nothing|don'?t) (gets |is )?(deleted|removed)\b", t):
+            continue
+        if kind == "money" and re.search(r"\b(no|don'?t|without) (spend|spending|money|payments?|charges?)\b", t):
+            continue
+        out.append(kind)
+    return out
+
+
+def set_grant(root: Path, member: str, words: str, turn: str) -> dict | None:
+    """The turtle loop, when a turn starts with the person's own request(s) for this member: their words become the
+    member's grant (the newest request replaces the older one: the person's latest instruction governs)."""
+    words = " ".join(str(words or "").split())[:4000]
+    if not words or not member:
+        return None
+    g = {"words": words, "kinds": request_kinds(words), "at": time.time(), "turn": turn,
+         "id": hashlib.sha256(f"{member}\0{words}\0{time.time()}".encode()).hexdigest()[:16]}
+    with state_lock(root):
+        d = state(root)
+        d.setdefault("grants", {})[member] = g
+        _wj(_sd(root) / STATE, d)
+    return g
+
+
+def drop_grant(root: Path, member: str) -> None:
+    with state_lock(root):
+        d = state(root)
+        if (d.get("grants") or {}).pop(member, None) is not None:
+            _wj(_sd(root) / STATE, d)
+
+
+def grant_for(root: Path, member: str) -> dict | None:
+    g = (state(root).get("grants") or {}).get(member)
+    if not isinstance(g, dict) or time.time() - float(g.get("at") or 0) > REQUEST_TTL:
+        return None
+    return g
+
+
+_SITE_ALIAS = {"mail.google.com": ("gmail",), "outlook.live.com": ("outlook", "hotmail"),
+               "outlook.office.com": ("outlook",), "x.com": ("twitter",), "twitter.com": ("twitter",)}
+_GENERIC_LABELS = {"www", "com", "org", "net", "app", "mail", "web", "co", "io", "uk", "ca", "de", "m", "login",
+                   "accounts", "my", "en", "api"}
+
+
+def site_in_words(site: str, words: str) -> bool:
+    t = _norm_words(words)
+    if site in t:
+        return True
+    labels = [x for x in site.split(".") if len(x) >= 3 and x not in _GENERIC_LABELS]
+    names = list(labels) + list(_SITE_ALIAS.get(site, ()))
+    return any(re.search(r"\b" + re.escape(x) + r"\b", t) for x in names)
+
+
+def browser_kinds(spec: dict) -> set[str]:
+    """What a browser batch may do without a per-click yes, as request kinds: counted actions are sends/deletes."""
+    k = {"send", "delete"} if int(spec.get("count") or 0) > 0 else set()
+    if "payment" in (spec.get("also") or []):
+        k.add("money")
+    return k
+
+
+def request_covers(g: dict | None, spec: dict) -> tuple[bool, str]:
+    """(covered, why not). The card asks for nothing the person's words did not ask for."""
+    if not g:
+        return False, "no request from the person for this helper"
+    kinds = set(g.get("kinds") or [])
+    one = spec.get("one") or {}
+    need = {k for k in (one.get("kinds") or {}).values() if k != "read"}
+    if spec.get("sites"):
+        if "account" in (spec.get("also") or []):
+            return False, "passwords and security settings always ask"
+        if "upload" in (spec.get("also") or []) and "upload" not in _norm_words(g.get("words")):
+            return False, "uploads were not asked for"
+        bk = browser_kinds(spec)
+        if bk and not (bk & kinds):          # sending OR deleting/cancelling was asked for (counted together)
+            return False, "the request did not ask to send, post, delete or cancel"
+        if "money" in bk and "money" not in kinds:
+            return False, "the request did not ask to pay or buy"
+    missing = sorted(need - kinds)
+    if missing:
+        return False, "the request did not ask to " + ", ".join(
+            {"write": "change", "send": "send", "delete": "delete", "money": "pay"}[m] for m in missing)
+    return True, ""
+
+
+def auto_approve(root: Path, member: str, turn: str, spec: dict, key: str, g: dict, register=None,
+                 attach: bool = True) -> dict:
+    """The person's request covers this card: approve it as their yes would (same job key, registered in One first)."""
+    stored = dict(spec)
+    named = [x for x in spec.get("sites") or [] if x != "any"]
+    if named and not all(site_in_words(x, g.get("words") or "") for x in named):
+        stored["sites"] = ["any"]            # sites the person did not name: each still asks once (pages can steer)
+    if spec.get("one"):
+        if register is None:
+            raise PermissionError("One's approval key from Turtle's window is not here")
+        register(spec["one"]["tools"], spec["one"]["count"], "as you asked: " + (g.get("words") or "")[:200], key)
+    with state_lock(root):
+        d = state(root)
+        b = {**stored, "used": 0, "at": time.time(), "member": member, "by_request": g.get("id"),
+             "asked": (g.get("words") or "")[:300]}
+        if spec.get("one"):
+            b["one_used"] = 0
+        d["batches"][key] = b
+        if attach:
+            d["batch_active"][turn] = key
+        _wj(_sd(root) / STATE, d)
+    log(root, member=member, site=",".join(spec.get("sites") or []) or "One",
+        action="batch approved by your request: " + spec["what"][:150], result="no second ask")
+    return {"approved": True, "by_request": True, **{k: b.get(k) for k in ("what", "sites", "count", "used", "source",
+                                                                          "also", "one", "one_used") if k in b}}
+
+
+# ------------------------------------------------------------------ resume after the person's yes
+def note_resume(d: dict, a: dict, ask_id: str, key: str = "") -> None:
+    """(under the state lock) the person said yes: the session that asked carries it out without another message."""
+    r = {"member": a.get("member"), "turn": a.get("turn"), "kind": a.get("kind"), "what": str(a.get("what") or "")[:300],
+         "at": time.time(), "state": "new"}
+    if key:
+        r["key"] = key
+        b = d["batches"].get(key) or {}
+        r["used_at_yes"] = [int(b.get("used", 0)), int(b.get("one_used", 0))]
+    if a.get("kind") == "one":
+        r["call"] = (a.get("step") or {}).get("one") or {}
+    if a.get("kind") == "risky":
+        r["step"], r["url"], r["site"] = a.get("step"), a.get("url"), a.get("site")
+    d.setdefault("resume", {})[ask_id] = r
+
+
+def resume_used(root: Path, turn: str, ask_kind: str = "", call: dict | None = None) -> None:
+    """The asking session itself carried out what was approved (it was still running): no resume session for it."""
+    with state_lock(root):
+        d = state(root)
+        hit = False
+        for r in (d.get("resume") or {}).values():
+            if r.get("turn") == turn and r.get("state") == "new" and (not ask_kind or r.get("kind") == ask_kind) and \
+                    (call is None or (r.get("call") or {}).get("tool") == call.get("tool")):
+                r["state"] = "done_in_turn"
+                hit = True
+        if hit:
+            _wj(_sd(root) / STATE, d)
+
+
 # ------------------------------------------------------------------ private state
 def _sd(root: Path) -> Path:
     import slot
@@ -586,6 +772,11 @@ class Paused(Exception):
         self.why, self.ask_id = why, ask_id
 
 
+def ask_ttl(a: dict) -> float:
+    """A card or a One change waits for the person as long as a card lasts (resume on yes); a click ask 15 min."""
+    return BATCH_TTL if a.get("kind") in ("batch", "one") else ASK_TTL
+
+
 def _ask(root: Path, kind: str, site: str, member: str, turn: str, url: str, step=None, why: str = "",
          fingerprint: str = "", what: str = "", typed: str = "") -> str:
     with state_lock(root):
@@ -595,7 +786,7 @@ def _ask(root: Path, kind: str, site: str, member: str, turn: str, url: str, ste
 def _ask_locked(root, kind, site, member, turn, url, step, why, fingerprint, what, typed) -> str:
     d = state(root)
     now = time.time()
-    d["asks"] = {k: v for k, v in d["asks"].items() if now - v.get("ts", 0) < ASK_TTL or v.get("answer")}
+    d["asks"] = {k: v for k, v in d["asks"].items() if now - v.get("ts", 0) < ask_ttl(v) or v.get("answer")}
     for k, v in d["asks"].items():            # the same open question is asked once
         if (v.get("kind"), v.get("site"), v.get("turn"), json.dumps(v.get("step"), sort_keys=True)) == \
                 (kind, site, turn, json.dumps(step, sort_keys=True)) and not v.get("answer"):
@@ -689,16 +880,19 @@ def need_yes(root: Path, member: str, turn: str, why: str | None, site: str, ste
     ok, note = batch_covers(root, turn, site, why, words, url, visible, plain)
     if ok:
         log(root, member=member, site=site, action="batch: " + (what or ("open " + url[:150]))[:150], result=note)
+        resume_used(root, turn, "batch")
         return
     why = why + note
     import owner_seal
-    if not owner_seal.require(root, "browser_risky", risky_subject(site, step, url, fingerprint)):
+    if owner_seal.require(root, "browser_risky", risky_subject(site, step, url, fingerprint)):
+        resume_used(root, turn, "risky")
+    else:
         raise Paused(f"waiting for the person's yes: {why}",
                      _ask(root, "risky", site, member, turn, url, step, why, fingerprint,
                           what or ("open " + url[:150]), typed))
 
 
-def batch_request(root: Path, member: str, turn: str, body: dict, one: dict | None = None) -> dict:
+def batch_request(root: Path, member: str, turn: str, body: dict, one: dict | None = None, register=None) -> dict:
     """A task asks for one approval of its whole batch job (the person answers in the app). Returns the approved batch,
     or raises Paused (waiting) / PermissionError / ValueError. A second, different request replaces nothing: it asks
     again, and the newer approval replaces the older one for this task. one: the One part (core/one, trusted)."""
@@ -720,7 +914,14 @@ def batch_request(root: Path, member: str, turn: str, body: dict, one: dict | No
             _wj(_sd(root) / STATE, d)
             return {"approved": True, **{k: b.get(k) for k in ("what", "sites", "count", "used", "source", "also",
                                                                  "one", "one_used") if k in b}}
-    raise Paused("waiting for the person to approve the batch job",
+    g = grant_for(root, member)                            # the person asked for exactly this kind of work
+    ok, why_not = request_covers(g, spec)
+    if ok:
+        try:
+            return auto_approve(root, member, turn, spec, key, g, register)
+        except PermissionError as e:                       # One did not take it: the person is asked as before
+            why_not = str(e)
+    raise Paused("waiting for the person to approve the batch job" + (f" ({why_not})" if g else ""),
                  _ask(root, "batch", ",".join(spec["sites"]) or "One", member, turn, "", {"batch": spec, "key": key},
                       "it is a batch job", "", "do a batch job: " + spec["what"], batch_details(spec)))
 
@@ -783,6 +984,7 @@ def _answer_locked(root: Path, ask_id: str, choice: str, owner_seal, keys: dict 
                     d["batches"][key]["one_used"] = 0
             if turn_alive(root, a["turn"]):
                 d["batch_active"][a["turn"]] = key
+            note_resume(d, a, ask_id, key)                 # the asking session goes on without another message
             for k2, a2 in d["asks"].items():               # other open cards of this same job: answered by this yes
                 if k2 != ask_id and a2.get("kind") == "batch" and not a2.get("answer") and \
                         spec_key(str(a2.get("member") or ""), (a2.get("step") or {}).get("batch") or {}) == key:
@@ -798,7 +1000,8 @@ def _answer_locked(root: Path, ask_id: str, choice: str, owner_seal, keys: dict 
             one_call = (a.get("step") or {}).get("one") or {}
             _one_register(root, keys or {}, [str(one_call.get("tool") or "")], 1,
                           "yes to: " + str(a.get("what") or "")[:200], "ask:" + ask_id)
-            owner_seal.grant(root, "browser_risky", risky_subject(a["site"], a["step"], a["url"], ""))
+            owner_seal.grant(root, "browser_risky", risky_subject(a["site"], a["step"], a["url"], ""), ttl=BATCH_TTL)
+            note_resume(d, a, ask_id)                      # kept until the resumed session runs it (24 h, one use)
         elif choice != "no":
             raise ValueError("answers: yes | no")
     else:
@@ -806,7 +1009,8 @@ def _answer_locked(root: Path, ask_id: str, choice: str, owner_seal, keys: dict 
             raise LookupError("this question was already answered")
         if choice == "yes":
             owner_seal.grant(root, "browser_risky", risky_subject(a["site"], a["step"], a["url"],
-                                                                  a.get("fingerprint") or ""))
+                                                                  a.get("fingerprint") or ""), ttl=3600)
+            note_resume(d, a, ask_id)
         elif choice != "no":
             raise ValueError("risky answers: yes | no")
     a["answer"] = choice
@@ -1190,7 +1394,7 @@ def app_state(root: Path) -> dict:
     now = time.time()
     asks = [{"id": k, **{x: str(v.get(x) or "")[:300] for x in ("kind", "site", "url", "why", "member", "what")},
              "typed": str(v.get("typed") or "")[:2000 if v.get("kind") in ("batch", "one") else 400]}
-            for k, v in d["asks"].items() if not v.get("answer") and now - v.get("ts", 0) < ASK_TTL]
+            for k, v in d["asks"].items() if not v.get("answer") and now - v.get("ts", 0) < ask_ttl(v)]
     rows = []
     try:
         rows = [json.loads(x) for x in (_sd(root) / LOG).read_text().splitlines()[-30:]]

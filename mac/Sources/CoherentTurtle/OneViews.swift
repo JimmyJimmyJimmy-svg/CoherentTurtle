@@ -15,7 +15,8 @@ extension AppModel {
         // Turtle (re)started without the key: hand it over from the Keychain (once; a refusal is said, not retried)
         if OneLink.needsKey(s) && !oneKeyRefused {
             if let agent = KeyStore.get(OneLink.agentAccount, service: KeyStore.oneService) {
-                _ = await toolkit.run(OneLink.keysArgs, timeout: 30, input: OneLink.keysInput(agent: agent))
+                let app = KeyStore.get(OneLink.appAccount, service: KeyStore.oneService)
+                _ = await toolkit.run(OneLink.keysArgs, timeout: 30, input: OneLink.keysInput(agent: agent, app: app))
             } else {
                 oneKeyRefused = true
                 oneNote = "The Keychain did not give \(turtleName) One's key (locked, or not allowed). Unlock it and reopen this window, or unpair and pair again."

@@ -35,6 +35,9 @@ final class OneTests: XCTestCase {
         XCTAssertEqual(OneLink.pairArgs, ["one", "pair"])
         XCTAssertEqual(String(decoding: OneLink.pairInput(code: "ABCD2345EFGH"), as: UTF8.self), "{\"code\":\"ABCD2345EFGH\"}\n")
         XCTAssertEqual(String(decoding: OneLink.keysInput(agent: "one_agent_k"), as: UTF8.self), "{\"agent_token\":\"one_agent_k\"}\n")
+        XCTAssertEqual(String(decoding: OneLink.keysInput(agent: "one_agent_k", app: "one_turtle_a"), as: UTF8.self),
+                       "{\"agent_token\":\"one_agent_k\",\"app_token\":\"one_turtle_a\"}\n")
+        XCTAssertEqual(String(decoding: OneLink.keysInput(agent: "one_agent_k", app: ""), as: UTF8.self), "{\"agent_token\":\"one_agent_k\"}\n")
         XCTAssertNil(OneLink.answerInput(app: nil))
         XCTAssertEqual(String(decoding: OneLink.answerInput(app: "one_turtle_z")!, as: UTF8.self),
                        "{\"keys\":{\"one_app\":\"one_turtle_z\"}}\n")

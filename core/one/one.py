@@ -370,6 +370,8 @@ class Broker:
         self.taint_mark = taint_mark
         self.tainted = tainted or (lambda member: False)
         self._key = ""                      # Turtle's teammate token, in memory only (the app hands it)
+        self._app_key = ""                  # the window's One approval key, in memory only: registers in One what the
+                                            # person's own request already approved (no second ask; owner 2026-12-28)
         self._tools: dict[str, dict] = {}
         self._tools_at = 0.0
         self._locks: dict[str, threading.Lock] = {}
@@ -423,7 +425,8 @@ class Broker:
 
     def _write_beat(self) -> None:
         with contextlib.suppress(OSError):
-            _wj(_sd(self.root) / BEAT, {"at": time.time(), "has_key": self.has_key(), "pid": os.getpid()})
+            _wj(_sd(self.root) / BEAT, {"at": time.time(), "has_key": self.has_key(), "has_app_key": bool(self._app_key),
+                                        "pid": os.getpid()})
 
     # ---- control socket: the person's app hands the key (or forgets it); nothing is ever read back
     def _serve_ctl(self) -> None:
@@ -477,10 +480,16 @@ class Broker:
             k = str(msg.get("agent_token") or "")
             if not re.fullmatch(r"one_agent_[A-Za-z0-9_\-]{16,200}", k):
                 return {"ok": False, "error": "not a One teammate key"}
+            a = str(msg.get("app_token") or "")
+            if a and not re.fullmatch(r"one_turtle_[A-Za-z0-9_\-]{16,200}", a):
+                return {"ok": False, "error": "not One's approval key"}
             self._key = k
+            if a:
+                self._app_key = a
             self._tools_at = 0.0
         elif msg.get("cmd") == "forget":
             self._key = ""
+            self._app_key = ""
             self._tools = {}
         else:
             return {"ok": False}
@@ -554,7 +563,7 @@ class Broker:
                 one = one_spec({"tools": body.get("tools"), "count": body.get("count")}, self.tools(ws, refresh=True))
                 card = {"what": body.get("what"), "source": body.get("source"), "also": body.get("also"),
                         "sites": body.get("sites") or [], "count": body.get("browser_count") or 0}
-                b = own.batch_request(self.root, member, turn, card, one=one)
+                b = own.batch_request(self.root, member, turn, card, one=one, register=self._register(ws))
             except own.Paused as p:
                 log(self.root, member=member, tool="", kind="batch", result="paused: " + p.why)
                 return {"ok": False, "paused": {"why": p.why, "ask_id": p.ask_id}}
@@ -581,6 +590,12 @@ class Broker:
         note = ""
         if kind != "read":
             ok, note = self._take(key, tool, kind)
+            if not ok:                               # the person's own request asked for this kind: no second ask
+                akey = self._asked_card(member, turn, ws, tool, kind)
+                if akey:
+                    ok, note2 = self._take(akey, tool, kind)
+                    if ok:
+                        key, note = akey, "your request, " + note2
             if not ok:
                 import owner_seal
                 if not owner_seal.require(self.root, "browser_risky", call_subject(ws, tool, inp)):
@@ -595,15 +610,19 @@ class Broker:
                                    f"{tool} ({kind})", typed_line(inp))
                     log(self.root, member=member, tool=tool, kind=kind, result="paused: asks the person")
                     return {"ok": False, "paused": {"why": why, "ask_id": aid},
-                            "next": "go on with other work; after the person's yes the SAME command with the SAME "
-                                    "input runs once (run it again then), or ask for the whole job on one card"}
+                            "next": "finish other work and end your session; after the person's yes Turtle starts "
+                                    "your next session, where the SAME command with the SAME input runs once (or ask "
+                                    "for the whole job on one card)"}
                 note = "the person's yes"
+                own.resume_used(self.root, turn, "one", {"tool": tool})
+            elif key == own.bkey(self.root, turn):
+                own.resume_used(self.root, turn, "batch")
         hdr = {"x-turtle-safe-mode": "1"} if tainted else {}
         src = key or ("turn:" + turn)
         st_code, out = call_one("POST", f"/api/core/tools/{urllib.parse.quote(ws, safe='')}/"
                                 f"{urllib.parse.quote(tool, safe='')}", self._key,
                                 {"input": inp, "sourceRef": src[:200]}, headers=hdr)
-        if 400 <= st_code < 500 and kind != "read" and key and note.startswith("batch"):
+        if 400 <= st_code < 500 and kind != "read" and key and note.startswith(("batch", "your request")):
             self._give_back(key)                     # refused before it ran: the use comes back (a 5xx may have run)
         if st_code == 409 and out.get("code") == "approval_needed":
             log(self.root, member=member, tool=tool, kind=kind, result="One asks for approval")
@@ -640,6 +659,34 @@ class Broker:
             b["one_used"] = int(b.get("one_used", 0)) + 1
             own._wj(own._sd(self.root) / own.STATE, d)
             return True, f"batch {b['one_used']}/{one['count']}"
+
+    def _register(self, ws: str):
+        """Register in One what the person's own request approved (the window's approval key, held in memory)."""
+        def reg(tools, count, reason, ref):
+            if not self._app_key:
+                raise PermissionError("Turtle's window has not handed over One's approval key since Turtle started")
+            register_in_one(self._app_key, ws, list(tools), int(count), reason, ref)
+        return reg
+
+    def _asked_card(self, member: str, turn: str, ws: str, tool: str, kind: str) -> str:
+        """A change the session runs without a card, of a kind the person's own words asked for: one card per tool and
+        request (AUTO_CALLS changes), approved by the request and registered in One. '' = not covered: ask."""
+        import own
+        g = own.grant_for(self.root, member)
+        if not g or kind not in (g.get("kinds") or []) or not self._app_key:
+            return ""
+        spec = {"what": ("as you asked: " + g["words"])[:300], "sites": [], "count": 0, "source": "", "also": [],
+                "one": {"tools": [tool], "kinds": {tool: kind}, "count": own.AUTO_CALLS}}
+        key = "asked:" + hashlib.sha256(f"{member}\0{g['id']}\0{tool}".encode()).hexdigest()[:24]
+        b = own.state(self.root)["batches"].get(key)
+        if own.batch_alive(self.root, b) and own.has_room(b):
+            return key
+        try:                                         # the session's own card (if any) stays the one it attached to
+            own.auto_approve(self.root, member, turn, spec, key, g, self._register(ws), attach=False)
+        except PermissionError as e:
+            log(self.root, member=member, tool=tool, kind=kind, result="request grant not registered in One: " + str(e)[:120])
+            return ""
+        return key
 
     def _give_back(self, key: str) -> None:
         import own
@@ -734,6 +781,7 @@ def app_state(root: Path) -> dict:
     return {"paired": bool(st.get("paired")), "on": bool(st.get("on")), "workspace": st.get("workspace"),
             "one_running": running, "turtle_running": _pid_alive(beat.get("pid")),
             "turtle_has_key": bool(beat.get("has_key")) and _pid_alive(beat.get("pid")),
+            "turtle_has_app_key": bool(beat.get("has_app_key")) and _pid_alive(beat.get("pid")),
             "batches": batches, "activity": rows[::-1]}
 
 
@@ -765,7 +813,8 @@ def owner_cli(argv: list[str]) -> int:
             out = pair(root, _read_stdin_json())
         elif v == "keys":                              # hand the teammate key to the running broker (never stored)
             d = _read_stdin_json()
-            out = _ctl_send(root, {"cmd": "key", "agent_token": str(d.get("agent_token") or "")})
+            out = _ctl_send(root, {"cmd": "key", "agent_token": str(d.get("agent_token") or ""),
+                                   "app_token": str(d.get("app_token") or "")})
         elif v in ("on", "off"):
             with _lock(root):
                 st = state(root)
@@ -814,7 +863,7 @@ def pair(root: Path, d: dict) -> dict:
         if body.get("modelKey"):
             _runtime().activate_outside(root, "one", body["modelKey"])
     log(root, member="you", tool="", kind="pair", result="paired with One workspace " + ws[:80])
-    handed = _ctl_send(root, {"cmd": "key", "agent_token": agent})
+    handed = _ctl_send(root, {"cmd": "key", "agent_token": agent, "app_token": app})
     return {"ok": True, "paired": True, "workspace": ws, "agent_id": aid, "turtle_has_key": bool(handed.get("ok")),
             "keys": {"one_agent": agent, "one_app": app}}
 
