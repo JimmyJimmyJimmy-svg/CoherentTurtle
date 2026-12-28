@@ -471,7 +471,10 @@ def batch_covers(root: Path, turn: str, site: str, why: str, words: str, page: s
 # still asks. English verbs only: other languages ask as before (fail closed).
 REQUEST_TTL = 24 * 3600            # a request's grant: at most as long as a card (BATCH_TTL), or until the next request
 REQUEST_MAX = 200                  # changes one request covers in all (One + browser); more is shown on a card
-KIND_MAX = {"write": REQUEST_MAX, "send": 50, "delete": 50, "money": 1}   # per kind: payments one at a time
+SENDS_MAX = 50                     # sends one request covers without a card
+DELETES_MAX = 50                   # deletions / cancellations one request covers
+PAYMENTS_MAX = 1                   # payments: one at a time
+KIND_MAX = {"write": REQUEST_MAX, "send": SENDS_MAX, "delete": DELETES_MAX, "money": PAYMENTS_MAX}
 AUTO_CALLS = 50                    # changes per One tool card the request makes when the session asks for no card
 _OBJ = r"(them|him|her|it|this|these|those|everyone|everybody|all|each|every|the|my|our|their|people|leads?|contacts?)"
 # verbs only counted at the start of a clause or before an object (they are nouns in "draft an intro email")
