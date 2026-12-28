@@ -3,6 +3,16 @@
   <channel>
     <title>Coherent Turtle</title>
     <item>
+      <title>Version 0.2.3</title>
+      <pubDate>Mon, 28 Dec 2026 01:11:47 GMT</pubDate>
+      <sparkle:version>131</sparkle:version>
+      <sparkle:shortVersionString>0.2.3</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <description>&lt;p&gt;Turtle 0.2.3: send messages to connected turtles straight from the Turtle window, and see new ones at a glance.&lt;/p&gt;
+&lt;ul&gt;&lt;li&gt;&lt;b&gt;Message... from the mesh menu.&lt;/b&gt; In the Turtle window, the mesh button's menu now has "Message..." for each connected turtle that reads messages. It opens the same message window as Settings &amp;gt; Turtle mesh. If the mesh text changed since you agreed to it, Turtle asks you to agree first, then opens the messages.&lt;/li&gt;&lt;li&gt;&lt;b&gt;New messages show.&lt;/b&gt; The mesh button shows how many messages you have not read yet (for example "Mesh · 2 · 1 new"), and the connection in the menu says "1 new message". Opening the messages marks them read.&lt;/li&gt;&lt;li&gt;&lt;b&gt;Clearer batch approval wording.&lt;/b&gt; The card for a batch job in your own browser now says what the approval really does: it belongs to that job (its later sessions continue it), it counts actions, and it lasts until those actions are used up, you press Stop, or 24 hours pass.&lt;/li&gt;&lt;/ul&gt;</description>
+      <enclosure url="https://github.com/JimmyJimmyJimmy-svg/CoherentTurtle/releases/download/v0.2.3/Coherent-Turtle-0.2.3.dmg" length="132921576" type="application/octet-stream" sparkle:edSignature="kutlG9sViMB8Szp1oAOKt+vdGBIGMaIBhkpMRaO0SeI/Wtrj+N6lioSNn1k2MjCK4AGJOPll3OjJoeKAomvgAA==" />
+    </item>
+    <item>
       <title>Version 0.2.2</title>
       <pubDate>Sun, 27 Dec 2026 09:08:29 GMT</pubDate>
       <sparkle:version>122</sparkle:version>
