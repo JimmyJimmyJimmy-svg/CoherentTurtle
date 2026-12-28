@@ -20,7 +20,7 @@ The broker holds every gate (harness, never prompt text; SW-11):
 
 Session verbs (one JSON line out):
   organism one status
-  organism one tools
+  organism one tools [<tool-id> ...]     (no ids: one line per tool; with ids: their input fields)
   organism one run <tool-id> '<json input>'
   organism one batch --what "add the 40 people from the search to the CRM" --tools crm.create_contact,crm.create_company
                      --count 40 [--source leads.csv] [--sites linkedin.com --browser-count N --also ...]
@@ -924,8 +924,38 @@ def cli(argv: list[str]) -> int:
             out = json.loads(r.read())
     except (urllib.error.URLError, OSError, ValueError) as e:
         out = {"ok": False, "error": f"the turtle's One broker did not answer ({e})"}
+    if verb == "tools" and out.get("ok") and isinstance(out.get("tools"), list):
+        out = tools_view(out, rest)
     print(json.dumps(out))
     return 0 if out.get("ok") else (3 if out.get("paused") else 1)
+
+
+def _first_sentence(text: str, cap: int = 110) -> str:
+    t = " ".join(str(text or "").split())
+    for end in (". ", "; "):
+        if end in t:
+            t = t[:t.index(end) + 1]
+            break
+    return t if len(t) <= cap else t[:cap - 3].rstrip() + "..."
+
+
+def tools_view(out: dict, ids: list[str]) -> dict:
+    """What a session sees of One's tools. With no ids: one short line per tool (id, kind, first sentence) -- One for
+    Mac lists ~44 tools with input schemas (~20,000 characters, measured 2026-12-28), a third of a 16K model's window
+    in one read. With ids: those tools in full (description + input fields)."""
+    ts = [t for t in out["tools"] if isinstance(t, dict)]
+    if ids:
+        want = set(ids)
+        full = [t for t in ts if t.get("id") in want]
+        missing = sorted(want - {t.get("id") for t in full})
+        res = {"ok": True, "tools": full, "note": out.get("note")}
+        if missing:
+            res["unknown"] = missing
+        return res
+    return {"ok": True, "tools": [{"id": t.get("id"), "kind": t.get("kind"),
+                                   "about": _first_sentence(t.get("description", ""))} for t in ts],
+            "note": (out.get("note") or "") + ". `organism one tools <tool-id> [<tool-id>...]` shows those tools' "
+                    "input fields."}
 
 
 if __name__ == "__main__":

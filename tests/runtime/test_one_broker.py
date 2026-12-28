@@ -414,5 +414,29 @@ class OwnBrowserLocal(unittest.TestCase):
             shutil.rmtree(w, ignore_errors=True)
 
 
+class ToolsView(unittest.TestCase):
+    """`organism one tools`: a short line per tool by default (One for Mac's ~44 tools with schemas were ~20,000
+    characters, a third of a 16K window, measured 2026-12-28); ids give those tools in full."""
+
+    def test_short_list_and_ids(self):
+        import one as onemod
+        big = {"type": "object", "properties": {f"f{i}": {"type": "string", "description": "x" * 80} for i in range(8)}}
+        out = {"ok": True, "note": "read tools run at once", "tools": [
+            {"id": f"crm.t{i}", "kind": "write", "description": "Create a thing in the CRM. " + "More words. " * 20,
+             "inputSchema": big} for i in range(44)]}
+        short = onemod.tools_view(out, [])
+        self.assertEqual(len(short["tools"]), 44)
+        self.assertEqual(set(short["tools"][0]), {"id", "kind", "about"})
+        self.assertEqual(short["tools"][0]["about"], "Create a thing in the CRM.")
+        self.assertLess(len(json.dumps(short)), len(json.dumps(out)) / 5)
+        self.assertIn("organism one tools <tool-id>", short["note"])
+        full = onemod.tools_view(out, ["crm.t3", "crm.nope"])
+        self.assertEqual([t["id"] for t in full["tools"]], ["crm.t3"])
+        self.assertIn("inputSchema", full["tools"][0])
+        self.assertEqual(full["unknown"], ["crm.nope"])
+        long1 = onemod._first_sentence("word " * 60)
+        self.assertLessEqual(len(long1), 110)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -729,8 +729,8 @@ def build_task(root: Path, c: dict, cfg: dict, stats: dict, limits: dict) -> str
         one_on = False
     if one_on:
         parts.append("You can work in the person's One (CRM, marketing, chat, operations) as their teammate 'Turtle': "
-                     "`organism one tools` lists the tools with their kind; `organism one run <tool-id> '<JSON input>'` "
-                     "runs one. Reading runs at once. Changes (write, send, delete, money) need the person's approval: "
+                     "`organism one tools` lists the tools with their kind (`organism one tools <tool-id>` shows its input "
+                     "fields); `organism one run <tool-id> '<JSON input>'` runs one. Reading runs at once. Changes (write, send, delete, money) need the person's approval: "
                      "for many changes ask once first with `organism one batch --what \"<plain words>\" --tools "
                      "<tool,tool> --count N --source <file>` (add --sites <site,site> --browser-count M when the same "
                      "job also uses the person's Chrome: one card for both); a change outside an approved batch pauses "
