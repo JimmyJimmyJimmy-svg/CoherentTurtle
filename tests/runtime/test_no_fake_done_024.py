@@ -9,10 +9,12 @@ A real turtle loop with stub agent CLIs:
     again by itself while the card waits;
   - after the person's yes the SAME request runs again with the approval named in its prompt, then is done;
   - after a no it ends as stopped, with "You said no to ..." (never done);
-  - a request that asked for a change and whose session changed nothing ends as not finished, saying so;
-  - a question that changes nothing is still simply done;
-  - "continue" keeps the earlier request's grant and gets the approved job; a second session asking the same open
-    card gets the same card (no second approval).
+  - a request whose sessions tried changes and none went through ends as not finished, saying so (Results too);
+  - answers in words (a question, a poem) are still simply done;
+  - a yes given while the asking session still runs makes the request run again (not a fake done);
+  - "Approved, go" while the card is open waits on the same card; one yes runs both;
+  - an approved job attached to a session covers its re-ask in other words; a follow-up message keeps the earlier
+    grant (minus what it refuses, counters kept); two cards from one session: one run after both are answered.
 Hermetic: temp organism + state; KEEP_TMP=1 keeps it."""
 from __future__ import annotations
 
@@ -66,6 +68,20 @@ aid = own._ask(root, "batch", "One", os.environ.get("ORGANISM_MEMBER") or "root"
                {{"batch": spec, "key": own.spec_key(os.environ.get("ORGANISM_MEMBER") or "root", spec)}},
                "it is a batch job", "", "do a batch job: add the people to the CRM", "up to 3 changes")
 (Path({str(TMP)!r}) / "asked.txt").open("a").write(aid + "\\n")
+""")
+
+
+ASK_WAIT_PY = TMP / "ask_card_wait.py"           # asks, then keeps the session alive 8 s (the person answers meanwhile)
+ASK_WAIT_PY.write_text(ASK_PY.read_text() + "\nimport time\ntime.sleep(8)\n")
+FAIL_PY = TMP / "one_change_failed.py"           # what the One broker logs when a change it tried did not go through
+FAIL_PY.write_text(f"""
+import os, sys
+from pathlib import Path
+sys.path[:0] = [{str(KIT / 'core' / 'one')!r}, {str(KIT / 'core' / 'browser_own')!r}, {str(KIT / 'core' / 'turtle')!r},
+                {str(KIT / 'lib')!r}]
+import one
+one.log(Path(os.environ["ORGANISM_ROOT"]), member=os.environ.get("ORGANISM_MEMBER") or "root",
+        tool="crm.create_contact", kind="write", result="One said 400: Give this contact a name.")
 """)
 
 
@@ -217,40 +233,129 @@ def main() -> int:
     time.sleep(4)
     ok("nothing runs after the no", len(o.turns()) == n0 + 1, len(o.turns()))
 
-    print("4. asked for a change, nothing changed: not 'done'")
-    o.stub("root", STUB_NOOP="1", STUB_RESULT_TEXT="All set.")
-    n0 = len(o.turns())
+    print("4. it tried a change and nothing went through: not 'done'")
+    o.stub("root", STUB_PY=str(FAIL_PY), STUB_NOOP="1", STUB_RESULT_TEXT="All set.")
     rid3 = o.ask("Add Eve to my CRM")
     ok("it ended", o.wait(lambda: o.row(rid3).get("state") in ("done", "failed", "stopped"), 60), o.row(rid3))
     r3 = o.row(rid3)
     ok("shown as not finished", r3.get("state") == "failed" and r3.get("outcome") == "no_change", r3)
     ok("the reason says nothing was changed and quotes it", "nothing was changed" in str(r3.get("reason")) and
        "All set." in str(r3.get("reason")), r3)
+    res = next((x for x in o.app().get("results") or [] if x.get("turn_id") == r3.get("turn_id")), {})
+    ok("Results does not say it finished", res.get("outcome") == "no_change", res)
 
-    print("5. a question that changes nothing is simply done")
+    print("5. answers in words are simply done (a question; 'write me a poem'; a loop with nothing to do)")
+    o.stub("root", STUB_NOOP="1", STUB_RESULT_TEXT="Here it is.")
     rid4 = o.ask("What is in my CRM?")
-    ok("done", o.wait(lambda: o.row(rid4).get("state") == "done", 60), o.row(rid4))
+    ok("a question: done", o.wait(lambda: o.row(rid4).get("state") == "done", 60), o.row(rid4))
+    rid5 = o.ask("Write me a short poem about turtles")
+    ok("a poem: done", o.wait(lambda: o.row(rid5).get("state") == "done", 60), o.row(rid5))
+
+    print("6. the yes comes while the session still runs: the request runs again for it (no fake done)")
+    o.stub("root", STUB_PY=str(ASK_WAIT_PY), STUB_NOOP="1")
+    n0, k0 = len(o.turns()), len(asked())
+    rid6 = o.ask("Add Fay to my CRM")
+    ok("its session asked", o.wait(lambda: len(asked()) > k0, 60))
+    own.answer(o.root, asked()[-1], "yes")             # the session is still running (it waits 8 s)
+    o.stub("root")
+    ok("the request runs again and is done", o.wait(lambda: o.row(rid6).get("state") == "done", 90), o.row(rid6))
+    ok("two sessions served it (asked, then carried out)", len(o.turns()) == n0 + 2, len(o.turns()) - n0)
+    ok("the second was told the person said yes", "said YES" in o.argv_text("root"), o.argv_text("root")[-500:])
+
+    print("7. 'Approved, go' while the card is open: the same card, one yes runs both")
+    o.stub("root", STUB_PY=str(ASK_PY), STUB_NOOP="1")
+    n0, k0 = len(o.turns()), len(asked())
+    rid7 = o.ask("Add Gus and Hal to my CRM")
+    ok("waiting for the yes", o.wait(lambda: o.row(rid7).get("waiting_on") == "approval", 60), o.row(rid7))
+    rid8 = o.ask("Approved, go")
+    ok("the 'go' waits for the same card", o.wait(lambda: o.row(rid8).get("waiting_on") == "approval", 60), o.row(rid8))
+    ok("still one card", len(set(asked()[k0:])) == 1, asked()[k0:])
+    o.stub("root")
+    own.answer(o.root, asked()[-1], "yes")
+    ok("both are done after one yes", o.wait(lambda: o.row(rid7).get("state") == "done" and
+                                          o.row(rid8).get("state") == "done", 90), (o.row(rid7), o.row(rid8)))
     o.stop_loop()
 
-    print("6. 'continue' keeps the grant and gets the approved job; the same open card is one card")
-    sp = {"what": "add 2 people", "sites": [], "count": 2, "source": "", "also": []}
+    print("8. units: re-ask in other words, follow-up keeps the grant, two cards one yes")
+    sp = {"what": "Import 103 leads into One CRM", "sites": [], "count": 0, "source": "leads.csv", "also": [],
+          "one": {"tools": ["crm.create_company", "crm.create_contact"],
+                  "kinds": {"crm.create_company": "write", "crm.create_contact": "write"}, "count": 206}}
     key = own.spec_key("root", sp)
-    g = own.set_grant(o.root, "root", "add Fay and Gus to my CRM", "tA")
-    a1 = own._ask(o.root, "batch", "One", "root", "tA", "", {"batch": sp, "key": key}, "it is a batch job", "",
-                  "do a batch job: add 2 people", "")
-    a2 = own._ask(o.root, "batch", "One", "root", "tB", "", {"batch": sp, "key": key}, "it is a batch job", "",
-                  "do a batch job: add 2 people", "")
+    with own.state_lock(o.root):
+        d = own.state(o.root)
+        d["batches"][key] = {**sp, "used": 0, "one_used": 0, "at": time.time(), "member": "root"}
+        d["batch_active"]["tR"] = key                     # attached by the loop (resume / continue)
+        own._wj(own._sd(o.root) / own.STATE, d)
+    other = {"what": "Import 103 leads as companies and contacts only, no sends", "sites": [], "count": 0,
+             "source": "leads.csv", "also": []}
+    one_part = {"tools": ["crm.create_contact"], "kinds": {"crm.create_contact": "write"}, "count": 103}
+    r = own.batch_request(o.root, "root", "tR", other, one_part)
+    ok("the re-ask in other words is the attached job (no second card)", r.get("approved") and r.get("attached"), r)
+    try:
+        own.batch_request(o.root, "root", "tR", {**other, "source": "other.csv"}, one_part)
+        ok("another file asks", False)
+    except own.Paused:
+        ok("another file asks", True)
+    try:
+        own.batch_request(o.root, "root", "tR", other, {"tools": ["crm.send_message"],
+                                                         "kinds": {"crm.send_message": "send"}, "count": 1})
+        ok("a tool not approved asks", False)
+    except own.Paused:
+        ok("a tool not approved asks", True)
+    try:
+        own.batch_request(o.root, "root", "tR", other, {**one_part, "count": 300})
+        ok("more changes than approved asks", False)
+    except own.Paused:
+        ok("more changes than approved asks", True)
+    try:
+        own.batch_request(o.root, "root", "tNOT", other, one_part)
+        ok("a session the job is not attached to asks", False)
+    except own.Paused:
+        ok("a session the job is not attached to asks", True)
+    g = own.set_grant(o.root, "root", "add all of these leads into my One CRM and email each of them", "tA")
+    with own.state_lock(o.root):
+        d = own.state(o.root)
+        d["grants"]["root"]["left"] = 150
+        own._wj(own._sd(o.root) / own.STATE, d)
+    g2 = own.follow_grant(o.root, "root", "This is the csv with the leads", "tB")
+    ok("a follow-up with no change words keeps the grant", g2 and g2["id"] == g["id"] and g2["turn"] == "tB" and
+       set(g2["kinds"]) == {"write", "send"}, g2)
+    ok("its counters go on (never renewed)", g2["left"] == 150, g2)
+    g3 = own.follow_grant(o.root, "root", "continue, but don't send anything", "tC", mixed=True)
+    ok("a follow-up that refuses sending drops it", g3["kinds"] == ["write"] and g3["mixed"], g3)
+    g4 = own.follow_grant(o.root, "root", "delete the old contacts", "tD")
+    ok("new change words govern", g4["id"] != g["id"] and g4["kinds"] == ["delete"], g4)
+    spx = {"what": "add 2 people", "sites": [], "count": 2, "source": "", "also": []}
+    a1 = own._ask(o.root, "batch", "One", "root", "tX", "", {"batch": spx, "key": own.spec_key("root", spx)},
+                  "it is a batch job", "", "do a batch job: add 2 people", "")
+    a2 = own._ask(o.root, "batch", "One", "root", "tY", "", {"batch": spx, "key": own.spec_key("root", spx)},
+                  "it is a batch job", "", "do a batch job: add 2 people", "")
     ok("a later session asking the same open card gets the same card", a1 == a2, (a1, a2))
-    ok("both sessions wait on it", [x["id"] for x in T.pending_asks(o.root, "tB")] == [a1], T.pending_asks(o.root, "tB"))
+    ok("both sessions wait on it", [x["id"] for x in T.pending_asks(o.root, "tY")] == [a1], T.pending_asks(o.root, "tY"))
     own.answer(o.root, a1, "yes")
-    ok("continue keeps the earlier grant", T.continue_grant(o.root, "root", "tC") and
-       (own.grant_for(o.root, "root", "tC") or {}).get("id") == g["id"], own.state(o.root).get("grants"))
-    T.continue_batches(o.root, "root", "tC")
-    ok("continue gets the approved job", own.bkey(o.root, "tC") == key, own.state(o.root)["batch_active"])
-    rec = own.state(o.root)["resume"][a1]
-    T.continue_attach(o.root, "root", "x_continue.json")
-    ok("the approval waits for no other session", own.state(o.root)["resume"][a1]["state"] == "queued" and
-       own.state(o.root)["resume"][a1]["req"] == "x_continue.json", rec)
+    ok("the resume record knows both sessions", own.state(o.root)["resume"][a1].get("turns") == ["tX", "tY"],
+       own.state(o.root)["resume"][a1])
+    ok("a yes unused by the asking session goes to its request", T.unused_yes(o.root, "tY", "r.json") == [a1] and
+       own.state(o.root)["resume"][a1]["req"] == "r.json", own.state(o.root)["resume"][a1])
+    with own.state_lock(o.root):                       # (the records above point at a request file that is not there)
+        d = own.state(o.root)
+        d["resume"] = {}
+        own._wj(own._sd(o.root) / own.STATE, d)
+    spz = {"what": "two cards", "sites": [], "count": 1, "source": "", "also": []}
+    b1 = own._ask(o.root, "batch", "One", "root", "tZ", "", {"batch": spz, "key": own.spec_key("root", spz)}, "", "", "c1", "")
+    b2 = own._ask(o.root, "one", "One", "root", "tZ", "one:x", {"one": {"tool": "crm.create_contact", "input": {}}},
+                  "", "", "c2", "")
+    od = Path(os.environ["XDG_STATE_HOME"]) / "organism"
+    rq = next(od.glob("*/turtle/requests")) / "2026-12-28T00-00-00Z_owner_input_root_twocards.json"
+    rq.write_text(json.dumps({"member": "root", "kind": "owner_input", "why": "add one", "by": "owner",
+                              "waiting_on": "approval", "ask_ids": [b1, b2], "turn_id": "tZ"}))
+    own.answer(o.root, b1, "yes")
+    ok("two cards, one yes: nothing runs yet (no separate resume session)", T.resume_after_yes(o.root) == [] and
+       json.loads(rq.read_text()).get("waiting_on") == "approval", json.loads(rq.read_text()))
+    own.answer(o.root, b2, "no")
+    T.resume_after_yes(o.root)
+    ok("after the second answer the request runs again (one run)", not json.loads(rq.read_text()).get("waiting_on"),
+       json.loads(rq.read_text()))
     return 1 if FAIL else 0
 
 

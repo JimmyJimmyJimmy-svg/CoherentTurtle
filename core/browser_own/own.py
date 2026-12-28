@@ -616,6 +616,27 @@ def set_grant(root: Path, member: str, words: str, turn: str, mixed: bool = Fals
     return g
 
 
+def follow_grant(root: Path, member: str, words: str, turn: str, mixed: bool = False) -> dict | None:
+    """The person's words for this turn. Words that ask for changes govern (set_grant: the newest instruction). Words
+    that ask for none, a follow-up ("This is the csv with the leads", "continue", "Approved, go"), or the same request
+    run again after a yes: the earlier grant goes on with this session (within its lifetime, never renewed), minus what
+    these words refuse, with its counters; mixed inputs narrow it as in set_grant (owner 2026-12-28 log: the follow-up
+    with the file replaced "add all of these leads" with nothing, and the import asked again)."""
+    w = " ".join(str(words or "").split())[:4000]
+    kinds = request_kinds(w)
+    with state_lock(root):
+        d = state(root)
+        g = (d.get("grants") or {}).get(member)
+        if isinstance(g, dict) and time.time() - float(g.get("at") or 0) <= REQUEST_TTL and w and \
+                (not kinds or (g.get("words") and str(g["words"]) in w and set(kinds) <= set(g.get("kinds") or []))):
+            refused = _negated(_norm_words(w))
+            g["kinds"] = [k for k in (g.get("kinds") or []) if k not in refused]
+            g["turn"], g["mixed"] = turn, bool(g.get("mixed")) or bool(mixed)
+            _wj(_sd(root) / STATE, d)
+            return g
+    return set_grant(root, member, words, turn, mixed)
+
+
 def carry_grant(root: Path, member: str, from_turn: str, request_name: str, sha: str) -> None:
     """The loop queued this member's next session for the same work (a continuation, a resume after a yes) and wrote
     that request itself: the session serving exactly that file (name AND content hash) holds the same grant, once."""
@@ -796,7 +817,8 @@ def auto_approve(root: Path, member: str, turn: str, spec: dict, key: str, g: di
 def note_resume(d: dict, a: dict, ask_id: str, key: str = "") -> None:
     """(under the state lock) the person said yes: the session that asked carries it out without another message."""
     r = {"member": a.get("member"), "turn": a.get("turn"), "kind": a.get("kind"), "what": str(a.get("what") or "")[:300],
-         "at": time.time(), "state": "new"}
+         "at": time.time(), "state": "new",
+         "turns": [a.get("turn")] + [t for t in (a.get("also_turns") or []) if isinstance(t, str)][-10:]}
     if key:
         r["key"] = key
         b = d["batches"].get(key) or {}
@@ -814,7 +836,8 @@ def resume_used(root: Path, turn: str, ask_kind: str = "", call: dict | None = N
         d = state(root)
         hit = False
         for r in (d.get("resume") or {}).values():
-            if r.get("turn") == turn and r.get("state") == "new" and (not ask_kind or r.get("kind") == ask_kind) and \
+            if turn in (r.get("turns") or [r.get("turn")]) and r.get("state") == "new" and \
+                    (not ask_kind or r.get("kind") == ask_kind) and \
                     (call is None or json.dumps(r.get("call") or {}, sort_keys=True) == json.dumps(call, sort_keys=True)):
                 r["state"] = "done_in_turn"
                 hit = True
@@ -904,6 +927,30 @@ def spec_key(member: str, spec: dict) -> str:
     raw = json.dumps({"member": member, **{k: spec.get(k) for k in ("what", "sites", "count", "source", "also")},
                       **({"one": spec["one"]} if spec.get("one") else {})}, sort_keys=True)
     return "job:" + hashlib.sha256(raw.encode()).hexdigest()[:24]
+
+
+def job_covers(b: dict, spec: dict) -> bool:
+    """An approved job covers a new ask when the ask needs nothing the person did not approve: the same or fewer One
+    tools (same kinds), the same or fewer sites and extras, the same source file (or none named), no more actions or
+    changes than approved. Its words may differ (owner 0.2.4-test.1 log: "Approved, go" re-asked the approved import in other words, got a second card,
+    and ended; the uses left are still counted against the approved job)."""
+    one, bone = spec.get("one") or {}, b.get("one") if isinstance(b.get("one"), dict) else {}
+    if one:
+        kinds, bkinds = one.get("kinds") or {}, bone.get("kinds") or {}
+        if not bone or any(t not in (bone.get("tools") or []) or kinds.get(t) != bkinds.get(t)
+                           for t in one.get("tools") or []):
+            return False
+        if int(bone.get("count", 0)) - int(b.get("one_used", 0)) < 1 or int(one.get("count", 0)) > int(bone.get("count", 0)):
+            return False                      # never more changes than the person approved (uses stay counted)
+    sites, bsites = spec.get("sites") or [], b.get("sites") or []
+    if sites and bsites != ["any"] and ("any" in sites or not set(sites) <= set(bsites)):
+        return False                          # (an "any" job still asks once per new site: gate_site)
+    if int(spec.get("count") or 0) and (int(b.get("used", 0)) >= int(b.get("count", 0))
+                                        or int(spec.get("count") or 0) > int(b.get("count", 0))):
+        return False
+    if not set(spec.get("also") or []) <= set(b.get("also") or []):
+        return False
+    return not spec.get("source") or spec.get("source") == b.get("source")
 
 
 def bkey(root: Path, turn: str) -> str:
@@ -1104,6 +1151,16 @@ def batch_request(root: Path, member: str, turn: str, body: dict, one: dict | No
             _wj(_sd(root) / STATE, d)
             return {"approved": True, **{k: b.get(k) for k in ("what", "sites", "count", "used", "source", "also",
                                                                  "one", "one_used") if k in b}}
+        ak = str(d["batch_active"].get(turn) or "")       # the job the loop attached to this session (a yes resumed,
+        b = d["batches"].get(ak) if ak else None           # "continue"): asking again in other words is the same job
+        if isinstance(b, dict) and b.get("member") == member and batch_alive(root, b) and has_room(b) and \
+                job_covers(b, spec):
+            log(root, member=member, site=",".join(spec["sites"]) or "One",
+                action="batch asked again in other words: " + spec["what"][:120],
+                result="the approved job attached to this session covers it (no second ask)")
+            return {"approved": True, "attached": True, **{k: b.get(k) for k in ("what", "sites", "count", "used",
+                                                                                  "source", "also", "one", "one_used")
+                                                           if k in b}}
     g = grant_for(root, member, turn)                      # the person asked for exactly this kind of work
     ok, why_not = request_covers(g, spec, tainted)
     if ok:
