@@ -208,6 +208,8 @@ def main() -> int:
     ok("it does not run again while the card waits", len(o.turns()) == 1, [t["turn_id"] for t in o.turns()])
     ok("the app does not say the turtle cannot start", not (o.app().get("waiting_on") or {}).get("requests"),
        o.app().get("waiting_on"))
+    res1 = next((x for x in o.app().get("results") or [] if x.get("turn_id") == o.turns()[0]["turn_id"]), {})
+    ok("Results says it waits for your yes, not finished", res1.get("outcome") == "waiting_for_yes", res1)
 
     print("2. the person says yes: the same request runs again with the approval, then it is done")
     o.stub("root")                                        # this session does the work (writes, reports)
@@ -232,6 +234,18 @@ def main() -> int:
     ok("it says you said no", "You said no" in str(o.row(rid2).get("reason")), o.row(rid2))
     time.sleep(4)
     ok("nothing runs after the no", len(o.turns()) == n0 + 1, len(o.turns()))
+
+    print("3b. nobody answers the card: it ends as expired, not stopped by you")
+    o.stub("root", STUB_PY=str(ASK_PY), STUB_NOOP="1")
+    k0 = len(asked())
+    ridx = o.ask("Add Ida to my CRM")
+    ok("waiting for the yes", o.wait(lambda: o.row(ridx).get("waiting_on") == "approval" and len(asked()) > k0, 60))
+    with own.state_lock(o.root):
+        d = own.state(o.root)
+        d["asks"][asked()[-1]]["ts"] = time.time() - own.BATCH_TTL - 5
+        own._wj(own._sd(o.root) / own.STATE, d)
+    ok("it ends as not finished with the reason", o.wait(lambda: o.row(ridx).get("state") == "failed", 30) and
+       o.row(ridx).get("outcome") == "expired" and "Nobody answered" in str(o.row(ridx).get("reason")), o.row(ridx))
 
     print("4. it tried a change and nothing went through: not 'done'")
     o.stub("root", STUB_PY=str(FAIL_PY), STUB_NOOP="1", STUB_RESULT_TEXT="All set.")
@@ -317,14 +331,46 @@ def main() -> int:
         d = own.state(o.root)
         d["grants"]["root"]["left"] = 150
         own._wj(own._sd(o.root) / own.STATE, d)
-    g2 = own.follow_grant(o.root, "root", "This is the csv with the leads", "tB")
-    ok("a follow-up with no change words keeps the grant", g2 and g2["id"] == g["id"] and g2["turn"] == "tB" and
+    g2 = own.follow_grant(o.root, "root", "This is the csv with the leads\n\nFile: /x/received/leads.csv", "tB")
+    ok("a follow-up that brings the file keeps the grant", g2 and g2["id"] == g["id"] and g2["turn"] == "tB" and
        set(g2["kinds"]) == {"write", "send"}, g2)
     ok("its counters go on (never renewed)", g2["left"] == 150, g2)
-    g3 = own.follow_grant(o.root, "root", "continue, but don't send anything", "tC", mixed=True)
-    ok("a follow-up that refuses sending drops it", g3["kinds"] == ["write"] and g3["mixed"], g3)
-    g4 = own.follow_grant(o.root, "root", "delete the old contacts", "tD")
-    ok("new change words govern", g4["id"] != g["id"] and g4["kinds"] == ["delete"], g4)
+    g3 = own.follow_grant(o.root, "root", "continue", "tC", mixed=True, go_on=True)
+    ok("'continue' keeps it, narrowed by mixed input", g3["id"] == g["id"] and g3["mixed"], g3)
+    g4 = own.follow_grant(o.root, "root", "What is in my CRM? Summarize the newest leads", "tD")
+    ok("a question or another topic gets no grant", g4["id"] != g["id"] and g4["kinds"] == [], g4)
+    g5 = own.follow_grant(o.root, "root", "delete the old contacts", "tE")
+    ok("new change words govern", g5["kinds"] == ["delete"], g5)
+    sendjob = {"what": "send the intro to 3 leads", "sites": [], "count": 0, "source": "", "also": [],
+               "one": {"tools": ["crm.send_message"], "kinds": {"crm.send_message": "send"}, "count": 3}}
+    reqjob = {"what": "as you asked: add", "sites": [], "count": 0, "source": "", "also": [],
+              "one": {"tools": ["crm.create_contact"], "kinds": {"crm.create_contact": "write"}, "count": 3}}
+    with own.state_lock(o.root):
+        d = own.state(o.root)
+        d["batches"] = {"job:send": {**sendjob, "used": 0, "one_used": 0, "at": time.time() - 60, "member": "root"},
+                        "asked:req": {**reqjob, "used": 0, "one_used": 0, "at": time.time() - 30, "member": "root",
+                                      "by_request": True}}
+        own._wj(own._sd(o.root) / own.STATE, d)
+    own.set_grant(o.root, "root", "don't send anything yet, just add them", "tF")
+    T.continue_batches(o.root, "root", "tG")
+    ok("'continue' never revives a job the person's newer words refuse", own.bkey(o.root, "tG") == "asked:req",
+       own.state(o.root)["batch_active"])
+    T.continue_batches(o.root, "root", "tH", mixed=True)
+    ok("a turn with task-written input gets no request-approved job", own.bkey(o.root, "tH") == "",
+       own.state(o.root)["batch_active"])
+    cA = {"what": "Import 103 leads into my CRM site", "sites": ["crm.example"], "count": 103, "source": "leads.csv",
+          "also": []}
+    cB = {**cA, "what": "Import the leads as contacts only", "source": "/Users/x/leads.csv"}
+    k1 = own._ask(o.root, "batch", "One", "root", "tI", "", {"batch": cA, "key": own.spec_key("root", cA)}, "", "", "A", "")
+    k2 = own._ask(o.root, "batch", "One", "root", "tJ", "", {"batch": cB, "key": own.spec_key("root", cB)}, "", "", "B", "")
+    with own.state_lock(o.root):
+        d = own.state(o.root)
+        d["resume"] = {}
+        own._wj(own._sd(o.root) / own.STATE, d)
+    own.answer(o.root, k1, "yes")
+    st = own.state(o.root)
+    ok("a yes also answers the open card of the same job in other words", st["asks"][k2].get("answer") ==
+       "yes (same job)" and st["resume"].get(k2, {}).get("key") == own.spec_key("root", cA), st["asks"][k2])
     spx = {"what": "add 2 people", "sites": [], "count": 2, "source": "", "also": []}
     a1 = own._ask(o.root, "batch", "One", "root", "tX", "", {"batch": spx, "key": own.spec_key("root", spx)},
                   "it is a batch job", "", "do a batch job: add 2 people", "")

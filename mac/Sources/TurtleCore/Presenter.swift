@@ -397,6 +397,7 @@ public enum Presenter {
         case "crash", "unknown": return "Did not finish"
         case "waiting_for_yes": return "Waiting for your yes"     // it asked you on a card (0.2.4-test.2)
         case "no_change": return "Nothing was changed"
+        case "continues_after_yes": return "Goes on after your yes"
         default: return outcome.map { $0.replacingOccurrences(of: "_", with: " ").capitalized } ?? "Finished"
         }
     }

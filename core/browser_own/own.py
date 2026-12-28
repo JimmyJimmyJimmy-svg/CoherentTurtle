@@ -606,7 +606,8 @@ def set_grant(root: Path, member: str, words: str, turn: str, mixed: bool = Fals
     words = " ".join(str(words or "").split())[:4000]
     if not words or not member:
         return None
-    g = {"words": words, "kinds": request_kinds(words), "at": time.time(), "turn": turn, "carry": {},
+    g = {"words": words, "kinds": request_kinds(words), "refused": sorted(_negated(_norm_words(words))),
+         "at": time.time(), "turn": turn, "carry": {},
          "left": REQUEST_MAX, "left_by": dict(KIND_MAX), "cards": {}, "mixed": bool(mixed),
          "id": hashlib.sha256(f"{member}\0{words}\0{time.time()}".encode()).hexdigest()[:16]}
     with state_lock(root):
@@ -616,21 +617,29 @@ def set_grant(root: Path, member: str, words: str, turn: str, mixed: bool = Fals
     return g
 
 
-def follow_grant(root: Path, member: str, words: str, turn: str, mixed: bool = False) -> dict | None:
-    """The person's words for this turn. Words that ask for changes govern (set_grant: the newest instruction). Words
-    that ask for none, a follow-up ("This is the csv with the leads", "continue", "Approved, go"), or the same request
-    run again after a yes: the earlier grant goes on with this session (within its lifetime, never renewed), minus what
-    these words refuse, with its counters; mixed inputs narrow it as in set_grant (owner 2026-12-28 log: the follow-up
-    with the file replaced "add all of these leads" with nothing, and the import asked again)."""
+FILE_LINE = re.compile(r"^File: \S", re.M)
+
+
+def follow_grant(root: Path, member: str, words: str, turn: str, mixed: bool = False,
+                 go_on: bool = False) -> dict | None:
+    """The person's words for this turn. Words that ask for changes govern (set_grant: the newest instruction). The
+    earlier grant goes on with this session (within its lifetime, never renewed, with its counters, minus what these
+    words refuse; mixed inputs narrow it as in set_grant) only for: "continue"-type words (go_on, the loop's
+    continue_ref), the same request run again (its words hold the earlier words), or a follow-up that only brings a file
+    ("This is the csv with the leads" + File:; owner 2026-12-28 log). Any other message (a question, another topic)
+    gets its own grant, usually none (check 2 B1: a question kept 'send' for 24 h)."""
     w = " ".join(str(words or "").split())[:4000]
     kinds = request_kinds(w)
+    follow = go_on or bool(FILE_LINE.search(str(words or ""))) and not kinds and not _questions(str(words or ""))
     with state_lock(root):
         d = state(root)
         g = (d.get("grants") or {}).get(member)
         if isinstance(g, dict) and time.time() - float(g.get("at") or 0) <= REQUEST_TTL and w and \
-                (not kinds or (g.get("words") and str(g["words"]) in w and set(kinds) <= set(g.get("kinds") or []))):
+                (follow and not kinds or (g.get("words") and str(g["words"]) in w and
+                                          set(kinds) <= set(g.get("kinds") or []))):
             refused = _negated(_norm_words(w))
             g["kinds"] = [k for k in (g.get("kinds") or []) if k not in refused]
+            g["refused"] = sorted(set(g.get("refused") or []) | refused)
             g["turn"], g["mixed"] = turn, bool(g.get("mixed")) or bool(mixed)
             _wj(_sd(root) / STATE, d)
             return g
@@ -950,7 +959,8 @@ def job_covers(b: dict, spec: dict) -> bool:
         return False
     if not set(spec.get("also") or []) <= set(b.get("also") or []):
         return False
-    return not spec.get("source") or spec.get("source") == b.get("source")
+    src, bsrc = str(spec.get("source") or ""), str(b.get("source") or "")
+    return not src or Path(src.rstrip("/")).name == Path(bsrc.rstrip("/")).name != ""
 
 
 def bkey(root: Path, turn: str) -> str:
@@ -1235,12 +1245,17 @@ def _answer_locked(root: Path, ask_id: str, choice: str, owner_seal, keys: dict 
                 if turn_alive(root, t):
                     d["batch_active"][t] = key
             note_resume(d, a, ask_id, key)                 # the asking session goes on without another message
-            for k2, a2 in d["asks"].items():               # other open cards of this same job: answered by this yes
+            job = d["batches"].get(key) or {}
+            for k2, a2 in d["asks"].items():               # other open cards of this same job (or that it covers: the
+                s2 = (a2.get("step") or {}).get("batch") or {}       # same job asked in other words): this yes
                 if k2 != ask_id and a2.get("kind") == "batch" and not a2.get("answer") and \
-                        spec_key(str(a2.get("member") or ""), (a2.get("step") or {}).get("batch") or {}) == key:
+                        a2.get("member") == a.get("member") and \
+                        (spec_key(str(a2.get("member") or ""), s2) == key or job_covers(job, s2)):
                     a2["answer"] = "yes (same job)"
-                    if turn_alive(root, a2["turn"]):
-                        d["batch_active"][a2["turn"]] = key
+                    note_resume(d, a2, k2, key)
+                    for t2 in [a2["turn"]] + [x for x in (a2.get("also_turns") or []) if isinstance(x, str)]:
+                        if turn_alive(root, t2):
+                            d["batch_active"][t2] = key
         elif choice != "no":
             raise ValueError("batch answers: yes | no")
     elif a["kind"] == "one":                               # a change in One the broker asked about (core/one)
