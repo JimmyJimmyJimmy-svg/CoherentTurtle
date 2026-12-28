@@ -238,6 +238,13 @@ def main() -> int:
     finally:
         eps.write_text(keep)
     check("cloud endpoint: OpenCode's own header timeout kept", "headerTimeout" not in copts, copts)
+    eps.write_text(json.dumps({"default": "engine", "endpoints": {"engine": {
+        "base_url": "http://localhost:1@models.example.com/v1", "model": "m", "context": 8192, "output": 8192}}}))
+    try:
+        uopts = next(iter(config(root, env, 8192)["provider"].values()))["options"]
+    finally:
+        eps.write_text(keep)
+    check("a remote host behind 'localhost:1@' is not local (header timeout kept)", "headerTimeout" not in uopts, uopts)
 
     print("same config in both run modes (keyed on the window)")
     a = config(root, env, 8192)

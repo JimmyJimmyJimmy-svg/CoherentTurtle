@@ -921,7 +921,7 @@ def cli(argv: list[str]) -> int:
         # real root turn 2026-12-28): name the exact command when the word is one of One's tools
         hint = ""
         if url.startswith("http://127.0.0.1:") and re.fullmatch(r"[A-Za-z0-9_.-]{1,80}", verb):
-            ts = _post(url, tok, {"verb": "tools"}).get("tools") or []
+            ts = _post(url, tok, {"verb": "tools"}, timeout=15).get("tools") or []
             ids = [t.get("id") for t in ts if isinstance(t, dict) and isinstance(t.get("id"), str)]
             hit = [i for i in ids if i == verb or i.split(".", 1)[-1] == verb]
             if len(hit) == 1:
@@ -940,18 +940,17 @@ def cli(argv: list[str]) -> int:
 
 def _first_sentence(text: str, cap: int = 110) -> str:
     t = " ".join(str(text or "").split())
-    for end in (". ", "; "):
-        if end in t:
-            t = t[:t.index(end) + 1]
-            break
+    m = re.search(r"(?<!\be\.g)(?<!\bi\.e)[.;] ", t)          # the first sentence end, not "e.g. "
+    if m:
+        t = t[:m.start() + 1]
     return t if len(t) <= cap else t[:cap - 3].rstrip() + "..."
 
 
-def _post(url: str, tok: str, body: dict) -> dict:
+def _post(url: str, tok: str, body: dict, timeout: float = 180) -> dict:
     req = urllib.request.Request(url, data=json.dumps(body).encode(), method="POST",
                                  headers={"X-Turtle-One": tok, "Content-Type": "application/json"})
     try:
-        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=180) as r:
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=timeout) as r:
             out = json.loads(r.read())
     except (urllib.error.URLError, OSError, ValueError) as e:
         out = {"ok": False, "error": f"the turtle's One broker did not answer ({e})"}
@@ -962,8 +961,9 @@ def input_fields(t: dict) -> str:
     """One line naming a tool's input fields (required first), for the error a wrong input gets."""
     sch = t.get("inputSchema") if isinstance(t.get("inputSchema"), dict) else {}
     props = sch.get("properties") if isinstance(sch.get("properties"), dict) else {}
-    req = [str(k) for k in (sch.get("required") or []) if isinstance(k, str)][:12]
-    other = [str(k) for k in props if k not in req][:12]
+    raw = sch.get("required") if isinstance(sch.get("required"), list) else []      # One's shape is not trusted
+    req = [k[:60] for k in raw if isinstance(k, str)][:12]
+    other = [str(k)[:60] for k in props if k not in req][:12]
     if not req and not other:
         return f"(see `organism one tools {t.get('id')}`)"
     return (f"{t.get('id')} takes: " + (f"required {', '.join(req)}" if req else "")
@@ -989,12 +989,12 @@ def tools_view(out: dict, ids: list[str]) -> dict:
         missing = sorted(want - {t.get("id") for t in full})
         res = {"ok": True, "tools": full, "note": out.get("note")}
         if missing:
-            res["unknown"] = missing
+            res["unknown"] = missing[:10]
         return res
     return {"ok": True, "tools": [{"id": t.get("id"), "kind": t.get("kind"),
                                    "about": _first_sentence(t.get("description", ""))} for t in ts],
-            "note": (out.get("note") or "") + ". `organism one tools <tool-id> [<tool-id>...]` shows those tools' "
-                    "input fields."}
+            "note": ((out.get("note") + ". ") if out.get("note") else "") + "`organism one tools <tool-id> "
+                    "[<tool-id>...]` shows those tools' input fields."}
 
 
 if __name__ == "__main__":

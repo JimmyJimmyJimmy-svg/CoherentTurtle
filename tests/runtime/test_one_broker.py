@@ -455,6 +455,12 @@ class ToolsView(unittest.TestCase):
         lst = onemod.tools_view(out, ["list", "--help"])               # words, not ids: the short list, not []
         self.assertEqual(len(lst["tools"]), 44)
         self.assertEqual(lst["unknown"], ["--help", "list"])
+        self.assertEqual(onemod._first_sentence("Log a note (e.g. a call) on a contact. Then more."),
+                         "Log a note (e.g. a call) on a contact.")
+        self.assertIn("takes: required query", onemod.input_fields(
+            {"id": "x.y", "inputSchema": {"required": ["query"], "properties": {"query": {}}}}))
+        self.assertNotIn("required q,", onemod.input_fields({"id": "x.y", "inputSchema": {"required": "query"}}))
+        self.assertIn("organism one tools x.y", onemod.input_fields({"id": "x.y", "inputSchema": {"required": 5}}))
         long1 = onemod._first_sentence("word " * 60)
         self.assertLessEqual(len(long1), 110)
 
