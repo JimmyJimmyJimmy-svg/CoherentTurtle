@@ -224,6 +224,20 @@ def main() -> int:
           and off.get("websearch") is False, (on, off))
     lp = KIT / "lib" / "pipes" / "opencode" / "lean.js"
     check("lean.js exists next to urgent.js", lp.is_file())
+    # A local engine sends headers only when it starts writing: OpenCode must not drop a call whose prompt takes more
+    # than 5 minutes to read (measured 2026-12-28: ProviderHeaderTimeoutError every 300 s, the turn never answered)
+    opts = next(iter(config(root, env, 8192)["provider"].values()))["options"]
+    check("local engine: OpenCode waits for the first answer (headerTimeout off)", opts.get("headerTimeout") is False,
+          opts)
+    eps = root / ".organism" / "open_endpoints.json"
+    keep = eps.read_text()
+    eps.write_text(json.dumps({"default": "engine", "endpoints": {"engine": {
+        "base_url": "https://models.example.com/v1", "model": "m", "context": 8192, "output": 8192}}}))
+    try:
+        copts = next(iter(config(root, env, 8192)["provider"].values()))["options"]
+    finally:
+        eps.write_text(keep)
+    check("cloud endpoint: OpenCode's own header timeout kept", "headerTimeout" not in copts, copts)
 
     print("same config in both run modes (keyed on the window)")
     a = config(root, env, 8192)
