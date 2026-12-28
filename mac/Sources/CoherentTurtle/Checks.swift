@@ -1287,23 +1287,29 @@ enum Checks {
         rec("the turtle pictures are in the app", art.isEmpty, art.isEmpty ? "\(TurtleArt.names.count) pictures" : "missing: \(art.joined(separator: ", "))",
             critical: false)
 
-        m.taskText = "Write one sentence about turtles into NOTES/turtle.md."
+        let sentText = "Write one sentence about turtles into NOTES/turtle.md."
+        m.taskText = sentText
         await m.send()
-        // read the state until the task shows (up to ~15 s): poll() returns at once while the window's own timer poll
-        // is running, so one read straight after send can be stale (mac-app 52077130587..52221039352 read waiting 0
-        // here while the abandon check below found the same task waiting)
+        // reached = the task shows in the person's own list (requests, private state M10) or the loop has it
+        // (waiting / now / results). A runner has no model set up (first run stops at the model step). Since 0.2.2
+        // (mac-app 52077130587..52228760936) `waiting` (the loop's ready list) read 0 here for 15 s while the abandon
+        // check below found the same task in requests, state waiting; 0.2.0 read waiting 1 (why it changed: not traced
+        // yet; the detail line now shows the request's state and what it waits on). Read until it shows (~15 s at
+        // most): poll() returns at once while the window's own timer poll is running.
+        var mine: AppState.Request? = nil
         var waiting = 0, done = 0, working = false
         for i in 0..<15 {
             if i > 0 { try? await Task.sleep(nanoseconds: 1_000_000_000) }
             await m.poll()
+            mine = (m.state?.requests ?? []).first { $0.asked == sentText }
             waiting = m.state?.waiting ?? 0
             done = m.state?.results?.count ?? 0
             working = m.state?.now != nil
-            if working || waiting > 0 || done > 0 { break }
+            if mine != nil || working || waiting > 0 || done > 0 { break }
         }
-        let reached: Bool = working || waiting > 0 || done > 0      // the owner's requests live in private state (M10)
+        let reached: Bool = mine != nil || working || waiting > 0 || done > 0
         rec("a task from the box reaches the turtle", m.taskText.isEmpty && reached,
-            "waiting \(waiting), now \(m.state?.now?.asked ?? "-"), error \(m.error ?? "-")")
+            "request \(mine?.state ?? "-")\(mine?.waitingOn.map { " (waiting on \($0))" } ?? ""), waiting \(waiting), now \(m.state?.now?.asked ?? "-"), error \(m.error ?? "-")")
 
         await m.togglePause()
         let paused = m.state?.paused == true
