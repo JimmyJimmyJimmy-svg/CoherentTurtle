@@ -563,7 +563,8 @@ class Broker:
                 one = one_spec({"tools": body.get("tools"), "count": body.get("count")}, self.tools(ws, refresh=True))
                 card = {"what": body.get("what"), "source": body.get("source"), "also": body.get("also"),
                         "sites": body.get("sites") or [], "count": body.get("browser_count") or 0}
-                b = own.batch_request(self.root, member, turn, card, one=one, register=self._register(ws))
+                b = own.batch_request(self.root, member, turn, card, one=one, register=self._register(ws),
+                                     tainted=bool(self.tainted(member)))
             except own.Paused as p:
                 log(self.root, member=member, tool="", kind="batch", result="paused: " + p.why)
                 return {"ok": False, "paused": {"why": p.why, "ask_id": p.ask_id}}
@@ -591,7 +592,7 @@ class Broker:
         if kind != "read":
             ok, note = self._take(key, tool, kind)
             if not ok:                               # the person's own request asked for this kind: no second ask
-                akey = self._asked_card(member, turn, ws, tool, kind)
+                akey = self._asked_card(member, turn, ws, tool, kind, tainted)
                 if akey:
                     ok, note2 = self._take(akey, tool, kind)
                     if ok:
@@ -614,7 +615,7 @@ class Broker:
                                     "your next session, where the SAME command with the SAME input runs once (or ask "
                                     "for the whole job on one card)"}
                 note = "the person's yes"
-                own.resume_used(self.root, turn, "one", {"tool": tool})
+                own.resume_used(self.root, turn, "one", {"tool": tool, "input": inp})
             elif key == own.bkey(self.root, turn):
                 own.resume_used(self.root, turn, "batch")
         hdr = {"x-turtle-safe-mode": "1"} if tainted else {}
@@ -668,24 +669,35 @@ class Broker:
             register_in_one(self._app_key, ws, list(tools), int(count), reason, ref)
         return reg
 
-    def _asked_card(self, member: str, turn: str, ws: str, tool: str, kind: str) -> str:
-        """A change the session runs without a card, of a kind the person's own words asked for: one card per tool and
-        request (AUTO_CALLS changes), approved by the request and registered in One. '' = not covered: ask."""
+    def _asked_card(self, member: str, turn: str, ws: str, tool: str, kind: str, tainted: bool) -> str:
+        """A change the session runs without a card, of a kind the person's own words asked for in THIS turn's work:
+        a card per tool (up to AUTO_CALLS changes, from the request's budget), approved by the request and registered
+        in One. '' = not covered: the person is asked."""
         import own
-        g = own.grant_for(self.root, member)
-        if not g or kind not in (g.get("kinds") or []) or not self._app_key:
+        g = own.grant_for(self.root, member, turn)
+        if not g or kind not in own.kinds_now(g, tainted) or not self._app_key:
             return ""
-        spec = {"what": ("as you asked: " + g["words"])[:300], "sites": [], "count": 0, "source": "", "also": [],
-                "one": {"tools": [tool], "kinds": {tool: kind}, "count": own.AUTO_CALLS}}
-        key = "asked:" + hashlib.sha256(f"{member}\0{g['id']}\0{tool}".encode()).hexdigest()[:24]
-        b = own.state(self.root)["batches"].get(key)
-        if own.batch_alive(self.root, b) and own.has_room(b):
+        key = str((g.get("cards") or {}).get(tool) or "")
+        b = own.state(self.root)["batches"].get(key) if key else None
+        if key and own.batch_alive(self.root, b) and own.has_room(b):
             return key
+        n = min(own.AUTO_CALLS, int(g.get("left", 0)))
+        if n < 1:
+            return ""
+        key = "asked:" + hashlib.sha256(f"{member}\0{g['id']}\0{tool}\0{time.time()}".encode()).hexdigest()[:24]
+        spec = {"what": ("as you asked: " + g["words"])[:300], "sites": [], "count": 0, "source": "", "also": [],
+                "one": {"tools": [tool], "kinds": {tool: kind}, "count": n}}
         try:                                         # the session's own card (if any) stays the one it attached to
             own.auto_approve(self.root, member, turn, spec, key, g, self._register(ws), attach=False)
         except PermissionError as e:
-            log(self.root, member=member, tool=tool, kind=kind, result="request grant not registered in One: " + str(e)[:120])
+            log(self.root, member=member, tool=tool, kind=kind, result="not covered by the request: " + str(e)[:120])
             return ""
+        with own.state_lock(self.root):
+            d = own.state(self.root)
+            g2 = (d.get("grants") or {}).get(member)
+            if isinstance(g2, dict) and g2.get("id") == g.get("id"):
+                g2.setdefault("cards", {})[tool] = key
+                own._wj(own._sd(self.root) / own.STATE, d)
         return key
 
     def _give_back(self, key: str) -> None:

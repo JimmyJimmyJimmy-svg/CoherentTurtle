@@ -2318,6 +2318,8 @@ class Loop:
             words = person_words(root, c.get("refs") or [])
             if words:
                 _ownmod().set_grant(root, mid, words, tid)
+            else:
+                _ownmod().activate_grant(root, mid, tid, c.get("refs") or [])
             resumed_for(root, mid, tid)
         except Exception as e:      # noqa: BLE001 -- without them the session asks, as before
             print(f"turtle: request grant / resume not set: {type(e).__name__}", file=sys.stderr, flush=True)
@@ -3102,9 +3104,13 @@ class Loop:
                        "Write long "
                        "files in parts: create with the first part, then add the rest with further edits.")
                 if not gone:
-                    enqueue(root, mid, "again", by="turtle", why=why,
-                            extra={"turn": cur.get("turn_id"), "continuation": True,
-                                   **({"plan_join": True} if rec.get("plan_wait") else {})})
+                    nxt = enqueue(root, mid, "again", by="turtle", why=why,
+                                  extra={"turn": cur.get("turn_id"), "continuation": True,
+                                         **({"plan_join": True} if rec.get("plan_wait") else {})})
+                    try:      # the continuation holds the request's grant (the loop queued it, not a task)
+                        _ownmod().carry_grant(root, mid, str(cur.get("turn_id") or ""), nxt.name)
+                    except Exception:      # noqa: BLE001 -- without it the continuation asks, as before
+                        pass
             elif conts and not asked:      # a member's own chain reached CUT_MAX: its last note ends with the reason
                 for r in conts:
                     d = sense.ref_file(root, r)
@@ -3198,6 +3204,7 @@ class Loop:
             ms["needs_recovery"] = False      # whatever the turn queued while it was being stopped is closed
             try:
                 _ownmod().drop_grant(root, mid)
+                resume_after_yes(root)                # drops this task's resume records (abandon gate)
             except Exception:      # noqa: BLE001
                 pass
             try:
@@ -3554,13 +3561,18 @@ def person_words(root: Path, refs: list) -> str:
 
 
 def resume_after_yes(root: Path) -> list[str]:
-    """The loop, every step: each yes the person gave (a card, a One change, a click) whose asking session has ended
-    queues that member's next session, which gets the approved job attached and is told to carry it out. The records
-    live in the turtle's private state (a task cannot write them), so this survives a restart of the app or the loop."""
+    """The loop, every step: each yes the person gave (a card, a One change, a click, a site) whose asking session has
+    ended queues that member's next session, which gets the approved job attached and is told to carry it out. The
+    records live in the turtle's private state (a task cannot write them): a restart of the app or the loop still
+    resumes; the request is queued first and only then marked, so a crash in between queues it again (same request)."""
     own = _ownmod()
     cur = cur_of(root)
     running = cur.get("turn_id") if cur.get("status") in ("RUNNING", "PLANNED") else None
-    queued = []
+    try:
+        gone = abandon.gate(root)
+    except Exception:      # noqa: BLE001 -- unreadable: resume nothing now (asked again next step)
+        return []
+    todo: dict[str, list[str]] = {}
     with own.state_lock(root):
         d = own.state(root)
         rs = d.get("resume") or {}
@@ -3569,10 +3581,14 @@ def resume_after_yes(root: Path) -> list[str]:
         for aid in list(rs):
             r = rs[aid]
             if not isinstance(r, dict) or now - float(r.get("at") or 0) > own.BATCH_TTL or \
-                    r.get("state") in ("done_in_turn", "given") and now - float(r.get("at") or 0) > 3600:
+                    r.get("state") in ("done_in_turn", "given") and now - float(r.get("at") or 0) > 3600 or \
+                    gone.turn(r.get("turn")):                # Abandon Task: nothing of it comes back
                 rs.pop(aid, None)
                 changed = True
                 continue
+            if r.get("state") == "queued" and r.get("req") and not (sense.requests_dir(root) / r["req"]).exists():
+                r["state"] = "new"                           # its session never took it (abandoned turn, deleted file)
+                changed = True
             if r.get("state") != "new" or r.get("turn") == running or not r.get("member"):
                 continue
             if r.get("key"):                    # the session used the card while it still ran: nothing to resume
@@ -3582,22 +3598,32 @@ def resume_after_yes(root: Path) -> list[str]:
                     r["state"] = "done_in_turn"
                     changed = True
                     continue
-            r["state"] = "queued"
-            changed = True
-            queued.append(str(r["member"]))
+            todo.setdefault(str(r["member"]), []).append(aid)
         if changed:
             d["resume"] = rs
             own._wj(own._sd(root) / own.STATE, d)
-    for mid in sorted(set(queued)):
-        enqueue(root, mid, "again", by="turtle", urgency="critical",
-                why="the person said yes to what you asked for: carry it out now",
-                extra={"resume_after_yes": True})
+    for mid, aids in sorted(todo.items()):
+        f = enqueue(root, mid, "again", by="turtle", urgency="critical",
+                    why="the person said yes to what you asked for: carry it out now",
+                    extra={"resume_after_yes": True})        # the same open request when queued again (dedup)
+        with own.state_lock(root):
+            d = own.state(root)
+            for aid in aids:
+                r = (d.get("resume") or {}).get(aid)
+                if isinstance(r, dict) and r.get("state") == "new":
+                    r.update(state="queued", req=f.name)
+            _wj_turns = [r.get("turn") for a2, r in (d.get("resume") or {}).items() if a2 in aids]
+            g = (d.get("grants") or {}).get(mid)                # the resumed session holds the same request's grant
+            if isinstance(g, dict) and g.get("turn") in _wj_turns:
+                g["carry"] = (list(g.get("carry") or []) + [f.name])[-20:]
+            own._wj(own._sd(root) / own.STATE, d)
         events.emit(root, "resume_after_yes", member=mid)
-    return queued
+    return sorted(todo)
 
 
 def resumed_for(root: Path, mid: str, tid: str | None = None) -> list[dict]:
-    """The approvals waiting for this member's resumed session; with tid: attach the approved job to that turn."""
+    """The approvals waiting for this member's resumed session; with tid: attach the approved job (and a site the
+    person allowed once) to that turn."""
     own = _ownmod()
     with own.state_lock(root):
         d = own.state(root)
@@ -3608,12 +3634,15 @@ def resumed_for(root: Path, mid: str, tid: str | None = None) -> list[dict]:
                 b = d["batches"].get(r.get("key") or "")
                 if r.get("key") and own.batch_alive(root, b) and own.has_room(b):
                     d["batch_active"][tid] = r["key"]          # the newest approved job wins
+                if r.get("kind") == "site" and r.get("site") and d["once"].get(r["site"]) == r.get("turn"):
+                    d["once"][r["site"]] = tid
                 r["state"], r["given_turn"] = "given", tid
             own._wj(own._sd(root) / own.STATE, d)
         return out
 
 
 def resume_lines(rs: list[dict]) -> str:
+    import shlex
     lines = []
     for r in rs:
         what = str(r.get("what") or "")
@@ -3623,11 +3652,15 @@ def resume_lines(rs: list[dict]) -> str:
                          "for the card again.")
         elif r.get("kind") == "one":
             call = r.get("call") or {}
-            lines.append("- this One change: run exactly `organism one run " + str(call.get("tool") or "") + " '"
-                         + json.dumps(call.get("input") or {}, ensure_ascii=False)[:3000] + "'` (it runs once).")
+            lines.append("- this One change: run exactly `organism one run " + str(call.get("tool") or "") + " "
+                         + shlex.quote(json.dumps(call.get("input") or {}, ensure_ascii=False)) + "` (it runs once).")
         elif r.get("kind") == "risky":
-            lines.append("- this browser step on " + str(r.get("site") or "") + ": run exactly `organism browser own step '"
-                         + json.dumps(r.get("step") or {}, ensure_ascii=False)[:2000] + "'` on the same page.")
+            lines.append("- this browser step on " + str(r.get("site") or "") + ": open the same page and run exactly "
+                         "`organism browser own step " + shlex.quote(json.dumps(r.get("step") or {}, ensure_ascii=False))
+                         + "`.")
+        elif r.get("kind") == "site":
+            lines.append("- opening " + str(r.get("site") or "") + " (" + str(r.get("url") or "")[:300] + "): it is "
+                         "allowed now; open it again and go on.")
     return ("The person said YES to what your last session asked for. Carry it out now, without asking them again:\n"
             + "\n".join(lines) + "\nFirst check what is already done (read in One, your HANDOFF.md), then do the rest, "
             "then report what you did.")

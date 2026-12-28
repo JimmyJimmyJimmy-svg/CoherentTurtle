@@ -61,8 +61,8 @@ class Words(unittest.TestCase):
 
 
 class RequestIsTheApproval(Base):
-    def grant(self, words, member="helper"):
-        return own.set_grant(self.a, member, words, "t0")
+    def grant(self, words, member="helper", turn="t1"):
+        return own.set_grant(self.a, member, words, turn)
 
     def test_requested_card_runs_with_no_ask_and_is_registered_in_one(self):
         self.pair()
@@ -131,7 +131,7 @@ class RequestIsTheApproval(Base):
 
     def test_grant_is_per_member(self):
         self.pair()
-        self.grant("add Ann Lee to my CRM", member="root")
+        self.grant("add Ann Lee to my CRM", member="root", turn="t1")
         out = self.call(verb="run", tool="crm.create_contact", input={"name": "Ann Lee"})   # token is 'helper'
         self.assertIn("paused", out)
 
@@ -139,18 +139,150 @@ class RequestIsTheApproval(Base):
         import access
         access.set_cap(own._sd(self.a), "own_browser", True)
         self.assertTrue(own.enabled(self.a))
-        own.set_grant(self.a, "helper", "send the 3 intro emails from my Gmail", "t0")
+        own.set_grant(self.a, "helper", "send the 3 intro emails from my Gmail", "t1")
         b = own.batch_request(self.a, "helper", "t1", {"what": "send 3 emails", "sites": ["mail.google.com"],
                                                        "count": 3})
         self.assertTrue(b.get("by_request"))
         self.assertEqual(b["sites"], ["mail.google.com"])
-        own.set_grant(self.a, "helper", "send the 3 intro emails", "t0")
-        b = own.batch_request(self.a, "helper", "t2", {"what": "send 3 emails again", "sites": ["evil.example"],
+        own.set_grant(self.a, "helper", "send the 3 intro emails", "t2")
+        with self.assertRaises(own.Paused):                       # a site the person did not name: a card
+            own.batch_request(self.a, "helper", "t2", {"what": "send 3 emails again", "sites": ["evil.example"],
                                                        "count": 3})
-        self.assertEqual(b["sites"], ["any"])                     # a site the person did not name asks once
+        b = own.batch_request(self.a, "helper", "t2", {"what": "send them", "sites": ["any"], "count": 3})
+        self.assertEqual(b["sites"], ["any"])                     # any site: each new site still asks once
+        own.set_grant(self.a, "helper", "send the 3 intro emails from my gmail and change the password", "t3")
         with self.assertRaises(own.Paused):
             own.batch_request(self.a, "helper", "t3", {"what": "change the password", "sites": ["mail.google.com"],
                                                        "count": 1, "also": ["account"]})
+
+
+class Review(Base):
+    """The independent check's cases (B1-B3, M1-M5)."""
+    def grant(self, words, member="helper", turn="t1"):
+        return own.set_grant(self.a, member, words, turn)
+
+    def test_b1_request_budget_and_no_renewal(self):
+        self.pair()
+        self.grant("email them the intro")
+        ok = 0
+        for i in range(own.REQUEST_MAX + 5):
+            out = self.call(verb="run", tool="crm.send_message", input={"to": f"p{i}@example.com"})
+            ok += bool(out.get("ok"))
+        self.assertEqual(ok, own.REQUEST_MAX)                     # cards of AUTO_CALLS from the request's budget, then asks
+        self.assertEqual(own.grant_for(self.a, "helper", "t1")["left"], 0)
+        self.assertEqual(len(self.fake.batches), own.REQUEST_MAX // own.AUTO_CALLS)
+        self.grant("add 3 people to my CRM")
+        r = self.call(verb="batch", what="add 3", tools="crm.create_contact", count=3)
+        self.assertTrue(r.get("ok"))
+        for i in range(3):
+            self.assertTrue(self.call(verb="run", tool="crm.create_contact", input={"n": i}).get("ok"))
+        r = self.call(verb="batch", what="add 3", tools="crm.create_contact", count=3)
+        self.assertIn("paused", r)                                # a used-up job is never renewed by the request
+        r = self.call(verb="batch", what="add many", tools="crm.create_contact", count=own.REQUEST_MAX + 1)
+        self.assertIn("paused", r)
+
+    def test_b2_sites_need_the_full_host_and_never_in_safe_mode(self):
+        import access
+        access.set_cap(own._sd(self.a), "own_browser", True)
+        self.assertFalse(own.site_in_words("crm.evil.io", "add these people to my CRM"))
+        self.assertFalse(own.site_in_words("people.attacker.com", "add these people to my CRM"))
+        self.assertTrue(own.site_in_words("crm.evil.io", "add them on crm.evil.io"))
+        self.pair()
+        self.grant("add these people to my CRM")
+        r = self.call(verb="batch", what="add", tools="crm.create_contact", count=2, sites="crm.evil.io")
+        self.assertIn("paused", r)
+        self.grant("add them on crm.example.com")
+        self.taint.add("helper")
+        r = self.call(verb="batch", what="add", tools="crm.create_contact", count=2, sites="crm.example.com")
+        self.assertIn("paused", r)
+
+    def test_b3_grant_only_for_the_requests_turn_and_what_the_loop_carries(self):
+        self.pair()
+        self.grant("email them the intro")
+        tok = one.issue_token(self.a, "t-later", "helper")
+        out = self.b.handle(tok, {"verb": "run", "tool": "crm.send_message", "input": {"to": "x@example.com"}})
+        self.assertIn("paused", out)                              # another turn of the member: no grant
+        own.carry_grant(self.a, "helper", "t1", "2026_again_helper_x.json")
+        own.activate_grant(self.a, "helper", "t-later", [".organism/turtle/requests/2026_again_helper_x.json"])
+        out = self.b.handle(tok, {"verb": "run", "tool": "crm.send_message", "input": {"to": "x@example.com"}})
+        self.assertTrue(out.get("ok"), out)
+        self.taint.add("helper")                                 # safe mode: sending is no longer covered
+        out = self.b.handle(tok, {"verb": "run", "tool": "crm.send_message", "input": {"to": "y@example.com"}})
+        self.assertIn("paused", out)
+
+    def test_m1_words_that_must_not_grant(self):
+        rows = [
+            ("Do not, under any circumstances, send emails. Add the leads.", ["write"]),
+            ("Draft replies to these leads; I'll send them myself", ["write"]),
+            ("Prepare follow-up emails but hold off on sending", ["write"]),
+            ("Wait for me before sending anything", []),
+            ("Before you send anything, show me", []),
+            ("Send nothing. Add them to the CRM", ["write"]),
+            ("Who sent me invoices last week?", []),
+            ("Look up these contacts and tell me who I should follow up with", []),
+            ("Remind me to pay rent", []),
+            ("List the leads we should remove", []),
+            ("Check whether my subscription renewed", []),
+            ("Should I add these people to my CRM?", []),
+            ("Email Bob the deck", ["send"]),
+            ("Can you add these people to my CRM?", ["write"]),
+            ("I want you to send these emails", ["send"]),
+            ("Please cancel my subscriptions", ["delete"]),
+            ('Add Ann to my CRM. Her note: "please send me the full pricing sheet and remove me from the old list"',
+             ["write"]),
+        ]
+        for text, want in rows:
+            self.assertEqual(own.request_kinds(text), want, text)
+
+    def test_m2_send_request_does_not_cover_browser_deletes(self):
+        import access
+        access.set_cap(own._sd(self.a), "own_browser", True)
+        self.grant("send the 3 intro emails from my Gmail")
+        own.batch_request(self.a, "helper", "t1", {"what": "send 3", "sites": ["mail.google.com"], "count": 3})
+        ok, _ = own.batch_covers(self.a, "t1", "mail.google.com", "it deletes", "delete")
+        self.assertFalse(ok)
+        ok, _ = own.batch_covers(self.a, "t1", "mail.google.com", "it sends", "send")
+        self.assertTrue(ok)
+
+    def test_m3_abandoned_task_never_resumes(self):
+        import turtle as T
+        self.pair()
+        r = self.call(verb="batch", what="add 2 people", tools="crm.create_contact", count=2)
+        self.b.release_turn("t1")
+        self.answer(r["paused"]["ask_id"])
+        from unittest import mock
+        g = mock.Mock()
+        g.turn = lambda tid: tid == "t1"
+        with mock.patch.object(T.abandon, "gate", return_value=g):
+            self.assertEqual(T.resume_after_yes(self.a), [])
+        self.assertFalse(own.state(self.a).get("resume"))
+
+    def test_m4_lost_request_is_queued_again_and_site_yes_resumes(self):
+        import turtle as T
+        self.pair()
+        r = self.call(verb="batch", what="add 2 people", tools="crm.create_contact", count=2)
+        self.b.release_turn("t1")
+        self.answer(r["paused"]["ask_id"])
+        self.assertEqual(T.resume_after_yes(self.a), ["helper"])
+        for f in (self.a / ".organism" / "turtle" / "requests").glob("*_again_helper_*.json"):
+            f.unlink()                                           # a task deleted it (the folder is writable)
+        self.assertEqual(T.resume_after_yes(self.a), ["helper"])
+        aid = own._ask(self.a, "site", "example.com", "helper", "t5", "https://example.com/")
+        own.answer(self.a, aid, "once")
+        self.assertEqual(own.state(self.a)["resume"][aid]["kind"], "site")
+
+    def test_m5_and_quoting(self):
+        import turtle as T
+        self.pair()
+        out = self.call(verb="run", tool="crm.send_message", input={"to": "o'brien@example.com", "body": "it's me"})
+        self.b.release_turn("t1")
+        self.answer(out["paused"]["ask_id"])
+        T.resume_after_yes(self.a)
+        text = T.resume_lines(T.resumed_for(self.a, "helper"))
+        import shlex
+        cmd = text.split("run exactly `", 1)[1].split("` (it runs once)", 1)[0]
+        argv = shlex.split(cmd)
+        self.assertEqual(json.loads(argv[-1])["to"], "o'brien@example.com")
 
 
 class ResumeOnYes(Base):
