@@ -912,18 +912,21 @@ def cli(argv: list[str]) -> int:
         body.update(what=opt("--what"), tools=opt("--tools"), count=opt("--count"), source=opt("--source"),
                     sites=opt("--sites"), browser_count=opt("--browser-count"), also=opt("--also"))
     elif verb not in ("status", "tools"):
-        print(json.dumps({"ok": False, "error": "verbs: status, tools, run, batch"}))
+        # small models often write a tool's name as the verb (`organism one list_teammates`, measured with a 4B in a
+        # real root turn 2026-12-28): name the exact command when the word is one of One's tools
+        hint = ""
+        if url.startswith("http://127.0.0.1:") and re.fullmatch(r"[A-Za-z0-9_.-]{1,80}", verb):
+            ts = _post(url, tok, {"verb": "tools"}).get("tools") or []
+            ids = [t.get("id") for t in ts if isinstance(t, dict) and isinstance(t.get("id"), str)]
+            hit = [i for i in ids if i == verb or i.split(".", 1)[-1] == verb]
+            if len(hit) == 1:
+                hint = f" `{verb}` is a tool: run it with organism one run {hit[0]} '<JSON input>' (e.g. '{{}}')"
+        print(json.dumps({"ok": False, "error": "verbs: status, tools, run, batch." + hint}))
         return 2
     if not url.startswith("http://127.0.0.1:"):
         print(json.dumps({"ok": False, "error": "the One broker must be on this Mac's loopback"}))
         return 5
-    req = urllib.request.Request(url, data=json.dumps(body).encode(), method="POST",
-                                 headers={"X-Turtle-One": tok, "Content-Type": "application/json"})
-    try:
-        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=180) as r:
-            out = json.loads(r.read())
-    except (urllib.error.URLError, OSError, ValueError) as e:
-        out = {"ok": False, "error": f"the turtle's One broker did not answer ({e})"}
+    out = _post(url, tok, body)
     if verb == "tools" and out.get("ok") and isinstance(out.get("tools"), list):
         out = tools_view(out, rest)
     print(json.dumps(out))
@@ -937,6 +940,17 @@ def _first_sentence(text: str, cap: int = 110) -> str:
             t = t[:t.index(end) + 1]
             break
     return t if len(t) <= cap else t[:cap - 3].rstrip() + "..."
+
+
+def _post(url: str, tok: str, body: dict) -> dict:
+    req = urllib.request.Request(url, data=json.dumps(body).encode(), method="POST",
+                                 headers={"X-Turtle-One": tok, "Content-Type": "application/json"})
+    try:
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=180) as r:
+            out = json.loads(r.read())
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        out = {"ok": False, "error": f"the turtle's One broker did not answer ({e})"}
+    return out if isinstance(out, dict) else {"ok": False, "error": "the turtle's One broker gave no object"}
 
 
 def tools_view(out: dict, ids: list[str]) -> dict:

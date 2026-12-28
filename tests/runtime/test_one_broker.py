@@ -262,6 +262,17 @@ class Gates(Base):
         self.assertEqual(r.returncode, 3)                                            # paused for the person
         for k in self.keys.values():
             self.assertNotIn(k, json.dumps(dict(env)))
+        # a tool name written as the verb (a 4B did this in a real root turn): the error names the exact command
+        r = subprocess.run(["bash", str(KIT / "bin" / "organism"), "one", "search_contacts"],
+                           capture_output=True, text=True, env=env, timeout=60)
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("organism one run crm.search_contacts", json.loads(r.stdout)["error"])
+        r = subprocess.run(["bash", str(KIT / "bin" / "organism"), "one", "frobnicate"],
+                           capture_output=True, text=True, env=env, timeout=60)
+        self.assertEqual(json.loads(r.stdout)["error"], "verbs: status, tools, run, batch.")
+        r = subprocess.run(["bash", str(KIT / "bin" / "organism"), "one", "tools"],
+                           capture_output=True, text=True, env=env, timeout=60)
+        self.assertEqual(set(json.loads(r.stdout)["tools"][0]), {"id", "kind", "about"})
 
 
 class ReviewT1(Base):
