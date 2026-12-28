@@ -609,14 +609,15 @@ def carry_grant(root: Path, member: str, from_turn: str, request_name: str) -> N
             _wj(_sd(root) / STATE, d)
 
 
-def activate_grant(root: Path, member: str, turn: str, refs: list) -> None:
+def activate_grant(root: Path, member: str, turn: str, refs: list, recovers: str = "") -> None:
     """A turn starts without the person's words: it holds the member's grant only when the loop queued it for that
-    work (carry_grant); any other turn of the member has no grant (cards ask, as before)."""
+    work (carry_grant), or it recovers the grant's own session (recovers = that session's turn id, which the loop
+    read from its private stats: stopped by a restart or a crash). Any other turn of the member has no grant."""
     names = {Path(r).name for r in refs or [] if isinstance(r, str)}
     with state_lock(root):
         d = state(root)
         g = (d.get("grants") or {}).get(member)
-        if isinstance(g, dict) and names & set(g.get("carry") or []):
+        if isinstance(g, dict) and (names & set(g.get("carry") or []) or (recovers and g.get("turn") == recovers)):
             g["turn"] = turn
             _wj(_sd(root) / STATE, d)
 

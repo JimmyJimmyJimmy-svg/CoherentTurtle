@@ -206,6 +206,11 @@ class Review(Base):
         own.activate_grant(self.a, "helper", "t-later", [".organism/turtle/requests/2026_again_helper_x.json"])
         out = self.b.handle(tok, {"verb": "run", "tool": "crm.send_message", "input": {"to": "x@example.com"}})
         self.assertTrue(out.get("ok"), out)
+        own.activate_grant(self.a, "helper", "t-rec", [], recovers="t-other")
+        self.assertIsNone(own.grant_for(self.a, "helper", "t-rec"))     # recovers some other session: no grant
+        own.activate_grant(self.a, "helper", "t-rec", [], recovers="t-later")
+        self.assertIsNotNone(own.grant_for(self.a, "helper", "t-rec"))  # recovers the grant's session (a restart)
+        own.activate_grant(self.a, "helper", "t-later", [], recovers="t-rec")
         self.taint.add("helper")                                 # safe mode: sending is no longer covered
         out = self.b.handle(tok, {"verb": "run", "tool": "crm.send_message", "input": {"to": "y@example.com"}})
         self.assertIn("paused", out)

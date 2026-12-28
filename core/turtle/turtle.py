@@ -2319,7 +2319,9 @@ class Loop:
             if words:
                 _ownmod().set_grant(root, mid, words, tid)
             else:
-                _ownmod().activate_grant(root, mid, tid, c.get("refs") or [])
+                rec_from = str(((st.get("members") or {}).get(mid) or {}).get("last_turn_id") or "") \
+                    if "recover" in (c.get("kinds") or []) else ""
+                _ownmod().activate_grant(root, mid, tid, c.get("refs") or [], rec_from)
             resumed_for(root, mid, tid)
         except Exception as e:      # noqa: BLE001 -- without them the session asks, as before
             print(f"turtle: request grant / resume not set: {type(e).__name__}", file=sys.stderr, flush=True)
