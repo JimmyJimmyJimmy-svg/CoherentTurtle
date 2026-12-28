@@ -1,6 +1,6 @@
-# update-020-022 (test branch only, never on coherent-turtle): a real Sparkle update from the PUBLISHED 0.2.0 to the
-# PUBLISHED 0.2.2 (both downloaded from the GitHub Releases and checked against their sha256). 0.2.0 is installed and
-# set up as a person would (launch check), then updates itself to 0.2.2 through mac/build/update_test.sh with
+# update-020-022 (test branch only, never on coherent-turtle): a real Sparkle update from the PUBLISHED 0.2.2 to the
+# PUBLISHED 0.2.3 (both downloaded from the GitHub Releases and checked against their sha256). 0.2.2 is installed and
+# set up as a person would (launch check), then updates itself to 0.2.3 through mac/build/update_test.sh with
 # FROM_APP (test key and local feed in both copies, as in mac-app's update step; the release key stays off the runner).
 name: update-020-022
 permissions:
@@ -18,17 +18,17 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
-      - name: Download the published 0.2.0 and 0.2.2 disk images and check them
+      - name: Download the published 0.2.2 and 0.2.3 disk images and check them
         run: |
           set -euo pipefail
           sw_vers; uname -m
           D="$RUNNER_TEMP/dl"; mkdir -p "$D" "$RUNNER_TEMP/checks"
           U=https://github.com/${{ github.repository }}/releases/download
-          curl -fsSL -o "$D/old.dmg" "$U/v0.2.0/Coherent-Turtle-0.2.0.dmg"
-          curl -fsSL -o "$D/new.dmg" "$U/v0.2.2/Coherent-Turtle-0.2.2.dmg"
-          curl -fsSL -o "$D/SUMS22.txt" "$U/v0.2.2/SHA256SUMS.txt"
-          echo "f1f5e9dbf6da0174cae69a37858662ba3c7f9fa9db39130ed9af71fea80aed28  $D/old.dmg" | shasum -a 256 -c
-          WANT="$(grep ' Coherent-Turtle-0.2.2.dmg$' "$D/SUMS22.txt" | cut -d' ' -f1)"; [ -n "$WANT" ]
+          curl -fsSL -o "$D/old.dmg" "$U/v0.2.2/Coherent-Turtle-0.2.2.dmg"
+          curl -fsSL -o "$D/new.dmg" "$U/v0.2.3/Coherent-Turtle-0.2.3.dmg"
+          curl -fsSL -o "$D/SUMS23.txt" "$U/v0.2.3/SHA256SUMS.txt"
+          echo "1ccc991e883c9da9eaa24cd16f54a25525619f1fb33eb128c6733ee0d7cebdb0  $D/old.dmg" | shasum -a 256 -c
+          WANT="$(grep ' Coherent-Turtle-0.2.3.dmg$' "$D/SUMS23.txt" | cut -d' ' -f1)"; [ -n "$WANT" ]
           echo "$WANT  $D/new.dmg" | shasum -a 256 -c
           for v in old new; do
             M="$RUNNER_TEMP/mnt-$v"; mkdir -p "$M" "$RUNNER_TEMP/$v"
@@ -37,7 +37,7 @@ jobs:
             hdiutil detach "$M"
             /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' -c 'Print :CFBundleVersion' "$RUNNER_TEMP/$v/Coherent Turtle.app/Contents/Info.plist"
           done
-      - name: 0.2.0 installed and set up as a person would (launch check of the published 0.2.0)
+      - name: 0.2.2 installed and set up as a person would (launch check of the published 0.2.2)
         run: |
           ditto "$RUNNER_TEMP/old/Coherent Turtle.app" "/Applications/Coherent Turtle.app"
           rm -rf "$HOME/Library/Application Support/Coherent Turtle"
@@ -47,11 +47,11 @@ jobs:
           rc=0; wait $P || rc=$?
           cat "$RUNNER_TEMP/checks/smoke-020.json" || true
           exit $rc
-      - name: The published 0.2.0 updates itself to the published 0.2.2 through Sparkle (fails the job)
+      - name: The published 0.2.2 updates itself to the published 0.2.3 through Sparkle (fails the job)
         run: |
           rc=0; FROM_APP="$RUNNER_TEMP/old/Coherent Turtle.app" /bin/bash mac/build/update_test.sh "$RUNNER_TEMP/new/Coherent Turtle.app" "$RUNNER_TEMP/checks" || rc=$?
           cat "$RUNNER_TEMP/checks/update-test.json" || true
-          { echo "### Update test 0.2.0 -> 0.2.2 (Sparkle)"; echo; /usr/bin/python3 -c 'import json,sys
+          { echo "### Update test 0.2.2 -> 0.2.3 (Sparkle)"; echo; /usr/bin/python3 -c 'import json,sys
           j = json.load(open(sys.argv[1]))
           print("**" + ("PASS" if j["ok"] else "FAIL") + "**\n")
           for c in j["checks"]: print(("- ok: " if c["ok"] else "- FAIL: ") + c["check"] + " " + c.get("detail", ""))' "$RUNNER_TEMP/checks/update-test.json" || echo "no report"; } >> "$GITHUB_STEP_SUMMARY"
