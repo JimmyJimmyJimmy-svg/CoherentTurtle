@@ -1289,9 +1289,18 @@ enum Checks {
 
         m.taskText = "Write one sentence about turtles into NOTES/turtle.md."
         await m.send()
-        let waiting = m.state?.waiting ?? 0
-        let done = m.state?.results?.count ?? 0
-        let working = m.state?.now != nil
+        // read the state until the task shows (up to ~15 s): poll() returns at once while the window's own timer poll
+        // is running, so one read straight after send can be stale (mac-app 52077130587..52221039352 read waiting 0
+        // here while the abandon check below found the same task waiting)
+        var waiting = 0, done = 0, working = false
+        for i in 0..<15 {
+            if i > 0 { try? await Task.sleep(nanoseconds: 1_000_000_000) }
+            await m.poll()
+            waiting = m.state?.waiting ?? 0
+            done = m.state?.results?.count ?? 0
+            working = m.state?.now != nil
+            if working || waiting > 0 || done > 0 { break }
+        }
         let reached: Bool = working || waiting > 0 || done > 0      // the owner's requests live in private state (M10)
         rec("a task from the box reaches the turtle", m.taskText.isEmpty && reached,
             "waiting \(waiting), now \(m.state?.now?.asked ?? "-"), error \(m.error ?? "-")")
