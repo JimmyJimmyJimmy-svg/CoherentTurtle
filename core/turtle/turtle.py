@@ -2316,12 +2316,13 @@ class Loop:
             return
         try:      # the person's own words for this member are its grant; approvals they gave attach to this turn
             words = person_words(root, c.get("refs") or [])
+            shas, others = grant_refs(root, c.get("refs") or [])
             if words:
-                _ownmod().set_grant(root, mid, words, tid)
+                _ownmod().set_grant(root, mid, words, tid, mixed=others or bool(shas))
             else:
                 rec_from = str(((st.get("members") or {}).get(mid) or {}).get("last_turn_id") or "") \
                     if "recover" in (c.get("kinds") or []) else ""
-                _ownmod().activate_grant(root, mid, tid, c.get("refs") or [], rec_from)
+                _ownmod().activate_grant(root, mid, tid, shas, others, rec_from)
             resumed_for(root, mid, tid)
         except Exception as e:      # noqa: BLE001 -- without them the session asks, as before
             print(f"turtle: request grant / resume not set: {type(e).__name__}", file=sys.stderr, flush=True)
@@ -3110,7 +3111,10 @@ class Loop:
                                   extra={"turn": cur.get("turn_id"), "continuation": True,
                                          **({"plan_join": True} if rec.get("plan_wait") else {})})
                     try:      # the continuation holds the request's grant (the loop queued it, not a task)
-                        _ownmod().carry_grant(root, mid, str(cur.get("turn_id") or ""), nxt.name)
+                        ex = {"turn": cur.get("turn_id"), "continuation": True,
+                              **({"plan_join": True} if rec.get("plan_wait") else {})}
+                        _ownmod().carry_grant(root, mid, str(cur.get("turn_id") or ""), nxt.name,
+                                              own_request(nxt, mid, why, ex))
                     except Exception:      # noqa: BLE001 -- without it the continuation asks, as before
                         pass
             elif conts and not asked:      # a member's own chain reached CUT_MAX: its last note ends with the reason
@@ -3562,6 +3566,44 @@ def person_words(root: Path, refs: list) -> str:
     return "\n".join(out)
 
 
+def _sha_file(f: Path) -> str:
+    import hashlib
+    try:
+        no_links(f)
+        return hashlib.sha256(f.read_bytes()).hexdigest()
+    except OSError:
+        return ""
+
+
+def own_request(f: Path, member: str, why: str, extra: dict) -> str:
+    """A request the loop queued itself sits in the organism queue, which tasks can write (and pre-create under the same
+    name). Make its content exactly the loop's, then return its hash: only that content carries a grant."""
+    q = rj(f, {}) if f.is_file() else {}
+    want = {"member": member, "kind": "again", "task": "", "why": why, "by": "turtle"}
+    if any(q.get(k) != v for k, v in want.items()) or any(q.get(k) != v for k, v in extra.items()) or \
+            set(q) - set(want) - set(extra) - {"created_at", "urgency", "pin", "from_turn"} or q.get("from_turn"):
+        q = {**want, "created_at": oc.utc_now(), "urgency": q.get("urgency") if q.get("urgency") == "critical" else None,
+             "pin": False, **extra}
+        no_links(f)
+        wj(f, q)
+    return _sha_file(f)
+
+
+def grant_refs(root: Path, refs: list) -> tuple[dict, bool]:
+    """(hash of each organism-queue request this turn serves, whether it also serves anything a task could have
+    written: walls, member requests, loops). The person's private queue is trusted; the loop's own requests are
+    trusted only through their carried hash (own.activate_grant)."""
+    shas, others = {}, False
+    for r in refs or []:
+        if not isinstance(r, str) or r.startswith(sense.OWNER_REF):
+            continue
+        if sense.is_request_ref(r):
+            shas[Path(r).name] = _sha_file(sense.ref_file(root, r))
+        else:
+            others = True
+    return shas, others
+
+
 def resume_after_yes(root: Path) -> list[str]:
     """The loop, every step: each yes the person gave (a card, a One change, a click, a site) whose asking session has
     ended queues that member's next session, which gets the approved job attached and is told to carry it out. The
@@ -3605,9 +3647,10 @@ def resume_after_yes(root: Path) -> list[str]:
             d["resume"] = rs
             own._wj(own._sd(root) / own.STATE, d)
     for mid, aids in sorted(todo.items()):
-        f = enqueue(root, mid, "again", by="turtle", urgency="critical",
-                    why="the person said yes to what you asked for: carry it out now",
+        why = "the person said yes to what you asked for: carry it out now"
+        f = enqueue(root, mid, "again", by="turtle", urgency="critical", why=why,
                     extra={"resume_after_yes": True})        # the same open request when queued again (dedup)
+        sha = own_request(f, mid, why, {"resume_after_yes": True})
         with own.state_lock(root):
             d = own.state(root)
             for aid in aids:
@@ -3616,8 +3659,10 @@ def resume_after_yes(root: Path) -> list[str]:
                     r.update(state="queued", req=f.name)
             _wj_turns = [r.get("turn") for a2, r in (d.get("resume") or {}).items() if a2 in aids]
             g = (d.get("grants") or {}).get(mid)                # the resumed session holds the same request's grant
-            if isinstance(g, dict) and g.get("turn") in _wj_turns:
-                g["carry"] = (list(g.get("carry") or []) + [f.name])[-20:]
+            if isinstance(g, dict) and g.get("turn") in _wj_turns and sha:
+                c = g.get("carry") if isinstance(g.get("carry"), dict) else {}
+                c[f.name] = sha
+                g["carry"] = dict(list(c.items())[-20:])
             own._wj(own._sd(root) / own.STATE, d)
         events.emit(root, "resume_after_yes", member=mid)
     return sorted(todo)
