@@ -411,6 +411,11 @@ struct RequestRow: View {
                     }
                     EngineFixButtons(issue: EngineIssue(line: line ?? "", fix: r.fix ?? Presenter.engineIssue(m.state)?.fix,
                                                         kind: m.state?.engineProblem?.kind), compact: true)
+                } else if (r.state == "stopped" || (r.state == "waiting" && r.waitingOn == "approval")),
+                          let why = r.reason, !why.isEmpty {
+                    // you said no to its card / it waits for your answer: the plain why (owner 2026-12-28)
+                    Text(verbatim: why).font(.caption).foregroundColor(.secondary)
+                        .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                 } else if r.state == "done", let f = Presenter.wantedFolder(r.needsFolder) {
                     // it finished but was refused a folder: Allow, no Try Again (review M7)
                     FailureDetails(reason: nil, details: nil, log: nil, again: nil, needsFolder: f, finished: true)

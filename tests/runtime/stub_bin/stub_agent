@@ -71,8 +71,10 @@ except Exception as e:
 ' || exit 1
 fi
 printf '{"type":"system","stub":"%s","member":"%s","cwd":"%s"}\n' "${STUB_NAME:-$(basename "$0")}" "${ORGANISM_MEMBER:-}" "$PWD"
+# STUB_PY=F: run the Python file F first (a session that asks the person on a card, test_no_fake_done_024)
+[[ -n "${STUB_PY:-}" ]] && python3 -B "$STUB_PY"
 if [[ -n "${STUB_NOOP:-}" ]]; then
-  printf '{"type":"result","result":"nothing"}\n'; exit 0
+  printf '{"type":"result","result":"%s"}\n' "${STUB_RESULT_TEXT:-nothing}"; exit 0
 fi
 if [[ -n "${STUB_NEST:-}" ]]; then   # start another AI session from this one's shell (forbidden in a turtle turn)
   env -u ORGANISM_MEMBER STUB_SLEEP=30 bash -c "\"$(dirname "$0")/claude\" -p nested >/dev/null 2>&1" &

@@ -173,6 +173,10 @@ public enum Presenter {
         case "abandoned": parts.append("Abandoned: \(name) will not go back to it")   // Resume brings it back
         case "failed": parts.append("Did not finish")           // the reason is shown on its own line
         default:
+            if r.waitingOn == "approval" {        // its session asked you on a card; it goes on after your yes
+                parts.append("Waiting for your yes")
+                break
+            }
             if r.waitingOn == "continue" {        // it goes on in the next session (Snake; context budget)
                 if r.continueKind == "parts", let d = nonEmpty(r.detail) {   // "Split into 3 steps: 1 done; next: ..."
                     parts.append(d)

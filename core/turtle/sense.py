@@ -215,6 +215,8 @@ def candidates(root: Path, cfg: dict, stats: dict) -> tuple[list[dict], list[str
         rel = ref(root, f)
         if gone.request(rel, q):
             continue      # abandoned by the owner (or queued by a turn of an abandoned task): never runs again
+        if q.get("waiting_on") == "approval" and q.get("by") == "owner" and f.parent == owner_requests_dir(root):
+            continue      # waits for the person's answer to its card; the loop reopens it after a yes
         if kind == "again" and waiting.get(mid):
             ids = {x for w in waiting[mid] for x in ((w.get("payload") or {}).get("blocked_requests") or [])}
             if not ids or f.stem in ids or rel in ids:

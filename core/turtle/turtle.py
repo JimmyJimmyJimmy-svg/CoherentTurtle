@@ -782,12 +782,34 @@ def build_task(root: Path, c: dict, cfg: dict, stats: dict, limits: dict) -> str
             return f"- {root / w}"
         parts.append("Process these walls addressed to you (oldest first); mark each with `organism wall ack`:\n"
                      + "\n".join(line(w) for w in walls))
+    go_on = False
     try:
+        for r in c["refs"]:          # the person said "continue": their approvals not carried out yet are this session's
+            if isinstance(r, str) and r.startswith(sense.OWNER_REF) and continue_words(_request_words(root, Path(r).stem)):
+                continue_attach(root, c["member"], Path(r).name)
+                go_on = True
+                break
         rs = resumed_for(root, c["member"])
     except Exception:      # noqa: BLE001 -- the approvals still hold; the session can ask for the card again
         rs = []
     if rs:
         parts.append(resume_lines(rs))
+    elif go_on:
+        try:
+            own = _ownmod()
+            d = own.state(root)
+            live = sorted((b for b in (d.get("batches") or {}).values() if isinstance(b, dict)
+                           and b.get("member") == c["member"] and own.batch_alive(root, b) and own.has_room(b)),
+                          key=lambda b: -float(b.get("at") or 0))
+        except Exception:      # noqa: BLE001
+            live = []
+        if live:
+            parts.append(f"The person said to continue. The job they approved (\"{str(live[0].get('what') or '')[:200]}"
+                         "\") is attached to this session: first check what is already done (read in One, your "
+                         "HANDOFF.md), then do the rest with the same commands; do not ask for the card again.")
+        else:
+            parts.append("The person said to continue: go on with the work they asked for before (your HANDOFF.md "
+                         "says where it stopped); do the remaining work now, then report what you did.")
     for r in c["refs"]:
         if sense.is_request_ref(r):
             q = sense.as_trusted(rj(sense.ref_file(root, r), {}), r.startswith(sense.OWNER_REF))
@@ -2317,13 +2339,18 @@ class Loop:
         try:      # the person's own words for this member are its grant; approvals they gave attach to this turn
             words = person_words(root, c.get("refs") or [])
             shas, others = grant_refs(root, c.get("refs") or [])
-            if words:
+            go_on = bool(words) and all(continue_words(w) for w in words.split("\n") if w.strip())
+            if go_on and continue_grant(root, mid, tid):
+                pass        # "continue": what they asked for before still governs (never replaced by the word itself)
+            elif words:
                 _ownmod().set_grant(root, mid, words, tid, mixed=others or bool(shas))
             else:
                 rec_from = str(((st.get("members") or {}).get(mid) or {}).get("last_turn_id") or "") \
                     if "recover" in (c.get("kinds") or []) else ""
                 _ownmod().activate_grant(root, mid, tid, shas, others, rec_from)
             resumed_for(root, mid, tid)
+            if go_on:
+                continue_batches(root, mid, tid)      # an approved job with room left goes on in this session
         except Exception as e:      # noqa: BLE001 -- without them the session asks, as before
             print(f"turtle: request grant / resume not set: {type(e).__name__}", file=sys.stderr, flush=True)
         ticket = secrets.token_hex(16)
@@ -2926,6 +2953,9 @@ class Loop:
         prog = rec.get("progress") or {}
         worked = bool(prog.get("progress")) or (rec.get("seconds") or 0) > 60
         holds = st.setdefault("holds", {})
+        # what this session changed (files, One, the person's browser): a request is "done" only with work behind it
+        made = (1 if prog.get("progress") else 0) + changes_in_turn(root, mid, sense._ts(rec.get("started_at")),
+                                                                    sense._ts(rec.get("ended_at")))
         if out == "refused" or (out in PROVIDER_KINDS and not worked):
             for k in cur.get("given_keys", []):    # the member never saw these walls: not a hand-over
                 if st.get("given", {}).get(k):
@@ -3036,6 +3066,8 @@ class Loop:
                         pass
                     continue
                 n = int(q.get("continuations") or 0) + 1
+                if q.get("by") == "owner":
+                    q["work_done"] = int(q.get("work_done") or 0) + made
                 if n <= CUT_MAX and not stall:
                     q.update(waiting_on="continue", reason=rec.get("reason"), continuations=n,
                              turn_id=cur.get("turn_id"),
@@ -3160,7 +3192,40 @@ class Loop:
                                               "something new arrives for it"}
                     self._tell(mid, f"{mid} made no progress in {ms['no_progress_streak']} turns and is held. Look at "
                                     "its HANDOFF.md and walls; give it a clearer task or close the work.")
+            tid_ = cur.get("turn_id")
+            pend = [] if gone or out not in ("ok", "stopped") or \
+                rec.get("stop_reason") in ("stopped by you", "abandoned by you") else pending_asks(root, tid_)
+            kinds = asked_kinds(root, mid, tid_) if out == "ok" else []
             for r in cur.get("refs", []):    # requests given to a turn that ran are consumed
+                if sense.is_request_ref(r) and r.startswith(sense.OWNER_REF):
+                    # the person's request: waits for their answer when the session ended on a question; else
+                    # consumed below, honestly ("no_change" when it asked for changes and nothing changed)
+                    src = sense.ref_file(root, r)
+                    try:
+                        no_links(src)
+                        q = rj(src, {}) if src.is_file() else {}
+                    except OSError:
+                        q = {}
+                    if q.get("by") == "owner":
+                        q["work_done"] = int(q.get("work_done") or 0) + made
+                        if pend:
+                            q.update(waiting_on="approval", ask_ids=[a["id"] for a in pend][:20],
+                                     reason=_approval_reason(root, pend), turn_id=tid_)
+                            try:
+                                wj(src, q)
+                            except OSError:
+                                pass
+                            continue
+                        if kinds and not q["work_done"]:
+                            lg = _log_of(root, mid, sense._ts(rec.get("started_at")) or 0)
+                            said = " ".join(str(final_text(root, lg) or "").split())[:220] if lg else ""
+                            q["no_change"] = ("It ended without making the change you asked for (nothing was changed)."
+                                              + (f" Its last words: \u201c{said}\u201d." if said else "")
+                                              + " Say \u201ccontinue\u201d to try again.")
+                        try:
+                            wj(src, q)
+                        except OSError:
+                            pass
                 if sense.is_request_ref(r):
                     src = sense.ref_file(root, r)
                     dst = src.parent / "done" / src.name
@@ -3175,6 +3240,8 @@ class Loop:
                             for k in ("waiting_on", "reason"):      # an earlier wait on the model is over
                                 q.pop(k, None)
                             q.update({"turn_id": cur.get("turn_id"), "outcome": out, "ended_at": rec.get("ended_at")})
+                            if out == "ok" and q.get("no_change"):
+                                q.update(outcome="no_change", reason=q.pop("no_change"))
                             wj(src, q)
                         tree_move(src, dst)
                     except OSError:
@@ -3610,6 +3677,10 @@ def resume_after_yes(root: Path) -> list[str]:
     records live in the turtle's private state (a task cannot write them): a restart of the app or the loop still
     resumes; the request is queued first and only then marked, so a crash in between queues it again (same request)."""
     own = _ownmod()
+    try:
+        approval_requests(root)      # the person's own requests that waited for this answer run again (or end)
+    except Exception as e:      # noqa: BLE001 -- asked again next step
+        print(f"turtle: approval requests not checked: {type(e).__name__}", file=sys.stderr, flush=True)
     cur = cur_of(root)
     running = cur.get("turn_id") if cur.get("status") in ("RUNNING", "PLANNED") else None
     try:
@@ -3630,7 +3701,8 @@ def resume_after_yes(root: Path) -> list[str]:
                 rs.pop(aid, None)
                 changed = True
                 continue
-            if r.get("state") == "queued" and r.get("req") and not (sense.requests_dir(root) / r["req"]).exists():
+            if r.get("state") == "queued" and r.get("req") and not (sense.requests_dir(root) / r["req"]).exists() \
+                    and not (sense.owner_requests_dir(root) / r["req"]).exists():
                 r["state"] = "new"                           # its session never took it (abandoned turn, deleted file)
                 changed = True
             if r.get("state") != "new" or r.get("turn") == running or not r.get("member"):
@@ -3712,6 +3784,204 @@ def resume_lines(rs: list[dict]) -> str:
             + "\n".join(lines) + "\nFirst check what is already done (read in One, your HANDOFF.md), then do the rest, "
             "then report what you did.")
 
+
+
+# ------------------------------------------------------------------ a request is never "done" by a pause (owner 2026-12-28)
+# Owner, 0.2.4-test.1: "After batch approval ... it looks like it's working for a bit and then shows that task is done."
+# A session that asks the person (a card) ends its turn as told; that end is not the request being done. The request
+# waits for the answer, runs again after a yes (the same request: same words, same grant, the approved job attached),
+# ends with the person's no, and a request that asked for changes but changed nothing says so instead of "done".
+ANSWER_YES = ("yes", "once", "always", "yes (same job)")
+CONTINUE_RE = re.compile(r"^\W*(ok(ay)?\W+|please\W+|now\W+|yes\W+)*(continue|go on|keep going|carry on|resume|proceed|"
+                         r"finish( it| up| the (job|work|task))?|do it( now)?|go ahead|try again|retry|get (it )?done|"
+                         r"(i )?(approved|said yes)( it)?)\b", re.I)
+
+
+def continue_words(words: str) -> bool:
+    """The person's request only says to go on with the work already asked for ("continue", "keep going", "I
+    approved it, go ahead"): short, and starting with such words."""
+    w = " ".join(str(words or "").split())
+    return bool(w) and len(w.split()) <= 12 and bool(CONTINUE_RE.match(w))
+
+
+def pending_asks(root: Path, tid: str | None) -> list[dict]:
+    """The person's questions (cards, One changes, clicks, sites) this session raised that still wait for an answer."""
+    if not tid:
+        return []
+    own = _ownmod()
+    try:
+        d = own.state(root)
+    except Exception:      # noqa: BLE001 -- unreadable: nothing is known to wait
+        return []
+    now, out = time.time(), []
+    for aid, a in (d.get("asks") or {}).items():
+        if not isinstance(a, dict) or a.get("answer"):
+            continue
+        if (a.get("turn") == tid or tid in (a.get("also_turns") or [])) and \
+                now - float(a.get("ts") or 0) < own.ask_ttl(a):
+            out.append({"id": aid, "what": str(a.get("what") or a.get("site") or "")[:200]})
+    return out
+
+
+def _approval_reason(root: Path, asks: list[dict]) -> str:
+    whats = [a["what"] for a in asks if a.get("what")]
+    head = whats[0] if whats else "what it asked"
+    more = f" (and {len(whats) - 1} more)" if len(whats) > 1 else ""
+    return (f"Waiting for your yes: {head}{more}. Answer the card; {turtle_name(root)} goes on by itself after "
+            "your yes.")[:400]
+
+
+def changes_in_turn(root: Path, mid: str, t0: float | None, t1: float | None) -> int:
+    """Changes this member's session made through Turtle's brokers between t0 and t1 (one session runs at a time): One
+    changes that ran, and steps in the person's browser that ran. Files are counted by progress.diff."""
+    if not t0:
+        return 0
+    t1 = t1 or time.time()
+    own = _ownmod()
+    try:
+        sd = own._sd(root)
+    except Exception:      # noqa: BLE001
+        return 0
+    n = 0
+    for name, is_one in (("one_activity.jsonl", True), (own.LOG, False)):
+        for p in (sd / name, (sd / name).with_suffix(".old.jsonl")):
+            try:
+                if p.is_symlink() or not p.is_file() or p.stat().st_mtime < t0 - 5:
+                    continue
+                lines = p.read_text(errors="replace").splitlines()[-4000:]
+            except OSError:
+                continue
+            for line in lines:
+                try:
+                    r = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(r, dict) or r.get("member") != mid or not str(r.get("result") or "").startswith("ok"):
+                    continue
+                at = sense._ts(r.get("ts"))
+                if at is None or not (t0 - 1 <= at <= t1 + 1):
+                    continue
+                if is_one and r.get("kind") not in (None, "read"):
+                    n += 1
+                elif not is_one and str(r.get("action") or "").startswith("step "):
+                    n += 1
+    return n
+
+
+def asked_kinds(root: Path, mid: str, tid: str | None) -> list[str]:
+    """What the person's words for this session asked to change (its grant: own.request_kinds), [] if none."""
+    try:
+        g = _ownmod().grant_for(root, mid, str(tid or ""))
+    except Exception:      # noqa: BLE001
+        return []
+    return list((g or {}).get("kinds") or [])
+
+
+def continue_attach(root: Path, mid: str, req_name: str) -> None:
+    """The person said "continue": the approvals they already gave this member wait for no other session. Every
+    approval not yet carried out is handed to the session that serves their "continue" (resumed_for attaches it)."""
+    own = _ownmod()
+    with own.state_lock(root):
+        d = own.state(root)
+        hit = False
+        for r in (d.get("resume") or {}).values():
+            if isinstance(r, dict) and r.get("member") == mid and r.get("state") in ("new", "queued"):
+                r.update(state="queued", req=req_name)
+                hit = True
+        if hit:
+            own._wj(own._sd(root) / own.STATE, d)
+
+
+def continue_grant(root: Path, mid: str, tid: str) -> bool:
+    """The person's "continue" keeps the grant of what they asked for before (their words are that request's): it moves
+    to this session. False when there is none to keep (still within its lifetime)."""
+    own = _ownmod()
+    with own.state_lock(root):
+        d = own.state(root)
+        g = (d.get("grants") or {}).get(mid)
+        if not isinstance(g, dict) or time.time() - float(g.get("at") or 0) > own.REQUEST_TTL:
+            return False
+        g["turn"] = tid
+        own._wj(own._sd(root) / own.STATE, d)
+        return True
+
+
+def continue_batches(root: Path, mid: str, tid: str) -> list[dict]:
+    """The person said "continue": their approved jobs for this member that still have room are this session's (the
+    newest is attached; a session has one job at a time). Returns the jobs, newest first."""
+    own = _ownmod()
+    with own.state_lock(root):
+        d = own.state(root)
+        live = [(k, b) for k, b in (d.get("batches") or {}).items()
+                if isinstance(b, dict) and b.get("member") == mid and own.batch_alive(root, b) and own.has_room(b)]
+        live.sort(key=lambda kb: -float(kb[1].get("at") or 0))
+        if live and not d["batch_active"].get(tid):
+            d["batch_active"][tid] = live[0][0]
+            own._wj(own._sd(root) / own.STATE, d)
+        return [b for _k, b in live]
+
+
+def approval_requests(root: Path) -> None:
+    """The loop, every step: the person's requests waiting for their answer. All answered with a yes (any): the request
+    runs again (its approvals go to that session); all answered no, or unanswered for the card's lifetime: it ends
+    and says so."""
+    own = _ownmod()
+    d_own = sense.owner_requests_dir(root)
+    try:
+        files = sorted(d_own.glob("*.json"))
+    except OSError:
+        return
+    for f in files:
+        q = rj(f, {})
+        if q.get("by") != "owner" or q.get("waiting_on") != "approval":
+            continue
+        ids = [str(x) for x in (q.get("ask_ids") or [])][:20]
+        try:
+            st = own.state(root)
+        except Exception:      # noqa: BLE001
+            return
+        now = time.time()
+        asks = {i: (st.get("asks") or {}).get(i) for i in ids}
+        open_ = [i for i, a in asks.items() if isinstance(a, dict) and not a.get("answer")
+                 and now - float(a.get("ts") or 0) < own.ask_ttl(a)]
+        if open_:
+            continue
+        yes = [i for i, a in asks.items() if isinstance(a, dict) and str(a.get("answer") or "") in ANSWER_YES]
+        if yes:
+            with own.state_lock(root):
+                d = own.state(root)
+                for i in yes:
+                    r = (d.get("resume") or {}).get(i)
+                    if isinstance(r, dict) and r.get("state") in ("new", "queued"):
+                        r.update(state="queued", req=f.name)
+                own._wj(own._sd(root) / own.STATE, d)
+            for k in ("waiting_on", "reason", "ask_ids", "detail"):
+                q.pop(k, None)
+            q["resumed_after_yes"] = int(q.get("resumed_after_yes") or 0) + 1
+            try:
+                no_links(f)
+                wj(f, q)
+            except OSError:
+                continue
+            events.emit(root, "request_resumed_after_yes", member=q.get("member"), request=f.stem)
+            continue
+        said_no = [a for a in asks.values() if isinstance(a, dict) and str(a.get("answer") or "") in ("no", "never")]
+        what = next((str(a.get("what") or a.get("site") or "") for a in asks.values() if isinstance(a, dict)), "")
+        q.pop("waiting_on", None)
+        q.pop("ask_ids", None)
+        q.update(outcome="declined", ended_at=oc.utc_now(),
+                 reason=(f"You said no to: {what}." if said_no else
+                         f"Nobody answered the card ({what}) before it ran out; nothing more was done. Ask again to "
+                         "start it anew.")[:400])
+        try:
+            no_links(f)
+            wj(f, q)
+            dst = f.parent / "done" / f.name
+            no_links(dst)
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            tree_move(f, dst)
+        except OSError:
+            pass
 
 def enqueue(root: Path, member: str, kind: str, task: str = "", why: str = "", by: str | None = None,
             urgency: str | None = None, pin: bool = False, extra: dict | None = None) -> Path:
@@ -4338,7 +4608,8 @@ def waiting_on(root: Path, st: dict) -> dict | None:
     if st.get("now"):
         return None
     try:
-        reqs = sum(1 for _, q in sense.open_requests(root) if q.get("by") == "owner")
+        reqs = sum(1 for _, q in sense.open_requests(root) if q.get("by") == "owner"
+                   and q.get("waiting_on") != "approval")      # those wait for you, not for the turtle
     except Exception:       # noqa: BLE001
         reqs = 0
     if not reqs:
@@ -4589,6 +4860,8 @@ def feed(root: Path, st: dict, wait: dict | None, limit: int = 10) -> list[dict]
                         row.update(waiting_on="model", reason=wait.get("reason"), fix=wait.get("fix"))
                     elif q.get("waiting_on") == "model" and q.get("reason"):    # tried again soon; this was why
                         row.update(waiting_on="model", reason=str(q["reason"])[:400])
+                    elif q.get("waiting_on") == "approval":     # the session asked the person; it goes on after a yes
+                        row.update(waiting_on="approval", reason=str(q.get("reason") or "Waiting for your yes")[:400])
                     elif q.get("waiting_on") == "continue" and q.get("reason"):  # cut at the length limit: continues
                         row.update(waiting_on="continue", reason=str(q["reason"])[:400],
                                    continuations=q.get("continuations"),
@@ -4603,11 +4876,13 @@ def feed(root: Path, st: dict, wait: dict | None, limit: int = 10) -> list[dict]
             else:
                 ok = q.get("outcome") in ("ok", None)       # answered before turns were recorded here: done
                 tr = ended.get(q.get("turn_id")) or {}
-                by_you = bool(tr.get("stopped_by_you")) or (q.get("outcome") == "stopped" and "reason" not in tr)
+                by_you = bool(tr.get("stopped_by_you")) or (q.get("outcome") == "stopped" and "reason" not in tr) \
+                    or q.get("outcome") == "declined"         # you said no to its card
                 row.update({"state": "done" if ok else "stopped" if by_you else "failed", "outcome": q.get("outcome"),
                             "turn_id": q.get("turn_id"), "ended_at": q.get("ended_at")})
                 if not ok:
-                    row["reason"] = ((q.get("reason") if q.get("outcome") == "cut_off" else None)
+                    row["reason"] = ((q.get("reason") if q.get("outcome") in ("cut_off", "no_change", "declined")
+                                      else None)
                                      or tr.get("reason") or _old_reason(tr))
                 if tr.get("needs_folder"):      # it was refused a folder: the app offers "Allow <folder>"
                     row["reason_kind"], row["needs_folder"] = "folder_not_granted", tr["needs_folder"]

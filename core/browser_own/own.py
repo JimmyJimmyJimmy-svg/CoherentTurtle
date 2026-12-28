@@ -968,6 +968,15 @@ def _ask_locked(root, kind, site, member, turn, url, step, why, fingerprint, wha
         if (v.get("kind"), v.get("site"), v.get("turn"), json.dumps(v.get("step"), sort_keys=True)) == \
                 (kind, site, turn, json.dumps(step, sort_keys=True)) and not v.get("answer"):
             return k
+    if kind in ("batch", "one"):              # a later session of the same member asks the same open card: one card
+        for k, v in d["asks"].items():        # (owner 2026-12-28: "continue" must not stack a second approval)
+            if (v.get("kind"), v.get("site"), v.get("member"), json.dumps(v.get("step"), sort_keys=True)) == \
+                    (kind, site, member, json.dumps(step, sort_keys=True)) and not v.get("answer"):
+                also = [t for t in (v.get("also_turns") or []) if isinstance(t, str)]
+                if turn not in also and turn != v.get("turn"):
+                    v["also_turns"] = (also + [turn])[-10:]
+                    _wj(_sd(root) / STATE, d)
+                return k
     aid = secrets.token_hex(6)
     d["asks"][aid] = {"kind": kind, "site": site, "member": member, "turn": turn, "url": url, "step": step,
                       "why": why, "ts": now, "fingerprint": fingerprint, "what": str(what)[:300],
@@ -1165,8 +1174,9 @@ def _answer_locked(root: Path, ask_id: str, choice: str, owner_seal, keys: dict 
                 d["batches"][key] = {**spec, "used": 0, "at": time.time(), "member": a.get("member")}
                 if spec.get("one"):
                     d["batches"][key]["one_used"] = 0
-            if turn_alive(root, a["turn"]):
-                d["batch_active"][a["turn"]] = key
+            for t in [a["turn"]] + [x for x in (a.get("also_turns") or []) if isinstance(x, str)]:
+                if turn_alive(root, t):
+                    d["batch_active"][t] = key
             note_resume(d, a, ask_id, key)                 # the asking session goes on without another message
             for k2, a2 in d["asks"].items():               # other open cards of this same job: answered by this yes
                 if k2 != ask_id and a2.get("kind") == "batch" and not a2.get("answer") and \

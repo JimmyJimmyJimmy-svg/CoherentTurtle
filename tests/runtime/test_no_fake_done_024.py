@@ -1,0 +1,269 @@
+#!/usr/bin/env python3
+# test-timeout: 900
+"""0.2.4-test.2 (owner 2026-12-28, on 0.2.4-test.1): "After batch approval, none of my tasks are going through. I asked
+it to continue multiple times. It looks like it's working for a bit and then shows that task is done."
+
+A session that asks the person on a card ends its turn as it is told; that end is not the request being done.
+A real turtle loop with stub agent CLIs:
+  - a request whose session ended on an unanswered card shows "waiting for your yes" (never done) and does not run
+    again by itself while the card waits;
+  - after the person's yes the SAME request runs again with the approval named in its prompt, then is done;
+  - after a no it ends as stopped, with "You said no to ..." (never done);
+  - a request that asked for a change and whose session changed nothing ends as not finished, saying so;
+  - a question that changes nothing is still simply done;
+  - "continue" keeps the earlier request's grant and gets the approved job; a second session asking the same open
+    card gets the same card (no second approval).
+Hermetic: temp organism + state; KEEP_TMP=1 keeps it."""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+KIT = Path(__file__).resolve().parents[2]
+sys.path[:0] = [str(KIT / "core" / "turtle"), str(KIT / "lib"), str(KIT / "core" / "registry"),
+                str(KIT / "core" / "pillars"), str(KIT / "core" / "model"), str(KIT / "core" / "browser_own")]
+ORG = KIT / "bin" / "organism"
+STUBS = KIT / "tests" / "runtime" / "stub_bin"
+TMP = Path(tempfile.mkdtemp(prefix="seedling-nofakedone-test."))
+os.environ["XDG_STATE_HOME"] = str(TMP / "state")
+os.environ["ORGANISM_MACHINE_DIR"] = str(TMP / "machine")
+PASS = FAIL = 0
+ORGS: list = []
+BASE_ENV = {k: v for k, v in os.environ.items() if not k.startswith(("ORGANISM_", "STUB_", "TURTLE_"))
+            and k not in ("WATERING_DOMAIN", "ANTHROPIC_API_KEY", "CLAUDE_BIN", "CODEX_BIN", "GEMINI_API_KEY",
+                          "NOTIFY_SOCKET")}
+BASE_ENV["PATH"] = f"{STUBS}:{KIT / 'bin'}:{os.environ['PATH']}"
+BASE_ENV.update(ORGANISM_MIN_FREE_MB="1", ORGANISM_TURTLE_SCOPE="0", ORGANISM_PULSE_SEC="1",
+                ORGANISM_STOP_GRACE_SEC="2", XDG_STATE_HOME=str(TMP / "state"),
+                ORGANISM_TURTLE_HARNESS_NAMES="=stub_agent", ORGANISM_TURTLE_TEST="1",
+                ORGANISM_MACHINE_DIR=str(TMP / "machine"))
+os.environ["ORGANISM_TURTLE_HARNESS_NAMES"] = "=stub_agent"
+os.environ["ORGANISM_TURTLE_TEST"] = "1"
+import organism_common as _oc  # noqa: E402
+for _k in ("ORGANISM_TURN", *getattr(_oc, "SESSION_MARKERS", ())):     # this process answers as the person
+    os.environ.pop(_k, None)
+(TMP / "machine").mkdir(parents=True, exist_ok=True)
+(TMP / "machine" / "machine.json").write_text('{"slot_scope": "organism"}\n')
+
+# the session's card: what the One broker does when a session asks for a batch job (own._ask), for the turn running now
+ASK_PY = TMP / "ask_card.py"
+ASK_PY.write_text(f"""
+import json, os, sys
+from pathlib import Path
+sys.path[:0] = [{str(KIT / 'core' / 'browser_own')!r}, {str(KIT / 'core' / 'turtle')!r}, {str(KIT / 'lib')!r}]
+import own
+root = Path(os.environ["ORGANISM_ROOT"])
+cur = json.loads((root / ".organism" / "turtle" / "current.json").read_text())
+spec = {{"what": "add the people to the CRM", "sites": [], "count": 3, "source": "", "also": []}}
+aid = own._ask(root, "batch", "One", os.environ.get("ORGANISM_MEMBER") or "root", cur["turn_id"], "",
+               {{"batch": spec, "key": own.spec_key(os.environ.get("ORGANISM_MEMBER") or "root", spec)}},
+               "it is a batch job", "", "do a batch job: add the people to the CRM", "up to 3 changes")
+(Path({str(TMP)!r}) / "asked.txt").open("a").write(aid + "\\n")
+""")
+
+
+def ok(name, cond, extra=""):
+    global PASS, FAIL
+    if cond:
+        PASS += 1
+        print(f"  ok   {name}")
+    else:
+        FAIL += 1
+        print(f"  FAIL {name} {str(extra)[:700]}")
+
+
+class Org:
+    def __init__(self, name):
+        self.root = TMP / name
+        self.ctl = TMP / f"{name}-ctl"
+        self.ctl.mkdir()
+        self.argv = TMP / f"{name}-argv"
+        self.argv.mkdir()
+        self.env = dict(BASE_ENV, STUB_CTL_DIR=str(self.ctl))
+        self.run("init", str(self.root), "--name", name, "--binder", "Test organism.", cwd=TMP)
+        self.env["ORGANISM_ROOT"] = str(self.root)
+        self.run("turtle", "on")
+        for k, v in dict(idle_max_sec=1, watch_sec=0.5, stall_minutes=5, orphan_grace_sec=20,
+                         max_turns_per_hour=10000, root_cadence="needed").items():
+            self.run("turtle", "set", k, str(v))
+        self.loop = None
+        ORGS.append(self)
+
+    def run(self, *a, env=None, cwd=None, check=True):
+        r = subprocess.run([str(ORG), *a], capture_output=True, text=True, env=env or self.env,
+                           cwd=str(cwd or self.root), timeout=180, stdin=subprocess.DEVNULL)
+        if check and r.returncode != 0:
+            raise RuntimeError(f"organism {' '.join(a)} -> {r.returncode}: {r.stdout}{r.stderr}")
+        return r
+
+    def stub(self, member, **kv):
+        kv.setdefault("STUB_ARGV_LOG", str(self.argv / f"{member}.log"))
+        (self.ctl / member).write_text("".join(f"{k}={json.dumps(str(v))}\n" for k, v in kv.items()))
+
+    def start_loop(self):
+        self.loop = subprocess.Popen([str(ORG), "turtle", "run"], env=self.env, cwd=str(self.root),
+                                     stdout=open(TMP / f"{self.root.name}-loop.log", "a"), stderr=subprocess.STDOUT,
+                                     start_new_session=True)
+
+    def stop_loop(self):
+        if self.loop and self.loop.poll() is None:
+            self.loop.send_signal(signal.SIGTERM)
+            try:
+                self.loop.wait(60)
+            except subprocess.TimeoutExpired:
+                os.killpg(self.loop.pid, signal.SIGKILL)
+
+    def turns(self):
+        p = self.root / "logs" / "turns.jsonl"
+        out = {}
+        for line in (p.read_text().splitlines() if p.exists() else []):
+            t = json.loads(line)
+            out[t["turn_id"]] = t
+        return list(out.values())
+
+    def wait(self, cond, secs=60):
+        end = time.time() + secs
+        while time.time() < end:
+            try:
+                if cond():
+                    return True
+            except (ValueError, KeyError, IndexError, OSError):
+                pass
+            time.sleep(0.3)
+        return False
+
+    def app(self):
+        return json.loads(self.run("turtle", "app-state").stdout)
+
+    def row(self, rid):
+        return next((r for r in self.app().get("requests") or [] if r.get("id") == rid), {})
+
+    def ask(self, text):
+        self.run("turtle", "urgent", text)
+        d = Path(os.environ["XDG_STATE_HOME"]) / "organism"
+        fs = sorted(d.glob("*/turtle/requests/*.json"), key=lambda f: f.stat().st_mtime)
+        return next(f.stem for f in reversed(fs) if text in f.read_text())
+
+    def argv_text(self, member):
+        p = self.argv / f"{member}.log"
+        return p.read_text() if p.exists() else ""
+
+
+def asked() -> list[str]:
+    p = TMP / "asked.txt"
+    return p.read_text().split() if p.exists() else []
+
+
+def unit() -> None:
+    import turtle as T
+    print("continue words")
+    for w in ("continue", "Continue please", "ok continue", "please go on", "keep going", "go ahead",
+              "I approved it, go ahead", "yes, carry on", "finish the job", "try again"):
+        ok(f"'{w}' is a continue", T.continue_words(w))
+    for w in ("continue to send the invoices to all clients in the folder and then also delete the old ones please now",
+              "add Ann to my CRM", "what did you do?", "do not continue", ""):
+        ok(f"'{w[:40]}' is not a continue", not T.continue_words(w))
+
+
+def main() -> int:
+    unit()
+    import own
+    import turtle as T
+    o = Org("nfd")
+    o.stub("root", STUB_PY=str(ASK_PY), STUB_NOOP="1", STUB_RESULT_TEXT="I asked for your approval on a card.")
+    print("1. a session that ends on a card: the request waits for the person's yes, never 'done'")
+    rid = o.ask("Add Ann, Bo and Cy to my CRM as contacts")
+    o.start_loop()
+    ok("the session ran and asked on a card", o.wait(lambda: len(o.turns()) >= 1 and asked(), 90), o.turns())
+    ok("the request shows waiting for your yes",
+       o.wait(lambda: o.row(rid).get("waiting_on") == "approval", 30), o.row(rid))
+    r = o.row(rid)
+    ok("its state is waiting, not done", r.get("state") == "waiting", r)
+    ok("the reason names what it waits for", "Waiting for your yes" in str(r.get("reason")) and
+       "add the people to the CRM" in str(r.get("reason")), r)
+    time.sleep(6)
+    ok("it does not run again while the card waits", len(o.turns()) == 1, [t["turn_id"] for t in o.turns()])
+    ok("the app does not say the turtle cannot start", not (o.app().get("waiting_on") or {}).get("requests"),
+       o.app().get("waiting_on"))
+
+    print("2. the person says yes: the same request runs again with the approval, then it is done")
+    o.stub("root")                                        # this session does the work (writes, reports)
+    a = own.answer(o.root, asked()[0], "yes")
+    ok("the yes is recorded", a.get("answer") == "yes", a)
+    ok("a second session runs", o.wait(lambda: len(o.turns()) >= 2, 60), o.turns())
+    ok("the request is done", o.wait(lambda: o.row(rid).get("state") == "done", 60), o.row(rid))
+    ok("the resumed session was told the person said yes", "said YES" in o.argv_text("root"), o.argv_text("root")[-800:])
+    ok("the resumed session served the person's own request", any(rid in json.dumps(t.get("refs")) for t in
+                                                                  o.turns()[1:]), [t.get("refs") for t in o.turns()])
+    time.sleep(5)
+    ok("no extra resume session after it", len(o.turns()) == 2, [t["turn_id"] for t in o.turns()])
+
+    print("3. the person says no: it ends as stopped, with the reason")
+    o.stub("root", STUB_PY=str(ASK_PY), STUB_NOOP="1")
+    n0, k0 = len(o.turns()), len(asked())
+    rid2 = o.ask("Add Dee to my CRM")
+    ok("its session asked", o.wait(lambda: len(asked()) > k0 and len(o.turns()) > n0, 60))
+    ok("waiting for the yes", o.wait(lambda: o.row(rid2).get("waiting_on") == "approval", 30), o.row(rid2))
+    own.answer(o.root, asked()[-1], "no")
+    ok("after the no it is stopped, not done", o.wait(lambda: o.row(rid2).get("state") == "stopped", 30), o.row(rid2))
+    ok("it says you said no", "You said no" in str(o.row(rid2).get("reason")), o.row(rid2))
+    time.sleep(4)
+    ok("nothing runs after the no", len(o.turns()) == n0 + 1, len(o.turns()))
+
+    print("4. asked for a change, nothing changed: not 'done'")
+    o.stub("root", STUB_NOOP="1", STUB_RESULT_TEXT="All set.")
+    n0 = len(o.turns())
+    rid3 = o.ask("Add Eve to my CRM")
+    ok("it ended", o.wait(lambda: o.row(rid3).get("state") in ("done", "failed", "stopped"), 60), o.row(rid3))
+    r3 = o.row(rid3)
+    ok("shown as not finished", r3.get("state") == "failed" and r3.get("outcome") == "no_change", r3)
+    ok("the reason says nothing was changed and quotes it", "nothing was changed" in str(r3.get("reason")) and
+       "All set." in str(r3.get("reason")), r3)
+
+    print("5. a question that changes nothing is simply done")
+    rid4 = o.ask("What is in my CRM?")
+    ok("done", o.wait(lambda: o.row(rid4).get("state") == "done", 60), o.row(rid4))
+    o.stop_loop()
+
+    print("6. 'continue' keeps the grant and gets the approved job; the same open card is one card")
+    sp = {"what": "add 2 people", "sites": [], "count": 2, "source": "", "also": []}
+    key = own.spec_key("root", sp)
+    g = own.set_grant(o.root, "root", "add Fay and Gus to my CRM", "tA")
+    a1 = own._ask(o.root, "batch", "One", "root", "tA", "", {"batch": sp, "key": key}, "it is a batch job", "",
+                  "do a batch job: add 2 people", "")
+    a2 = own._ask(o.root, "batch", "One", "root", "tB", "", {"batch": sp, "key": key}, "it is a batch job", "",
+                  "do a batch job: add 2 people", "")
+    ok("a later session asking the same open card gets the same card", a1 == a2, (a1, a2))
+    ok("both sessions wait on it", [x["id"] for x in T.pending_asks(o.root, "tB")] == [a1], T.pending_asks(o.root, "tB"))
+    own.answer(o.root, a1, "yes")
+    ok("continue keeps the earlier grant", T.continue_grant(o.root, "root", "tC") and
+       (own.grant_for(o.root, "root", "tC") or {}).get("id") == g["id"], own.state(o.root).get("grants"))
+    T.continue_batches(o.root, "root", "tC")
+    ok("continue gets the approved job", own.bkey(o.root, "tC") == key, own.state(o.root)["batch_active"])
+    rec = own.state(o.root)["resume"][a1]
+    T.continue_attach(o.root, "root", "x_continue.json")
+    ok("the approval waits for no other session", own.state(o.root)["resume"][a1]["state"] == "queued" and
+       own.state(o.root)["resume"][a1]["req"] == "x_continue.json", rec)
+    return 1 if FAIL else 0
+
+
+if __name__ == "__main__":
+    rc = 1
+    try:
+        rc = main()
+    finally:
+        for o_ in ORGS:
+            o_.stop_loop()
+        print(f"test_no_fake_done_024: {PASS} passed, {FAIL} failed")
+        if os.environ.get("KEEP_TMP") != "1":
+            shutil.rmtree(TMP, ignore_errors=True)
+        else:
+            print("kept", TMP)
+    sys.exit(rc)
