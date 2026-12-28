@@ -3210,6 +3210,11 @@ class Loop:
                           and r.startswith(sense.OWNER_REF)]
             yes_unused = [] if gone or by_you or pend or not owner_refs else \
                 unused_yes(root, tid_, owner_refs[0])
+            if (pend and any(_owner_req_of(root, r) for r in owner_refs)) or yes_unused:
+                # its work waits for the person's answer (or goes on with their yes) in the person's own request: no
+                # recovery session for it meanwhile (E2E 2026-12-28: a turn-limit stop with cards open started a
+                # recovery that held the slot for 90 min while the approved work waited)
+                ms["needs_recovery"] = False
             for r in cur.get("refs", []):    # requests given to a turn that ran are consumed
                 if sense.is_request_ref(r) and r.startswith(sense.OWNER_REF):
                     # the person's request: waits for their answer when the session ended on a question; else
@@ -3968,6 +3973,11 @@ def _turn_end(q: dict, tid: str | None, outcome: str, reason: str) -> None:
         te = q.get("turn_ends") if isinstance(q.get("turn_ends"), dict) else {}
         te[str(tid)] = {"outcome": outcome, "reason": str(reason or "")[:400]}
         q["turn_ends"] = dict(list(te.items())[-20:])
+
+
+def _owner_req_of(root: Path, name: str) -> bool:
+    q = rj(sense.owner_requests_dir(root) / name, {})
+    return q.get("by") == "owner"
 
 
 def unused_yes(root: Path, tid: str | None, req_name: str) -> list[str]:

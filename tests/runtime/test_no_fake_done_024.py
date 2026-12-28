@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# test-timeout: 900
+# test-timeout: 1500
 """0.2.4-test.2 (owner 2026-12-28, on 0.2.4-test.1): "After batch approval, none of my tasks are going through. I asked
 it to continue multiple times. It looks like it's working for a bit and then shows that task is done."
 
@@ -288,6 +288,21 @@ def main() -> int:
     own.answer(o.root, asked()[-1], "yes")
     ok("both are done after one yes", o.wait(lambda: o.row(rid7).get("state") == "done" and
                                           o.row(rid8).get("state") == "done", 90), (o.row(rid7), o.row(rid8)))
+    print("7b. the session hits its time limit with a card open: it waits for the yes, no recovery session meanwhile")
+    o.run("turtle", "set", "turn_minutes", "1")
+    LONG_PY = TMP / "ask_card_long.py"
+    LONG_PY.write_text(ASK_PY.read_text() + "\nimport time\ntime.sleep(700)\n")
+    o.stub("root", STUB_PY=str(LONG_PY), STUB_NOOP="1")
+    n0, k0 = len(o.turns()), len(asked())
+    rid9 = o.ask("Add Ivy to my CRM")
+    ok("stopped at the limit, waiting for the yes", o.wait(lambda: o.row(rid9).get("waiting_on") == "approval", 560),
+       o.row(rid9))
+    time.sleep(8)
+    ok("no recovery session while it waits", len(o.turns()) == n0 + 1, [t.get("why") for t in o.turns()[n0:]])
+    o.run("turtle", "set", "turn_minutes", "45")
+    o.stub("root")
+    own.answer(o.root, asked()[-1], "yes")
+    ok("after the yes it runs again and is done", o.wait(lambda: o.row(rid9).get("state") == "done", 90), o.row(rid9))
     o.stop_loop()
 
     print("8. units: re-ask in other words, follow-up keeps the grant, two cards one yes")
