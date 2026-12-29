@@ -28,6 +28,8 @@ import time
 from pathlib import Path
 
 KIT = Path(__file__).resolve().parents[2]
+os.environ["TZ"] = os.environ.get("ONE_JOBS_TZ", "Australia/Sydney")     # summer time now: times must stay UTC (check B1)
+time.tzset()
 sys.path[:0] = [str(KIT / "core" / "runtime"), str(KIT / "core" / "turtle"), str(KIT / "lib"),
                 str(KIT / "core" / "registry"), str(KIT / "core" / "pillars"), str(KIT / "core" / "model"),
                 str(KIT / "core" / "browser_own"), str(KIT / "core" / "one")]
@@ -402,13 +404,139 @@ def task_jobs(o: Org) -> None:
     o.stop_loop()
 
 
+def loop_units(o: Org) -> None:
+    """The loop's side without sessions: results only from the serving turn, the person's no wins, links refused,
+    a bad result never stops the others, the job's approval stays with its job, a stuck answer job runs again."""
+    import one_jobs as J
+    import sense
+    import turtle as T
+    sys.path.insert(0, str(KIT / "core" / "browser_own"))
+    import own
+    print("4. the loop's side (no sessions)")
+    body = {"kind": "task", "feature": "messaging.agent_reply", "title": "Log the call", "instruction": "Log it.",
+            "context": [{"name": "conversation.txt", "text": "Vlad: log the call with Ann"}],
+            "output": {"format": "text", "max_chars": 2000}, "teammate": {"id": "t1", "name": "Lead finder"},
+            "needs": {"one": {"read": True, "changes": {"tools": ["crm.log_activity", "crm.send_message"],
+                                                         "count": 2}}}}
+
+    def new(key):
+        j, _ = J.submit(o.root, "one-outside", dict(body, idempotency_key=key))
+        J.tick(o.root, T.enqueue, None)
+        j = J.load(o.root, j["id"])
+        return j, "owner-requests/" + j["req"]
+    j, ref = new("u1")
+    ok("queued as the person's request with the teammate's name", T.rj(sense.ref_file(o.root, ref), {}).get("why")
+       == "From One: Lead finder: Log the call", T.rj(sense.ref_file(o.root, ref), {}))
+    ok("its words never grant anything", T.person_words(o.root, [ref]) == "")
+    kinds = lambda: {"crm.log_activity": "write", "crm.send_message": "send"}      # noqa: E731
+    jobs = J.turn_start(o.root, "root", "T1", [ref], kinds)
+    d = J.job_folder(o.root, "root", j["id"], create=False)
+    ok("turn start: the context is in the member's folder", (d / "context" / "conversation.txt").read_text()
+       == "Vlad: log the call with Ann" and len(jobs) == 1)
+    b = own.state(o.root)["batches"].get("job:" + j["id"])
+    ok("the job's approval: writes only (the send still asks), One's key as sourceRef",
+       b and b["one"]["tools"] == ["crm.log_activity"] and b["one"]["count"] == 2 and b["source_ref"] == "u1"
+       and own.state(o.root)["batch_active"].get("T1") == "job:" + j["id"], b)
+    ok("it is never another session's approval (continue, same-job cover)", not own.job_usable(b, None, False))
+    J.write_new(d, "result.json", json.dumps({"text": "Logged the call.", "sources": 1}).encode())
+    J.tick(o.root, T.enqueue, {"turn_id": "T1", "status": "RUNNING", "refs": [ref]})
+    ok("while its turn runs nothing is taken", not J.load(o.root, j["id"]).get("taken"))
+    J.tick(o.root, T.enqueue, {"turn_id": "T1", "status": "DONE", "refs": [ref]})
+    jj = J.load(o.root, j["id"])
+    ok("after its turn: the result is taken privately (a bad sources field is dropped, no crash)",
+       (jj.get("taken") or {}).get("ok") and jj["taken"]["result"]["text"] == "Logged the call." and
+       jj["taken"]["result"]["sources"] == [], jj.get("taken"))
+    ok("and One's data left the member's folder", not (o.root / ".swarms" / "one_jobs" / j["id"]).exists())
+    # a later session forges a result for this job: never taken
+    fd = J.job_folder(o.root, "root", j["id"])
+    J.write_new(fd, "result.json", json.dumps({"text": "FORGED"}).encode())
+    J.tick(o.root, T.enqueue, {"turn_id": "T9", "status": "DONE", "refs": []})
+    T.wj(sense.ref_file(o.root, ref), dict(T.rj(sense.ref_file(o.root, ref), {}), outcome="ok"))
+    J.close_request(o.root, sense.ref_file(o.root, ref), "ok", "")
+    J.tick(o.root, T.enqueue, None)
+    jj = J.public(J.load(o.root, j["id"]))
+    ok("the job is done with its own session's result, not the forged one", jj["status"] == "done" and
+       jj["result"]["text"] == "Logged the call.", jj)
+    J.tick(o.root, T.enqueue, None)
+    b = own.state(o.root)["batches"].get("job:" + j["id"])
+    ok("the job ended: its approval ended with it", b.get("superseded_by") == "job ended" and
+       not own.batch_alive(o.root, b), b)
+    # a job whose session handed back nothing; a forged file after its turn is not used
+    j2, ref2 = new("u2")
+    J.turn_start(o.root, "root", "T2", [ref2], None)
+    J.tick(o.root, T.enqueue, {"turn_id": "T2", "status": "DONE", "refs": [ref2]})
+    J.write_new(J.job_folder(o.root, "root", j2["id"]), "result.json", json.dumps({"text": "FORGED"}).encode())
+    J.close_request(o.root, sense.ref_file(o.root, ref2), "ok", "")
+    J.tick(o.root, T.enqueue, None)
+    e = J.public(J.load(o.root, j2["id"]))
+    ok("no result from its session: failed, the forged file ignored", e["status"] == "failed" and
+       "without handing back a result" in e["error"]["message"], e)
+    # the person said no: refused even with a result
+    j3, ref3 = new("u3")
+    J.turn_start(o.root, "root", "T3", [ref3], None)
+    J.write_new(J.job_folder(o.root, "root", j3["id"]), "result.json", json.dumps({"text": "x"}).encode())
+    J.tick(o.root, T.enqueue, {"turn_id": "T3", "status": "DONE", "refs": [ref3]})
+    J.close_request(o.root, sense.ref_file(o.root, ref3), "declined", "You said no to: crm.send_message.")
+    J.tick(o.root, T.enqueue, None)
+    e = J.public(J.load(o.root, j3["id"]))
+    ok("the person's no wins over a result: refused", e["status"] == "failed" and e["error"]["code"] == "refused", e)
+    # a link where the job folder goes: refused, nothing written through it
+    j4, ref4 = new("u4")
+    outside = TMP / "outside"
+    outside.mkdir()
+    shutil.rmtree(o.root / ".swarms" / "one_jobs", ignore_errors=True)
+    (o.root / ".swarms" / "one_jobs").symlink_to(outside)
+    got = J.turn_start(o.root, "root", "T4", [ref4], None)
+    ok("a planted link: the job is refused, nothing written outside", not got and not any(outside.iterdir()) and
+       J.load(o.root, j4["id"])["status"] == "failed", list(outside.iterdir()))
+    (o.root / ".swarms" / "one_jobs").unlink()
+    # waiting -> after the yes it says it goes on
+    j5, ref5 = new("u5")
+    f5 = sense.ref_file(o.root, ref5)
+    T.wj(f5, dict(T.rj(f5, {}), waiting_on="approval", reason="Waiting for your yes: crm.send_message"))
+    J.tick(o.root, T.enqueue, None)
+    ok("waiting with the reason", J.public(J.load(o.root, j5["id"]))["waiting"]["reason"].startswith("Waiting for"))
+    q = T.rj(f5, {})
+    q.pop("waiting_on")
+    T.wj(f5, q)
+    J.tick(o.root, T.enqueue, None)
+    ok("after the answer: running again", J.load(o.root, j5["id"])["status"] == "running")
+    J.cancel(o.root, "one-outside", j5["id"])
+    J.tick(o.root, T.enqueue, None)
+    ok("cancel while not running: request closed", (sense.owner_requests_dir(o.root) / "done" / j5["req"]).is_file())
+    # an answer job left running by a crash runs again; an ended job is never rewritten
+    ja, _ = J.submit(o.root, "one-outside", {"kind": "answer", "feature": "crm.write_assist", "instruction": "x",
+                                             "idempotency_key": "u6"})
+    J.update(o.root, ja["id"], lambda x: x.update(status="running"))
+
+    class RT:
+        root = o.root
+        stop = threading.Event()
+    RT.stop.set()
+    J.Answerer(RT).loop()
+    ok("a running answer job after a restart is queued again", J.load(o.root, ja["id"])["status"] == "queued")
+    J.cancel(o.root, "one-outside", ja["id"])
+    J.update(o.root, ja["id"], lambda x: J.fail(x, "model_failed", "late"))
+    ok("a late writer never rewrites an ended job", J.load(o.root, ja["id"])["error"]["message"] == "Stopped in One.")
+    for jj in J.all_jobs(o.root):
+        shutil.rmtree(J.jdir(o.root, jj["id"]), ignore_errors=True)
+
+
 def main() -> int:
     o = Org("onejobs")
     try:
         routes_and_answers(o.root)
+        loop_units(o)
         task_jobs(o)
     finally:
         o.stop_loop()
+        try:
+            import runtime as _rt
+            pid = _rt.server_pid(o.root)
+            if pid and pid > 0:
+                os.kill(pid, signal.SIGTERM)       # the app runtime the loop started for this test organism
+        except Exception:      # noqa: BLE001
+            pass
         if not os.environ.get("KEEP_TMP"):
             shutil.rmtree(TMP, ignore_errors=True)
         else:

@@ -1291,7 +1291,8 @@ def make_handler(rt: Runtime, aid: str):
                     return self.err(401, "open this app from Turtle (its address), not from a file or another page")
                 if path == "/_turtle/v1/status":
                     return self.js(200, {"app": aid, "name": row.get("name"), "uses": use_status(rt.root, row),
-                                         **model_limits(rt.root), **({"jobs": 1} if row.get("outside") else {})})
+                                         **model_limits(rt.root),
+                                         **({"jobs": 1} if row.get("outside") and not self.jobs_ok(row) else {})})
                 if row.get("outside") and (path == "/_turtle/v1/jobs" or path.startswith("/_turtle/v1/jobs/")):
                     return self.jobs_get(row, path)
                 m = re.fullmatch(r"/_turtle/v1/images/([0-9a-f]{16})", path)

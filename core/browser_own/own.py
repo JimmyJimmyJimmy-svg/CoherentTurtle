@@ -639,6 +639,8 @@ def job_usable(b: dict, g: dict | None, mixed: bool) -> bool:
     that also serves task-written input never one their request approved (only one they approved on a card)."""
     if mixed and b.get("by_request"):
         return False
+    if b.get("one_job"):       # a One job's approval belongs to the turns serving that job only (one_jobs.turn_start)
+        return False
     return not refused_after(g, job_kinds(b), float(b.get("at") or 0))
 
 
