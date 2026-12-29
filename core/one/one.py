@@ -364,6 +364,11 @@ def register_in_one(app_token: str, ws: str, tools: list[str], count: int, reaso
 
 
 # ------------------------------------------------------------------ broker (in the turtle loop)
+PAUSE_NEXT = ("Turtle asked the person (a card). Do not retry and do not look into how approvals work. Finish other "
+              "work if any, then end your session saying what waits for their yes; Turtle runs you again by itself "
+              "after their yes, already approved.")
+
+
 class Broker:
     def __init__(self, root: Path, port: int = 0, ctl: Path | None = None, taint_mark=None, tainted=None):
         self.root = Path(root)
@@ -575,7 +580,7 @@ class Broker:
                                      tainted=bool(self.tainted(member)))
             except own.Paused as p:
                 log(self.root, member=member, tool="", kind="batch", result="paused: " + p.why)
-                return {"ok": False, "paused": {"why": p.why, "ask_id": p.ask_id}}
+                return {"ok": False, "paused": {"why": p.why, "ask_id": p.ask_id}, "next": PAUSE_NEXT}
             except (PermissionError, ValueError) as e:
                 return {"ok": False, "error": str(e)}
             return {"ok": True, "batch": b}
@@ -619,9 +624,7 @@ class Broker:
                                    f"{tool} ({kind})", typed_line(inp))
                     log(self.root, member=member, tool=tool, kind=kind, result="paused: asks the person")
                     return {"ok": False, "paused": {"why": why, "ask_id": aid},
-                            "next": "finish other work and end your session; after the person's yes Turtle starts "
-                                    "your next session, where the SAME command with the SAME input runs once (or ask "
-                                    "for the whole job on one card)"}
+                            "next": PAUSE_NEXT + " There the SAME command with the SAME input runs once."}
                 note = "the person's yes"
                 own.resume_used(self.root, turn, "one", {"tool": tool, "input": inp})
             elif key == own.bkey(self.root, turn):

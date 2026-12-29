@@ -3303,15 +3303,15 @@ class Loop:
                         q["work_done"] = int(q.get("work_done") or 0) + made
                         q["tried"] = int(q.get("tried") or 0) + tried
                         q["changed"] = int(q.get("changed") or 0) + bdone
-                        if pend and int(q.get("resumed_after_yes") or 0):
-                            q["blocked_after_yes"] = int(q.get("blocked_after_yes") or 0) + 1
-                        if pend and int(q.get("blocked_after_yes") or 0) >= BLOCKED_AFTER_YES_MAX:
-                            # loop guard (owner 2026-12-29): still blocked after the person's yes twice: stop with one
-                            # plain line instead of a new card each time ("Turtle goes in circles")
+                        again = blocked_again(root, q, pend) if pend else []
+                        if again:
+                            # loop guard (owner 2026-12-29): the step the person already said yes to is blocked again
+                            # (the 2nd block of the same call): stop with one plain line, never a new card for it
+                            # ("Turtle goes in circles"); a different new card still asks once (independent check 5 M4)
                             close_asks(root, [a["id"] for a in pend])
                             q.update(outcome="blocked", ended_at=rec.get("ended_at"), turn_id=tid_,
                                      reason=_clip("Stopped: it was still blocked after your yes (" + str(
-                                         pend[0].get("what") or "a step") + "). Nothing more was done; ask again "
+                                         again[0].get("what") or "a step") + "). Nothing more was done; ask again "
                                          "in other words, or tell it what to do differently.", 400))
                             for k in ("waiting_on", "ask_ids"):
                                 q.pop(k, None)
@@ -3336,6 +3336,7 @@ class Loop:
                             continue
                         if yes_unused and Path(r).name == owner_refs[0]:
                             q.update(turn_id=tid_, resumed_after_yes=int(q.get("resumed_after_yes") or 0) + 1)
+                            note_yes(root, q, yes_unused)
                             _turn_end(q, tid_, "continues_after_yes", "You said yes while it ran; it goes on with that.")
                             try:
                                 wj(src, q)
@@ -3990,7 +3991,35 @@ def pending_asks(root: Path, tid: str | None) -> list[dict]:
     return out
 
 
-BLOCKED_AFTER_YES_MAX = 2     # sessions of one request that end waiting for a yes AFTER a yes: the 2nd stops it
+def ask_sig(a: dict) -> str:
+    """What a card asks for, independent of the session that asked (kind, site, step / job / One tool)."""
+    stp = a.get("step") if isinstance(a.get("step"), dict) else {}
+    body = stp.get("key") or (stp.get("one") or {}).get("tool") or stp.get("batch") and \
+        json.dumps(stp["batch"], sort_keys=True) or json.dumps({k: v for k, v in stp.items() if k != "one"},
+                                                               sort_keys=True)
+    return _clip(f"{a.get('kind')}|{a.get('site')}|{body}", 600)
+
+
+def note_yes(root: Path, q: dict, ids: list) -> None:
+    """The request remembers what the person said yes to (for the loop guard)."""
+    try:
+        asks = _ownmod().state(root).get("asks") or {}
+    except Exception:      # noqa: BLE001
+        return
+    sigs = [ask_sig(asks[i]) for i in ids if isinstance(asks.get(i), dict)]
+    q["yes_sigs"] = list(dict.fromkeys(list(q.get("yes_sigs") or []) + sigs))[-40:]
+
+
+def blocked_again(root: Path, q: dict, pend: list[dict]) -> list[dict]:
+    """The open cards of this session that ask again for what the person already said yes to in this request."""
+    yes = set(q.get("yes_sigs") or [])
+    if not yes:
+        return []
+    try:
+        asks = _ownmod().state(root).get("asks") or {}
+    except Exception:      # noqa: BLE001
+        return []
+    return [p for p in pend if isinstance(asks.get(p["id"]), dict) and ask_sig(asks[p["id"]]) in yes]
 
 
 def close_asks(root: Path, ids: list[str]) -> None:
@@ -4194,6 +4223,7 @@ def approval_requests(root: Path) -> None:
                     if isinstance(r, dict) and r.get("state") in ("new", "queued"):
                         r.update(state="queued", req=f.name)
                 own._wj(own._sd(root) / own.STATE, d)
+            note_yes(root, q, yes)
             for k in ("waiting_on", "reason", "ask_ids", "detail"):
                 q.pop(k, None)
             q["resumed_after_yes"] = int(q.get("resumed_after_yes") or 0) + 1

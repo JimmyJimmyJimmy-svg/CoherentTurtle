@@ -790,6 +790,11 @@ def waiting_paused(o: Org) -> None:
         own._one_register = real_reg
     ok("a yes in Turtle's window: registered in One under the job's key (its calls send it)",
        got == [(["crm.update_contact"], 1, "w9")], got)
+    bid9 = J.public(J.load(o.root, j9["id"]))["waiting"]["batch_id"]
+    T.approval_requests(o.root)                       # the loop's order: the request resumes, then the jobs tick
+    J.tick(o.root, T.enqueue, None)
+    ok("after that yes (real loop order) the job runs and its PENDING card in One is stopped (never approvable twice)",
+       J.load(o.root, j9["id"])["status"] == "running" and ("POST", f"/{bid9}/stop", {}) in calls, calls[-3:])
     J.ONE_CARDS = None
     for x in J.all_jobs(o.root):                  # nothing of this section is left for the loop of section 3
         if x.get("status") not in J.ENDED:

@@ -1239,19 +1239,51 @@ def _local_ok() -> bool:
 BROWSING_WHYS = ("Turtle asks before pressing a button it does not know is harmless",
                  "Turtle cannot tell what this button does", "it changes a choice on the page",
                  "this helper has read pages: typing into a page waits for your yes")
+# buttons that act for the person on a site even though no pay/send/delete word names them (independent check 5 M3)
+SOCIAL_WORDS = (r"\b(connect|follow|unfollow|like|unlike|react|rsvp|book|reserve|vote|upvote|downvote|invite|"
+                r"join|subscribe|endorse|repost|retweet|share|star|enrol+|register|sign ?up|claim|redeem|donate|apply (now|for|to)|"
+                r"accept (the )?(invitation|invite|request|connection|offer|terms)|request|hire|message|reply|comment|"
+                r"publish|tweet|order|checkout|purchase|buy|pay)\b")
+SEARCH_SITES = re.compile(r"(^|\.)(duckduckgo\.com|bing\.com|search\.brave\.com|startpage\.com|ecosia\.org|kagi\.com|"
+                          r"search\.yahoo\.com|google\.[a-z]{2,3}(\.[a-z]{2})?)$")
+SAFE_QUERY_MAX = 120     # safe mode: data in an address on a site that is neither a search engine nor named by the person
+
+
+def acts_outside(el: dict) -> bool:
+    """(a turn the person asked for) The element's own words say it acts for the person on the site."""
+    words = " ".join(str(el.get(k) or "") for k in ("visible_text", "aria", "text", "name", "id")).lower()
+    return any(re.search(rx, words) for rx in (*RISKY_WORDS.values(), MORE_STRONG, SOCIAL_WORDS))
+
+
+def search_site(site: str) -> bool:
+    return bool(SEARCH_SITES.search(str(site or "").lower()))
+
+
+def safe_mode_address(url: str, site: str, words: str) -> str | None:
+    """(a tainted turn the person asked for) Data in an address may leave through it: free on search engines and on
+    sites the person named; elsewhere only a short query (pages, filters); a long one asks."""
+    q = urllib.parse.urlsplit(url).query
+    if not q or search_site(site) or (words and site_in_words(site, words)):
+        return None
+    vals = [v for _k, v in urllib.parse.parse_qsl(q, keep_blank_values=True)]
+    if len(q) <= SAFE_QUERY_MAX and all(len(v) <= 40 for v in vals):
+        return None
+    return "a helper in safe mode would send data in the address"
 ACTION_STEP = re.compile(r"^(log-?out|log-?off|sign-?out|delete|remove|unsubscribe|cancel|checkout|pay|payment|"
                          r"purchase|buy|transfer|withdraw|send|post-?message|confirm)(\.\w{1,5})?$")
 
 
 def action_address(url: str) -> str | None:
-    """(a turn the person asked for) An address that acts by itself: its LAST path part or a query key is an action
-    word (GET /logout, /cart/checkout, ?delete=1). Article paths such as /posts/... or /how-to-order-x are reading."""
+    """(a turn the person asked for) An address that acts by itself: a path part, a query key or a query value is an
+    action word (GET /logout, /unsubscribe/<token>, /account/delete/1, ?action=logout, ?delete=1). Article paths such as
+    /posts/... or /how-to-order-x are reading."""
     if not site_of(url):
         return "only http:// and https:// pages"
     u = urllib.parse.urlsplit(url)
-    last = [x for x in u.path.lower().split("/") if x][-1:] or [""]
-    keys = [k.lower() for k, _v in urllib.parse.parse_qsl(u.query, keep_blank_values=True)]
-    if any(ACTION_STEP.match(x) for x in last + keys if x):
+    parts = [x for x in urllib.parse.unquote(u.path).lower().split("/") if x]
+    for k, v in urllib.parse.parse_qsl(u.query, keep_blank_values=True):
+        parts += [k.lower(), v.lower()]
+    if any(ACTION_STEP.match(x) for x in parts if x):
         return "this address may do something (sign out, delete, pay, send or change settings)"
     return None
 
@@ -1261,7 +1293,8 @@ def asked_turn(root: Path, member: str, turn: str) -> bool:
     web (needs.web), else the person's words hold this turn's grant (not mixed with task-written input), else the
     loop's private record says it serves only their requests (persons_turn)."""
     try:
-        sys.path.insert(0, str(KIT / "core" / "runtime"))
+        if str(KIT / "core" / "runtime") not in sys.path:
+            sys.path.insert(0, str(KIT / "core" / "runtime"))
         import one_jobs
         web = one_jobs.web_for_turn(root, str(turn or ""))
         if web is not None:
@@ -1308,7 +1341,7 @@ def need_yes(root: Path, member: str, turn: str, why: str | None, site: str, ste
              plain: str | None = None, tainted: bool = False, asked: bool = False) -> None:
     if not why:
         return
-    if asked and why in BROWSING_WHYS:              # browsing inside the person's own request: never a card
+    if asked and why in BROWSING_WHYS[2:]:          # browsing inside the person's own request: never a card
         log(root, member=member, site=site, action=(what or ("open " + url[:150]))[:150],
             result="ok: part of your request")
         return
@@ -1406,7 +1439,8 @@ def _job_ref(root: Path, turn) -> str:
     """The One job the asking turn serves -> its sourceRef in One ('' when none): approvals for it are registered
     under it, and its session's One calls send it (One matches Turtle's cards by exact sourceRef)."""
     try:
-        sys.path.insert(0, str(KIT / "core" / "runtime"))
+        if str(KIT / "core" / "runtime") not in sys.path:
+            sys.path.insert(0, str(KIT / "core" / "runtime"))
         import one_jobs
         return one_jobs.ref_for_turn(root, str(turn or ""))
     except Exception:      # noqa: BLE001
@@ -1718,6 +1752,8 @@ class Broker:
     def release_turn(self, turn: str) -> None:
         """The turn ended: its key dies and Turtle lets go of Chrome (the debugging bar goes away; tabs stay)."""
         revoke_turn(self.root, turn)
+        with self._locks_guard:
+            self._pauses.pop(turn, None)
         if self.sense:
             self.sense.ended(turn)
         if self.link.connected():
@@ -1794,6 +1830,7 @@ class Broker:
         member, turn = w["member"], w["turn"]
         tainted = bool(self.tainted(member))
         asked = verb in ("read", "step", "tabs") and asked_turn(self.root, member, turn)
+        gw = str((grant_for(self.root, member, turn) or {}).get("words") or "") if asked and tainted else ""
         if verb == "status":
             d = state(self.root)
             return {"ok": True, "enabled": enabled(self.root), "connected": self.link.connected(),
@@ -1840,6 +1877,8 @@ class Broker:
                 why0 = action_address(url) if asked else classify_goto(url)   # read opens the address too (020 r2 #4)
                 if tainted and not asked and urllib.parse.urlsplit(url).query:
                     why0 = why0 or "a helper in safe mode would send data in the address"
+                elif tainted:
+                    why0 = why0 or safe_mode_address(url, site_of(url) or "", gw)
                 self._sensed("action", member, turn, site_of(url) or "", "open " + url[:150], why0)
                 site = gate_site(self.root, member, turn, url, tainted, asked)
                 need_yes(self.root, member, turn, why0, site, step or {"read": url}, url, words=_addr_words(url),
@@ -1881,13 +1920,15 @@ class Broker:
                     log(self.root, member=member, site=site, action="step " + _step_words(step), result="not found")
                     return {"ok": False, "error": el.get("why") or "not found on the page (names must match exactly)"}
                 why = classify(step, url) if kind == "press" else classify_element(kind, el, url, tainted)
-                if asked and why == "it may confirm, save or send something" and \
-                        not re.search(MORE_STRONG, " ".join(str(el.get(k) or "") for k in (
-                            "visible_text", "aria", "text", "name", "id")).lower()):
-                    why = None                      # Accept / OK / Continue / Agree (cookie banners): browsing
+                if asked and why in ("it may confirm, save or send something", *BROWSING_WHYS[:2]) and \
+                        not acts_outside(el):
+                    why = None                      # Accept / OK / Continue / Next (cookie banners): browsing
                 if asked and why == "it sends a form" and str(el.get("form_method") or "get") == "get" and \
-                        not re.search(RISKY_PATH, str(el.get("form_action") or "").lower()):
-                    why = None                      # a search / filter form (GET): browsing in the person's request
+                        not acts_outside(el) and not re.search(RISKY_PATH, str(el.get("form_action") or "").lower()) \
+                        and (el.get("form_search") or re.search(r"(search|find|results|query|filter)",
+                                                                 str(el.get("form_action") or "").lower())) and \
+                        (not tainted or search_site(site) or (gw and site_in_words(site, gw))):
+                    why = None                      # a search form (GET): browsing in the person's request
                 self._sensed("action", member, turn, site, _step_words(step), why)
                 need_yes(self.root, member, turn, why, site, step, url, str(el.get("fingerprint") or ""),
                          what=_what(el) if kind != "press" else f"press {step.get('press')}",

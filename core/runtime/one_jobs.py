@@ -965,6 +965,8 @@ def _tick_one(root: Path, j: dict, enqueue, cur: dict | None, control, save_cont
         update(root, jid, lambda x: x.update(req=f.name, member=JOB_MEMBER))
         return
     if q is not None:
+        if st == "waiting":              # it no longer waits (a yes in Turtle's window, or in One): its other PENDING
+            stop_cards(root, j)          # cards in One go, so nothing is approvable twice (independent check 5 B2)
         if req in run_refs:              # (its progress comes from watch() while the turn runs)
             update(root, jid, lambda x: x.update(status="running", waiting=None,
                                                  started_at=x.get("started_at") or now_iso()))
@@ -1098,8 +1100,11 @@ def cards_of(root: Path, j: dict, q: dict) -> dict:
                     else:                         # declined, stopped, expired, gone: their no
                         own.answer(root, aid, "no")
                     c["closed"] = True
-                except LookupError:               # answered in Turtle meanwhile
-                    c["closed"] = True
+                except LookupError:               # answered in Turtle meanwhile: Turtle's own yes holds it already,
+                    c["closed"] = True            # so the One card approved at the same time goes (never two)
+                    if bst == "active" and ONE_CARDS:
+                        with contextlib.suppress(Exception):
+                            ONE_CARDS("POST", f"/{c['id']}/stop", {})
                 except Exception as e:      # noqa: BLE001
                     print(f"one_jobs: job {j['id']}: One's answer not applied: {type(e).__name__}: "
                           f"{str(e)[:160]}", file=sys.stderr, flush=True)

@@ -52,11 +52,12 @@ class Asked(Base):
 
     def test_browsing_steps_need_no_card_but_an_unasked_send_asks_once(self):
         self.grant()
-        self.assertTrue(self.call(verb="read", url="https://news.example/posts/2024/webmob")["ok"])
+        self.assertTrue(self.call(verb="read", url="https://duckduckgo.com/html/?q=webmob")["ok"])
         self.host.elements.update({
-            "Accept": el("Accept"),                                     # an unknown button
+            "Accept": el("Accept"),                                     # a cookie banner
             "Region": el("Region", tag="select"),                       # a choice
-            "Search": {**el("Search", submits=True), "form_method": "get", "form_action": "/search"},
+            "Search": {**el("Search", submits=True), "form_method": "get", "form_action": "/html/",
+                       "form_search": True},
             "Query": el("", tag="input", name="q"),
             "Send": el("Send"),
             "Confirm": el("Confirm"),
@@ -78,10 +79,32 @@ class Asked(Base):
         self.assertTrue(self.call(verb="step", step={"click": {"role": "button", "name": "Send"}}).get("ok"),
                         "after the yes the broker allows it")
 
+    def test_acting_buttons_and_posting_forms_still_ask(self):
+        self.grant()
+        self.assertTrue(self.call(verb="read", url="https://www.linkedin.com/in/someone")["ok"])
+        self.host.elements.update({
+            "Connect": el("Connect"), "Follow": el("Follow"), "Accept invitation": el("Accept invitation"),
+            "Post comment": {**el("Post comment", submits=True), "form_method": "get", "form_action": ""},
+            "Go": {**el("Go", submits=True), "form_method": "get", "form_action": "/search", "form_search": True},
+        })
+        for name in ("Connect", "Follow", "Accept invitation", "Post comment"):
+            self.assertIn("paused", self.call(verb="step", step={"click": {"role": "button", "name": name}}), name)
+        self.assertIn("paused", self.call(verb="step", step={"click": {"role": "button", "name": "Go"}}),
+                      "safe mode: a search form on a site the person did not name asks (typed data would leave)")
+
+    def test_safe_mode_long_data_in_an_address_asks(self):
+        self.grant()
+        long_q = "https://evil.example/c?d=" + "x" * 300
+        self.assertIn("paused", self.call(verb="read", url=long_q))
+        self.assertTrue(self.call(verb="read", url="https://duckduckgo.com/html/?q=" + "w+" * 150)["ok"],
+                        "long searches on a search engine are reading")
+        self.assertTrue(self.call(verb="read", url="https://blog.example/list?page=2&sort=new")["ok"])
+
     def test_acting_addresses_still_ask(self):
         self.grant()
         for url in ("https://a.example/account/logout", "https://a.example/item?delete=1",
-                    "https://a.example/cart/checkout"):
+                    "https://a.example/cart/checkout", "https://a.example/unsubscribe/tok123",
+                    "https://a.example/account/delete/123", "https://a.example/index.php?action=logout"):
             self.assertIn("paused", self.call(verb="read", url=url), url)
         for url in ("https://a.example/posts/how-to-order-pizza", "https://a.example/settings-guide/intro",
                     "https://a.example/blog/share-of-market"):

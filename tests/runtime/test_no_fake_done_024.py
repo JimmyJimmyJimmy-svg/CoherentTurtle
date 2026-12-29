@@ -317,12 +317,7 @@ def main() -> int:
     ok("first card: waiting", o.wait(lambda: o.row(rid10).get("waiting_on") == "approval" and len(asked()) > k0, 60),
        o.row(rid10))
     own.answer(o.root, asked()[-1], "yes")
-    ok("after the yes it ran and paused again (one more card allowed)", o.wait(
-        lambda: len(asked()) > k0 + 1 and o.row(rid10).get("waiting_on") == "approval", 90), o.row(rid10))
-    ok("the resumed session was told plainly it is approved", "APPROVED" in o.argv_text("root") and
-       "do not look into how approvals work" in o.argv_text("root"), o.argv_text("root")[-600:])
-    own.answer(o.root, asked()[-1], "yes")
-    ok("blocked again after the 2nd yes: the request stops with one plain line", o.wait(
+    ok("the same step blocked again after the yes: the request stops with one plain line", o.wait(
         lambda: o.row(rid10).get("outcome") == "blocked", 90), o.row(rid10))
     r10 = o.row(rid10)
     ok("it says it was still blocked after your yes", "still blocked after your yes" in str(r10.get("reason")), r10)
@@ -330,7 +325,21 @@ def main() -> int:
                                          if not a.get("answer") and a.get("kind") == "risky"],
        [a for a in own.state(o.root)["asks"].values() if not a.get("answer")])
     time.sleep(5)
-    ok("nothing runs after the stop (3 sessions in all)", len(o.turns()) == n0 + 3, len(o.turns()) - n0)
+    ok("the resumed session was told plainly it is approved", "APPROVED" in o.argv_text("root") and
+       "do not look into how approvals work" in o.argv_text("root"), o.argv_text("root")[-600:])
+    ok("nothing runs after the stop (2 sessions in all)", len(o.turns()) == n0 + 2, len(o.turns()) - n0)
+    print("7d. a DIFFERENT new card after a yes still asks once (a legitimate second approval is not stopped)")
+    n0, k0 = len(o.turns()), len(asked())
+    RISKY2 = TMP / "ask_risky2.py"                   # each session asks about another site's button
+    RISKY2.write_text(RISKY_PY.read_text().replace('"mail.example", ', 'cur["turn_id"][-6:] + ".example", '))
+    o.stub("root", STUB_PY=str(RISKY2), STUB_NOOP="1")
+    rid11 = o.ask("Send the update to Kim")
+    ok("first card", o.wait(lambda: o.row(rid11).get("waiting_on") == "approval" and len(asked()) > k0, 60))
+    own.answer(o.root, asked()[-1], "yes")
+    ok("a different card after the yes: waiting again, not stopped", o.wait(
+        lambda: len(asked()) > k0 + 1 and o.row(rid11).get("waiting_on") == "approval", 90), o.row(rid11))
+    own.answer(o.root, asked()[-1], "no")
+    ok("then a no ends it as stopped", o.wait(lambda: o.row(rid11).get("state") == "stopped", 60), o.row(rid11))
     o.stop_loop()
 
     print("8. units: re-ask in other words, follow-up keeps the grant, two cards one yes")
