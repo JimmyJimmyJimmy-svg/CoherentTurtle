@@ -548,7 +548,7 @@ def queue(root: Path, cfg: dict | None = None, stats: dict | None = None) -> dic
         f = member_facts(root, mid, env)
         c.update(credential=f["credential"], billing=f["billing"], local=f["local"])
         ms = (stats.get("members") or {}).get(mid, {})
-        owner = "owner" in c["kinds"]
+        owner = bool({"owner", "background"} & set(c["kinds"]))     # background: the person's click in One (B3)
         reason = None
         h = holds.get(f["credential"])
         if h and (h.get("until") is None or h["until"] > now):
@@ -3278,7 +3278,8 @@ class Loop:
                 if not ms.get("crashes"):
                     ms.pop("auto_hold", None)
             elif out in ("ok", "stopped") and rec.get("stop_reason") not in ("the turtle is stopping", "stopped by you") \
-                    and "owner" not in (rec.get("kinds") or []):
+                    and not {"owner", "background"} & set(rec.get("kinds") or []):
+                # (background: One's bulk jobs the person clicked; One counts and pauses its own failures)
                 # a turn serving the person's own request ends that request in their window (done / did not finish,
                 # with why): it never counts toward holding the member's own background work (owner bug test.5)
                 # review S14: a stop the owner or the service caused does not count against the member
@@ -3477,8 +3478,8 @@ class Loop:
         """Last 8 turns with no work changed and no request closed -> hold those members, tell root once (F8)."""
         if rec["outcome"] in PROVIDER_KINDS or rec["outcome"] == "refused" or rec.get("engine_problem"):
             return
-        if "owner" in (rec.get("kinds") or []):      # the person's own request ends in their window (owner bug test.5)
-            return
+        if {"owner", "background"} & set(rec.get("kinds") or []):      # the person's own request (or One's bulk job,
+            return       # which One counts) ends in their window (owner bug test.5)
         p = rec.get("progress") or {}
         work = bool(p.get("work_files_changed") or p.get("requests_closed") or p.get("members_added") or p.get("one_results")
                     or p.get("patches_filed") or p.get("decisions_asked"))
@@ -4811,6 +4812,7 @@ def results(root: Path, limit: int = 10) -> list[dict]:
     out = []
     notify = {lp["id"]: lp for lp in owner_loops.load(sdir(root))}
     seen_loop: set = set()
+    seen_bg = False          # One's background jobs (Research all): only the latest shows, without a notification (B5)
     trec: list = []          # the taint record, read once when a turn carries a safe-mode mark
     req_end: dict = {}       # turn id -> (outcome, reason): the person's request's session ended on a card, etc.
     try:
@@ -4830,6 +4832,11 @@ def results(root: Path, limit: int = 10) -> list[dict]:
             if lids[0] in seen_loop or not (notify.get(lids[0]) or {}).get("notify", True):
                 continue
             seen_loop.add(lids[0])
+        bg = "background" in (t.get("kinds") or [])
+        if bg:
+            if seen_bg:
+                continue
+            seen_bg = True
         if t.get("kind") == "image":
             img = t.get("image") if t.get("image") and Path(t["image"]).is_file() else None
             asked = _asked(t.get("why"))
@@ -4913,7 +4920,8 @@ def results(root: Path, limit: int = 10) -> list[dict]:
                     "changed": files, "files": files, "open": None if held else main or str(mdir),
                     "open_kind": None if held else main_kind or "folder", "safe_mode": bool(held),
                     "loop_id": lids[0] if lids else None,
-                    "loop_name": (notify.get(lids[0]) or {}).get("name") if lids else None})
+                    "loop_name": (notify.get(lids[0]) or {}).get("name") if lids else None,
+                    **({"quiet": True} if bg else {})})
         if len(out) >= limit:
             break
     return out

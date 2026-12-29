@@ -42,6 +42,7 @@ public enum NotificationPlanner {
         var out: [Post] = []
         for r in results.reversed() where !seen.turns.contains(r.turnId) {     // oldest first
             seen.turns.append(r.turnId)
+            if r.quiet == true { continue }      // One shows its own run's progress (B5)
             out.append(.finished(r))
         }
         for d in decisions {

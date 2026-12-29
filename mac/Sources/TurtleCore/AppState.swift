@@ -174,10 +174,12 @@ public struct AppState: Decodable, Equatable {
         public var engineProblem: Bool?    // it failed because the model engine could not run (reason = its line)
         public var waitingOn: String?
         public var again: String?          // what Try Again sends: your own task's words; nil for a step or a check
+        /// One's background work (Research all): listed, never a notification each (ONE_JOBS v0.4 B5)
+        public var quiet: Bool?
         public var id: String { turnId }
         enum CodingKeys: String, CodingKey {
             case member, outcome, seconds, asked, summary, title, changed, open, kind, image, prompt, reason, details, log
-            case again
+            case again, quiet
             case turnId = "turn_id", endedAt = "ended_at", costUsd = "cost_usd", stoppedByYou = "stopped_by_you"
             case reasonKind = "reason_kind", needsFolder = "needs_folder", loopId = "loop_id", loopName = "loop_name"
             case engineProblem = "engine_problem", waitingOn = "waiting_on"

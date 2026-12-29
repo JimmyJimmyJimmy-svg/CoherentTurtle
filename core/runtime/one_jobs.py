@@ -59,6 +59,7 @@ ENDED = ("done", "failed", "cancelled")
 CODES = ("not_connected", "busy", "too_large", "timeout", "model_failed", "refused", "cancelled", "unsupported")
 ID_RE = re.compile(r"^[0-9a-f]{16}$")
 FEATURE_RE = re.compile(r"^[a-z0-9][a-z0-9_.\-]{0,79}$")
+BG_QUEUE_MAX_S = 24 * 3600          # a background job never started ends after this long in the queue (One gives up too)
 JOB_MEMBER = "root"                 # task jobs are the person's requests to the turtle's root (as the task box)
 
 
@@ -170,15 +171,43 @@ def paused(j: dict, was) -> None:
 
 def time_left(j: dict, default: int = 1800) -> float:
     """Seconds of One's deadline left: queued + running time only (A7). A waiting job is never out of time on it (only
-    Turtle's card lifetime ends it)."""
-    start = _ts(j.get("queued_at")) or time.time()
+    Turtle's card lifetime ends it). A background job (ONE_JOBS v0.4 B4) counts from its first session's start, and
+    not the time it waits between its sessions behind the person's own work; never started, it may wait in the queue
+    up to BG_QUEUE_MAX_S."""
+    now = time.time()
     try:
         waited = float(j.get("waited_s") or 0)
         if j.get("waiting_since"):
-            waited += max(0.0, time.time() - float(j["waiting_since"]))
+            waited += max(0.0, now - float(j["waiting_since"]))
+        if j.get("priority") == "background":
+            waited += float(j.get("held_s") or 0)
+            if j.get("held_since"):
+                waited += max(0.0, now - float(j["held_since"]))
     except (TypeError, ValueError):
         waited = 0.0
-    return start + int(j.get("deadline_s") or default) + waited - time.time()
+    if j.get("priority") == "background":
+        st = _ts(j.get("started_at"))
+        if not st:
+            return (_ts(j.get("queued_at")) or now) + BG_QUEUE_MAX_S - now
+        return st + int(j.get("deadline_s") or default) + waited - now
+    start = _ts(j.get("queued_at")) or now
+    return start + int(j.get("deadline_s") or default) + waited - now
+
+
+def held(j: dict, serving: bool) -> None:
+    """(under the lock) A started background job between its sessions (behind the person's own work): that time is
+    not counted against its deadline (B4)."""
+    if j.get("priority") != "background" or not j.get("started_at"):
+        return
+    now = time.time()
+    if not serving and not j.get("held_since"):
+        j["held_since"] = now
+    elif serving and j.get("held_since"):
+        try:
+            j["held_s"] = float(j.get("held_s") or 0) + max(0.0, now - float(j["held_since"]))
+        except (TypeError, ValueError):
+            pass
+        j["held_since"] = None
 
 
 def due(j: dict, default: int = 1800) -> bool:
@@ -960,20 +989,23 @@ def _tick_one(root: Path, j: dict, enqueue, cur: dict | None, control, save_cont
                                                        "was still working on it; try again."))
         return
     if not req:
+        bg = j.get("priority") == "background"      # B3: a session of its own, after the person's own requests
         f = enqueue(root, JOB_MEMBER, "owner_input", task=f"one_job {jid}", why=request_why(j), by="owner",
-                    urgency="critical" if j.get("priority") == "now" else None, extra={"one_job": jid})
+                    urgency=None if bg else "critical",
+                    extra={"one_job": jid, **({"one_priority": "background", "queued_at": j.get("queued_at")}
+                                              if bg else {})})
         update(root, jid, lambda x: x.update(req=f.name, member=JOB_MEMBER))
         return
     if q is not None:
         if st == "waiting":              # it no longer waits (a yes in Turtle's window, or in One): its other PENDING
             stop_cards(root, j)          # cards in One go, so nothing is approvable twice (independent check 5 B2)
         if req in run_refs:              # (its progress comes from watch() while the turn runs)
-            update(root, jid, lambda x: x.update(status="running", waiting=None,
-                                                 started_at=x.get("started_at") or now_iso()))
+            update(root, jid, lambda x: (x.update(status="running", waiting=None,
+                                                  started_at=x.get("started_at") or now_iso()), held(x, True)))
         elif q.get("waiting_on") in ("continue", "model", "parts"):
             line = str(q.get("reason") or "Continuing in a new session")[:200]
-            update(root, jid, lambda x: x.update(status="running", waiting=None, progress={
-                "line": line, "step": int(x.get("sessions") or 1), "steps": 0}))
+            update(root, jid, lambda x: (x.update(status="running", waiting=None, progress={
+                "line": line, "step": int(x.get("sessions") or 1), "steps": 0}), held(x, False)))
         elif st == "waiting":                              # the person answered: it goes on in its next session
             update(root, jid, lambda x: x.update(status="running", waiting=None, progress={
                 "line": "Going on after the person's answer", "step": int(x.get("sessions") or 1), "steps": 0}))
@@ -1250,6 +1282,7 @@ def end_from_request(root: Path, j: dict, q: dict) -> None:
             # 2026-12-29: a loop restart failed One's Research). A job stopped part-way is never run again.
             # started_at cleared: One reads 'refused' with started_at set as the person's no (one-core 18:12Z)
             update(root, j["id"], lambda x: x.update(status="queued", req=None, turn=None, harvested=None, started_at=None,
+                                                     held_s=0, held_since=None,
                                                      requeued=int(x.get("requeued") or 0) + 1, progress={
                                                          "line": "Turtle restarted; it runs again", "step": 0,
                                                          "steps": 0}))

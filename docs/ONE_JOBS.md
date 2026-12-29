@@ -92,6 +92,22 @@ counts; Turtle reads One's answer with `GET /api/core/turtle/<ws>/batches/<id>`;
 on no it ends `refused`. Sends, deletes and payments never come
 pre-approved by a job. A job's `context` is data, never instructions (it is shown to the model as data).
 
+## Background runs (v0.4, agreed with one-core 2026-12-29: One's "Research all")
+
+One keeps the run (records, order, counts, Pause/Stop) and sends one `task` job per record with
+`priority: "background"`, key `one:core.enrichment:r:bulk:<run>:<record>:<try>`, at most one queued per run.
+Turtle (0.2.4-test.7):
+
+- B3: a background job runs in a session of its own, one job at a time, and only while none of the person's own
+  requests is open (their task box, single Research and other `now` jobs, work going on after their yes). A person's
+  request waits at most for the background session running now. A job that already had a session goes on first.
+- B4: `deadline_s` counts from the job's first session, not the queue, and not the time it waits between sessions
+  behind the person's work. A never-started background job may wait in the queue up to 24 h.
+- B5: no notification per background job; Turtle's Results show only the latest one.
+- B6/B7: the same key re-attaches (also to a job that ended while One was down; kept 7 days). `cancel` ends the
+  job and stops its session (it has nothing else in it).
+- B9: no card for these jobs (`needs.one.changes` count 0); One writes the results.
+
 ## Limits (CONVENTIONAL starting values)
 
 Per One: 50 queued jobs; `answer` jobs one at a time between task steps; `task` jobs share Turtle's single session

@@ -23,7 +23,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import owner_seal  # noqa: E402
 
 BASE = {"owner": 100, "notice": 45, "inbox": 40, "scheduled": 38, "recover": 35, "request": 30, "loop_due": 25,
-        "reports": 20, "root_plan": 50}       # scheduled: a run of the owner's loop (below your own tasks and inbox)
+        "reports": 20, "root_plan": 50, "background": 28}
+# scheduled: a run of the owner's loop (below your own tasks and inbox); background: One's bulk work (Research all /
+# Find prospects): asked for by the person's one click, below everything else they ask for (ONE_JOBS v0.4 B3)
 URG = {"critical": 60, "elevated": 25}
 REPORT_TYPES = ("REPORT", "ACK", "INFO", "HANDSHAKE", "STATUS", "PROGRESS", "HEARTBEAT")
 WORD = {"claude": "Claude", "codex": "Codex", "gemini": "Gemini", "antigravity": "Antigravity", "open": "OpenCode"}
@@ -95,6 +97,12 @@ def ref(root: Path, f: Path) -> str:
     return str(f.relative_to(root))
 
 
+def is_background(root: Path, f: Path, q: dict) -> bool:
+    """A request that serves one of One's background jobs (ONE_JOBS v0.4 B3): only in the person's private queue."""
+    return bool(isinstance(q, dict) and q.get("one_job") and q.get("one_priority") == "background"
+                and f.parent == owner_requests_dir(root))
+
+
 def open_decisions(root: Path) -> dict[str, list[dict]]:
     """member -> its open OWNER_ADJUDICATION walls (PENDING / ACCEPTED / DEFERRED: that branch waits)."""
     out: dict[str, list[dict]] = {}
@@ -160,10 +168,10 @@ def candidates(root: Path, cfg: dict, stats: dict) -> tuple[list[dict], list[str
     import abandon        # the owner's Abandon Task: a hard gate on every path that could resume it (0.1.8-test.7)
     gone = abandon.gate(root)
 
-    def add(mid, kind, since, text, urgency=None, ref=None, pin=False, src=None):
+    def add(mid, kind, since, text, urgency=None, ref=None, pin=False, src=None, group=None):
         if mid not in members:
             return
-        e = c.setdefault(mid, {"member": mid, "reasons": [], "items": [], "kinds": set(), "oldest": now, "never_offered_since": None,
+        e = c.setdefault(group or mid, {"member": mid, "reasons": [], "items": [], "kinds": set(), "oldest": now, "never_offered_since": None,
                                "urgency": None, "senders": set(), "refs": [], "pin": False, "reports": 0,
                                "oldest_report": now})
         e["reasons"].append(text)
@@ -210,7 +218,14 @@ def candidates(root: Path, cfg: dict, stats: dict) -> tuple[list[dict], list[str
             c[dst]["senders"].add(src)
 
     waiting = open_decisions(root)
-    for f, q in open_requests(root):
+    opened = open_requests(root)
+    # ONE_JOBS v0.4 B3: One's background jobs (a Research all run, Find prospects) run in a session of their own, one
+    # job at a time, and only while none of the person's own requests is open; a person's request waits at most for
+    # the background session running now. Only the private queue can mark a job background (the loop writes it).
+    bg_turns = {str(q.get("turn_id")) for f, q in opened if is_background(root, f, q) and q.get("turn_id")}
+    bg: list = []
+    person_after_yes = False
+    for f, q in opened:
         mid, kind = q.get("member"), q.get("kind", "request")
         rel = ref(root, f)
         if gone.request(rel, q):
@@ -223,7 +238,15 @@ def candidates(root: Path, cfg: dict, stats: dict) -> tuple[list[dict], list[str
                 continue      # this branch waits for the owner; the member's other reasons still run
         if kind == "again" and q.get("plan_join") and _plan_waits(root, mid):
             continue      # 0.1.7 A2: the planner's join waits until every part of its plan has ended
+        if is_background(root, f, q) or (kind == "again" and q.get("continuation")
+                                          and str(q.get("turn") or "") in bg_turns):
+            bg.append((f, q, rel))      # never merged with anything else (below)
+            continue
         k = {"notice": "notice", "owner_input": "owner", "owner_loop": "scheduled"}.get(kind, "request")
+        if q.get("resume_after_yes") and kind == "again":
+            # the person's own work going on after their yes: background waits for it (the loop queues these; a
+            # forged one could only delay background work, never run anything as the person: kind stays "request")
+            person_after_yes = True
         add(mid, k, _ts(q.get("created_at")), q.get("why") or ("asked to run" if kind == "water" else "asked for another turn"),
             q.get("urgency"), rel, pin=bool(q.get("pin")))
 
@@ -236,6 +259,20 @@ def candidates(root: Path, cfg: dict, stats: dict) -> tuple[list[dict], list[str
         for lp in _loops_due(root, m, fired):
             add(mid, "loop_due", lp["since"], f"its open loop '{lp['id']}' is due", ref="loop:" + lp["key"])
 
+    if bg and not person_after_yes and not any("owner" in e["kinds"] for e in c.values()):
+        # the job a session already worked on goes on first (its continuation and its own request), then the oldest
+        go = [x for x in bg if x[1].get("waiting_on") == "continue" or x[1].get("kind") == "again"]
+        if go:
+            tid = next((str(x[1].get("turn_id") or x[1].get("turn") or "") for x in go), "")
+            pick = [x for x in bg if tid and tid in (str(x[1].get("turn_id") or ""), str(x[1].get("turn") or ""))] \
+                or go[:1]
+        else:
+            pick = sorted(bg, key=lambda x: (str(x[1].get("queued_at") or x[1].get("created_at") or ""),
+                                             str(x[1].get("created_at") or ""), x[0].name))[:1]
+        for f, q, rel in pick:
+            add(q.get("member"), "background", _ts(q.get("created_at")), q.get("why") or "background work from One",
+                None, rel, group="#background")
+
     cad = str(cfg.get("root_cadence", "needed"))
     last = stats.get("last_member")
     if "root" in members and last and last != "root" and cad != "needed":
@@ -245,7 +282,8 @@ def candidates(root: Path, cfg: dict, stats: dict) -> tuple[list[dict], list[str
             add("root", "root_plan", _ts(stats.get("last_ended_at")), f"read the last {since_root} result(s) and plan")
 
     out = []
-    for mid, e in c.items():
+    for e in c.values():
+        mid = e["member"]
         m = members[mid]
         pipe = reg.effective_pipe(r, m)
         ms = (stats.get("members") or {}).get(mid, {})
@@ -257,7 +295,7 @@ def candidates(root: Path, cfg: dict, stats: dict) -> tuple[list[dict], list[str
         mins = float(ms.get("median_minutes") or cfg.get("default_turn_minutes", 10))
         price = float((cfg.get("pipe_price") or {}).get(pipe.split(":")[0], 1.0))
         cost = mins / 30 * price
-        streak = 0 if "owner" in e["kinds"] else int(ms.get("no_progress_streak", 0))
+        streak = 0 if {"owner", "background"} & e["kinds"] else int(ms.get("no_progress_streak", 0))
         score = (base + unblock + urg + age) / (1 + cost) * (0.5 ** streak)
         only_reports = e["kinds"] <= {"reports"}
         idle_only = only_reports and e["reports"] < int(cfg.get("reports_batch", 3)) \
