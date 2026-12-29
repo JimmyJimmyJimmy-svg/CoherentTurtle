@@ -579,6 +579,12 @@ def loop_units(o: Org) -> None:
     J.cancel(o.root, "one-outside", jw["id"])
     J.watch(o.root, "TW", [J.load(o.root, jw["id"])], [refw], lambda _r: dict(ctl), lambda _r, c: ctl.update(c))
     ok("watch: Stop in One stops the running turn", ctl.get("stop_turn") == "TW", ctl)
+    jy, refy = new("uy")
+    J.turn_start(o.root, "root", "TY", [refy], None)
+    wl = J.wrap_up_line(o.root, "root", [J.load(o.root, jy["id"])])
+    ok("near the turn's limit: hand the result back first, with the exact command",
+       wl.startswith("This turn is close to its limit. Hand the One job's result back FIRST") and
+       f"organism job result {jy['id']} --file" in wl and J.load(o.root, jy["id"])["folder"] in wl, wl)
     ctl.clear()
     jx, refx = new("ux")
     J.turn_start(o.root, "root", "TX", [refx], None)

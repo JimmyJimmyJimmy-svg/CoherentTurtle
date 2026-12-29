@@ -1079,6 +1079,25 @@ def live_progress(root: Path, session: int, own_turn: bool = True) -> dict:
     return {"line": line[:200], "step": n, "steps": 0}
 
 
+def wrap_up_line(root: Path, mid: str, jobs: list[dict]) -> str:
+    """The turn's 'close to its limit' signal when it serves One jobs: hand back the result first (what was found so
+    far is better than nothing), then end."""
+    out = []
+    for j0 in jobs:
+        j = load(root, j0["id"]) or j0
+        if j.get("status") in ENDED or not j.get("folder"):
+            continue
+        d = member_jobs_dir(root, mid) / str(j["folder"])
+        js = (j.get("output") or {}).get("format") == "json"
+        f = d / ("answer.json" if js else "answer.md")
+        out.append(f"write {f} now (what you found so far; leave out what you did not find) and run: organism job "
+                   f"result {j['id']} {'--json' if js else '--file'} {f}")
+    if not out:
+        return ""
+    return ("This turn is close to its limit. Hand the One job's result back FIRST: " + "; ".join(out) +
+            ". Only then write a short HANDOFF.md and end.")
+
+
 def watch(root: Path, tid: str, jobs: list[dict], refs: list, control=None, save_control=None) -> None:
     """(the loop's watch of a running turn, every ~10 s) For the One jobs this turn serves: progress from the live
     view (written only when it changes); Stop in One or the job's deadline stops the turn when it serves nothing
