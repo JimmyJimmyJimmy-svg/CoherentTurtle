@@ -229,7 +229,15 @@ public struct AppState: Decodable, Equatable {
         public var ts: String?
         public var kind: String?
         public var text: String?
-        public init(ts: String?, kind: String?, text: String?) { self.ts = ts; self.kind = kind; self.text = text }
+        /// what the person reads (core/turtle/plain.py; nil from a toolkit before 0.2.4-test.6): never a file or word
+        /// they cannot open in the app (owner bug test.5: "look at its HANDOFF.md and walls")
+        public var person: String?
+        /// the task it is about: its notification opens What happened
+        public var turn: String?
+        public var shown: String? { person ?? text }
+        public init(ts: String?, kind: String?, text: String?, person: String? = nil, turn: String? = nil) {
+            self.ts = ts; self.kind = kind; self.text = text; self.person = person; self.turn = turn
+        }
     }
 
     public struct Model: Decodable, Equatable {

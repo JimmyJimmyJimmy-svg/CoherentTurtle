@@ -13,7 +13,8 @@ public struct Seen: Codable, Equatable {
 public enum Post: Equatable {
     case finished(AppState.TurnResult)
     case decision(AppState.Decision)
-    case problem(cause: String, text: String)
+    /// turn: the task it is about (What happened opens for it)
+    case problem(cause: String, text: String, turn: String? = nil)
     /// 0.2 M3: another turtle shares an item (SharePlanner decides which)
     case shared(SharePost)
 }
@@ -48,24 +49,30 @@ public enum NotificationPlanner {
             seen.decisions.append(p)
             out.append(.decision(d))
         }
-        var problems = appProblems
+        var problems: [(cause: String, text: String, turn: String?)] = appProblems.map { ($0.cause, $0.text, nil) }
         for n in notices where !seen.notices.contains(noticeKey(n)) {
             seen.notices.append(noticeKey(n))
+            // the cause from the organism's line (stable across versions); the words the person reads (owner bug test.5)
             if let k = n.kind, problemKinds.contains(k), let t = n.text, !t.isEmpty {
-                problems.append((cause: k + ":" + causeWords(t), text: t))
+                problems.append((cause: k + ":" + causeWords(t), text: n.shown ?? t, turn: n.turn))
             }
         }
         for p in problems {
             let last = seen.problems[p.cause] ?? 0
             if now.timeIntervalSince1970 - last >= 3600 {
                 seen.problems[p.cause] = now.timeIntervalSince1970
-                out.append(.problem(cause: p.cause, text: p.text))
+                out.append(.problem(cause: p.cause, text: p.text, turn: p.turn))
             }
         }
         seen.turns = Array(seen.turns.suffix(keep))
         seen.decisions = Array(seen.decisions.suffix(keep))
         seen.notices = Array(seen.notices.suffix(keep))
         return out
+    }
+
+    /// A finished task whose notification opens What happened (it did not finish, or ended without its result).
+    public static func opensStory(_ r: AppState.TurnResult) -> Bool {
+        r.kind != "image" && (r.failed || !Presenter.isGood(r.outcome))
     }
 
     /// The same problem with other numbers in it (pids, counts, minutes) is the same cause.
@@ -87,7 +94,7 @@ public enum NotificationPlanner {
             return (head, r.title ?? r.asked ?? "")
         case .decision(let d):
             return ("\(name) needs your decision", d.question ?? "")
-        case .problem(_, let text):
+        case .problem(_, let text, _):
             return ("\(name) has a problem", text)
         case .shared(let s):
             return s.words

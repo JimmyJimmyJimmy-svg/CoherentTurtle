@@ -487,6 +487,8 @@ def loop_units(o: Org) -> None:
     jj = J.load(o.root, jr["id"])
     ok("a session cut by Turtle stopping: the job is queued again", jj["status"] == "queued" and jj.get("requeued")
        == 1 and not jj.get("req"), jj)
+    ok("its start time is cleared (One reads refused + started_at as the person's no; one-core 18:12Z)",
+       not jj.get("started_at"), jj.get("started_at"))
     J.tick(o.root, T.enqueue, None)
     ok("and its new request is queued", bool(J.load(o.root, jr["id"]).get("req")))
     J.LAST_WORDS = real_lw

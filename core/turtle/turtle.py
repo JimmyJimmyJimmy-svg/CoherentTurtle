@@ -8,6 +8,8 @@
   organism turtle status|queue [--json]    now / next / phase / holds;  what could run next, with reasons
   organism turtle turns [--limit N]        finished turns (logs/turns.jsonl)
   organism turtle results [--limit N] [--json]   finished turns as a person reads them (asked, said, files, open)
+  organism turtle story <task id> [--json]       what happened in one task: asked, steps, where it stopped, why, next
+  organism turtle support-bundle [--out D] [--json]  save logs for support (a zip in Downloads; no keys; nothing sent)
   organism turtle app-state                 one JSON read of what the Mac app shows (status, results, decisions)
   organism turtle artifacts [--which all|mine|shared] [--json] | show ID | promote PATH | demote ID
   organism turtle received [list] [--json] | save ID DEST | use ID -- <words> | opened|delete ID |
@@ -76,6 +78,7 @@ import session_outcome  # noqa: E402
 import slot as slotmod  # noqa: E402
 import sense  # noqa: E402
 import progress  # noqa: E402
+import plain  # noqa: E402
 import watch  # noqa: E402
 import cost  # noqa: E402
 import machine  # noqa: E402
@@ -330,8 +333,10 @@ def kick(root: Path) -> None:
     k.write_text(oc.utc_now() + "\n")
 
 
-def notice(root: Path, text: str, kind: str = "info") -> None:
-    append_line(sdir(root) / "notices.jsonl", {"ts": oc.utc_now(), "kind": kind, "text": text})
+def notice(root: Path, text: str, kind: str = "info", turn: str | None = None) -> None:
+    """turn: the task the notice is about (the app's notification opens What happened for it)."""
+    append_line(sdir(root) / "notices.jsonl", {"ts": oc.utc_now(), "kind": kind, "text": text,
+                                               **({"turn": turn} if turn else {})})
     events.emit(root, "turtle_notice", text=text, level=kind, by="turtle", via="turtle")
 
 
@@ -2909,6 +2914,12 @@ class Loop:
             except OSError:
                 pass
         quarantined = prog.get("walls_unparseable", []) + quarantined
+        try:       # a One job's result handed back is this turn's work (owner bug test.5: counted as no progress)
+            handed = _jobsmod().handed_back(root, mid, cur.get("refs") or []) if getattr(self, "one_jobs", None) else 0
+        except Exception:      # noqa: BLE001 -- counted as before
+            handed = 0
+        if handed:
+            prog = {**prog, "one_results": handed, "progress": True}
         loop_ids = sorted({rj(sense.ref_file(root, r), {}).get("loop_id") for r in cur.get("refs", [])
                            if isinstance(r, str) and r.startswith(sense.OWNER_REF)} - {None})
         rec = {"turn_id": tid, "member": mid, "refs": cur.get("refs") or [], "loop_ids": loop_ids, "pipe": cur.get("pipe"), "credential": cur.get("credential"),
@@ -3261,12 +3272,15 @@ class Loop:
             ms["crashes"] = int(ms.get("crashes", 0)) + 1 if out == "crash" else 0
             if ms["crashes"] >= int(cfg["member_crash_hold"]):
                 ms["auto_hold"] = {"since": oc.utc_now(), "why": f"its last {ms['crashes']} sessions crashed", "with": []}
-                notice(root, f"{mid} is held: its last {ms['crashes']} sessions crashed", "held")
+                notice(root, f"{mid} is held: its last {ms['crashes']} sessions crashed", "held", turn=rec.get("turn_id"))
             if prog.get("progress"):
                 ms["no_progress_streak"] = 0
                 if not ms.get("crashes"):
                     ms.pop("auto_hold", None)
-            elif out in ("ok", "stopped") and rec.get("stop_reason") not in ("the turtle is stopping", "stopped by you"):
+            elif out in ("ok", "stopped") and rec.get("stop_reason") not in ("the turtle is stopping", "stopped by you") \
+                    and "owner" not in (rec.get("kinds") or []):
+                # a turn serving the person's own request ends that request in their window (done / did not finish,
+                # with why): it never counts toward holding the member's own background work (owner bug test.5)
                 # review S14: a stop the owner or the service caused does not count against the member
                 ms["no_progress_streak"] = int(ms.get("no_progress_streak", 0)) + 1
                 if ms["no_progress_streak"] >= int(cfg["no_progress_hold"]):
@@ -3274,7 +3288,8 @@ class Loop:
                                        "why": f"its last {ms['no_progress_streak']} turns changed no work; held until "
                                               "something new arrives for it"}
                     self._tell(mid, f"{mid} made no progress in {ms['no_progress_streak']} turns and is held. Look at "
-                                    "its HANDOFF.md and walls; give it a clearer task or close the work.")
+                                    "its HANDOFF.md and walls; give it a clearer task or close the work.",
+                               turn=rec.get("turn_id"))
             tid_ = cur.get("turn_id")
             by_you = rec.get("stop_reason") in ("stopped by you", "abandoned by you")
             pend = [] if gone or out not in ("ok", "stopped") or by_you else pending_asks(root, tid_)
@@ -3452,17 +3467,19 @@ class Loop:
             notice(root, f"{engine_reason(line)}. Your requests wait until a model that runs here is chosen "
                          "(Settings > Model).", "model")
 
-    def _tell(self, mid: str, text: str) -> None:
+    def _tell(self, mid: str, text: str, turn: str | None = None) -> None:
         if mid != "root":
             enqueue(self.root, "root", "notice", why=text, by="turtle")
-        notice(self.root, text, "held")
+        notice(self.root, text, "held", turn=turn)
 
     def _circles(self, st: dict, rec: dict) -> None:
         """Last 8 turns with no work changed and no request closed -> hold those members, tell root once (F8)."""
         if rec["outcome"] in PROVIDER_KINDS or rec["outcome"] == "refused" or rec.get("engine_problem"):
             return
+        if "owner" in (rec.get("kinds") or []):      # the person's own request ends in their window (owner bug test.5)
+            return
         p = rec.get("progress") or {}
-        work = bool(p.get("work_files_changed") or p.get("requests_closed") or p.get("members_added")
+        work = bool(p.get("work_files_changed") or p.get("requests_closed") or p.get("members_added") or p.get("one_results")
                     or p.get("patches_filed") or p.get("decisions_asked"))
         hist = (st.get("circle", []) + [{"m": rec["member"], "work": work}])[-8:]
         st["circle"] = hist
@@ -4901,6 +4918,147 @@ def results(root: Path, limit: int = 10) -> list[dict]:
     return out
 
 
+STORY_STEPS = 40
+
+
+def _turn_jobs_of(root: Path, rec: dict) -> list[dict]:
+    """The One jobs a finished turn served (its requests may be open or done)."""
+    out = []
+    for r in rec.get("refs") or []:
+        if not (isinstance(r, str) and r.startswith(sense.OWNER_REF)):
+            continue
+        f = sense.ref_file(root, r)
+        q = rj(f, {}) if f.is_file() else rj(f.parent / "done" / f.name, {})
+        jid = (q or {}).get("one_job")
+        if isinstance(jid, str):
+            try:
+                j = _jobsmod().load(root, jid)
+            except Exception:      # noqa: BLE001
+                j = None
+            if j:
+                out.append(j)
+    return out
+
+
+def _job_words(j: dict) -> tuple[str, str | None]:
+    """(how the One job ended, its result in a line) in plain words."""
+    st = j.get("status")
+    res = j.get("result") if isinstance(j.get("result"), dict) else None
+    line = None
+    if res:
+        if isinstance(res.get("json"), (dict, list)):
+            v = res["json"]
+            f = v.get("fields") if isinstance(v, dict) and isinstance(v.get("fields"), dict) else None
+            line = (", ".join(f"{k}: {str(x)[:60]}" for k, x in list(f.items())[:8]) or "nothing could be confirmed") \
+                if f is not None else json.dumps(v, ensure_ascii=False)[:300]
+        elif isinstance(res.get("text"), str):
+            line = res["text"][:300]
+        n = len(res.get("sources") or [])
+        if n:
+            line = (line or "") + f" ({n} source{'s' if n != 1 else ''})"
+    if st == "done":
+        return "Its answer was handed back to One.", line
+    err = (j.get("error") or {}) if isinstance(j.get("error"), dict) else {}
+    msg = str(err.get("message") or "").strip()
+    if st in ("failed", "timeout", "cancelled", "refused", "model_failed"):
+        return (msg or "One's job did not finish."), line
+    if st in ("queued", "running", "waiting", "paused"):
+        return "One's job is still open (" + str(st) + ").", line
+    return (msg or f"One's job ended ({st})."), line
+
+
+def story(root: Path, tid: str) -> dict:
+    """What happened in one finished task, for the person (owner bug 2026-12-29 test.5): what it was asked, what it did
+    (its steps), where it stopped, why, and what they can do next. Plain words only (plain.py); a 'text' rendering
+    for Copy details. Never a file or word the person cannot open in the app."""
+    name = turtle_name(root)
+    rec = next((t for t in reversed(turns(root, 600)) if t.get("turn_id") == tid), None)
+    if not rec:
+        return {"ok": False, "error": "That task is no longer in Turtle's record."}
+    row = next((r for r in results(root, 60) if r.get("turn_id") == tid), None) or {}
+    asked = activity.label(rec, _asked(rec.get("why")))[1] or "a task"
+    jobs = _turn_jobs_of(root, rec)
+    if jobs:
+        asked = "From One: " + str(jobs[0].get("title") or "a job")
+    detail = str(jobs[0].get("instruction") or "")[:400] if jobs else None
+    u = _usage_for(root, tid) or {}
+    lg = u.get("log") if isinstance(u.get("log"), str) else None
+    lpath = str(root / lg) if lg else _log_of(root, rec.get("member") or "root", sense._ts(rec.get("started_at")) or 0)
+    events = _events_of(root, lpath)[0] if lpath else []
+    steps = [plain.scrub(e["text"], name) for e in events if e.get("kind") != "said" and e.get("text")]
+    more = max(0, len(steps) - STORY_STEPS)
+    steps = steps[-STORY_STEPS:]
+    said = final_text(root, lg) if lg else None
+    out = rec.get("outcome")
+    ok = row.get("outcome", out) == "ok" and not row.get("reason") and not rec.get("reason")
+    ended = "Finished" if ok else "Stopped by you" if rec.get("stopped_by_you") else \
+        {"waiting_for_yes": "Waiting for your yes", "continues_after_yes": "Goes on after your yes"}.get(
+            str(row.get("outcome")), "Did not finish")
+    why = row.get("reason") or rec.get("reason") or (None if ok else _old_reason(rec))
+    result_line = None
+    if jobs:
+        jw, result_line = _job_words(jobs[0])
+        if jobs[0].get("status") == "done":
+            ended, ok = "Finished", True
+            why = jw
+        else:
+            why = jw if not why else why
+    where = steps[-1] if steps and not ok else None
+    if not why and not ok:
+        why = "It ended without saying why."
+    p = rec.get("progress") or {}
+    if ok and not jobs and not (p.get("progress") or row.get("files")):
+        why = "It ended without changing anything."
+    nxt = []
+    if row.get("again") and not ok:
+        nxt.append({"id": "try_again", "label": "Try Again", "again": row.get("again")})
+    if row.get("engine_problem"):
+        nxt.append({"id": "choose_model", "label": "Choose a model"})
+    if row.get("reason_kind") == "folder_not_granted" and row.get("needs_folder"):
+        nxt.append({"id": "allow_folder", "label": "Allow the folder", "folder": row.get("needs_folder")})
+    nxt += [{"id": "copy", "label": "Copy details"}, {"id": "save_logs", "label": "Save logs for support"}]
+    notes = None
+    try:
+        mid = rec.get("member") or "root"
+        mdir = reg.member_dir(root, reg.must_get(reg.load(root), mid)) if mid != "root" else root
+        h = mdir / ".swarms" / "HANDOFF.md"
+        if h.is_file() and not h.is_symlink() and h.stat().st_mtime >= (sense._ts(rec.get("started_at")) or 0) - 5:
+            import organism_secrets
+            notes = plain.scrub(organism_secrets.redact(root, h.read_text(errors="replace")[-3000:]), name)
+    except (Exception, SystemExit):      # noqa: BLE001 -- the notes are optional
+        notes = None
+    st = {"ok": True, "turn_id": tid, "asked": plain.scrub(asked, name), "detail": detail,
+          "started_at": rec.get("started_at"), "ended_at": rec.get("ended_at"),
+          "minutes": round(float(rec.get("seconds") or 0) / 60, 1), "ended": ended, "good": ok,
+          "why": plain.scrub(why, name) if why else None, "where": where, "steps": steps, "more_steps": more,
+          "result": plain.scrub(result_line, name) if result_line else None,
+          "said": plain.scrub(said, name)[:1500] if said else None, "notes": notes, "next": nxt}
+    lines = [f"Task: {st['asked']}", f"How it ended: {ended}" + (f" ({st['minutes']} min)" if st["minutes"] else "")]
+    if st["why"]:
+        lines.append("Why: " + st["why"])
+    if st["result"]:
+        lines.append("Result: " + st["result"])
+    if steps:
+        lines.append("Steps:" + (f" (first {more} not shown)" if more else ""))
+        lines += [f"  {i + 1 + more}. {x}" for i, x in enumerate(steps)]
+    if st["said"]:
+        lines.append("Its last words: " + st["said"])
+    lines.append(f"Started {rec.get('started_at') or '?'}, ended {rec.get('ended_at') or '?'}; task id {tid}")
+    st["text"] = "\n".join(lines)
+    return st
+
+
+def person_results(root: Path, rows: list[dict]) -> list[dict]:
+    """Results as the person reads them: no inside word in the title, reason or last words (plain.py; owner bug
+    test.5: 'see wall handoff')."""
+    name = turtle_name(root)
+    for r in rows:
+        for k in ("title", "reason", "summary"):
+            if isinstance(r.get(k), str):
+                r[k] = plain.scrub(r[k], name)
+    return rows
+
+
 def waiting_on(root: Path, st: dict) -> dict | None:
     """Why your requests are not running, when they are not (a model server not answering, a limit, a hold): the app
     shows it instead of a plain 'Resting'. None while a turn runs or nothing you asked for is waiting."""
@@ -5001,6 +5159,56 @@ def _request_words(root: Path, rid: str) -> str | None:
     return None
 
 
+def _events_of(root: Path, lg: str | Path, tail: int = 300_000) -> tuple[list[dict], float | None]:
+    """(events, the log's last change) from a session's log: each tool step in plain words and what it said (the
+    live view and a finished task's What happened)."""
+    events, last_at = [], None
+    p = Path(lg)
+    try:
+        last_at = p.stat().st_mtime
+        with open(p, "rb") as fh:
+            fh.seek(max(0, p.stat().st_size - tail))
+            lines = fh.read().decode("utf-8", "replace").splitlines()
+    except OSError:
+        lines = []
+    for line in lines:
+        line = line.strip()
+        if not (line.startswith("{") and line.endswith("}")):
+            continue
+        try:
+            o = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(o, dict):
+            continue
+        ts = o.get("timestamp")
+        at = (ts / 1000 if isinstance(ts, (int, float)) and ts > 1e12 else None)
+        part = o.get("part") if isinstance(o.get("part"), dict) else {}
+        # OpenCode --format json
+        if part.get("type") == "tool":
+            stt = part.get("state") if isinstance(part.get("state"), dict) else {}
+            inp = stt.get("input") if isinstance(stt.get("input"), dict) else {}
+            events.append({"kind": _event_kind(part.get("tool")), "text": _plain_tool(part.get("tool"), inp, root),
+                           "at": at})
+            continue
+        if part.get("type") == "text" and part.get("text"):
+            events.append({"kind": "said", "text": _short(part["text"], 240), "at": at})
+            continue
+        # Claude stream-json
+        msg = o.get("message") if isinstance(o.get("message"), dict) else None
+        if o.get("type") == "assistant" and msg and isinstance(msg.get("content"), list):
+            for c in msg["content"]:
+                if not isinstance(c, dict):
+                    continue
+                if c.get("type") == "tool_use":
+                    inp = c.get("input") if isinstance(c.get("input"), dict) else {}
+                    events.append({"kind": _event_kind(c.get("name")), "text": _plain_tool(c.get("name"), inp, root),
+                                   "at": at})
+                elif c.get("type") == "text" and c.get("text"):
+                    events.append({"kind": "said", "text": _short(c["text"], 240), "at": at})
+    return events, last_at
+
+
 def live(root: Path, max_events: int = 14) -> dict:
     """The running task as it happens (the app's live view): what was asked, for how long, the last things the agent
     did and said, and how long ago it last did anything (so a stall is visible). Reads the turn's own log."""
@@ -5043,51 +5251,7 @@ def live(root: Path, max_events: int = 14) -> dict:
                 "stall_after_sec": int(float(cfg_of(root)["stall_minutes"]) * 60),
                 "events": [{"kind": "action", "text": text, "at": last_at}]}
     lg = _log_of(root, cur.get("member") or "root", started)
-    events, last_at = [], None
-    if lg:
-        p = Path(lg)
-        try:
-            last_at = p.stat().st_mtime
-            with open(p, "rb") as fh:
-                fh.seek(max(0, p.stat().st_size - 300_000))
-                lines = fh.read().decode("utf-8", "replace").splitlines()
-        except OSError:
-            lines = []
-        for line in lines:
-            line = line.strip()
-            if not (line.startswith("{") and line.endswith("}")):
-                continue
-            try:
-                o = json.loads(line)
-            except ValueError:
-                continue
-            if not isinstance(o, dict):
-                continue
-            ts = o.get("timestamp")
-            at = (ts / 1000 if isinstance(ts, (int, float)) and ts > 1e12 else None)
-            part = o.get("part") if isinstance(o.get("part"), dict) else {}
-            # OpenCode --format json
-            if part.get("type") == "tool":
-                stt = part.get("state") if isinstance(part.get("state"), dict) else {}
-                inp = stt.get("input") if isinstance(stt.get("input"), dict) else {}
-                events.append({"kind": _event_kind(part.get("tool")), "text": _plain_tool(part.get("tool"), inp, root),
-                               "at": at})
-                continue
-            if part.get("type") == "text" and part.get("text"):
-                events.append({"kind": "said", "text": _short(part["text"], 240), "at": at})
-                continue
-            # Claude stream-json
-            msg = o.get("message") if isinstance(o.get("message"), dict) else None
-            if o.get("type") == "assistant" and msg and isinstance(msg.get("content"), list):
-                for c in msg["content"]:
-                    if not isinstance(c, dict):
-                        continue
-                    if c.get("type") == "tool_use":
-                        inp = c.get("input") if isinstance(c.get("input"), dict) else {}
-                        events.append({"kind": _event_kind(c.get("name")), "text": _plain_tool(c.get("name"), inp, root),
-                                       "at": at})
-                    elif c.get("type") == "text" and c.get("text"):
-                        events.append({"kind": "said", "text": _short(c["text"], 240), "at": at})
+    events, last_at = _events_of(root, lg) if lg else ([], None)
     lv = cur.get("live") or {}
     now = time.time()
     mdl = None
@@ -5278,9 +5442,12 @@ def app_state(root: Path) -> dict:
     try:
         for line in (sdir(root) / "notices.jsonl").read_text(errors="replace").splitlines()[-20:]:
             try:
-                notices.append(json.loads(line))
+                n = json.loads(line)
             except ValueError:
                 continue
+            if isinstance(n, dict):      # what the person reads (plain.py): never a file or word they cannot open
+                n["person"] = plain.notice(n.get("text"), n.get("kind"), turtle_name(root))
+                notices.append(n)
     except OSError:
         pass
     model = None
@@ -5317,7 +5484,7 @@ def app_state(root: Path) -> dict:
             "waiting": len(st["next"]), "default_pipe": reg.default_pipe(r),
             "spend": {"spent_usd": st["spent_usd"], "cap_usd": st["spend_cap_usd"], "period": st["spend_period"]},
             "safety": _safety(root), "dna": _dna_state(root),
-            "results": results(root, 10), "decisions": decisions, "notices": notices, "model": model,
+            "results": person_results(root, results(root, 10)), "decisions": decisions, "notices": notices, "model": model,
             "engine_problem": engine_problem(root)}
 
 
@@ -5895,6 +6062,32 @@ def main(argv: list[str]) -> int:
         return 0
     if cmd in ("folders", "capabilities", "loops", "artifacts", "files", "received"):
         return p26_cli(root, cmd, a)
+    if cmd == "story":          # What happened in one task (the app's view; owner bug test.5)
+        if not a or a[0].startswith("-"):
+            oc.die("turtle story <task id> [--json]", 2)
+        out = story(root, a[0])
+        print(json.dumps(out, indent=1) if "--json" in a else out.get("text") or out.get("error"))
+        return 0 if out.get("ok") else 1
+    if cmd == "support-bundle":     # Save logs for support: a zip in Downloads, nothing sent (owner bug test.5)
+        _owner_only("turtle support-bundle")
+        import support
+        try:
+            dest = Path(a[a.index("--out") + 1]).expanduser() if "--out" in a else support.default_out()
+            ver = a[a.index("--app-version") + 1] if "--app-version" in a else None
+        except IndexError:
+            oc.die("turtle support-bundle [--out <folder>] [--app-version <v>] [--json]", 2)
+        tids = [t.get("turn_id") for t in turns(root, 12)][-5:]
+        stories = []
+        for t_ in reversed(tids):
+            try:
+                stories.append(story(root, t_))
+            except Exception as e:      # noqa: BLE001 -- the bundle still goes out
+                stories.append({"ok": True, "text": f"(task {t_}: could not be described: {type(e).__name__})"})
+        oclog = support.opencode_log()
+        r = support.bundle(root, sdir(root), dest, stories=stories, extra_logs=[oclog] if oclog else [],
+                           app_version=ver)
+        print(json.dumps(r) if "--json" in a else (r.get("path") or r.get("error")))
+        return 0 if r.get("ok") else 1
     if cmd == "results":
         try:
             n = int(a[a.index("--limit") + 1]) if "--limit" in a else 10

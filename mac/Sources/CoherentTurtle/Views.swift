@@ -161,6 +161,8 @@ struct PanelView: View {
         .padding(16)
         .frame(width: 380)
         .modifier(AbandonConfirm(from: "panel"))
+        // 0.2.4-test.6: What happened in a task (a notification, a Results row)
+        .sheet(item: $m.story) { s in StoryView(s: s).environmentObject(m) }
         // whether the panel is on screen is asked of its window (review M9), not counted from appear/disappear
         .background(WindowReader { w in m.watchPanel(w) })
         .onAppear {
@@ -566,7 +568,15 @@ struct ResultRow: View {
                 .padding(.top, 1)
             VStack(alignment: .leading, spacing: 2) {
                 Text(r.title ?? r.asked ?? "").font(.callout).lineLimit(2)
-                Text(meta).font(.caption).foregroundColor(.secondary)
+                HStack(spacing: 8) {
+                    Text(meta).font(.caption).foregroundColor(.secondary)
+                    if r.kind != "image" {         // 0.2.4-test.6: every task can say what happened in it
+                        Button(StoryWords.title) { m.showStory(r.turnId) }
+                            .font(.caption).buttonStyle(.link)
+                            .accessibilityLabel("\(StoryWords.title): \(r.title ?? "")")
+                            .uiProbe("story-" + r.turnId) { m.showStory(r.turnId) }
+                    }
+                }
                 if r.failed {
                     FailureDetails(reason: r.reason, details: r.details, log: r.log,
                                    again: r.kind == "image" ? r.asked : r.again,

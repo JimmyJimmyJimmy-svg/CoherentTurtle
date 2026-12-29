@@ -278,6 +278,12 @@ final class AppModel: ObservableObject {
     @Published var settingsFocus: String?
     /// what the last snapshot action did, or why it did not work (shown at the top of Snapshots)
     @Published var dnaNote: String?
+    // 0.2.4-test.6 (owner bug test.5): What happened in a task, Copy details, Save logs for support (StoryViews.swift)
+    /// the task shown in What happened (a sheet in the Turtle window)
+    @Published var story: TaskStory?
+    /// what Copy details / Save logs did (shown in the sheet)
+    @Published var storyNote: String?
+    @Published var storyBusy = false
     @Published var dnaNoteIsError = false
     /// what a snapshot command is running for ("take", a snapshot id, "export", ...)
     @Published var dnaBusy: String?

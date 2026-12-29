@@ -1171,6 +1171,26 @@ def harvest(root: Path, j: dict, mid: str) -> None:
     update(root, j["id"], fn, force=True)
 
 
+def handed_back(root: Path, mid: str, refs: list) -> int:
+    """(the loop, at the end of a turn, before harvest) How many of the One jobs this turn served have a result the
+    session handed back with `organism job result` (a plain result.json in the job's folder). A handed-back result is
+    the job's work: it counts as progress (owner bug 2026-12-29 test.5: a finished Research counted as 'no progress'
+    and held Turtle's main worker)."""
+    import stat
+    n = 0
+    for j in turn_jobs(root, refs):
+        if not j.get("folder"):
+            continue
+        try:
+            d = job_folder(root, mid, str(j["folder"]), create=False)
+            st = os.lstat(d / "result.json")
+            if stat.S_ISREG(st.st_mode) and st.st_size > 0:
+                n += 1
+        except OSError:
+            continue
+    return n
+
+
 def end_job_card(root: Path, jid: str) -> None:
     """The job has ended: its approval in Turtle ends with it (never usable by later work)."""
     try:
@@ -1221,7 +1241,8 @@ def end_from_request(root: Path, j: dict, q: dict) -> None:
             # Turtle itself stopped (a restart, an update, a quit: SIGTERM) before the job changed or tried anything
             # in One: not the job's failure. It goes back to the queue as a new request of the person's (box E2E
             # 2026-12-29: a loop restart failed One's Research). A job stopped part-way is never run again.
-            update(root, j["id"], lambda x: x.update(status="queued", req=None, turn=None, harvested=None,
+            # started_at cleared: One reads 'refused' with started_at set as the person's no (one-core 18:12Z)
+            update(root, j["id"], lambda x: x.update(status="queued", req=None, turn=None, harvested=None, started_at=None,
                                                      requeued=int(x.get("requeued") or 0) + 1, progress={
                                                          "line": "Turtle restarted; it runs again", "step": 0,
                                                          "steps": 0}))
