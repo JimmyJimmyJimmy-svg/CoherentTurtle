@@ -1033,9 +1033,11 @@ def end_from_request(root: Path, j: dict, q: dict) -> None:
         return
     else:
         lw = last_words(root, q)
-        if lw.get("stop") == "the turtle is stopping" and int(j.get("requeued") or 0) < 3 and not res:
-            # Turtle itself stopped (a restart, an update, the Mac going down): not the job's failure. It goes back
-            # to the queue as a new request of the person's (box E2E 2026-12-29: a loop restart failed One's Research)
+        if lw.get("stop") == "the turtle is stopping" and int(j.get("requeued") or 0) < 3 and not res and \
+                not int(q.get("changed") or 0) and not int(q.get("tried") or 0):
+            # Turtle itself stopped (a restart, an update, a quit: SIGTERM) before the job changed or tried anything
+            # in One: not the job's failure. It goes back to the queue as a new request of the person's (box E2E
+            # 2026-12-29: a loop restart failed One's Research). A job stopped part-way is never run again.
             update(root, j["id"], lambda x: x.update(status="queued", req=None, turn=None, harvested=None,
                                                      requeued=int(x.get("requeued") or 0) + 1, progress={
                                                          "line": "Turtle restarted; it runs again", "step": 0,
@@ -1098,14 +1100,15 @@ def wrap_up_line(root: Path, mid: str, jobs: list[dict]) -> str:
         if j.get("status") in ENDED or not j.get("folder"):
             continue
         d = member_jobs_dir(root, mid) / str(j["folder"])
+        if (d / "result.json").is_file():
+            continue                                   # already handed back: never told to rewrite it with less
         js = (j.get("output") or {}).get("format") == "json"
         f = d / ("answer.json" if js else "answer.md")
         out.append(f"write {f} now (what you found so far; leave out what you did not find) and run: organism job "
                    f"result {j['id']} {'--json' if js else '--file'} {f}")
     if not out:
         return ""
-    return ("This turn is close to its limit. Hand the One job's result back FIRST: " + "; ".join(out) +
-            ". Only then write a short HANDOFF.md and end.")
+    return ("This turn is close to its limit. Hand the One job's result back FIRST: " + "; ".join(out) + ".")
 
 
 def watch(root: Path, tid: str, jobs: list[dict], refs: list, control=None, save_control=None) -> None:

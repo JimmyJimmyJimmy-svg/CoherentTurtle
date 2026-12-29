@@ -611,6 +611,19 @@ def loop_units(o: Org) -> None:
     J.watch(o.root, "TX", [J.load(o.root, jx["id"])], [refx, "owner-requests/other.json"], lambda _r: dict(ctl),
             lambda _r, c: ctl.update(c))
     ok("watch: a turn that also serves the person's own request is not stopped", not ctl.get("stop_turn"), ctl)
+    # a job stopped part-way (it tried changes in One) is never run again
+    jp, refp = new("up")
+    J.turn_start(o.root, "root", "TP", [refp], None)
+    J.tick(o.root, T.enqueue, {"turn_id": "TP", "status": "DONE"})
+    q = T.rj(sense.ref_file(o.root, refp), {})
+    q.update(turn_id="TP", tried=1, changed=1)
+    T.wj(sense.ref_file(o.root, refp), q)
+    J.close_request(o.root, sense.ref_file(o.root, refp), "stopped", "The turtle is stopping")
+    J.LAST_WORDS = lambda _r, tid: {"words": "", "reason": "The turtle is stopping", "stop": "the turtle is stopping"}
+    J.tick(o.root, T.enqueue, None)
+    J.LAST_WORDS = None
+    ok("a job Turtle's stop cut after it changed something in One fails (never a second run)",
+       J.load(o.root, jp["id"])["status"] == "failed", J.load(o.root, jp["id"]))
     J.LIVE = None
     for jj in J.all_jobs(o.root):
         shutil.rmtree(J.jdir(o.root, jj["id"]), ignore_errors=True)

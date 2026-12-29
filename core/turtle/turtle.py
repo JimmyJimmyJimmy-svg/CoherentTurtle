@@ -2722,7 +2722,9 @@ class Loop:
                        + where_lines(root, mid)[1]).strip()
                 if getattr(self, "one_jobs", None) and meter.sleeps < int(cfg["sleep_polls"]):
                     try:          # a One job's turn: its result first (box E2E: the 4B wrote HANDOFF.md instead)
-                        msg = _jobsmod().wrap_up_line(root, mid, self.one_jobs) or msg
+                        jl = _jobsmod().wrap_up_line(root, mid, self.one_jobs)
+                        if jl:
+                            msg = jl + " Then: " + msg[0].lower() + msg[1:]
                     except Exception:      # noqa: BLE001
                         pass
                 subprocess.run([str(KIT / "bin" / "organism"), "urgent", "send", mid, "--message", msg],
