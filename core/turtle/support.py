@@ -9,11 +9,12 @@ runtime's keys), and every value found in those files or the organism's .env is 
 """
 from __future__ import annotations
 
-import io
+import base64
 import json
 import os
 import re
 import time
+import urllib.parse
 import zipfile
 from pathlib import Path
 
@@ -69,8 +70,39 @@ def _secret_values(state: Path, root: Path, extra: list[str] | None = None) -> l
         vals.update(v for v in organism_secrets.values(root) if isinstance(v, str) and len(v) >= 6)
     except Exception:      # noqa: BLE001
         pass
+    vals.update(_env_values(root / ".env"))
     vals.update(v for v in (extra or []) if isinstance(v, str) and len(v) >= 6)
-    return sorted(vals, key=len, reverse=True)
+    out = set()
+    for v in vals:      # and the forms a value takes in logs: JSON-escaped, URL-encoded, base64 (re-check #2)
+        out.add(v)
+        out.add(json.dumps(v)[1:-1])
+        out.add(urllib.parse.quote(v, safe=""))
+        out.add(urllib.parse.quote_plus(v))
+        out.add(base64.b64encode(v.encode()).decode().rstrip("="))
+    return sorted((v for v in out if len(v) >= 6), key=len, reverse=True)
+
+
+def _env_values(f: Path) -> set:
+    """KEY=VALUE lines of a .env: the value without quotes or a trailing # comment (and with it), 6+ characters."""
+    out = set()
+    try:
+        if f.is_symlink() or not f.is_file():
+            return out
+        lines = f.read_text(errors="replace").splitlines()
+    except OSError:
+        return out
+    for ln in lines:
+        ln = ln.strip()
+        if not ln or ln.startswith("#") or "=" not in ln:
+            continue
+        v = ln.split("=", 1)[1].strip()
+        if v[:1] in ("'", '"') and v[-1:] == v[:1] and len(v) >= 2:
+            v = v[1:-1]
+        for x in (v, v.split(" #", 1)[0].strip(), v.split("#", 1)[0].strip()):
+            x = x.strip().strip("'\"")
+            if len(x) >= 6:
+                out.add(x)
+    return out
 
 
 def _tail(p: Path, n: int = FILE_MAX) -> bytes | None:
@@ -109,8 +141,8 @@ def _clean(data: bytes, secrets: list[str]) -> bytes:
         if v in t:
             t = t.replace(v, "[redacted]")
     # key-shaped words whatever their source: bearer/key/token/password/secret assignments and provider key formats
-    t = re.sub(r"(?i)(bearer\s+|(?:api[_-]?key|token|secret|passw(?:or)?d|pwd|auth(?:orization)?)[\"']?\s*[=:]\s*[\"']?)"
-               r"(?:bearer\s+)?[^\s\"',;]{6,}", r"\1[redacted]", t)
+    t = re.sub(r"(?i)((?:bearer|basic)\s+|(?:api[_-]?key|token|secret|passw(?:or)?d|pwd|auth(?:orization)?)[\"']?\s*[=:]\s*[\"']?)"
+               r"(?:(?:bearer|basic)\s+)?[^\s\"',;]{6,}", r"\1[redacted]", t)
     t = re.sub(r"\b(?:sk-(?:ant-|proj-)?[A-Za-z0-9_-]{16,}|AIza[0-9A-Za-z_-]{30,}|gh[pousr]_[A-Za-z0-9]{30,}|"
                r"xox[abposr]-[A-Za-z0-9-]{10,}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})", "[redacted]", t)
     return t.encode()
@@ -163,8 +195,8 @@ def bundle(root: Path, state: Path, out_dir: Path, stories: list[dict] | None = 
         with os.fdopen(fd, "wb") as fh, zipfile.ZipFile(fh, "w", zipfile.ZIP_DEFLATED) as z:
             readme = ["Coherent Turtle logs for support", f"made {time.strftime('%Y-%m-%d %H:%M:%S %z')}",
                       f"app {app_version or '?'}",
-                      "Key files are not in this file. Keys Turtle knows (its own keys and tokens, the keys in your",
-                      "Keychain that Turtle uses, the organism's .env) and anything shaped like a key or password are",
+                      "Key files are not in this file. Keys Turtle knows (its own keys and tokens, your AI provider",
+                      "keys from the Keychain, the organism's .env) and anything shaped like a key or password are",
                       "shown as [redacted]. Your recent tasks' text and the pages they read can be in the session",
                       "logs: look before you send it."]
             z.writestr("README.txt", "\n".join(readme) + "\n")
@@ -176,20 +208,23 @@ def bundle(root: Path, state: Path, out_dir: Path, stories: list[dict] | None = 
                 if data is None:
                     continue
                 data = _clean(data, secrets)
-                if total + len(data) > ZIP_MAX:
-                    data = data[-max(0, ZIP_MAX - total):]       # the end of the rest, never dropped silently
-                    if not data:
-                        continue
+                room = ZIP_MAX - total
+                if room <= 0:
+                    continue
+                if len(data) > room:
+                    data = data[-room:]          # the end of the file that no longer fits whole
                 z.writestr(name, data)
                 total += len(data)
                 count += 1
         os.replace(tmp, dest)
-    except OSError as e:
+    except BaseException as e:      # noqa: BLE001 -- never a half-written zip left in Downloads (re-check #3)
         try:
             os.unlink(tmp)
         except OSError:
             pass
-        return {"ok": False, "error": f"the logs could not be saved ({e.strerror or e})"}
+        if not isinstance(e, Exception):
+            raise
+        return {"ok": False, "error": f"the logs could not be saved ({getattr(e, 'strerror', None) or e})"}
     return {"ok": True, "path": str(dest), "files": count, "bytes": dest.stat().st_size}
 
 

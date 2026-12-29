@@ -19,6 +19,7 @@ import http.server
 import json
 import os
 import re
+import zipfile
 import shutil
 import signal
 import subprocess
@@ -309,7 +310,6 @@ def main() -> int:
         r = json.loads(rb.stdout or "{}")
         ok("bundle saved", r.get("ok") and Path(r.get("path", "")).is_file(), r)
         if r.get("ok"):
-            import zipfile
             z = zipfile.ZipFile(r["path"])
             names = z.namelist()
             ok("has README, what happened, turns, notices, a session log", all(any(n.endswith(x) for n in names) for x in (
@@ -329,6 +329,34 @@ def main() -> int:
             ok("leaked key shown as [redacted]", b"saw [redacted]" in z.read("turtle/notices.jsonl"))
             ok("what happened text in it", b"From One: Research" in z.read("what_happened.txt"))
             ok("private file mode", (os.stat(r["path"]).st_mode & 0o077) == 0, oct(os.stat(r["path"]).st_mode))
+        print("5b. bundle unit: size cap, .env comment / encoded forms, no part file left")
+        import support
+        fx = TMP / "fx"
+        (fx / "logs").mkdir(parents=True)
+        (fx / "st").mkdir()
+        (fx / ".env").write_text("A=hunter2secretvalue # my comment\nB='quoted secret value'\n")
+        sec = "hunter2secretvalue"
+        (fx / "logs" / "root-2026-12-29T20-02-12Z.jsonl").write_text(
+            "plain " + sec + "\njson " + json.dumps("x\u00e9" + sec)[1:-1] + "\nurl q=" +
+            __import__("urllib.parse").parse.quote("a b" + sec) + " and " + __import__("urllib.parse").parse.quote(sec)
+            + "\nquoted secret value\n")
+        for i in range(4):
+            (fx / "st" / ("turns.jsonl" if i == 0 else "notices.jsonl" if i == 1 else "stats.json" if i == 2
+                          else "heartbeat.json")).write_text("x" * 5000)
+        old_max = support.ZIP_MAX
+        support.ZIP_MAX = 9000
+        try:
+            rr2 = support.bundle(fx, fx / "st", fx / "out")
+        finally:
+            support.ZIP_MAX = old_max
+        z2 = zipfile.ZipFile(rr2["path"])
+        size = sum(z2.getinfo(n).file_size for n in z2.namelist() if n != "README.txt")
+        ok("the size cap holds", size <= 9000, size)
+        blob2 = b"".join(z2.read(n) for n in z2.namelist())
+        ok(".env value with an inline comment, quoted, JSON- and URL-encoded: all redacted",
+           b"hunter2secretvalue" not in blob2 and b"quoted secret value" not in blob2 and
+           __import__("urllib.parse").parse.quote(sec).encode() not in blob2, blob2[-400:])
+        ok("no part file left", not [x for x in (fx / "out").iterdir() if x.name.endswith(".part")])
         env = dict(o.env, ORGANISM_MEMBER="root", WATERING_DOMAIN="root")
         rr = subprocess.run([str(ORG), "turtle", "support-bundle", "--out", str(out), "--json"], capture_output=True,
                             text=True, env=env, cwd=str(o.root), stdin=subprocess.DEVNULL)
@@ -352,6 +380,17 @@ def main() -> int:
         for line in ("Paint the kitchen wall", "London-to-Paris trip, up-to-date", "see https://ex.com/wall-street-to-main",
                      "Look at the walls of the castle", "the handoff to sales went well"):
             ok(f"the person's words stay: {line}", plain.scrub(line, "Jimmy") == line, plain.scrub(line, "Jimmy"))
+        for line in ("https://example.com/walls/a.png", "/Users/me/back-to-school/notes.md", "peer-to-peer/ x",
+                     "check the handoff file from my lawyer", "see handover from Bob", "Great Wall handoff notes",
+                     "core/browser_own/own.py"):
+            ok(f"the person's path/words stay: {line}", plain.scrub(line, "Jimmy") == line, plain.scrub(line, "Jimmy"))
+        for line, want in (("Ran: cd ~/x && organism wall send root-to-owner hi", "Kept its own notes"),
+                           ("Ran: bash -c 'organism handoff write'", "Kept its own notes"),
+                           ("Ran: /Applications/T.app/Contents/Resources/toolkit/bin/organism job result x --file y",
+                            "Handed the answer back to One"),
+                           ("Ran: python3 core/browser_own/own.py open x", "Used your browser")):
+            ok(f"a command of Turtle's own anywhere in a step: {line[:40]}", plain.step(line, "Jimmy") == want,
+               plain.step(line, "Jimmy"))
         ok("a path in Turtle's own line stays", plain.notice("picture made for root: /Users/me/wall-art.png", "result",
                                                             "Jimmy").endswith("/Users/me/wall-art.png"))
         ok("a model's pointer at its inside is rewritten", "its notes" in plain.scrub(

@@ -17,8 +17,8 @@ from __future__ import annotations
 import re
 
 # inside tokens: never in anything shown (tests/runtime/test_what_happened_024.py)
-INSIDE = re.compile(r"(?i)(?:\bHANDOFF\.md\b|\bwalls/|\.swarms/|\bowner-requests/|\bbrowser_[a-z]+\b|"
-                    r"\b[a-z][\w.]*-to-[a-z][\w.]*/)")
+INSIDE = re.compile(r"(?i)(?:\bHANDOFF\.md\b|\.swarms/|\bowner-requests/|\bbrowser_(?:risky|send)\b|"
+                    r"\bwalls/(?:[\w.-]+-to-[\w.-]+/|URGENT_|state\.json|quarantine/))")
 # and, in Turtle's own lines, these words too
 OWN_INSIDE = re.compile(r"(?i)\b(?:walls?|handoffs?|handovers?|root|turns?|organism)\b")
 
@@ -68,6 +68,7 @@ KNOWN = [
 KIND_WORDS = {"browser_risky": "a risky step in your browser", "browser_send": "sending in your browser",
               "browser": "a step in your browser", "one_change": "a change in One", "grant": "a step you approve"}
 
+
 # a session's own commands, as Turtle describes them in a step line ("Ran: organism job result ...")
 COMMANDS = [
     (r"organism job result\b.*", "Handed the answer back to One"),
@@ -80,17 +81,16 @@ COMMANDS = [
 
 
 def _tokens(t: str) -> str:
-    """Exact inside tokens out of anyone's words."""
-    t = re.sub(r"(?i)\bHANDOFF\.md\b", "its notes", t)
-    t = re.sub(r"(?:[~\w./-]*/)?\bwalls/[\w./-]*", "its notes", t)
+    """Exact inside tokens out of anyone's words. A path is the person's unless it is Turtle's inside (.swarms/, a
+    walls/<a>-to-<b>/ channel, HANDOFF.md): "/Users/me/walls/a.png" and "back-to-school/" stay (re-check #2/#3)."""
+    t = re.sub(r"(?:[~\w./-]*/)?\bwalls/(?:[\w.-]+-to-[\w.-]+/[\w./-]*|URGENT_[\w.-]*|state\.json|quarantine/[\w./-]*)",
+               "its notes", t)
     t = re.sub(r"(?:[~\w./-]*/)?\.swarms(?:/[\w./-]*)?", "its notes", t)
+    t = re.sub(r"(?:[~\w./-]*/)?\bHANDOFF\.md\b", "its notes", t)
     t = re.sub(r"(?:[~\w./-]*/)?\bowner-requests/[\w./-]*", "your requests", t)
-    t = re.sub(r"\b[a-z][\w.]*-to-[a-z][\w.]*/[\w./-]*", "its notes", t)
-    # a pointer at its inside ("see wall handoff", "check the handoff file"): only these compounds, never a bare "wall"
-    t = re.sub(r"(?i)\b(?:the |its |my |a )?(?:walls? hand(?:off|over)s?|hand(?:off|over)s? (?:walls?|files?|notes?)|"
-               r"walls? (?:files?|messages?))\b", "its notes", t)
-    t = re.sub(r"(?i)\b(see|check|look at|read)\s+(?:the |its |my )?hand(?:off|over)s?\b", r"\1 its notes", t)
-    t = re.sub(r"(?i)\bbrowser_[a-z]+\b", lambda m: KIND_WORDS.get(m.group(0).lower(), "a step in your browser"), t)
+    # a pointer at its inside: only these compounds ("see wall handoff"), never "a wall", "the handoff to sales"
+    t = re.sub(r"\b(?:[Tt]he |[Ii]ts |[Mm]y |[Aa] )?(?:walls? hand(?:off|over)s?|hand(?:off|over)s? walls?)\b", "its notes", t)
+    t = re.sub(r"(?i)\bbrowser_(?:risky|send)\b", lambda m: KIND_WORDS[m.group(0).lower()], t)
     return t
 
 
@@ -148,13 +148,24 @@ def _command(cmd: str) -> str:
     return "Used a Turtle command"
 
 
+CMD_ANY = re.compile(r"(?:^|[\s;&|'\"(`])(?:\S*/)?(organism (?:job|one|wall|handoff|turtle|registry|water|surprise|"
+                     r"patch|browser|own)\b[^;&|'\"`)]*)")
+
+
 def step(text: str | None, name: str = "Turtle") -> str:
-    """One step line of a session (Turtle's words about the model's action, e.g. 'Ran: organism job result ...')."""
+    """One step line of a session: Turtle's words about the model's action. A command of Turtle's own (anywhere in
+    the line, also behind cd/bash -c/a full path) reads as what it did; the browser helper as 'Used your browser'.
+    Other commands lose inside words (never inside a path or address); a step on the person's files or pages keeps
+    their words."""
     t = str(text or "").strip()
-    m = re.match(r"^(Ran|Running)\b:?\s*(?P<c>`?organism\b.*)$", t)
-    if m:
-        return _command(m.group("c").strip("`"))
-    return scrub(t, name)          # the rest of a step is the session's own action on the person's files and pages
+    if re.match(r"^(?:Ran|Running)\b", t):
+        m = CMD_ANY.search(t)
+        if m:
+            return _command(m.group(1))
+        if re.search(r"browser_own/own\.py", t):
+            return "Used your browser"
+        return scrub(t, name, own_line=True)
+    return scrub(t, name)
 
 
 def notice(text: str | None, kind: str | None = None, name: str = "Turtle") -> str:

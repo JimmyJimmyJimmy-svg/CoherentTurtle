@@ -1183,11 +1183,16 @@ def handed_back(root: Path, mid: str, refs: list) -> int:
             continue
         try:
             d = job_folder(root, mid, str(j["folder"]), create=False)
-            st = os.lstat(d / "result.json")
-            # only a result harvest() will take (plain file, one link, not too large, One's shape)
-            if stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and 0 < st.st_size <= RESULT_MAX + 100_000:
-                shape_result(j, json.loads((d / "result.json").read_text()))
-                n += 1
+            # only a result harvest() will take (plain file, one link, not too large, One's shape), read the way
+            # harvest() reads it: never through a link, never blocking on a FIFO (re-check #4)
+            fd = os.open(d / "result.json", os.O_RDONLY | NOFOLLOW | getattr(os, "O_NONBLOCK", 0))
+            with os.fdopen(fd, "rb") as f:
+                st = os.fstat(f.fileno())
+                if not (stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and 0 < st.st_size <= RESULT_MAX + 100_000):
+                    continue
+                raw = f.read(RESULT_MAX + 100_001)
+            shape_result(j, json.loads(raw))
+            n += 1
         except (OSError, ValueError, RecursionError):
             continue
     return n

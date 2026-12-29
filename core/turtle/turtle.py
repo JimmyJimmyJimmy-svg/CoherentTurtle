@@ -4969,17 +4969,23 @@ def _job_words(j: dict) -> tuple[str, str | None]:
 
 
 def _turn_log(root: Path, rec: dict) -> str | None:
-    """The session log of a finished turn when usage.jsonl no longer names it: that member's log last written between
-    the turn's start and shortly after its end (never a later task's log; independent check #6)."""
+    """The session log of a finished turn when usage.jsonl no longer names it: logs/<member>-<UTC start>.jsonl
+    (water.sh) whose start lies in the turn (never a later task's log, never another member's whose name starts the
+    same; re-check #6)."""
     t0, t1 = sense._ts(rec.get("started_at")), sense._ts(rec.get("ended_at"))
+    mid = str(rec.get("member") or "root")
     if not t0 or not t1:
         return None
     best = None
+    pat = re.compile(re.escape(mid) + r"-(\d{4}-\d\d-\d\dT\d\d-\d\d-\d\dZ)\.jsonl")
     try:
-        for p in (root / "logs").glob(f"{rec.get('member') or 'root'}-*.jsonl"):
-            m = p.stat().st_mtime
-            if t0 - 2 <= m <= t1 + 60 and (best is None or abs(m - t1) < abs(best[0] - t1)):
-                best = (m, p)
+        for p in (root / "logs").glob(f"{mid}-*.jsonl"):
+            m = pat.fullmatch(p.name)
+            if not m:
+                continue
+            at = sense._ts(m.group(1)[:13] + ":" + m.group(1)[14:16] + ":" + m.group(1)[17:])
+            if at is not None and t0 - 5 <= at <= t1 and (best is None or at < best[0]):
+                best = (at, p)
     except OSError:
         return None
     return str(best[1]) if best else None
@@ -5004,8 +5010,11 @@ def story(root: Path, tid: str) -> dict:
     lpath = str(root / lg) if lg else _turn_log(root, rec)
     events = _events_of(root, lpath)[0] if lpath else []
     import organism_secrets
-    steps = [plain.step(organism_secrets.redact(root, e["text"]), name) for e in events
-             if e.get("kind") != "said" and e.get("text")]
+    import support
+
+    def clean(x: str) -> str:     # .env values and key/password shapes, as in the support zip
+        return support._clean(organism_secrets.redact(root, x).encode(), []).decode()
+    steps = [plain.step(clean(e["text"]), name) for e in events if e.get("kind") != "said" and e.get("text")]
     more = max(0, len(steps) - STORY_STEPS)
     steps = steps[-STORY_STEPS:]
     said = final_text(root, lg) if lg else None
@@ -5024,7 +5033,8 @@ def story(root: Path, tid: str) -> dict:
         else:
             why = jw if not why else why
     elif jobs:
-        why = why or "One's job ran again in a later session; this one did not finish it."
+        why = why or ("One's job ran again in a later session; this one did not finish it." if jobs[0].get("turn")
+                      else "This session did not finish One's job; it waits to run again.")
     where = steps[-1] if steps and not ok else None
     if not why and not ok:
         why = "It ended without saying why."
@@ -5054,7 +5064,7 @@ def story(root: Path, tid: str) -> dict:
           "minutes": round(float(rec.get("seconds") or 0) / 60, 1), "ended": ended, "good": ok,
           "why": plain.scrub(why, name) if why else None, "where": where, "steps": steps, "more_steps": more,
           "result": plain.scrub(result_line, name) if result_line else None,
-          "said": plain.scrub(organism_secrets.redact(root, said), name)[:1500] if said else None, "notes": notes,
+          "said": plain.scrub(clean(said), name)[:1500] if said else None, "notes": notes,
           "next": nxt}
     lines = [f"Task: {st['asked']}", f"How it ended: {ended}" + (f" ({st['minutes']} min)" if st["minutes"] else "")]
     if st["why"]:
