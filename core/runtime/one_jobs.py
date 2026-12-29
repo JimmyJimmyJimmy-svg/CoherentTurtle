@@ -1234,7 +1234,7 @@ def cli(argv: list[str]) -> int:
         return say({"ok": False, "error": "not inside an organism"}, 2)
     d = None
     par = path.resolve().parent if path.exists() else None
-    if par and re.fullmatch(re.escape(jid) + r"\.[0-9a-f]{12}", par.name) and (par / "job.json").is_file() and \
+    if par and re.fullmatch(re.escape(jid) + r"(\.[0-9a-f]{12})?", par.name) and (par / "job.json").is_file() and \
             par.parent.name == "one_jobs":
         d = par                                        # the folder the prompt named (the file was written there)
     for mid in ((os.environ.get("ORGANISM_MEMBER") or "", JOB_MEMBER) if d is None else ()):
