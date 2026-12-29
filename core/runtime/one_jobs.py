@@ -149,8 +149,41 @@ def update(root: Path, jid: str, fn, force: bool = False) -> dict | None:
         fn(j)
         if was in ENDED:
             j["status"] = was
+        paused(j, was)
         save(root, j)
         return j
+
+
+def paused(j: dict, was) -> None:
+    """(every change, under the lock) Time a job spends in 'waiting' (for the person's yes) is not counted against One's
+    deadline_s (ONE_JOBS v0.3 A7): it is added to waited_s when the job leaves 'waiting'."""
+    now = time.time()
+    if j.get("status") == "waiting" and not j.get("waiting_since"):
+        j["waiting_since"] = now
+    elif j.get("status") != "waiting" and j.get("waiting_since"):
+        try:
+            j["waited_s"] = float(j.get("waited_s") or 0) + max(0.0, now - float(j["waiting_since"]))
+        except (TypeError, ValueError):
+            pass
+        j["waiting_since"] = None
+
+
+def time_left(j: dict, default: int = 1800) -> float:
+    """Seconds of One's deadline left: queued + running time only (A7). A waiting job is never out of time on it (only
+    Turtle's card lifetime ends it)."""
+    start = _ts(j.get("queued_at")) or time.time()
+    try:
+        waited = float(j.get("waited_s") or 0)
+        if j.get("waiting_since"):
+            waited += max(0.0, time.time() - float(j["waiting_since"]))
+    except (TypeError, ValueError):
+        waited = 0.0
+    return start + int(j.get("deadline_s") or default) + waited - time.time()
+
+
+def due(j: dict, default: int = 1800) -> bool:
+    """One's deadline has passed (never while the job waits for the person's yes)."""
+    return j.get("status") != "waiting" and time_left(j, default) < 0
 
 
 _HOLDS: dict = {}       # (job, turn) -> ticks the loop waited for that turn's result to be taken
@@ -533,7 +566,7 @@ class Answerer:
         return None
 
     def expired(self, j: dict) -> bool:
-        return time.time() > (_ts(j.get("queued_at")) or time.time()) + int(j.get("deadline_s") or 900)
+        return due(load(self.root, j["id"]) or j, 900)
 
     def check(self, j: dict) -> None:
         if self.rt.stop.is_set():
@@ -606,7 +639,7 @@ class Answerer:
             req["response_format"] = {"type": "json_object"}
         u = urllib.parse.urlsplit(be["base"])
         cls = http.client.HTTPSConnection if u.scheme == "https" else http.client.HTTPConnection
-        left = (_ts(j.get("queued_at")) or time.time()) + int(j.get("deadline_s") or 900) - time.time()
+        left = time_left(load(self.root, j["id"]) or j, 900)
         c = cls(u.hostname, u.port, timeout=max(30, left))
         hd = {"Content-Type": "application/json"}
         if be.get("key"):
@@ -913,25 +946,26 @@ def _tick_one(root: Path, j: dict, enqueue, cur: dict | None, control, save_cont
                     return                                 # closed after that turn has ended
                 close_request(root, open_f, "cancelled", (j.get("error") or {}).get("message") or "Stopped in One.")
             end_job_card(root, jid)
+            stop_cards(root, j)
             drop_folder(root, mid, jid)
             update(root, jid, lambda x: x.update(closed=True), force=True)
         return
-    if time.time() > (_ts(j.get("queued_at")) or time.time()) + int(j.get("deadline_s") or 1800):
-        update(root, jid, lambda x: fail(x, "timeout", "One's time for this ran out before Turtle finished; try "
-                                                       "again."))
+    q = (_rj(open_f, {}) or {}) if open_f is not None and open_f.is_file() else None
+    if q is not None and q.get("waiting_on") == "approval":          # paused for the person's yes: never out of time
+        w = cards_of(root, j, q)                                       # on One's deadline (A7); its card in One (A9)
+        update(root, jid, lambda x: x.update(status="waiting", waiting=w))
+        return
+    if due(j):
+        update(root, jid, lambda x: fail(x, "timeout", "Did not finish: One's time for this ran out while Turtle "
+                                                       "was still working on it; try again."))
         return
     if not req:
         f = enqueue(root, JOB_MEMBER, "owner_input", task=f"one_job {jid}", why=request_why(j), by="owner",
                     urgency="critical" if j.get("priority") == "now" else None, extra={"one_job": jid})
         update(root, jid, lambda x: x.update(req=f.name, member=JOB_MEMBER))
         return
-    if open_f.is_file():
-        q = _rj(open_f, {}) or {}
-        if q.get("waiting_on") == "approval":
-            w = {"reason": str(q.get("reason") or "Waiting for the person's yes in Turtle")[:400],
-                 "batch_id": j.get("one_card")}
-            update(root, jid, lambda x: x.update(status="waiting", waiting=w))
-        elif req in run_refs:              # (its progress comes from watch() while the turn runs)
+    if q is not None:
+        if req in run_refs:              # (its progress comes from watch() while the turn runs)
             update(root, jid, lambda x: x.update(status="running", waiting=None,
                                                  started_at=x.get("started_at") or now_iso()))
         elif q.get("waiting_on") in ("continue", "model", "parts"):
@@ -942,10 +976,142 @@ def _tick_one(root: Path, j: dict, enqueue, cur: dict | None, control, save_cont
             update(root, jid, lambda x: x.update(status="running", waiting=None, progress={
                 "line": "Going on after the person's answer", "step": int(x.get("sessions") or 1), "steps": 0}))
         return
+    if st == "waiting":                                    # ended while it waited: its cards in One end too
+        stop_cards(root, j)
     if done_f.is_file():
         end_from_request(root, load(root, jid) or j, _rj(done_f, {}) or {})
         return
     update(root, jid, lambda x: fail(x, "model_failed", "Turtle lost this job's request (was it removed?)."))
+
+
+# ------------------------------------------------------------------ the job's approval cards in One (A3, A9)
+ONE_CARDS = None       # the loop sets this to its One broker's card call: (method, rest, body) -> (http status, json)
+CARD_POLL_S = 5.0      # how often a waiting card's answer in One is read (loopback)
+CARD_RETRY_S = 60.0    # a card One did not take is asked for again after this
+_CARD_AT: dict = {}    # (job, ask) -> when it was last registered or polled (memory: a restart polls at once)
+
+
+def ref_for_turn(root: Path, turn: str) -> str:
+    """The One job a turn serves -> its idempotency key: every One change in that job's sessions uses it as sourceRef
+    (One matches Turtle's cards by exact sourceRef), and so does any card registered for it. '' when none."""
+    if not turn:
+        return ""
+    for j in all_jobs(root):
+        if j.get("kind") == "task" and turn in (j.get("turns") or [j.get("turn")]) and j.get("status") not in ENDED:
+            return str(j.get("idempotency_key") or ("job:" + j["id"]))[:200]
+    return ""
+
+
+def _card_spec(a: dict) -> dict | None:
+    """What a Turtle card would change in One: {tools, count}, or None (a web-page question: Turtle only)."""
+    stp = a.get("step") or {}
+    if a.get("kind") == "one":
+        t = str((stp.get("one") or {}).get("tool") or "")
+        return {"tools": [t], "count": 1} if t else None
+    if a.get("kind") == "batch":
+        one = (stp.get("batch") or {}).get("one") or {}
+        if one.get("tools"):
+            return {"tools": [str(t) for t in one["tools"]][:20], "count": max(1, int(one.get("count") or 1))}
+    return None
+
+
+def cards_of(root: Path, j: dict, q: dict) -> dict:
+    """(the loop, each step, a job waiting for the person's yes) Every card its session raised that changes something
+    in One is also a PENDING card in One under the job's key (never active until the person approves it in One); the
+    first answer counts, in One or in Turtle's window. -> the job's 'waiting' {reason, batch_id}."""
+    sys.path.insert(0, str(KIT / "core" / "browser_own"))
+    import own
+    reason = str(q.get("reason") or "Waiting for your yes in Turtle")[:400]
+    ids = [str(x) for x in (q.get("ask_ids") or [])][:20]
+    try:
+        asks = own.state(root).get("asks") or {}
+    except Exception:      # noqa: BLE001
+        return {"reason": reason, "batch_id": (j.get("waiting") or {}).get("batch_id")}
+    cards = dict(j.get("one_cards") or {})
+    ref = str(j.get("idempotency_key") or ("job:" + j["id"]))[:200]
+    now = time.time()
+    first = None
+    for aid in ids:
+        a = asks.get(aid)
+        if not isinstance(a, dict):
+            continue
+        c = cards.get(aid) or {}
+        if a.get("answer"):                       # answered (in Turtle's window, or by One's answer below)
+            if c.get("id") and not c.get("closed"):
+                c = {**c, "closed": True}
+                if c.get("state") == "pending" and ONE_CARDS:     # still waiting in One: it goes from One's list
+                    with contextlib.suppress(Exception):
+                        ONE_CARDS("POST", f"/{c['id']}/stop", {})
+                cards[aid] = c
+            continue
+        spec = _card_spec(a)
+        if not spec or not ONE_CARDS:
+            continue
+        k = (j["id"], aid)
+        if not c.get("id"):
+            if now - _CARD_AT.get(k, 0) < CARD_RETRY_S:
+                continue
+            _CARD_AT[k] = now
+            try:
+                st, out = ONE_CARDS("POST", "", {"tools": spec["tools"], "count": spec["count"], "source": "turtle",
+                                                 "sourceRef": ref, "reason": _clip(
+                                                     "From Turtle, for " + str(j.get("title") or "One's job") + ": "
+                                                     + str(a.get("what") or a.get("why") or "a change in One"), 480)})
+            except Exception as e:      # noqa: BLE001 -- the card stays in Turtle's window; tried again later
+                st, out = 0, {"error": f"{type(e).__name__}"}
+            b = (out or {}).get("batch") if isinstance(out, dict) else None
+            if st == 201 and isinstance(b, dict) and b.get("id"):
+                c = {"id": str(b["id"])[:80], "state": "pending", "at": now_iso()}
+                cards[aid] = c
+            else:
+                print(f"one_jobs: job {j['id']}: One did not take its card ({st}: "
+                      f"{str((out or {}).get('error') or '')[:120]})", file=sys.stderr, flush=True)
+                continue
+        elif now - _CARD_AT.get(k, 0) >= CARD_POLL_S:
+            _CARD_AT[k] = now
+            try:
+                st, out = ONE_CARDS("GET", f"/{c['id']}", None)
+            except Exception:      # noqa: BLE001
+                st, out = 0, {}
+            b = (out or {}).get("batch") if isinstance(out, dict) else None
+            bst = str((b or {}).get("status") or "") if st == 200 else ""
+            if st == 404:
+                bst = "gone"
+            if bst and bst != "pending":
+                c = {**c, "state": bst}
+                cards[aid] = c
+                try:
+                    if bst == "active":           # the person's yes in One: as their yes in Turtle's window
+                        own.answer(root, aid, "yes", held_in_one=ref)
+                    else:                         # declined, stopped, expired, gone: their no
+                        own.answer(root, aid, "no")
+                    c["closed"] = True
+                except LookupError:               # answered in Turtle meanwhile
+                    c["closed"] = True
+                except Exception as e:      # noqa: BLE001
+                    print(f"one_jobs: job {j['id']}: One's answer not applied: {type(e).__name__}: "
+                          f"{str(e)[:160]}", file=sys.stderr, flush=True)
+                continue
+        if first is None and c.get("id"):
+            first = c["id"]
+    if cards != (j.get("one_cards") or {}):
+        update(root, j["id"], lambda x: x.update(one_cards=cards))
+    return {"reason": reason, "batch_id": first}
+
+
+def stop_cards(root: Path, j: dict) -> None:
+    """The job ended while it waited: its still-pending cards in One go too (never approvable afterwards)."""
+    cards = dict(j.get("one_cards") or {})
+    hit = False
+    for aid, c in cards.items():
+        if isinstance(c, dict) and c.get("id") and not c.get("closed"):
+            if c.get("state") == "pending" and ONE_CARDS:
+                with contextlib.suppress(Exception):
+                    ONE_CARDS("POST", f"/{c['id']}/stop", {})
+            cards[aid] = {**c, "closed": True}
+            hit = True
+    if hit:
+        update(root, j["id"], lambda x: x.update(one_cards=cards), force=True)
 
 
 def harvest(root: Path, j: dict, mid: str) -> None:
@@ -1024,7 +1190,7 @@ def end_from_request(root: Path, j: dict, q: dict) -> None:
     if out == "declined":
         code, msg = "refused", reason or "The person said no."
     elif out == "expired":
-        code, msg = "timeout", reason or "Nobody answered Turtle's question in time."
+        code, msg = "timeout", "Did not finish: " + (reason or "nobody answered Turtle's question in time.")
     elif out == "cancelled":
         code, msg = "cancelled", reason or "Stopped."
     elif isinstance(res, dict) and res.get("ok"):
@@ -1120,8 +1286,7 @@ def watch(root: Path, tid: str, jobs: list[dict], refs: list, control=None, save
         j = load(root, j0["id"])
         if not j or j.get("turn") != tid:
             continue
-        if j.get("status") not in ENDED and \
-                time.time() > (_ts(j.get("queued_at")) or time.time()) + int(j.get("deadline_s") or 1800):
+        if j.get("status") not in ENDED and due(j):
             update(root, j["id"], lambda x: fail(x, "timeout", "One's time for this ran out before Turtle finished; "
                                                                "try again."))
             j = load(root, j["id"]) or j
@@ -1237,6 +1402,7 @@ def turn_start(root: Path, mid: str, tid: str, refs: list, one_kinds=None) -> li
         j["folder"] = name
         update(root, j["id"], lambda x: x.update(status="running", started_at=x.get("started_at") or now_iso(),
                                                  turn=tid, member=mid, folder=name,
+                                                 turns=(list(x.get("turns") or []) + [tid])[-20:],
                                                  sessions=int(x.get("sessions") or 0) + 1,
                                                  waiting=None,
                                                  progress={"line": "Turtle is working on it", "step": 1, "steps": 0}))

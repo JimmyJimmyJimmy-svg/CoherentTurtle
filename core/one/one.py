@@ -509,6 +509,14 @@ class Broker:
             except Refused as e:
                 return {"ok": False, "error": str(e)}
 
+    def cards(self, method: str, rest: str = "", body: dict | None = None) -> tuple[int, dict]:
+        """(the loop) A One job's approval cards in One (ONE_JOBS A3/A9): POST a PENDING card, GET one, POST <id>/stop,
+        with Turtle's teammate token. Never reachable from a session."""
+        st = self._ready()
+        ws = str(st.get("workspace") or "")
+        return call_one(method, f"/api/core/tools/{urllib.parse.quote(ws, safe='')}/batches{rest}", self._key, body,
+                        timeout=20)
+
     def _ready(self) -> dict:
         st = state(self.root)
         if not st.get("paired"):
@@ -619,11 +627,15 @@ class Broker:
             elif key == own.bkey(self.root, turn):
                 own.resume_used(self.root, turn, "batch")
         hdr = {"x-turtle-safe-mode": "1"} if tainted else {}
-        src = key or ("turn:" + turn)
+        src = key or own._job_ref(self.root, turn) or ("turn:" + turn)
         if key:            # a One job's card: One holds it under the job's own key (docs/ONE_JOBS.md, card per job)
             jb = own.state(self.root)["batches"].get(key)
             if isinstance(jb, dict) and jb.get("one_job") and jb.get("source_ref"):
                 src = str(jb["source_ref"])
+            elif isinstance(jb, dict) and jb.get("one_ref"):      # a yes to a One job's card (ONE_JOBS A9)
+                src = str(jb["one_ref"])
+            elif not (isinstance(jb, dict) and jb.get("one")):
+                src = own._job_ref(self.root, turn) or src
         st_code, out = call_one("POST", f"/api/core/tools/{urllib.parse.quote(ws, safe='')}/"
                                 f"{urllib.parse.quote(tool, safe='')}", self._key,
                                 {"input": inp, "sourceRef": src[:200]}, headers=hdr)

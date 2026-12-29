@@ -629,11 +629,180 @@ def loop_units(o: Org) -> None:
         shutil.rmtree(J.jdir(o.root, jj["id"]), ignore_errors=True)
 
 
+def waiting_paused(o: Org) -> None:
+    """ONE_JOBS v0.3 A7-A9 (owner bug 2026-12-29: One timed out while Turtle waited for an approval): a job waiting for
+    the person's yes is paused, never out of time on One's deadline; every card it raises that changes something in
+    One is a PENDING card in One under the job's key; a yes in One lets it go on, a no stops it; a stuck job still
+    times out in plain words."""
+    import one_jobs as J
+    import sense
+    import turtle as T
+    sys.path.insert(0, str(KIT / "core" / "browser_own"))
+    import own
+    print("5. a waiting job is paused (A7-A9)")
+    calls, answers = [], {}
+
+    def cards(method, rest="", body=None):
+        calls.append((method, rest, body))
+        if method == "POST" and rest == "":
+            bid = f"b{len([c for c in calls if c[0] == 'POST' and c[1] == ''])}"
+            answers.setdefault(bid, "pending")
+            return 201, {"batch": {"id": bid, "status": "pending"}}
+        if method == "GET":
+            bid = rest.strip("/")
+            return (200, {"batch": {"id": bid, "status": answers[bid]}}) if bid in answers else (404, {})
+        return 200, {"batch": {}}
+    J.ONE_CARDS = cards
+    body = {"kind": "task", "feature": "messaging.agent_reply", "title": "Update Ann", "instruction": "Update it.",
+            "output": {"format": "text"}, "teammate": {"id": "t1", "name": "Lead finder"}, "deadline_s": 60,
+            "needs": {"one": {"read": True, "changes": {"tools": [], "count": 0}}}}
+
+    def new(key, tid):
+        j, _ = J.submit(o.root, "one-outside", dict(body, idempotency_key=key))
+        J.tick(o.root, T.enqueue, None)
+        j = J.load(o.root, j["id"])
+        ref = "owner-requests/" + j["req"]
+        J.turn_start(o.root, "root", tid, [ref], None)
+        return j, ref
+
+    def asks_and_wait(ref, tid, kind="one", step=None):
+        aid = own._ask(o.root, kind, "One", "root", tid, "one:ws", step or {"one": {"tool": "crm.update_contact",
+                                                                                    "input": {"id": "c1"}}},
+                       "waiting for the person's yes: crm.update_contact would change something in One", "",
+                       "crm.update_contact (write)", "{}")
+        J.tick(o.root, T.enqueue, {"turn_id": tid, "status": "DONE", "refs": [ref]})       # its turn ended
+        f = sense.ref_file(o.root, ref)
+        T.wj(f, dict(T.rj(f, {}), waiting_on="approval", ask_ids=[aid], turn_id=tid,
+                     reason="Waiting for your yes: crm.update_contact would change something in One"))
+        J._CARD_AT.clear()
+        J.tick(o.root, T.enqueue, None)
+        return aid
+
+    def back(jid, secs):           # as if the job had been queued and waiting for `secs` already
+        def fn(x):
+            x["queued_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - secs))
+            if x.get("waiting_since"):
+                x["waiting_since"] = float(x["waiting_since"]) - secs + 5
+        J.update(o.root, jid, fn)
+
+    j, ref = new("w1", "W1")
+    ok("a job's session serves the job: its One calls send the job's key as sourceRef",
+       own._job_ref(o.root, "W1") == "w1" and own._job_ref(o.root, "other") == "")
+    aid = asks_and_wait(ref, "W1")
+    pj = J.public(J.load(o.root, j["id"]))
+    post = [c for c in calls if c[0] == "POST" and c[1] == ""]
+    ok("a card outside the job's grant: waiting with the reason and its PENDING card in One (A9)",
+       pj["status"] == "waiting" and pj["waiting"]["batch_id"] == "b1" and "crm.update_contact" in
+       pj["waiting"]["reason"], pj)
+    ok("the card in One: that tool, once, from Turtle, under the job's key",
+       len(post) == 1 and post[0][2]["tools"] == ["crm.update_contact"] and post[0][2]["count"] == 1 and
+       post[0][2]["sourceRef"] == "w1" and post[0][2]["source"] == "turtle" and post[0][2]["reason"], post)
+    back(j["id"], 7200)
+    J._CARD_AT.clear()
+    J.tick(o.root, T.enqueue, None)
+    jj = J.load(o.root, j["id"])
+    ok("two hours past One's 60 s deadline while waiting: still waiting, not timed out (A7)",
+       jj["status"] == "waiting" and J.time_left(jj, 60) > 0, {k: jj.get(k) for k in ("status", "error")})
+    ok("one card only (no second card while it waits)", len([c for c in calls if c[0] == "POST" and c[1] == ""]) == 1)
+    answers["b1"] = "active"                               # the person approves it IN ONE
+    J._CARD_AT.clear()
+    J.tick(o.root, T.enqueue, None)
+    a = own.state(o.root)["asks"].get(aid) or {}
+    r = (own.state(o.root).get("resume") or {}).get(aid) or {}
+    ok("a yes in One is the person's yes in Turtle (no second approval registered)", a.get("answer") == "yes" and
+       r.get("kind") == "one", (a.get("answer"), r))
+    T.approval_requests(o.root)
+    J.tick(o.root, T.enqueue, None)
+    jj = J.load(o.root, j["id"])
+    ok("it goes on by itself: running, the waited time not counted (time left > 0)",
+       jj["status"] == "running" and float(jj.get("waited_s") or 0) > 7000 and J.time_left(jj, 60) > 0 and
+       not J.due(jj), {k: jj.get(k) for k in ("status", "waited_s", "progress")})
+    ok("and the request runs again (not consumed)", not T.rj(sense.ref_file(o.root, ref), {}).get("waiting_on") and
+       sense.ref_file(o.root, ref).is_file())
+    # the no path, in One
+    j2, ref2 = new("w2", "W2")
+    asks_and_wait(ref2, "W2")
+    bid2 = J.public(J.load(o.root, j2["id"]))["waiting"]["batch_id"]
+    answers[bid2] = "declined"
+    J._CARD_AT.clear()
+    J.tick(o.root, T.enqueue, None)
+    T.approval_requests(o.root)
+    J.tick(o.root, T.enqueue, None)
+    e = J.public(J.load(o.root, j2["id"]))
+    ok("a no in One: the job ends refused ('Stopped' in One), not a timeout", e["status"] == "failed" and
+       e["error"]["code"] == "refused" and "no" in e["error"]["message"], e)
+    # answered in Turtle's window first: its pending card in One goes
+    j3, ref3 = new("w3", "W3")
+    aid3 = asks_and_wait(ref3, "W3")
+    bid3 = J.public(J.load(o.root, j3["id"]))["waiting"]["batch_id"]
+    own.answer(o.root, aid3, "no")
+    J.tick(o.root, T.enqueue, None)
+    ok("answered in Turtle first: its pending card in One is stopped", ("POST", f"/{bid3}/stop", {}) in calls,
+       calls[-3:])
+    # nobody answers until the card ends: 'Did not finish', timeout
+    j4, ref4 = new("w4", "W4")
+    asks_and_wait(ref4, "W4")
+    J.close_request(o.root, sense.ref_file(o.root, ref4), "expired", "Nobody answered its card before it ran out.")
+    J.tick(o.root, T.enqueue, None)
+    e = J.public(J.load(o.root, j4["id"]))
+    ok("unanswered until the card ends: timeout with 'Did not finish'", e["status"] == "failed" and
+       e["error"]["code"] == "timeout" and e["error"]["message"].startswith("Did not finish"), e)
+    # a web-page question: Turtle only (batch_id null), still waiting
+    j5, ref5 = new("w5", "W5")
+    n0 = len(calls)
+    asks_and_wait(ref5, "W5", kind="risky", step={"action": "click", "text": "Buy"})
+    pj = J.public(J.load(o.root, j5["id"]))
+    ok("a web-page question: waiting, batch_id null, no card in One", pj["status"] == "waiting" and
+       pj["waiting"]["batch_id"] is None and not [c for c in calls[n0:] if c[0] == "POST" and c[1] == ""], pj)
+    # Stop in One while it waits: its card in One goes too
+    j6, ref6 = new("w6", "W6")
+    asks_and_wait(ref6, "W6")
+    bid6 = J.public(J.load(o.root, j6["id"]))["waiting"]["batch_id"]
+    J.cancel(o.root, "one-outside", j6["id"])
+    J.tick(o.root, T.enqueue, None)
+    ok("Stop in One while waiting: cancelled, its pending card in One stopped",
+       J.load(o.root, j6["id"])["status"] == "cancelled" and ("POST", f"/{bid6}/stop", {}) in calls)
+    # One did not take the card (5 pending already): the job still waits, batch_id null, tried again later
+    j7, ref7 = new("w7", "W7")
+    real = J.ONE_CARDS
+    J.ONE_CARDS = lambda m, r="", b=None: (429, {"error": "This teammate already has 5 approvals waiting."})
+    asks_and_wait(ref7, "W7")
+    pj = J.public(J.load(o.root, j7["id"]))
+    ok("One refused the card: still waiting (in Turtle), batch_id null", pj["status"] == "waiting" and
+       pj["waiting"]["batch_id"] is None, pj)
+    J.ONE_CARDS = real
+    # truly stuck: running, past its deadline, not waiting -> timeout in plain words
+    j8, ref8 = new("w8", "W8")
+    back(j8["id"], 600)
+    J.tick(o.root, T.enqueue, None)
+    e = J.public(J.load(o.root, j8["id"]))
+    ok("a stuck job (not waiting) past its deadline: timeout in plain words", e["status"] == "failed" and
+       e["error"]["code"] == "timeout" and e["error"]["message"].startswith("Did not finish"), e)
+    # a yes in Turtle's window to a job's card registers it in One under the job's key
+    j9, ref9 = new("w9", "W9")
+    aid9 = asks_and_wait(ref9, "W9")
+    got = []
+    real_reg = own._one_register
+    own._one_register = lambda root, keys, tools, count, reason, ref_: got.append((tools, count, ref_))
+    try:
+        own.answer(o.root, aid9, "yes", keys={"one_app": "one_turtle_x"})
+    finally:
+        own._one_register = real_reg
+    ok("a yes in Turtle's window: registered in One under the job's key (its calls send it)",
+       got == [(["crm.update_contact"], 1, "w9")], got)
+    J.ONE_CARDS = None
+    for x in J.all_jobs(o.root):                  # nothing of this section is left for the loop of section 3
+        if x.get("status") not in J.ENDED:
+            J.cancel(o.root, "one-outside", x["id"])
+    J.tick(o.root, T.enqueue, None)
+
+
 def main() -> int:
     o = Org("onejobs")
     try:
         routes_and_answers(o.root)
         loop_units(o)
+        waiting_paused(Org("waitjobs"))           # its own organism: section 3 reads the loop's request list
         task_jobs(o)
     finally:
         o.stop_loop()

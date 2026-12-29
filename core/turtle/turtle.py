@@ -1913,7 +1913,9 @@ class Loop:
         except Exception as e:      # noqa: BLE001 -- retried next step
             print(f"turtle: resume after yes: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
         try:      # One's task jobs: queued as the person's requests, their state mirrored back (docs/ONE_JOBS.md)
-            jobs_clear = _jobsmod().tick(root, enqueue, cur_of(root), control, save_control)
+            jm = _jobsmod()
+            jm.ONE_CARDS = self.one.cards if self.one and self.one.has_key() else None    # a job's cards in One (A9)
+            jobs_clear = jm.tick(root, enqueue, cur_of(root), control, save_control)
         except Exception as e:      # noqa: BLE001 -- retried next step
             print(f"turtle: One jobs: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
             jobs_clear = True       # the job store itself is unusable: Turtle's other work goes on (per-job errors

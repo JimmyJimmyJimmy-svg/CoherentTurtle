@@ -1335,14 +1335,27 @@ def batch_request(root: Path, member: str, turn: str, body: dict, one: dict | No
                       "it is a batch job", "", "do a batch job: " + spec["what"], batch_details(spec)))
 
 
-def answer(root: Path, ask_id: str, choice: str, keys: dict | None = None) -> dict:
+def answer(root: Path, ask_id: str, choice: str, keys: dict | None = None, held_in_one: str = "") -> dict:
     """The person's answer (the app; never from a session). site: once | always | never (no). risky: yes | no.
-    keys: the app's One approval key (one_app), needed to say yes to a card or call that changes something in One."""
+    keys: the app's One approval key (one_app), needed to say yes to a card or call that changes something in One.
+    held_in_one: the loop read the person's yes on this card's PENDING twin in One (a One job's card, ONE_JOBS A3/A9;
+    sourceRef = this value): One already holds the approval, so none is registered again."""
     import owner_seal
     if owner_seal.in_session():
         raise PermissionError("answers come from the person, not from a task")
     with state_lock(root):
-        return _answer_locked(root, ask_id, choice, owner_seal, keys or {})
+        return _answer_locked(root, ask_id, choice, owner_seal, keys or {}, held_in_one)
+
+
+def _job_ref(root: Path, turn) -> str:
+    """The One job the asking turn serves -> its sourceRef in One ('' when none): approvals for it are registered
+    under it, and its session's One calls send it (One matches Turtle's cards by exact sourceRef)."""
+    try:
+        sys.path.insert(0, str(KIT / "core" / "runtime"))
+        import one_jobs
+        return one_jobs.ref_for_turn(root, str(turn or ""))
+    except Exception:      # noqa: BLE001
+        return ""
 
 
 def _one_register(root: Path, keys: dict, tools: list, count: int, reason: str, ref: str) -> None:
@@ -1362,11 +1375,18 @@ def turn_alive(root: Path, turn: str) -> bool:
                for f in (TOKENS, "one_tokens.json") for v in _rj(_sd(root) / f, {}).values())
 
 
-def _answer_locked(root: Path, ask_id: str, choice: str, owner_seal, keys: dict | None = None) -> dict:
+def _answer_locked(root: Path, ask_id: str, choice: str, owner_seal, keys: dict | None = None,
+                   held_in_one: str = "") -> dict:
     d = state(root)
     a = d["asks"].get(ask_id)
     if not a:
         raise LookupError("no such question (it may have expired)")
+    jref = held_in_one
+    if not jref and choice == "yes" and a.get("kind") in ("batch", "one"):    # the newest asking turn's live job
+        for t in reversed([a.get("turn")] + [x for x in (a.get("also_turns") or []) if isinstance(x, str)]):
+            jref = _job_ref(root, t)
+            if jref:
+                break
     if a["kind"] == "site":
         if choice == "always":
             d["sites"][a["site"]] = "always"
@@ -1387,12 +1407,14 @@ def _answer_locked(root: Path, ask_id: str, choice: str, owner_seal, keys: dict 
             key = spec_key(str(a.get("member") or ""), spec)
             old = d["batches"].get(key)
             if not (batch_alive(root, old) and has_room(old)):                    # a 2nd card keeps the count
-                if spec.get("one"):                        # One must hold the same approval (before it counts here)
+                if spec.get("one") and not held_in_one:    # One must hold the same approval (before it counts here)
                     _one_register(root, keys or {}, spec["one"]["tools"], spec["one"]["count"], spec.get("what") or "",
-                                  key)
+                                  jref or key)
                 d["batches"][key] = {**spec, "used": 0, "at": time.time(), "member": a.get("member")}
                 if spec.get("one"):
                     d["batches"][key]["one_used"] = 0
+                    if jref:                               # a One job's card: its calls send the job's sourceRef
+                        d["batches"][key]["one_ref"] = jref
                 for k0, b0 in d["batches"].items():        # the same file's older approvals end here (never two live)
                     o0 = b0.get("one") if isinstance(b0, dict) and isinstance(b0.get("one"), dict) else {}
                     if k0 != key and batch_alive(root, b0) and same_job(b0, str(a.get("member") or ""), spec) and \
@@ -1435,8 +1457,9 @@ def _answer_locked(root: Path, ask_id: str, choice: str, owner_seal, keys: dict 
             raise LookupError("this question was already answered")
         if choice == "yes":                                # One must hold the same yes (count 1) before it is granted
             one_call = (a.get("step") or {}).get("one") or {}
-            _one_register(root, keys or {}, [str(one_call.get("tool") or "")], 1,
-                          "yes to: " + str(a.get("what") or "")[:200], "ask:" + ask_id)
+            if not held_in_one:
+                _one_register(root, keys or {}, [str(one_call.get("tool") or "")], 1,
+                              "yes to: " + str(a.get("what") or "")[:200], jref or ("ask:" + ask_id))
             owner_seal.grant(root, "browser_risky", risky_subject(a["site"], a["step"], a["url"], ""), ttl=BATCH_TTL)
             note_resume(d, a, ask_id)                      # kept until the resumed session runs it (24 h, one use)
         elif choice != "no":
