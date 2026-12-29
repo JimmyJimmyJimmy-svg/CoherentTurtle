@@ -1244,9 +1244,10 @@ SOCIAL_WORDS = (r"\b(connect|follow|unfollow|like|unlike|react|rsvp|book|reserve
                 r"join|subscribe|endorse|repost|retweet|share|star|enrol+|register|sign ?up|claim|redeem|donate|apply (now|for|to)|"
                 r"accept (the )?(invitation|invite|request|connection|offer|terms)|request|hire|message|reply|comment|"
                 r"publish|tweet|order|checkout|purchase|buy|pay)\b")
-SEARCH_SITES = re.compile(r"(^|\.)(duckduckgo\.com|bing\.com|search\.brave\.com|startpage\.com|ecosia\.org|kagi\.com|"
-                          r"search\.yahoo\.com|google\.[a-z]{2,3}(\.[a-z]{2})?)$")
-SAFE_QUERY_MAX = 120     # safe mode: data in an address on a site that is neither a search engine nor named by the person
+SEARCH_SITES = re.compile(r"^((html|lite)\.)?duckduckgo\.com$|^(www\.)?bing\.com$|^search\.brave\.com$|"
+                          r"^(www\.)?startpage\.com$|^(www\.)?ecosia\.org$|^kagi\.com$|^search\.yahoo\.com$|"
+                          r"^(www\.)?google\.[a-z]{2,3}(\.[a-z]{2})?$")      # the search hosts only (never docs.google.com)
+SAFE_QUERY_MAX = 200     # safe mode: data in an address on a site that is neither a search engine nor named by the person
 
 
 def acts_outside(el: dict) -> bool:
@@ -1259,16 +1260,30 @@ def search_site(site: str) -> bool:
     return bool(SEARCH_SITES.search(str(site or "").lower()))
 
 
+def _search_address(url: str, site: str) -> bool:
+    """A search on a search engine: its host, and no address inside it (DuckDuckGo's /l/?uddg= is a redirect)."""
+    u = urllib.parse.urlsplit(url)
+    return search_site(site) and "://" not in urllib.parse.unquote(u.query) and not u.path.startswith(("/l/", "/url"))
+
+
 def safe_mode_address(url: str, site: str, words: str) -> str | None:
-    """(a tainted turn the person asked for) Data in an address may leave through it: free on search engines and on
-    sites the person named; elsewhere only a short query (pages, filters); a long one asks."""
-    q = urllib.parse.urlsplit(url).query
-    if not q or search_site(site) or (words and site_in_words(site, words)):
+    """(a tainted turn the person asked for) Data in an address may leave through it: free on a search engine and on
+    sites the person named; elsewhere only a little (pages, filters, an article address): each query value and path
+    part at most 60 characters, a host label at most 40, path + query + fragment at most SAFE_QUERY_MAX. More asks.
+    Known limit: data cut into many small addresses is not caught here (the browser sensors count new sites)."""
+    u = urllib.parse.urlsplit(url)
+    if _search_address(url, site) or (words and site_in_words(site, words)):
         return None
-    vals = [v for _k, v in urllib.parse.parse_qsl(q, keep_blank_values=True)]
-    if len(q) <= SAFE_QUERY_MAX and all(len(v) <= 40 for v in vals):
+    vals = [v for _k, v in urllib.parse.parse_qsl(u.query, keep_blank_values=True)]
+    parts = [x for x in urllib.parse.unquote(u.path).split("/") if x]
+    if any("://" in v for v in vals):            # an address inside the address: a redirect carrying data elsewhere
+        return "a helper in safe mode would send data in the address"
+    if len(u.path) + len(u.query) + len(u.fragment) <= SAFE_QUERY_MAX and all(len(v) <= 60 for v in vals + parts) \
+            and all(len(x) <= 40 for x in site.split(".")):
         return None
     return "a helper in safe mode would send data in the address"
+
+
 ACTION_STEP = re.compile(r"^(log-?out|log-?off|sign-?out|delete|remove|unsubscribe|cancel|checkout|pay|payment|"
                          r"purchase|buy|transfer|withdraw|send|post-?message|confirm)(\.\w{1,5})?$")
 
@@ -1281,9 +1296,14 @@ def action_address(url: str) -> str | None:
         return "only http:// and https:// pages"
     u = urllib.parse.urlsplit(url)
     parts = [x for x in urllib.parse.unquote(u.path).lower().split("/") if x]
+    token = lambda x: bool(re.fullmatch(r"[0-9]+|[a-z0-9_=-]{6,}", x)) and bool(re.search(r"[0-9]", x))
+    hit = any(ACTION_STEP.match(x) and (i == len(parts) - 1 or (i == len(parts) - 2 and token(parts[-1])))
+              for i, x in enumerate(parts))       # /cart/checkout, /unsubscribe/<token>, /delete/123 (not /buy/in-x)
     for k, v in urllib.parse.parse_qsl(u.query, keep_blank_values=True):
-        parts += [k.lower(), v.lower()]
-    if any(ACTION_STEP.match(x) for x in parts if x):
+        k = k.lower()
+        hit = hit or bool(ACTION_STEP.match(k)) or (k in ("action", "do", "cmd", "op") and bool(ACTION_STEP.match(
+            v.lower())))
+    if hit:
         return "this address may do something (sign out, delete, pay, send or change settings)"
     return None
 
@@ -1341,7 +1361,7 @@ def need_yes(root: Path, member: str, turn: str, why: str | None, site: str, ste
              plain: str | None = None, tainted: bool = False, asked: bool = False) -> None:
     if not why:
         return
-    if asked and why in BROWSING_WHYS[2:]:          # browsing inside the person's own request: never a card
+    if asked and why == BROWSING_WHYS[2]:           # a choice on a page inside the person's own request: no card
         log(root, member=member, site=site, action=(what or ("open " + url[:150]))[:150],
             result="ok: part of your request")
         return
@@ -1921,7 +1941,8 @@ class Broker:
                     return {"ok": False, "error": el.get("why") or "not found on the page (names must match exactly)"}
                 why = classify(step, url) if kind == "press" else classify_element(kind, el, url, tainted)
                 if asked and why in ("it may confirm, save or send something", *BROWSING_WHYS[:2]) and \
-                        not acts_outside(el):
+                        not acts_outside(el) and not re.search(r"(settings|account|profile|preferences|billing|"
+                                                               r"security|privacy)", urllib.parse.urlsplit(url).path.lower()):
                     why = None                      # Accept / OK / Continue / Next (cookie banners): browsing
                 if asked and why == "it sends a form" and str(el.get("form_method") or "get") == "get" and \
                         not acts_outside(el) and not re.search(RISKY_PATH, str(el.get("form_action") or "").lower()) \
@@ -1929,6 +1950,8 @@ class Broker:
                                                                  str(el.get("form_action") or "").lower())) and \
                         (not tainted or search_site(site) or (gw and site_in_words(site, gw))):
                     why = None                      # a search form (GET): browsing in the person's request
+                if asked and why == BROWSING_WHYS[3] and (search_site(site) or (gw and site_in_words(site, gw))):
+                    why = None                      # safe mode: typing only on a search engine or a site they named
                 self._sensed("action", member, turn, site, _step_words(step), why)
                 need_yes(self.root, member, turn, why, site, step, url, str(el.get("fingerprint") or ""),
                          what=_what(el) if kind != "press" else f"press {step.get('press')}",

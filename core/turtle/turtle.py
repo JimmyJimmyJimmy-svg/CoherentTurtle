@@ -3992,12 +3992,14 @@ def pending_asks(root: Path, tid: str | None) -> list[dict]:
 
 
 def ask_sig(a: dict) -> str:
-    """What a card asks for, independent of the session that asked (kind, site, step / job / One tool)."""
+    """What a card asks for, independent of the session that asked: kind, site, and the exact step (One tool AND its
+    input; browser step, address, element and typed text; the batch job's key). Two different sends differ."""
+    import hashlib
     stp = a.get("step") if isinstance(a.get("step"), dict) else {}
-    body = stp.get("key") or (stp.get("one") or {}).get("tool") or stp.get("batch") and \
-        json.dumps(stp["batch"], sort_keys=True) or json.dumps({k: v for k, v in stp.items() if k != "one"},
-                                                               sort_keys=True)
-    return _clip(f"{a.get('kind')}|{a.get('site')}|{body}", 600)
+    what = stp.get("key") or json.dumps(stp, sort_keys=True, default=str)
+    if a.get("kind") != "site":
+        what += "|" + "|".join(str(a.get(k) or "") for k in ("url", "fingerprint", "typed"))
+    return f"{a.get('kind')}|{a.get('site')}|" + hashlib.sha256(what.encode()).hexdigest()[:24]
 
 
 def note_yes(root: Path, q: dict, ids: list) -> None:

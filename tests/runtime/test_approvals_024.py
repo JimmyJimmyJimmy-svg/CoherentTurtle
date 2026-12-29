@@ -100,6 +100,24 @@ class Asked(Base):
                         "long searches on a search engine are reading")
         self.assertTrue(self.call(verb="read", url="https://blog.example/list?page=2&sort=new")["ok"])
 
+    def test_safe_mode_recheck_cases(self):
+        self.grant()
+        for url in ("https://docs.google.com/forms/d/e/X/formResponse?entry.1=" + "a" * 500,
+                    "https://duckduckgo.com/l/?uddg=https%3A%2F%2Fevil.example%2F%3Fd%3D1",
+                    "https://evil.example/d/" + "x" * 300, "https://evil.example/#" + "x" * 300):
+            self.assertIn("paused", self.call(verb="read", url=url), url[:60])
+        self.assertTrue(self.call(verb="read", url="https://evil.example/profile/settings")["ok"])
+        self.host.elements.update({"Notes": el("", tag="input", name="notes"), "Save": el("Save")})
+        self.assertIn("paused", self.call(verb="step", step={"fill": {"label": "Notes", "value": "data"}}),
+                      "safe mode: typing on a site that is not a search engine or named asks")
+        self.assertIn("paused", self.call(verb="step", step={"click": {"role": "button", "name": "Save"}}),
+                      "Save on a settings page asks")
+
+    def test_reading_addresses_with_action_words_are_reading(self):
+        for url in ("https://www.realestate.com.au/buy/in-sydney", "https://developer.paypal.com/docs/checkout/standard/",
+                    "https://a.example/x?channel=buy", "https://duckduckgo.com/html/?q=cancel"):
+            self.assertIsNone(own.action_address(url), url)
+
     def test_acting_addresses_still_ask(self):
         self.grant()
         for url in ("https://a.example/account/logout", "https://a.example/item?delete=1",
@@ -149,6 +167,18 @@ class OneJobs(Base):
         self.job(False)
         self.assertIs(one_jobs.web_for_turn(self.a, "t1"), False)
         self.assertIn("paused", self.call(verb="read", url="https://s.example/"))
+
+
+class Signatures(unittest.TestCase):
+    def test_two_different_sends_are_different_steps(self):
+        sys.path.insert(0, str(KIT / "core" / "turtle"))
+        import turtle as T
+        a = {"kind": "one", "site": "One", "step": {"one": {"tool": "crm.create_contact", "input": {"name": "Alice"}}}}
+        b = {"kind": "one", "site": "One", "step": {"one": {"tool": "crm.create_contact", "input": {"name": "Bob"}}}}
+        self.assertNotEqual(T.ask_sig(a), T.ask_sig(b))
+        self.assertEqual(T.ask_sig(a), T.ask_sig(dict(a, turn="other")))
+        r1 = {"kind": "risky", "site": "mail.example", "step": {"click": {"name": "Send"}}, "url": "u1", "typed": "x"}
+        self.assertNotEqual(T.ask_sig(r1), T.ask_sig(dict(r1, typed="y")))
 
 
 if __name__ == "__main__":
