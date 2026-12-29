@@ -557,6 +557,17 @@ def loop_units(o: Org) -> None:
     J.cancel(o.root, "one-outside", ja["id"])
     J.update(o.root, ja["id"], lambda x: J.fail(x, "model_failed", "late"))
     ok("a late writer never rewrites an ended job", J.load(o.root, ja["id"])["error"]["message"] == "Stopped in One.")
+    # a task job's progress says what its session is doing (one-core: a fixed line for 75 minutes told nothing)
+    J.LIVE = lambda _r: {"events": [{"kind": "action", "text": "Read /x/.swarms/one_jobs/0123456789abcdef.0123456789ab/"
+                                                         "context/record.json"},
+                                    {"kind": "action", "text": "Looked up Acme Ltd phone"}], "model": {"phase": "writing"}}
+    pg = J.live_progress(o.root, 2)
+    ok("progress: the session's last step in plain words, no paths",
+       pg["line"] == "Searched the web for Acme Ltd phone - now writing (part 2)" and pg["step"] == 2, pg)
+    J.LIVE = lambda _r: {"events": [{"kind": "action", "text": "Read /x/.swarms/one_jobs/0123456789abcdef.0123456789ab/"
+                                                         "context/record.json"}]}
+    ok("progress: the job's own file said plainly", J.live_progress(o.root, 1)["line"] == "Read the job's record.json")
+    J.LIVE = None
     for jj in J.all_jobs(o.root):
         shutil.rmtree(J.jdir(o.root, jj["id"]), ignore_errors=True)
 

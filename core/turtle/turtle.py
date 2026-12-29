@@ -3709,6 +3709,7 @@ def _jobsmod():
     import one_jobs
     if one_jobs.LAST_WORDS is None:
         one_jobs.LAST_WORDS = _turn_last_words
+        one_jobs.LIVE = live
     return one_jobs
 
 

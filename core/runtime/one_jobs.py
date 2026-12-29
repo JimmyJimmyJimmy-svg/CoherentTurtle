@@ -932,11 +932,9 @@ def _tick_one(root: Path, j: dict, enqueue, cur: dict | None, control, save_cont
                  "batch_id": j.get("one_card")}
             update(root, jid, lambda x: x.update(status="waiting", waiting=w))
         elif req in run_refs:
-            line = "Turtle is working on it (session %d)" % int(j.get("sessions") or 1)
+            pg = live_progress(root, int(j.get("sessions") or 1))
             update(root, jid, lambda x: x.update(status="running", waiting=None,
-                                                 started_at=x.get("started_at") or now_iso(),
-                                                 progress={"line": line, "step": int(x.get("sessions") or 1),
-                                                           "steps": 0}))
+                                                 started_at=x.get("started_at") or now_iso(), progress=pg))
         elif q.get("waiting_on") in ("continue", "model", "parts"):
             line = str(q.get("reason") or "Continuing in a new session")[:200]
             update(root, jid, lambda x: x.update(status="running", waiting=None, progress={
@@ -1045,6 +1043,33 @@ def end_from_request(root: Path, j: dict, q: dict) -> None:
 
 
 LAST_WORDS = None      # the loop sets this to its own function (turn id -> the session's last words)
+LIVE = None            # the loop sets this to its live view (turtle.live): the session's real steps for One
+
+
+def live_progress(root: Path, session: int) -> dict:
+    """What the session serving the job is doing now, in plain words for One (one-core 2026-12-29: 'Turtle is working
+    on it' for 75 minutes told the person nothing): its last action (paths of the job's own folder said plainly),
+    whether the model is reading or writing, and how many actions so far."""
+    line, n = "Turtle is working on it", 0
+    try:
+        lv = LIVE(root) if LIVE else {}
+        acts = [e for e in (lv.get("events") or []) if isinstance(e, dict) and e.get("kind") == "action"]
+        n = len(acts)
+        if acts:
+            t = str(acts[-1].get("text") or "")
+            t = re.sub(r"\S*one_jobs/[0-9a-f]{16}(\.[0-9a-f]{12})?/context/(\S+)", r"the job's \2", t)
+            t = re.sub(r"\S*one_jobs/[0-9a-f]{16}(\.[0-9a-f]{12})?/\S*", "the answer", t)
+            t = re.sub(r"^Looked up ", "Searched the web for ", t)
+            line = t[:160]
+        ph = (lv.get("model") or {}).get("phase")
+        if ph in ("reading", "writing", "thinking"):
+            line += {"reading": " - now thinking it over", "writing": " - now writing",
+                     "thinking": " - now thinking it over"}[ph]
+    except Exception:      # noqa: BLE001 -- the plain line stays
+        pass
+    if session > 1:
+        line += f" (part {session})"
+    return {"line": line[:200], "step": n, "steps": 0}
 
 
 def last_words(root: Path, q: dict) -> str:
