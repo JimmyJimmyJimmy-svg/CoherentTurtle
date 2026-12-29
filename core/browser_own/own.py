@@ -1240,7 +1240,7 @@ BROWSING_WHYS = ("Turtle asks before pressing a button it does not know is harml
                  "Turtle cannot tell what this button does", "it changes a choice on the page",
                  "this helper has read pages: typing into a page waits for your yes")
 # buttons that act for the person on a site even though no pay/send/delete word names them (independent check 5 M3)
-SOCIAL_WORDS = (r"\b(connect|follow|unfollow|like|unlike|react|rsvp|book|reserve|vote|upvote|downvote|invite|"
+ACTING_WORDS = (r"\b(connect|follow|unfollow|like|unlike|react|rsvp|book|reserve|vote|upvote|downvote|invite|"
                 r"join|subscribe|endorse|repost|retweet|share|star|enrol+|register|sign ?up|claim|redeem|donate|apply (now|for|to)|"
                 r"accept (the )?(invitation|invite|request|connection|offer|terms)|request|hire|message|reply|comment|"
                 r"publish|tweet|order|checkout|purchase|buy|pay)\b")
@@ -1253,7 +1253,7 @@ SAFE_QUERY_MAX = 200     # safe mode: data in an address on a site that is neith
 def acts_outside(el: dict) -> bool:
     """(a turn the person asked for) The element's own words say it acts for the person on the site."""
     words = " ".join(str(el.get(k) or "") for k in ("visible_text", "aria", "text", "name", "id")).lower()
-    return any(re.search(rx, words) for rx in (*RISKY_WORDS.values(), MORE_STRONG, SOCIAL_WORDS))
+    return any(re.search(rx, words) for rx in (*RISKY_WORDS.values(), MORE_STRONG, ACTING_WORDS))
 
 
 def search_site(site: str) -> bool:
