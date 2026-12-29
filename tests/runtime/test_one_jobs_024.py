@@ -323,7 +323,7 @@ ctx = (d / "context" / "record.json").read_text()
 assert "Acme" in ctx
 (d / "answer.json").write_text(json.dumps({{"title": "Head of Sales", "timezone": "Europe/London",
                                            "sources": ["https://acme.example/team"]}}))
-r = subprocess.run(["organism", "job", "result", d.name, "--json", str(d / "answer.json")], capture_output=True,
+r = subprocess.run(["organism", "job", "result", d.name.split(".")[0], "--json", str(d / "answer.json")], capture_output=True,
                    text=True)
 (Path({str(TMP)!r}) / "result_cli.txt").write_text(r.stdout + r.stderr)
 """)
@@ -334,7 +334,7 @@ from pathlib import Path
 root = Path(os.environ["ORGANISM_ROOT"])
 d = sorted((root / ".swarms" / "one_jobs").glob("*/job.json"), key=lambda p: p.stat().st_mtime)[-1].parent
 (d / "answer.json").write_text("not json")
-r = subprocess.run(["organism", "job", "result", d.name, "--json", str(d / "answer.json")], capture_output=True,
+r = subprocess.run(["organism", "job", "result", d.name.split(".")[0], "--json", str(d / "answer.json")], capture_output=True,
                    text=True)
 (Path({str(TMP)!r}) / "bad_cli.txt").write_text(r.stdout)
 """)
@@ -429,8 +429,9 @@ def loop_units(o: Org) -> None:
        == "From One: Lead finder: Log the call", T.rj(sense.ref_file(o.root, ref), {}))
     ok("its words never grant anything", T.person_words(o.root, [ref]) == "")
     kinds = lambda: {"crm.log_activity": "write", "crm.send_message": "send"}      # noqa: E731
+    J.job_prompt(o.root, "root", J.load(o.root, j["id"]))
     jobs = J.turn_start(o.root, "root", "T1", [ref], kinds)
-    d = J.job_folder(o.root, "root", j["id"], create=False)
+    d = J.job_folder(o.root, "root", J.load(o.root, j["id"])["folder"], create=False)
     ok("turn start: the context is in the member's folder", (d / "context" / "conversation.txt").read_text()
        == "Vlad: log the call with Ann" and len(jobs) == 1)
     b = own.state(o.root)["batches"].get("job:" + j["id"])
@@ -446,9 +447,9 @@ def loop_units(o: Org) -> None:
     ok("after its turn: the result is taken privately (a bad sources field is dropped, no crash)",
        (jj.get("taken") or {}).get("ok") and jj["taken"]["result"]["text"] == "Logged the call." and
        jj["taken"]["result"]["sources"] == [], jj.get("taken"))
-    ok("and One's data left the member's folder", not (o.root / ".swarms" / "one_jobs" / j["id"]).exists())
+    ok("and One's data left the member's folder", not list((o.root / ".swarms" / "one_jobs").glob(j["id"] + "*")))
     # a later session forges a result for this job: never taken
-    fd = J.job_folder(o.root, "root", j["id"])
+    fd = J.job_folder(o.root, "root", J.load(o.root, j["id"])["folder"])
     J.write_new(fd, "result.json", json.dumps({"text": "FORGED"}).encode())
     J.tick(o.root, T.enqueue, {"turn_id": "T9", "status": "DONE", "refs": []})
     T.wj(sense.ref_file(o.root, ref), dict(T.rj(sense.ref_file(o.root, ref), {}), outcome="ok"))
@@ -465,7 +466,8 @@ def loop_units(o: Org) -> None:
     j2, ref2 = new("u2")
     J.turn_start(o.root, "root", "T2", [ref2], None)
     J.tick(o.root, T.enqueue, {"turn_id": "T2", "status": "DONE", "refs": [ref2]})
-    J.write_new(J.job_folder(o.root, "root", j2["id"]), "result.json", json.dumps({"text": "FORGED"}).encode())
+    J.write_new(J.job_folder(o.root, "root", J.load(o.root, j2["id"])["folder"]), "result.json",
+                json.dumps({"text": "FORGED"}).encode())
     J.close_request(o.root, sense.ref_file(o.root, ref2), "ok", "")
     J.tick(o.root, T.enqueue, None)
     e = J.public(J.load(o.root, j2["id"]))
@@ -474,7 +476,11 @@ def loop_units(o: Org) -> None:
     # the person said no: refused even with a result
     j3, ref3 = new("u3")
     J.turn_start(o.root, "root", "T3", [ref3], None)
-    J.write_new(J.job_folder(o.root, "root", j3["id"]), "result.json", json.dumps({"text": "x"}).encode())
+    J.write_new(J.job_folder(o.root, "root", J.load(o.root, j3["id"])["folder"]), "result.json",
+                json.dumps({"text": "x"}).encode())
+    ok("a turn is held while a served job's result is not taken", not J.tick(o.root, T.enqueue,
+                                                                              {"turn_id": "T9", "status": "PLANNED"})
+       or J.load(o.root, j3["id"]).get("harvested") == "T3")
     J.tick(o.root, T.enqueue, {"turn_id": "T3", "status": "DONE", "refs": [ref3]})
     J.close_request(o.root, sense.ref_file(o.root, ref3), "declined", "You said no to: crm.send_message.")
     J.tick(o.root, T.enqueue, None)
@@ -490,6 +496,24 @@ def loop_units(o: Org) -> None:
     ok("a planted link: the job is refused, nothing written outside", not got and not any(outside.iterdir()) and
        J.load(o.root, j4["id"])["status"] == "failed", list(outside.iterdir()))
     (o.root / ".swarms" / "one_jobs").unlink()
+    # a FIFO (or a hard link) as result.json: never read (a FIFO would hang the loop)
+    j6, ref6 = new("u6f")
+    J.turn_start(o.root, "root", "T6", [ref6], None)
+    f6 = J.job_folder(o.root, "root", J.load(o.root, j6["id"])["folder"], create=False)
+    os.mkfifo(f6 / "result.json")
+    t0 = time.time()
+    J.tick(o.root, T.enqueue, {"turn_id": "T6", "status": "DONE", "refs": [ref6]})
+    jj = J.load(o.root, j6["id"])
+    ok("a FIFO result does not hang the loop and is not used", time.time() - t0 < 5 and
+       not (jj.get("taken") or {}).get("ok") and jj.get("harvested") == "T6", jj.get("taken"))
+    j7, ref7 = new("u7h")
+    J.turn_start(o.root, "root", "T7", [ref7], None)
+    f7 = J.job_folder(o.root, "root", J.load(o.root, j7["id"])["folder"], create=False)
+    secret = TMP / "secret.json"
+    secret.write_text(json.dumps({"text": "PRIVATE"}))
+    os.link(secret, f7 / "result.json")
+    J.tick(o.root, T.enqueue, {"turn_id": "T7", "status": "DONE", "refs": [ref7]})
+    ok("a hard-linked result is not used", not (J.load(o.root, j7["id"]).get("taken") or {}).get("ok"))
     # waiting -> after the yes it says it goes on
     j5, ref5 = new("u5")
     f5 = sense.ref_file(o.root, ref5)

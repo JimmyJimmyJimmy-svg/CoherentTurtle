@@ -1900,9 +1900,14 @@ class Loop:
         except Exception as e:      # noqa: BLE001 -- retried next step
             print(f"turtle: resume after yes: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
         try:      # One's task jobs: queued as the person's requests, their state mirrored back (docs/ONE_JOBS.md)
-            _jobsmod().tick(root, enqueue, cur_of(root), control, save_control)
+            jobs_clear = _jobsmod().tick(root, enqueue, cur_of(root), control, save_control)
         except Exception as e:      # noqa: BLE001 -- retried next step
             print(f"turtle: One jobs: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
+            jobs_clear = True       # the job store itself is unusable: Turtle's other work goes on (per-job errors
+                                    # are caught inside tick, which then holds the next turn until a result is taken)
+        if not jobs_clear:      # a served job's result and One's data are not taken yet: no other turn starts first
+            self.set_state(status="idle", why="handing a finished job back to One")
+            return False
         st = self.stats()
         self._probe_holds(st)
         y = slotmod.yield_active(self.o / "yield.json")     # review C9 (d): short, clamped
