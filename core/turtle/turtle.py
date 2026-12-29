@@ -3731,12 +3731,14 @@ def _jobsmod():
     return one_jobs
 
 
-def _turn_last_words(root: Path, tid) -> str:
+def _turn_last_words(root: Path, tid) -> dict:
+    """{words: the session's last words, reason: why the turn ended} for a One job's failure text."""
     for t in turns(root, 50):
         if tid and t.get("turn_id") == tid:
             lg = _log_of(root, t.get("member") or "root", sense._ts(t.get("started_at")) or 0)
-            return " ".join(str(final_text(root, lg) or "").split())[:300] if lg else ""
-    return ""
+            return {"words": " ".join(str(final_text(root, lg) or "").split())[:300] if lg else "",
+                    "reason": str(t.get("reason") or "")[:200]}
+    return {}
 
 
 def person_words(root: Path, refs: list) -> str:

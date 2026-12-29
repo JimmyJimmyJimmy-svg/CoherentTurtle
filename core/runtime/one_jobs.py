@@ -1032,7 +1032,9 @@ def end_from_request(root: Path, j: dict, q: dict) -> None:
                                                  waiting=None, progress={"line": "Done", "step": 1, "steps": 1}))
         return
     else:
-        said = last_words(root, q)
+        lw = last_words(root, q)
+        said = str(lw.get("words") or "")
+        reason = reason or str(lw.get("reason") or "")
         code = "model_failed"
         msg = (f"Turtle's session handed back a result that could not be used: {res['error']}."
                if isinstance(res, dict) and res.get("error") else
@@ -1124,13 +1126,15 @@ def watch(root: Path, tid: str, jobs: list[dict], refs: list, control=None, save
             update(root, j["id"], lambda x: x.update(progress=pg))
 
 
-def last_words(root: Path, q: dict) -> str:
+def last_words(root: Path, q: dict) -> dict:
+    """{words, reason} of the turn that served the request last (the loop's hook), or {}."""
     try:
         if LAST_WORDS:
-            return str(LAST_WORDS(root, q.get("turn_id")) or "")[:300]
+            r = LAST_WORDS(root, q.get("turn_id"))
+            return r if isinstance(r, dict) else {"words": str(r or "")[:300]}
     except Exception:      # noqa: BLE001
         pass
-    return ""
+    return {}
 
 
 def clean_sources(v) -> list[dict]:
