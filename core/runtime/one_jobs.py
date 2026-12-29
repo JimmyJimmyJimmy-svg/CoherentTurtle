@@ -152,6 +152,8 @@ def update(root: Path, jid: str, fn, force: bool = False) -> dict | None:
         return j
 
 
+_HOLDS: dict = {}       # (job, turn) -> ticks the loop waited for that turn's result to be taken
+HOLD_TRIES = 5
 _CACHE: dict = {}       # job.json path -> ((mtime_ns, size), job): every poll re-reads only what changed
 
 
@@ -577,7 +579,10 @@ class Answerer:
                     else:
                         got = True
                         self.progress(j["id"], line, step, steps)
-                        return self.post(j, messages, max_tokens, json_mode)
+                        try:
+                            return self.post(j, messages, max_tokens, json_mode)
+                        finally:
+                            self.last_tap_at = time.time()      # the turn's own next request goes first
                 else:
                     self.progress(j["id"], "Waiting for a pause in Turtle's current task", step, steps)
             finally:
@@ -867,7 +872,19 @@ def tick(root: Path, enqueue, cur: dict | None, control=None, save_control=None)
             print(f"one_jobs: job {j.get('id')}: {type(e).__name__}: {str(e)[:160]}", file=sys.stderr, flush=True)
         j2 = load(root, j["id"]) or {}
         if j2.get("turn") and j2.get("turn") != running and j2.get("harvested") != j2.get("turn"):
-            clear = False                  # a served turn's result and data not taken yet: plan no other turn now
+            k = (j2["id"], j2["turn"])     # a served turn's result and data not taken yet: plan no other turn now,
+            _HOLDS[k] = _HOLDS.get(k, 0) + 1          # but never for long: a hold a session could cause is bounded
+            if _HOLDS[k] <= HOLD_TRIES:
+                clear = False
+            else:
+                with contextlib.suppress(Exception):
+                    drop_folder(root, j2.get("member") or JOB_MEMBER, j2["id"])
+                with contextlib.suppress(Exception):
+                    update(root, j2["id"], lambda x: (x.update(harvested=x.get("turn")),
+                                                      fail(x, "model_failed", "Turtle could not take this job's "
+                                                                              "result; try again.")), force=True)
+                print(f"one_jobs: job {j2['id']}: result not taken after {HOLD_TRIES} tries; released",
+                      file=sys.stderr, flush=True)
     return clear
 
 
@@ -956,12 +973,12 @@ def harvest(root: Path, j: dict, mid: str) -> None:
         else:
             try:
                 res = {"ok": True, "result": shape_result(j, json.loads(raw))}
-            except (ValueError, TypeError, AttributeError) as e:
-                res = {"ok": False, "error": f"the result could not be used ({str(e)[:200]})"}
+            except Exception as e:      # noqa: BLE001 -- anything a session wrote (deep nesting: RecursionError)
+                res = {"ok": False, "error": f"the result could not be used ({type(e).__name__}: {str(e)[:160]})"}
     except FileNotFoundError:
         res = None
-    except (OSError, ValueError) as e:
-        res = {"ok": False, "error": f"the result could not be read ({str(e)[:120]})"}
+    except Exception as e:      # noqa: BLE001
+        res = {"ok": False, "error": f"the result could not be read ({type(e).__name__}: {str(e)[:120]})"}
     turn = j.get("turn")
     drop_folder(root, mid, j["id"])
 
@@ -1214,7 +1231,11 @@ def cli(argv: list[str]) -> int:
     if root is None:
         return say({"ok": False, "error": "not inside an organism"}, 2)
     d = None
-    for mid in (os.environ.get("ORGANISM_MEMBER") or "", JOB_MEMBER):
+    par = path.resolve().parent if path.exists() else None
+    if par and re.fullmatch(re.escape(jid) + r"\.[0-9a-f]{12}", par.name) and (par / "job.json").is_file() and \
+            par.parent.name == "one_jobs":
+        d = par                                        # the folder the prompt named (the file was written there)
+    for mid in ((os.environ.get("ORGANISM_MEMBER") or "", JOB_MEMBER) if d is None else ()):
         if not mid:
             continue
         cands = [p.parent for p in member_jobs_dir(root, mid).glob(jid + ".*/job.json")

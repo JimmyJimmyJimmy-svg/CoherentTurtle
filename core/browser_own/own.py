@@ -1301,7 +1301,8 @@ def batch_request(root: Path, member: str, turn: str, body: dict, one: dict | No
         ak = str(d["batch_active"].get(turn) or "")       # the job the loop attached to this session (a yes resumed,
         b = d["batches"].get(ak) if ak else None           # "continue"): asking again in other words is the same job
         if isinstance(b, dict) and b.get("member") == member and batch_alive(root, b) and has_room(b) and \
-                job_covers(b, spec) and (job_usable(b, g0, mixed0) or b.get("one_job")):
+                job_covers(b, spec) and (job_usable(b, g0, mixed0) or (
+                    b.get("one_job") and not refused_after(g0, job_kinds(b), float(b.get("at") or 0)))):
             # (a One job's approval: the loop attached it to this, its serving, turn only; one_jobs.attach_job_card)
             log(root, member=member, site=",".join(spec["sites"]) or "One",
                 action="batch asked again in other words: " + spec["what"][:120],

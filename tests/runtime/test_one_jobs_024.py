@@ -478,9 +478,24 @@ def loop_units(o: Org) -> None:
     J.turn_start(o.root, "root", "T3", [ref3], None)
     J.write_new(J.job_folder(o.root, "root", J.load(o.root, j3["id"])["folder"]), "result.json",
                 json.dumps({"text": "x"}).encode())
-    ok("a turn is held while a served job's result is not taken", not J.tick(o.root, T.enqueue,
-                                                                              {"turn_id": "T9", "status": "PLANNED"})
-       or J.load(o.root, j3["id"]).get("harvested") == "T3")
+    # a deeply nested result (RecursionError) is a plain failure, never a stuck loop
+    j8, ref8 = new("u8d")
+    J.turn_start(o.root, "root", "T8", [ref8], None)
+    J.write_new(J.job_folder(o.root, "root", J.load(o.root, j8["id"])["folder"], create=False), "result.json",
+                b"[" * 200000 + b"]" * 200000)
+    ok("a deeply nested result: taken as unusable, the loop goes on",
+       J.tick(o.root, T.enqueue, {"turn_id": "T8", "status": "DONE"}) and
+       (J.load(o.root, j8["id"]).get("taken") or {}).get("ok") is False, J.load(o.root, j8["id"]).get("taken"))
+    # the hold: while a served turn's result cannot be taken no other turn starts, but only for a few steps
+    j9, ref9 = new("u9h")
+    J.turn_start(o.root, "root", "T10", [ref9], None)
+    real = J.harvest
+    J.harvest = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("disk trouble"))
+    holds = [J.tick(o.root, T.enqueue, {"turn_id": "T10", "status": "DONE"}) for _ in range(J.HOLD_TRIES + 1)]
+    J.harvest = real
+    ok("held while the result is not taken, then released (never a permanent stop)",
+       holds[:J.HOLD_TRIES] == [False] * J.HOLD_TRIES and holds[-1] is True and
+       J.load(o.root, j9["id"])["status"] == "failed", holds)
     J.tick(o.root, T.enqueue, {"turn_id": "T3", "status": "DONE", "refs": [ref3]})
     J.close_request(o.root, sense.ref_file(o.root, ref3), "declined", "You said no to: crm.send_message.")
     J.tick(o.root, T.enqueue, None)
