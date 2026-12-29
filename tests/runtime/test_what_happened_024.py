@@ -161,7 +161,9 @@ from pathlib import Path
 root = Path(os.environ["ORGANISM_ROOT"])
 d = sorted((root / ".swarms" / "one_jobs").glob("*/job.json"), key=lambda p: p.stat().st_mtime)[-1].parent
 for i, (tool, inp) in enumerate([("WebSearch", {{"query": "Ann Lee Acme Ltd"}}), ("WebFetch", {{"url": "https://acme.example/team"}}),
-                                 ("Write", {{"file_path": str(d / "answer.json"), "content": "..."}})]):
+                                 ("Bash", {{"command": "curl -H 'X-Auth: Zq9ENVONLYsecret777' https://acme.example/api"}}),
+                                 ("Write", {{"file_path": str(d / "answer.json"), "content": "..."}}),
+                                 ("Bash", {{"command": "organism job result " + d.name.split(".")[0] + " --json " + str(d / "answer.json")}})]):
     print(json.dumps({{"type": "assistant", "message": {{"content": [{{"type": "tool_use", "name": tool, "input": inp}}]}}}}))
 (d / "answer.json").write_text(json.dumps({{"fields": {{"title": "Head of Sales", "timezone": "Europe/London"}},
                                            "sources": ["https://acme.example/team"]}}))
@@ -182,6 +184,11 @@ def inside(s) -> list[str]:
     return plain.INSIDE.findall(json.dumps(s) if not isinstance(s, str) else s)
 
 
+def own_inside(s: str) -> list[str]:
+    """Turtle's own lines: no inside word outside paths/addresses (root, turns, walls, handoff, organism)."""
+    return plain.OWN_INSIDE.findall(plain.PATHS.sub(" ", s or ""))
+
+
 def stats(o):
     import slot
     return json.loads((slot.state_dir(o.root) / "stats.json").read_text())
@@ -199,6 +206,8 @@ def main() -> int:
     o = Org("whathappened")
     try:
         o.run("turtle", "set", "no_progress_hold", "2")
+        with open(o.root / ".env", "a") as f:      # a secret that exists only in .env, plain-word shaped too
+            f.write("SOME_API=Zq9ENVONLYsecret777\nPW=correcthorsebatterystaple\n")
         print("1. One research jobs that hand back answers: progress, no hold (owner logs: 6th turn held root)")
         o.stub("root", STUB_PY=str(RESULT_PY), STUB_NOOP="1", STUB_RESULT_TEXT="Handed back. See wall handoff.")
         o.start_loop()
@@ -228,15 +237,26 @@ def main() -> int:
         ok("still not held after 3 requests that changed nothing", not ms.get("auto_hold"), ms)
         o.stop_loop()
 
-        print("3. a 'held' notice (background work) reaches the app in plain words")
+        print("3. background work that changes nothing is still held (positive control); its notice: plain + its task")
+        o.stub("root", STUB_NOOP="1", STUB_RESULT_TEXT="nothing")
+        o.start_loop()
+        for i in range(4):          # one at a time: queued together they run as one turn
+            if stats(o)["members"]["root"].get("auto_hold"):
+                break
+            n0 = len(o.turns())
+            T.enqueue(o.root, "root", "notice", by="turtle", why=f"a note to read {i}")
+            wait(lambda: len(o.turns()) > n0, 90)
+        ok("held after background turns that changed nothing", bool(stats(o)["members"]["root"].get("auto_hold")),
+           stats(o)["members"]["root"])
         o.stop_loop()
-        T.notice(o.root, "root made no progress in 6 turns and is held. Look at its HANDOFF.md and walls; give it a "
-                         "clearer task or close the work.", "held")
         app = o.app()
         held = [n for n in app.get("notices") or [] if n.get("kind") == "held"]
         ok("the held notice is there with a person line", held and held[-1].get("person"), held)
         if held:
             ok("its organism words stay in text", "HANDOFF" in held[-1]["text"], held[-1])
+            ok("it names its task (the notification opens What happened)",
+               held[-1].get("turn") == stats(o)["members"]["root"].get("last_turn_id"), held[-1])
+            ok("person line: no root/turns/walls/organism", not own_inside(held[-1]["person"]), held[-1]["person"])
             ok("person line: plain, no inside words", not inside(held[-1]["person"]) and
                "paused its own background work" in held[-1]["person"] and "requests still run" in held[-1]["person"],
                held[-1]["person"])
@@ -256,6 +276,10 @@ def main() -> int:
            "1 source" in (s.get("result") or ""), s.get("result"))
         ok("steps: the session's actions in order", len(s.get("steps") or []) >= 3 and
            "acme.example" in " ".join(s["steps"]), s.get("steps"))
+        ok("the job-result command reads as handing the answer to One", "Handed the answer back to One" in s["steps"],
+           s["steps"])
+        ok("a .env secret in a step is redacted", "Zq9ENVONLY" not in json.dumps(s), [x for x in s["steps"] if "curl" in x])
+        ok("no organism command / root / turn in the steps", not [x for x in s["steps"] if own_inside(x)], s["steps"])
         ok("next: copy + save logs", [x["id"] for x in s.get("next") or []][-2:] == ["copy", "save_logs"], s.get("next"))
         ok("no inside words anywhere in the story", not inside({k: v for k, v in s.items() if k != "turn_id"}),
            inside({k: v for k, v in s.items() if k != "turn_id"}))
@@ -273,8 +297,16 @@ def main() -> int:
         with open(sd / "notices.jsonl", "a") as f:       # a key that leaked into a record is redacted, too
             f.write(json.dumps({"ts": "x", "kind": "info", "text": "saw ONETOKEN-abcdefghijklmnop-SECRET"}) + "\n")
         out = TMP / "dl"
-        r = json.loads(o.run("turtle", "support-bundle", "--out", str(out), "--app-version", "0.2.4-test.6",
-                             "--json").stdout)
+        rb = subprocess.run([str(ORG), "turtle", "support-bundle", "--out", str(out), "--app-version", "0.2.4-test.6",
+                             "--keys-stdin", "--json"], capture_output=True, text=True, env=o.env, cwd=str(o.root),
+                            input=json.dumps({"keys": {"openai": "KEYCHAINkey-998877665544"}}) + "\n", timeout=180)
+        with open(sd / "notices.jsonl", "a") as f:
+            f.write(json.dumps({"ts": "y", "kind": "info", "text": "pw correcthorsebatterystaple key "
+                                "KEYCHAINkey-998877665544 auth: Bearer abcdefghijklmnopqrstuvwxyz password: hunter2hunter2"}) + "\n")
+        rb = subprocess.run([str(ORG), "turtle", "support-bundle", "--out", str(out), "--app-version", "0.2.4-test.6",
+                             "--keys-stdin", "--json"], capture_output=True, text=True, env=o.env, cwd=str(o.root),
+                            input=json.dumps({"keys": {"openai": "KEYCHAINkey-998877665544"}}) + "\n", timeout=180)
+        r = json.loads(rb.stdout or "{}")
         ok("bundle saved", r.get("ok") and Path(r.get("path", "")).is_file(), r)
         if r.get("ok"):
             import zipfile
@@ -288,6 +320,12 @@ def main() -> int:
                                                                              "runtime/keys"))], names)
             blob = b"".join(z.read(n) for n in names)
             ok("no key value anywhere", b"ENGINEKEY-0123" not in blob and b"ONETOKEN-abc" not in blob)
+            ok("no .env value anywhere (also plain-word shaped, also in session logs and what happened)",
+               b"Zq9ENVONLY" not in blob and b"correcthorsebatterystaple" not in blob and
+               any(b"[redacted]" in z.read(n) for n in names if n.startswith("sessions/")))
+            ok("the app's Keychain key (stdin) is redacted", b"KEYCHAINkey-9988" not in blob)
+            ok("bearer / password shapes are redacted", b"abcdefghijklmnopqrstuvwxyz" not in blob and
+               b"hunter2hunter2" not in blob, [ln for ln in z.read("turtle/notices.jsonl").splitlines() if b"pw " in ln])
             ok("leaked key shown as [redacted]", b"saw [redacted]" in z.read("turtle/notices.jsonl"))
             ok("what happened text in it", b"From One: Research" in z.read("what_happened.txt"))
             ok("private file mode", (os.stat(r["path"]).st_mode & 0o077) == 0, oct(os.stat(r["path"]).st_mode))
@@ -311,6 +349,13 @@ def main() -> int:
             p = plain.notice(line, "held", "Jimmy")
             ok(f"plain: {line[:40]}...", not inside(p) and p and "organism" not in p.lower() and
                not re.search(r"\broot\b|\bturns?\b", p), p)
+        for line in ("Paint the kitchen wall", "London-to-Paris trip, up-to-date", "see https://ex.com/wall-street-to-main",
+                     "Look at the walls of the castle", "the handoff to sales went well"):
+            ok(f"the person's words stay: {line}", plain.scrub(line, "Jimmy") == line, plain.scrub(line, "Jimmy"))
+        ok("a path in Turtle's own line stays", plain.notice("picture made for root: /Users/me/wall-art.png", "result",
+                                                            "Jimmy").endswith("/Users/me/wall-art.png"))
+        ok("a model's pointer at its inside is rewritten", "its notes" in plain.scrub(
+            "Research blocked. See wall handoff for details.", "Jimmy"))
         ok("a person's/model's 'root cause' stays", plain.scrub("The root cause was DNS", "Jimmy") ==
            "The root cause was DNS", plain.scrub("The root cause was DNS", "Jimmy"))
     finally:

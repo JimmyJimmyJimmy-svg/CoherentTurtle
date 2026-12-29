@@ -1184,9 +1184,11 @@ def handed_back(root: Path, mid: str, refs: list) -> int:
         try:
             d = job_folder(root, mid, str(j["folder"]), create=False)
             st = os.lstat(d / "result.json")
-            if stat.S_ISREG(st.st_mode) and st.st_size > 0:
+            # only a result harvest() will take (plain file, one link, not too large, One's shape)
+            if stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and 0 < st.st_size <= RESULT_MAX + 100_000:
+                shape_result(j, json.loads((d / "result.json").read_text()))
                 n += 1
-        except OSError:
+        except (OSError, ValueError, RecursionError):
             continue
     return n
 

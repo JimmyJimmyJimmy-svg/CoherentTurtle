@@ -31,7 +31,7 @@ FILE_MAX = 3_000_000           # bytes kept per file (its end)
 ZIP_MAX = 60_000_000
 
 
-def _secret_values(state: Path, root: Path) -> list[str]:
+def _secret_values(state: Path, root: Path, extra: list[str] | None = None) -> list[str]:
     vals: set[str] = set()
 
     def walk(v):
@@ -62,25 +62,45 @@ def _secret_values(state: Path, root: Path) -> list[str]:
         except ValueError:
             for tok in re.findall(r"[A-Za-z0-9_\-+/=.]{12,}", raw):
                 vals.add(tok)
-    try:
+    # a token taken from a key file that is a plain word or path piece would blank whole logs: those are skipped
+    vals = {v for v in vals if not re.fullmatch(r"[a-z]+|\d+|[a-z_./-]+", v)}
+    try:      # every value of the organism's .env is a secret, whatever it looks like (independent check #2)
         import organism_secrets
-        vals.update(v for v in organism_secrets.values(root) if isinstance(v, str) and len(v) >= 8)
-    except Exception:      # noqa: BLE001 -- the .env values are also redacted below when readable
+        vals.update(v for v in organism_secrets.values(root) if isinstance(v, str) and len(v) >= 6)
+    except Exception:      # noqa: BLE001
         pass
-    # never redact ordinary words (a value that is a plain word or path piece would blank whole logs)
-    return sorted((v for v in vals if not re.fullmatch(r"[a-z]+|\d+|[a-z_./-]+", v)), key=len, reverse=True)
+    vals.update(v for v in (extra or []) if isinstance(v, str) and len(v) >= 6)
+    return sorted(vals, key=len, reverse=True)
 
 
 def _tail(p: Path, n: int = FILE_MAX) -> bytes | None:
+    """The file's end; never through a link (opened with O_NOFOLLOW, then checked to be a plain file)."""
+    import stat
     try:
-        if p.is_symlink() or not p.is_file():
-            return None
-        size = p.stat().st_size
-        with open(p, "rb") as fh:
-            fh.seek(max(0, size - n))
-            return fh.read(n)
+        fd = os.open(p, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
     except OSError:
         return None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            return None
+        os.lseek(fd, max(0, st.st_size - n), 0)
+        out = b""
+        while len(out) < n:
+            b = os.read(fd, min(1 << 20, n - len(out)))
+            if not b:
+                break
+            out += b
+        return out
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+
+
+def secrets_token() -> str:
+    import secrets
+    return secrets.token_hex(6)
 
 
 def _clean(data: bytes, secrets: list[str]) -> bytes:
@@ -88,16 +108,21 @@ def _clean(data: bytes, secrets: list[str]) -> bytes:
     for v in secrets:
         if v in t:
             t = t.replace(v, "[redacted]")
-    # bearer tokens and key-shaped words whatever their source
-    t = re.sub(r"(?i)(bearer\s+|api[_-]?key[\"'=:\s]+|token[\"'=:\s]+)[A-Za-z0-9_\-+/=.]{16,}", r"\1[redacted]", t)
+    # key-shaped words whatever their source: bearer/key/token/password/secret assignments and provider key formats
+    t = re.sub(r"(?i)(bearer\s+|(?:api[_-]?key|token|secret|passw(?:or)?d|pwd|auth(?:orization)?)[\"']?\s*[=:]\s*[\"']?)"
+               r"(?:bearer\s+)?[^\s\"',;]{6,}", r"\1[redacted]", t)
+    t = re.sub(r"\b(?:sk-(?:ant-|proj-)?[A-Za-z0-9_-]{16,}|AIza[0-9A-Za-z_-]{30,}|gh[pousr]_[A-Za-z0-9]{30,}|"
+               r"xox[abposr]-[A-Za-z0-9-]{10,}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})", "[redacted]", t)
     return t.encode()
 
 
 def bundle(root: Path, state: Path, out_dir: Path, stories: list[dict] | None = None,
-           extra_logs: list[Path] | None = None, app_version: str | None = None) -> dict:
-    """Write the zip; {ok, path, files, bytes} or {ok: False, error}."""
+           extra_logs: list[Path] | None = None, app_version: str | None = None,
+           redact: list[str] | None = None) -> dict:
+    """Write the zip; {ok, path, files, bytes} or {ok: False, error}. redact: more secret values (the app's Keychain
+    keys, given on stdin), replaced like the rest."""
     root, state, out_dir = Path(root), Path(state), Path(out_dir)
-    secrets = _secret_values(state, root)
+    secrets = _secret_values(state, root, redact)
     picked: list[tuple[str, Path]] = []
     for n in STATE_FILES:
         picked.append(("turtle/" + n, state / n))
@@ -131,31 +156,37 @@ def bundle(root: Path, state: Path, out_dir: Path, stories: list[dict] | None = 
         i += 1
         dest = out_dir / f"Coherent-Turtle-logs-{stamp}-{i}.zip"
     total, count = 0, 0
-    tmp = dest.with_name("." + dest.name + ".part")
+    tmp = dest.with_name("." + dest.name + "." + secrets_token() + ".part")
     try:
-        with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
+        # created new, private, never through a link planted at its name (independent check #11)
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        with os.fdopen(fd, "wb") as fh, zipfile.ZipFile(fh, "w", zipfile.ZIP_DEFLATED) as z:
             readme = ["Coherent Turtle logs for support", f"made {time.strftime('%Y-%m-%d %H:%M:%S %z')}",
                       f"app {app_version or '?'}",
-                      "Keys and tokens are not in this file; values found in them are shown as [redacted].",
-                      "Your recent tasks' text and the pages they read can be in the session logs."]
+                      "Key files are not in this file. Keys Turtle knows (its own keys and tokens, the keys in your",
+                      "Keychain that Turtle uses, the organism's .env) and anything shaped like a key or password are",
+                      "shown as [redacted]. Your recent tasks' text and the pages they read can be in the session",
+                      "logs: look before you send it."]
             z.writestr("README.txt", "\n".join(readme) + "\n")
             if stories:
-                z.writestr("what_happened.txt", "\n\n".join(str(s.get("text") or "") for s in stories if s.get("ok")))
+                z.writestr("what_happened.txt", _clean("\n\n".join(str(s.get("text") or "") for s in stories
+                                                                 if s.get("ok")).encode(), secrets))
             for name, p in picked:
                 data = _tail(p)
                 if data is None:
                     continue
                 data = _clean(data, secrets)
                 if total + len(data) > ZIP_MAX:
-                    break
+                    data = data[-max(0, ZIP_MAX - total):]       # the end of the rest, never dropped silently
+                    if not data:
+                        continue
                 z.writestr(name, data)
                 total += len(data)
                 count += 1
-        os.chmod(tmp, 0o600)
         os.replace(tmp, dest)
     except OSError as e:
         try:
-            tmp.unlink()
+            os.unlink(tmp)
         except OSError:
             pass
         return {"ok": False, "error": f"the logs could not be saved ({e.strerror or e})"}

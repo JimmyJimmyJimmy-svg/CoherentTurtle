@@ -13,6 +13,7 @@ extension AppModel {
     func showStory(_ turnId: String) {
         guard !turnId.isEmpty else { windows.showPanel(); return }
         storyNote = nil
+        story = nil                  // the same task again shows its newest account (independent check #12)
         windows.showPanel()
         Task { @MainActor in
             let r = await toolkit.run(StoryCommands.story(turnId), timeout: 60)
@@ -33,7 +34,9 @@ extension AppModel {
         storyBusy = true
         storyNote = StoryWords.saving
         Task { @MainActor in
-            let r = await toolkit.run(StoryCommands.supportBundle(appVersion: Mesh.appVersion), timeout: 300)
+            let keys = KeyStore.input(RouterModel.allProviders)      // redacted in the zip, never written there
+            let r = await toolkit.run(StoryCommands.supportBundle(appVersion: Mesh.appVersion), timeout: 300,
+                                      input: keys)
             let (path, err) = StoryCommands.bundleResult(r.out)
             self.storyBusy = false
             if let p = path {

@@ -3410,7 +3410,8 @@ class Loop:
         if not broke and len(fails) >= int(cfg["breaker_failures"]) and len(set(fails)) >= 2:
             ctl["parked_reason"] = f"{len(fails)} sessions in a row ended with an error; paused so nothing more is spent"
             save_control(root, ctl)
-            notice(root, ctl["parked_reason"] + ". Look at the last sessions, then resume.", "breaker")
+            notice(root, ctl["parked_reason"] + ". Look at the last sessions, then resume.", "breaker",
+                   turn=rec.get("turn_id"))
         if "wind_down" in (rec.get("kinds") or []) or (rec.get("phase") == "WIND_DOWN" and mid == "root"):
             ctl["latch"] = {"cap": cfg.get("spend_cap_usd"), "end_date": cfg.get("end_date"),
                             "period_start": _period_start(cfg), "at": oc.utc_now()}
@@ -3493,7 +3494,7 @@ class Loop:
             st["circle"] = []
             self._tell(m, f"{m} ran 8 turns in a row that only passed work on and changed nothing itself; it is held. "
                           "Look at what it is doing and give it a clearer task or close the work.")
-            notice(self.root, f"{m} is held: 8 turns in a row without changing any work", "held")
+            notice(self.root, f"{m} is held: 8 turns in a row without changing any work", "held", turn=rec.get("turn_id"))
             return
         if len(ms) < 2:
             return
@@ -3506,7 +3507,7 @@ class Loop:
                 "exchange and decide what each should do.")
         if "root" not in ms:
             enqueue(self.root, "root", "notice", why=text, by="turtle")
-        notice(self.root, text, "held")
+        notice(self.root, text, "held", turn=rec.get("turn_id"))
 
 
 MODEL_SERVERS = {"llama-server", "llama-cpp-server", "ollama", "vllm", "sglang"}
@@ -4967,6 +4968,23 @@ def _job_words(j: dict) -> tuple[str, str | None]:
     return (msg or f"One's job ended ({st})."), line
 
 
+def _turn_log(root: Path, rec: dict) -> str | None:
+    """The session log of a finished turn when usage.jsonl no longer names it: that member's log last written between
+    the turn's start and shortly after its end (never a later task's log; independent check #6)."""
+    t0, t1 = sense._ts(rec.get("started_at")), sense._ts(rec.get("ended_at"))
+    if not t0 or not t1:
+        return None
+    best = None
+    try:
+        for p in (root / "logs").glob(f"{rec.get('member') or 'root'}-*.jsonl"):
+            m = p.stat().st_mtime
+            if t0 - 2 <= m <= t1 + 60 and (best is None or abs(m - t1) < abs(best[0] - t1)):
+                best = (m, p)
+    except OSError:
+        return None
+    return str(best[1]) if best else None
+
+
 def story(root: Path, tid: str) -> dict:
     """What happened in one finished task, for the person (owner bug 2026-12-29 test.5): what it was asked, what it did
     (its steps), where it stopped, why, and what they can do next. Plain words only (plain.py); a 'text' rendering
@@ -4983,9 +5001,11 @@ def story(root: Path, tid: str) -> dict:
     detail = str(jobs[0].get("instruction") or "")[:400] if jobs else None
     u = _usage_for(root, tid) or {}
     lg = u.get("log") if isinstance(u.get("log"), str) else None
-    lpath = str(root / lg) if lg else _log_of(root, rec.get("member") or "root", sense._ts(rec.get("started_at")) or 0)
+    lpath = str(root / lg) if lg else _turn_log(root, rec)
     events = _events_of(root, lpath)[0] if lpath else []
-    steps = [plain.scrub(e["text"], name) for e in events if e.get("kind") != "said" and e.get("text")]
+    import organism_secrets
+    steps = [plain.step(organism_secrets.redact(root, e["text"]), name) for e in events
+             if e.get("kind") != "said" and e.get("text")]
     more = max(0, len(steps) - STORY_STEPS)
     steps = steps[-STORY_STEPS:]
     said = final_text(root, lg) if lg else None
@@ -4996,13 +5016,15 @@ def story(root: Path, tid: str) -> dict:
             str(row.get("outcome")), "Did not finish")
     why = row.get("reason") or rec.get("reason") or (None if ok else _old_reason(rec))
     result_line = None
-    if jobs:
+    if jobs and jobs[0].get("turn") == tid:          # the job's state belongs to the session that served it last
         jw, result_line = _job_words(jobs[0])
         if jobs[0].get("status") == "done":
             ended, ok = "Finished", True
             why = jw
         else:
             why = jw if not why else why
+    elif jobs:
+        why = why or "One's job ran again in a later session; this one did not finish it."
     where = steps[-1] if steps and not ok else None
     if not why and not ok:
         why = "It ended without saying why."
@@ -5024,7 +5046,7 @@ def story(root: Path, tid: str) -> dict:
         h = mdir / ".swarms" / "HANDOFF.md"
         if h.is_file() and not h.is_symlink() and h.stat().st_mtime >= (sense._ts(rec.get("started_at")) or 0) - 5:
             import organism_secrets
-            notes = plain.scrub(organism_secrets.redact(root, h.read_text(errors="replace")[-3000:]), name)
+            notes = plain.scrub(organism_secrets.redact(root, h.read_text(errors="replace")[-3000:]), name) or None
     except (Exception, SystemExit):      # noqa: BLE001 -- the notes are optional
         notes = None
     st = {"ok": True, "turn_id": tid, "asked": plain.scrub(asked, name), "detail": detail,
@@ -5032,7 +5054,8 @@ def story(root: Path, tid: str) -> dict:
           "minutes": round(float(rec.get("seconds") or 0) / 60, 1), "ended": ended, "good": ok,
           "why": plain.scrub(why, name) if why else None, "where": where, "steps": steps, "more_steps": more,
           "result": plain.scrub(result_line, name) if result_line else None,
-          "said": plain.scrub(said, name)[:1500] if said else None, "notes": notes, "next": nxt}
+          "said": plain.scrub(organism_secrets.redact(root, said), name)[:1500] if said else None, "notes": notes,
+          "next": nxt}
     lines = [f"Task: {st['asked']}", f"How it ended: {ended}" + (f" ({st['minutes']} min)" if st["minutes"] else "")]
     if st["why"]:
         lines.append("Why: " + st["why"])
@@ -6075,17 +6098,24 @@ def main(argv: list[str]) -> int:
             dest = Path(a[a.index("--out") + 1]).expanduser() if "--out" in a else support.default_out()
             ver = a[a.index("--app-version") + 1] if "--app-version" in a else None
         except IndexError:
-            oc.die("turtle support-bundle [--out <folder>] [--app-version <v>] [--json]", 2)
-        tids = [t.get("turn_id") for t in turns(root, 12)][-5:]
+            oc.die("turtle support-bundle [--out <folder>] [--app-version <v>] [--keys-stdin] [--json]", 2)
+        tids = [t.get("turn_id") for t in turns(root, 30)][-12:]
         stories = []
         for t_ in reversed(tids):
             try:
                 stories.append(story(root, t_))
             except Exception as e:      # noqa: BLE001 -- the bundle still goes out
                 stories.append({"ok": True, "text": f"(task {t_}: could not be described: {type(e).__name__})"})
+        extra = []
+        if "--keys-stdin" in a:     # the app's Keychain keys: redacted like the rest (never written anywhere)
+            try:
+                ks = json.loads(sys.stdin.readline() or "{}").get("keys") or {}
+                extra = [str(v) for v in ks.values() if isinstance(v, str)]
+            except (ValueError, AttributeError):
+                extra = []
         oclog = support.opencode_log()
         r = support.bundle(root, sdir(root), dest, stories=stories, extra_logs=[oclog] if oclog else [],
-                           app_version=ver)
+                           app_version=ver, redact=extra)
         print(json.dumps(r) if "--json" in a else (r.get("path") or r.get("error")))
         return 0 if r.get("ok") else 1
     if cmd == "results":

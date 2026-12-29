@@ -105,8 +105,9 @@ public enum StoryWords {
 /// The command lines the app runs for the story and the support bundle.
 public enum StoryCommands {
     public static func story(_ turnId: String) -> [String] { ["turtle", "story", turnId, "--json"] }
+    /// the app sends its Keychain keys on stdin (KeyStore.input) so they are redacted in the zip too
     public static func supportBundle(appVersion: String) -> [String] {
-        ["turtle", "support-bundle", "--json", "--app-version", appVersion]
+        ["turtle", "support-bundle", "--json", "--keys-stdin", "--app-version", appVersion]
     }
     /// {ok, path} or {ok: false, error} from support-bundle
     public static func bundleResult(_ out: String) -> (path: String?, error: String?) {
