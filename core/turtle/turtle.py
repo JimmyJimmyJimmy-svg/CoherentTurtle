@@ -729,6 +729,15 @@ def build_task(root: Path, c: dict, cfg: dict, stats: dict, limits: dict) -> str
             or os.environ.get("ORGANISM_ONE_ANY_OS") == "1") and c.get("billing") == "local"
     except Exception:      # noqa: BLE001
         one_on = False
+    try:                  # a turn serving only One jobs that need nothing in One: no One (its web stays on)
+        jm = _jobsmod()
+        own_refs = [r for r in c["refs"] if isinstance(r, str) and r.startswith(sense.OWNER_REF)]
+        if one_on and own_refs and len(own_refs) == len(c["refs"]) and \
+                all(rj(sense.ref_file(root, r), {}).get("one_job") for r in own_refs) and \
+                not jm.needs_one(jm.turn_jobs(root, own_refs)):
+            one_on = False
+    except Exception:      # noqa: BLE001
+        pass
     if one_on:
         parts.append("You can work in the person's One (CRM, marketing, chat, operations) as their teammate 'Turtle': "
                      "`organism one tools` lists the tools with their kind (`organism one tools <tool-id>` shows its input "
@@ -817,6 +826,15 @@ def build_task(root: Path, c: dict, cfg: dict, stats: dict, limits: dict) -> str
             q = sense.as_trusted(rj(sense.ref_file(root, r), {}), r.startswith(sense.OWNER_REF))
             if q.get("kind") == "again" and q.get("resume_after_yes"):
                 continue       # said above from the private record (the request file itself is writable by a task)
+            if q.get("one_job") and r.startswith(sense.OWNER_REF):      # a job from One (docs/ONE_JOBS.md)
+                try:
+                    jm = _jobsmod()
+                    j = jm.load(root, str(q["one_job"]))
+                    if j and j.get("kind") == "task":
+                        parts.append(jm.job_prompt(root, c["member"], j))
+                        continue
+                except Exception:      # noqa: BLE001
+                    pass
             if q.get("task"):
                 parts.append(f"Queued task (from {q.get('by', 'unknown')}):\n{q['task']}")
             elif q.get("kind") == "again":
@@ -1881,6 +1899,10 @@ class Loop:
             resume_after_yes(root)
         except Exception as e:      # noqa: BLE001 -- retried next step
             print(f"turtle: resume after yes: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
+        try:      # One's task jobs: queued as the person's requests, their state mirrored back (docs/ONE_JOBS.md)
+            _jobsmod().tick(root, enqueue, cur_of(root), control, save_control)
+        except Exception as e:      # noqa: BLE001 -- retried next step
+            print(f"turtle: One jobs: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
         st = self.stats()
         self._probe_holds(st)
         y = slotmod.yield_active(self.o / "yield.json")     # review C9 (d): short, clamped
@@ -2338,6 +2360,7 @@ class Loop:
             cur["status"] = "ABANDONED"
             save_cur(self.root, cur)
             return
+        self.one_jobs = []
         try:      # the person's own words for this member are its grant; approvals they gave attach to this turn
             words = person_words(root, c.get("refs") or [])
             shas, others = grant_refs(root, c.get("refs") or [])
@@ -2355,6 +2378,14 @@ class Loop:
                     if "recover" in (c.get("kinds") or []) else ""
                 _ownmod().activate_grant(root, mid, tid, shas, others, rec_from)
             resumed_for(root, mid, tid)
+            one_kinds = None
+            if self.one and self.one.has_key():
+                def one_kinds():
+                    sys.path.insert(0, str(KIT / "core" / "one"))
+                    import one as onemod_
+                    ws = str(onemod_.state(root).get("workspace") or "")
+                    return {k: t["kind"] for k, t in self.one.tools(ws, refresh=True).items()}
+            self.one_jobs = _jobsmod().turn_start(root, mid, tid, c.get("refs") or [], one_kinds)
             if go_on:      # an approved job with room left goes on in this session
                 continue_batches(root, mid, tid, mixed=others or bool(shas))
         except Exception as e:      # noqa: BLE001 -- without them the session asks, as before
@@ -2404,6 +2435,12 @@ class Loop:
         # Turtle x One: a turn that may act in the person's One is network-locked the same way (what it reads in the
         # CRM can never leave through curl or web tools in the same turn; review T1 #5), so the same models qualify
         one_turn = False
+        # A turn that serves only One jobs that need nothing in One gets no One key, so it is not network-locked and
+        # its web tools work (Research: needs.web, needs.one none); a job that reads or changes One gets One, no web
+        jobs_only = bool(getattr(self, "one_jobs", None)) and all(
+            rj(sense.ref_file(root, r), {}).get("one_job") for r in c.get("refs") or []
+            if isinstance(r, str) and r.startswith(sense.OWNER_REF)) and not any(
+            isinstance(r, str) and not r.startswith(sense.OWNER_REF) for r in c.get("refs") or [])
         # Only turns on the local model (what they read in the person's CRM never goes to a model company; a cloud
         # model needs its own consent, owner decision)
         if self.one and (str(cfg.get("sandbox", "on")) != "off" or os.environ.get("ORGANISM_ONE_ANY_OS") == "1") \
@@ -2412,7 +2449,8 @@ class Loop:
                 sys.path.insert(0, str(KIT / "core" / "one"))
                 import one as onemod
                 ost = onemod.state(root)
-                one_turn = bool(ost.get("paired") and ost.get("on") and self.one.has_key())
+                one_turn = bool(ost.get("paired") and ost.get("on") and self.one.has_key()) and not (
+                    jobs_only and not _jobsmod().needs_one(self.one_jobs))
             except Exception:      # noqa: BLE001 -- One is optional; the turn runs without it
                 one_turn = False
         net_locked = bool(why_t) or browser_turn or one_turn
@@ -3655,11 +3693,29 @@ def _ownmod():
     return own
 
 
+def _jobsmod():
+    sys.path.insert(0, str(KIT / "core" / "runtime"))
+    import one_jobs
+    if one_jobs.LAST_WORDS is None:
+        one_jobs.LAST_WORDS = _turn_last_words
+    return one_jobs
+
+
+def _turn_last_words(root: Path, tid) -> str:
+    for t in turns(root, 50):
+        if tid and t.get("turn_id") == tid:
+            lg = _log_of(root, t.get("member") or "root", sense._ts(t.get("started_at")) or 0)
+            return " ".join(str(final_text(root, lg) or "").split())[:300] if lg else ""
+    return ""
+
+
 def person_words(root: Path, refs: list) -> str:
     """The person's own words among a turn's refs (their private queue only: the task box, their loops)."""
     out = []
     for r in refs or []:
         if isinstance(r, str) and r.startswith(sense.OWNER_REF):
+            if rj(sense.ref_file(root, r), {}).get("one_job"):
+                continue       # a One job's grant is exactly what the click in One approved (one_jobs.turn_start)
             w = _request_words(root, Path(r).stem)
             if w:
                 out.append(w)

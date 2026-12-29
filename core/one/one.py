@@ -620,6 +620,10 @@ class Broker:
                 own.resume_used(self.root, turn, "batch")
         hdr = {"x-turtle-safe-mode": "1"} if tainted else {}
         src = key or ("turn:" + turn)
+        if key:            # a One job's card: One holds it under the job's own key (docs/ONE_JOBS.md, card per job)
+            jb = own.state(self.root)["batches"].get(key)
+            if isinstance(jb, dict) and jb.get("one_job") and jb.get("source_ref"):
+                src = str(jb["source_ref"])
         st_code, out = call_one("POST", f"/api/core/tools/{urllib.parse.quote(ws, safe='')}/"
                                 f"{urllib.parse.quote(tool, safe='')}", self._key,
                                 {"input": inp, "sourceRef": src[:200]}, headers=hdr)

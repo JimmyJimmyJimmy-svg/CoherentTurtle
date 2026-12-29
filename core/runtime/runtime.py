@@ -70,6 +70,7 @@ RATES = {                          # CONVENTIONAL: (calls, per period) per app
     "text": (30, MINUTE),
     "images": (20, HOUR),
     "web": (20, MINUTE),
+    "jobs": (120, MINUTE),
 }
 IMAGE_WAIT_MIN = 30.0
 MAX_APPS = 50                      # CONVENTIONAL: each app holds one local port
@@ -1290,7 +1291,9 @@ def make_handler(rt: Runtime, aid: str):
                     return self.err(401, "open this app from Turtle (its address), not from a file or another page")
                 if path == "/_turtle/v1/status":
                     return self.js(200, {"app": aid, "name": row.get("name"), "uses": use_status(rt.root, row),
-                                         **model_limits(rt.root)})
+                                         **model_limits(rt.root), **({"jobs": 1} if row.get("outside") else {})})
+                if row.get("outside") and (path == "/_turtle/v1/jobs" or path.startswith("/_turtle/v1/jobs/")):
+                    return self.jobs_get(row, path)
                 m = re.fullmatch(r"/_turtle/v1/images/([0-9a-f]{16})", path)
                 if m:
                     j = rt.jobs.get(m.group(1))
@@ -1392,6 +1395,8 @@ def make_handler(rt: Runtime, aid: str):
                 self.close_connection = True
                 return self.err(401, "open this app from Turtle (its address), not from a file or another page")
             path = urllib.parse.urlsplit(self.path).path
+            if row.get("outside") and (path == "/_turtle/v1/jobs" or path.startswith("/_turtle/v1/jobs/")):
+                return self.jobs_post(row, path)
             use = {"/_turtle/v1/chat": "text", "/_turtle/v1/images": "images", "/_turtle/v1/web/read": "web"}.get(path)
             if row.get("outside"):         # an outside app: text only, also at the OpenAI path its server calls
                 use = "text" if path in ("/_turtle/v1/chat", "/v1/chat/completions") else None
@@ -1424,6 +1429,72 @@ def make_handler(rt: Runtime, aid: str):
             if use == "web":
                 return self.web(row, b, t0)
             return self.chat(row, b, t0)
+
+        # -- One's jobs (docs/ONE_JOBS.md v0.2): the paired outside app hands Turtle its AI features
+        def jobs_ok(self, row: dict) -> str | None:
+            g = (row.get("granted") or {})
+            if row.get("revoked") or not g.get("text"):
+                return "the person turned Turtle's model off for One"
+            return None
+
+        def job_err(self, e) -> None:
+            self.js(e.http, {"error": {"code": e.code, "message": e.message}})
+
+        def jobs_get(self, row: dict, path: str):
+            import one_jobs
+            if path == "/_turtle/v1/jobs":
+                q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+                since, feat = (q.get("since") or [""])[0], (q.get("feature") or [""])[0]
+                out = [one_jobs.public(j) for j in one_jobs.all_jobs(rt.root) if j.get("app") == aid
+                       and (not since or str(j.get("queued_at") or "") >= since)
+                       and (not feat or j.get("feature") == feat)]
+                return self.js(200, {"jobs": out[-200:]})
+            m = re.fullmatch(r"/_turtle/v1/jobs/([0-9a-f]{16})", path)
+            j = one_jobs.load(rt.root, m.group(1)) if m else None
+            if not j or j.get("app") != aid:
+                return self.js(404, {"error": {"code": "not_found", "message": "Turtle does not know this job (was "
+                                                                              "Turtle restarted, or is it older than "
+                                                                              "7 days?)"}})
+            return self.js(200, one_jobs.public(j))
+
+        def jobs_post(self, row: dict, path: str):
+            import one_jobs
+            m = re.fullmatch(r"/_turtle/v1/jobs/([0-9a-f]{16})/cancel", path)
+            if m:
+                j = one_jobs.cancel(rt.root, aid, m.group(1))
+                if not j:
+                    return self.js(404, {"error": {"code": "not_found", "message": "Turtle does not know this job"}})
+                return self.js(200, one_jobs.public(j))
+            if path != "/_turtle/v1/jobs":
+                return self.err(404, "no such Turtle call")
+            why = self.jobs_ok(row)
+            if why:
+                return self.js(403, {"error": {"code": "not_connected", "message": why}})
+            if not rt.limits.allow(aid, "jobs"):
+                return self.js(429, {"error": {"code": "busy", "message": "too many jobs at once; wait a little"}},
+                               {"Retry-After": "20"})
+            try:
+                if self.headers.get("Transfer-Encoding"):
+                    raise ValueError("send the body with a Content-Length")
+                n = int(self.headers.get("Content-Length") or 0)
+                if n < 0 or n > one_jobs.MAX_BODY:
+                    self.close_connection = True
+                    return self.js(413, {"error": {"code": "too_large", "message": "the job is too large (24 MB at "
+                                                                                   "most, pictures included)"}})
+                b = json.loads(self.rfile.read(n) or b"{}")
+                if not isinstance(b, dict):
+                    raise ValueError("the body must be a JSON object")
+            except (ValueError, json.JSONDecodeError) as e:
+                self.close_connection = True
+                return self.js(400, {"error": {"code": "refused", "message": str(e)[:200]}})
+            self.touch()
+            try:
+                j, created = one_jobs.submit(rt.root, aid, b)
+            except one_jobs.JobError as e:
+                return self.job_err(e)
+            if created and j.get("kind") == "task":
+                one_jobs.kick_loop(rt.root)          # the loop queues it as the person's request
+            return self.js(202, {"id": j["id"], "status": j["status"], "position": one_jobs.position(rt.root, j)})
 
         def touch(self):
             now = time.time()
@@ -1705,6 +1776,8 @@ def serve(root: Path) -> int:
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
     threading.Thread(target=rt.image_worker, daemon=True, name="pictures").start()
+    import one_jobs                     # One's answer jobs (docs/ONE_JOBS.md)
+    threading.Thread(target=one_jobs.Answerer(rt).loop, daemon=True, name="one-jobs").start()
     print(f"runtime: serving apps for {root} (pid {os.getpid()})", flush=True)
     last = 0.0
     while not rt.stop.is_set():

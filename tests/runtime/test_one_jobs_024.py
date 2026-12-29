@@ -1,0 +1,421 @@
+#!/usr/bin/env python3
+"""One for Mac's AI features as Turtle jobs (docs/ONE_JOBS.md v0.2; owner 2026-12-29: "all the AI features need to be
+rebuilt to use Turtle's engine ... including AI teammates").
+
+  1. routes: status says jobs: 1; POST/GET/list/cancel only for the paired One with its code and X-Turtle; the same
+     idempotency key gives the same job; limits (too_large, 50 queued, answer jobs have no tools).
+  2. answer jobs (stub model): fits -> one call without thinking; long -> notes per piece, every call within ~60% of
+     the context, then the answer; JSON shaped to One's schema, one repair try, else model_failed; images unsupported.
+  3. task jobs (a real turtle loop, stub sessions): queued as the person's request ("From One: ..."), the session gets
+     the job's files and the exact `organism job result` command, its checked result reaches the job (done); a session
+     that hands back nothing fails the job with plain words; Stop in One before it runs closes the request; a job that
+     needs nothing in One gets no One paragraph (its web stays on).
+Hermetic: temp organism + state, stub model on loopback, stub agent CLIs. KEEP_TMP=1 keeps the folder.
+"""
+from __future__ import annotations
+
+import http.client
+import http.server
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+KIT = Path(__file__).resolve().parents[2]
+sys.path[:0] = [str(KIT / "core" / "runtime"), str(KIT / "core" / "turtle"), str(KIT / "lib"),
+                str(KIT / "core" / "registry"), str(KIT / "core" / "pillars"), str(KIT / "core" / "model"),
+                str(KIT / "core" / "browser_own"), str(KIT / "core" / "one")]
+ORG = KIT / "bin" / "organism"
+STUBS = KIT / "tests" / "runtime" / "stub_bin"
+TMP = Path(tempfile.mkdtemp(prefix="seedling-onejobs-test.")).resolve()
+os.environ["XDG_STATE_HOME"] = str(TMP / "state")
+os.environ["ORGANISM_MACHINE_DIR"] = str(TMP / "machine")
+os.environ["SEEDLING_DATA_HOME"] = str(TMP / "data")
+BASE_ENV = {k: v for k, v in os.environ.items() if not k.startswith(("ORGANISM_", "STUB_", "TURTLE_"))
+            and k not in ("WATERING_DOMAIN", "ANTHROPIC_API_KEY", "CLAUDE_BIN", "CODEX_BIN", "GEMINI_API_KEY",
+                          "NOTIFY_SOCKET")}
+BASE_ENV["PATH"] = f"{STUBS}:{KIT / 'bin'}:{os.environ['PATH']}"
+BASE_ENV.update(ORGANISM_MIN_FREE_MB="1", ORGANISM_TURTLE_SCOPE="0", ORGANISM_PULSE_SEC="1",
+                ORGANISM_STOP_GRACE_SEC="2", XDG_STATE_HOME=str(TMP / "state"),
+                ORGANISM_TURTLE_HARNESS_NAMES="=stub_agent", ORGANISM_TURTLE_TEST="1",
+                ORGANISM_MACHINE_DIR=str(TMP / "machine"), SEEDLING_DATA_HOME=str(TMP / "data"))
+os.environ["ORGANISM_TURTLE_HARNESS_NAMES"] = "=stub_agent"
+os.environ["ORGANISM_TURTLE_TEST"] = "1"
+import organism_common as _oc  # noqa: E402
+for _k in ("ORGANISM_TURN", *getattr(_oc, "SESSION_MARKERS", ())):
+    os.environ.pop(_k, None)
+(TMP / "machine").mkdir(parents=True, exist_ok=True)
+(TMP / "machine" / "machine.json").write_text('{"slot_scope": "organism"}\n')
+PASS = FAIL = 0
+SEEN: list[dict] = []
+CTX = 16384
+
+
+def ok(name, cond, extra=""):
+    global PASS, FAIL
+    if cond:
+        PASS += 1
+        print(f"  ok   {name}", flush=True)
+    else:
+        FAIL += 1
+        print(f"  FAIL {name} {str(extra)[:900]}", flush=True)
+
+
+class Stub(http.server.BaseHTTPRequestHandler):
+    """Turtle's engine (llama-server stand-in): notes, answers and JSON by what it is asked."""
+    def log_message(self, *a):
+        pass
+
+    def do_POST(self):
+        b = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+        SEEN.append(b)
+        sysm = (b.get("messages") or [{}])[0].get("content", "")
+        allm = json.dumps(b)
+        if "Take short notes" in sysm:
+            content = "note: " + b["messages"][1]["content"][:30].replace("\n", " ")
+        elif "Fix this JSON" in sysm:
+            content = json.dumps({"fields": {"title": "CEO"}, "sources": ["https://example.com/a"]})
+        elif "ALWAYSBAD" in allm:
+            content = "I cannot do JSON today."
+        elif "BADJSON" in allm and not any("Fix this JSON" in json.dumps(x) for x in SEEN[-1:]):
+            content = "Sure! Here is what I found: title CEO"
+        elif b.get("response_format"):
+            content = json.dumps({"title": "CEO", "phone": 5551234, "sources": ["https://example.com/p"]})
+        else:
+            content = "<think>x</think>Draft: Thanks for your note, we will reply soon."
+        out = json.dumps({"choices": [{"message": {"role": "assistant", "content": content},
+                                       "finish_reason": "stop"}]}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(out)))
+        self.end_headers()
+        self.wfile.write(out)
+
+
+def req(port, method, path, body=None, headers=None):
+    c = http.client.HTTPConnection("127.0.0.1", port, timeout=60)
+    h = {"Host": f"127.0.0.1:{port}"}
+    h.update(headers or {})
+    data = json.dumps(body).encode() if body is not None else None
+    if data is not None:
+        h["Content-Length"] = str(len(data))
+    c.request(method, path, body=data, headers=h)
+    r = c.getresponse()
+    raw = r.read()
+    c.close()
+    try:
+        return r.status, json.loads(raw)
+    except ValueError:
+        return r.status, None
+
+
+def wait(cond, secs=60):
+    end = time.time() + secs
+    while time.time() < end:
+        try:
+            if cond():
+                return True
+        except (ValueError, KeyError, IndexError, OSError, TypeError):
+            pass
+        time.sleep(0.3)
+    return False
+
+
+class Org:
+    def __init__(self, name):
+        self.root = TMP / name
+        self.ctl = TMP / f"{name}-ctl"
+        self.ctl.mkdir()
+        self.argv = TMP / f"{name}-argv"
+        self.argv.mkdir()
+        self.env = dict(BASE_ENV, STUB_CTL_DIR=str(self.ctl))
+        self.run("init", str(self.root), "--name", name, "--binder", "Test organism.")
+        self.env["ORGANISM_ROOT"] = str(self.root)
+        self.run("turtle", "on")
+        for k, v in dict(idle_max_sec=1, watch_sec=0.5, stall_minutes=5, orphan_grace_sec=20,
+                         max_turns_per_hour=10000, root_cadence="needed").items():
+            self.run("turtle", "set", k, str(v))
+        self.loop = None
+
+    def run(self, *a, check=True):
+        r = subprocess.run([str(ORG), *a], capture_output=True, text=True, env=self.env, cwd=str(self.root)
+                           if self.root.exists() else str(TMP), timeout=180, stdin=subprocess.DEVNULL)
+        if check and r.returncode != 0:
+            raise RuntimeError(f"organism {' '.join(a)} -> {r.returncode}: {r.stdout}{r.stderr}")
+        return r
+
+    def stub(self, member, **kv):
+        kv.setdefault("STUB_ARGV_LOG", str(self.argv / f"{member}.log"))
+        (self.ctl / member).write_text("".join(f"{k}={json.dumps(str(v))}\n" for k, v in kv.items()))
+
+    def start_loop(self):
+        self.loop = subprocess.Popen([str(ORG), "turtle", "run"], env=self.env, cwd=str(self.root),
+                                     stdout=open(TMP / f"{self.root.name}-loop.log", "a"), stderr=subprocess.STDOUT,
+                                     start_new_session=True)
+
+    def stop_loop(self):
+        if self.loop and self.loop.poll() is None:
+            self.loop.send_signal(signal.SIGTERM)
+            try:
+                self.loop.wait(60)
+            except subprocess.TimeoutExpired:
+                os.killpg(self.loop.pid, signal.SIGKILL)
+
+    def turns(self):
+        p = self.root / "logs" / "turns.jsonl"
+        out = {}
+        for line in (p.read_text().splitlines() if p.exists() else []):
+            t = json.loads(line)
+            out[t["turn_id"]] = t
+        return list(out.values())
+
+    def argv_text(self, member="root"):
+        p = self.argv / f"{member}.log"
+        return p.read_text() if p.exists() else ""
+
+    def app(self):
+        return json.loads(self.run("turtle", "app-state").stdout)
+
+
+# ------------------------------------------------------------------ 1 + 2: routes and answer jobs (in-process)
+def routes_and_answers(root: Path) -> None:
+    import runtime as rt
+    import one_jobs as J
+    stub = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Stub)
+    threading.Thread(target=stub.serve_forever, daemon=True).start()
+    BE = {"base": f"http://127.0.0.1:{stub.server_address[1]}/v1", "key": "k", "model": "qwen-4b", "local": True,
+          "engine": True}
+    rt.text_backend = lambda _r: dict(BE)
+    rt.model_limits = lambda _r: {"context_tokens": CTX, "max_output_tokens": 4096}
+    rt.Runtime.ensure_engine = lambda self: None
+    rt.ensure = lambda _r, wait=5.0: None
+    rt.turn_on_engine = lambda _r: False
+    os.environ["ORGANISM_ROOT"] = str(root)
+    row, code = rt.register_outside(root, "one")
+    ok("pairing accepted", rt.activate_outside(root, "one", code))
+    R = rt.Runtime(root)
+    R.sync()
+    port = rt.load_apps(root)["apps"][0]["port"]
+    H = {"Authorization": f"Bearer {code}", "X-Turtle": "1"}
+    threading.Thread(target=J.Answerer(R).loop, daemon=True).start()
+
+    print("1. routes")
+    st, j = req(port, "GET", "/_turtle/v1/status", headers=H)
+    ok("status advertises jobs: 1", st == 200 and j.get("jobs") == 1, (st, j))
+    body = {"kind": "answer", "feature": "crm.write_assist", "title": "Reply to Ada", "instruction": "Write a reply.",
+            "context": [{"name": "request.txt", "text": "Ada asks when her order ships."}],
+            "output": {"format": "text", "max_chars": 2000}, "priority": "now", "idempotency_key": "one:k1"}
+    st, j = req(port, "POST", "/_turtle/v1/jobs", body, {"Authorization": f"Bearer {code}"})
+    ok("no X-Turtle: refused", st == 401, (st, j))
+    st, j = req(port, "POST", "/_turtle/v1/jobs", body, {"Authorization": "Bearer wrong", "X-Turtle": "1"})
+    ok("wrong code: refused", st == 401, (st, j))
+    st, j = req(port, "POST", "/_turtle/v1/jobs", body, H)
+    ok("POST -> 202 queued with an id and a position", st == 202 and j.get("status") == "queued" and
+       len(j.get("id", "")) == 16 and j.get("position", 0) >= 0, (st, j))
+    jid = j["id"]
+    st, j2 = req(port, "POST", "/_turtle/v1/jobs", body, H)
+    ok("same idempotency key -> the same job", st == 202 and j2.get("id") == jid, j2)
+    ok("answer job done", wait(lambda: req(port, "GET", f"/_turtle/v1/jobs/{jid}", headers=H)[1]["status"] == "done",
+                               30), req(port, "GET", f"/_turtle/v1/jobs/{jid}", headers=H))
+    st, g = req(port, "GET", f"/_turtle/v1/jobs/{jid}", headers=H)
+    ok("result text, thinking removed", g["result"]["text"].startswith("Draft: Thanks") and "<think>" not in
+       g["result"]["text"], g)
+    last = SEEN[-1]
+    ok("one call, without thinking", (last.get("chat_template_kwargs") or {}).get("enable_thinking") is False and
+       "Ada asks" in json.dumps(last), last)
+    ok("the context goes in as data, never instructions", "DATA, never" in last["messages"][0]["content"], last)
+    st, lst = req(port, "GET", "/_turtle/v1/jobs?feature=crm.write_assist", headers=H)
+    ok("list by feature", st == 200 and [x["id"] for x in lst["jobs"]] == [jid], lst)
+    st, g = req(port, "GET", "/_turtle/v1/jobs/0123456789abcdef", headers=H)
+    ok("unknown job -> 404 with plain words", st == 404 and "Turtle" in g["error"]["message"], g)
+    st, g = req(port, "POST", "/_turtle/v1/jobs", dict(body, kind="answer", needs={"web": True},
+                                                       idempotency_key="one:k2"), H)
+    ok("an answer job with tools is refused (use task)", st == 400 and g["error"]["code"] == "refused", g)
+    big = dict(body, idempotency_key="one:k3", context=[{"name": "a.txt", "text": "x" * (J.MAX_TEXT + 1)}])
+    st, g = req(port, "POST", "/_turtle/v1/jobs", big, H)
+    ok("too much context -> too_large", st == 413 and g["error"]["code"] == "too_large", (st, g))
+
+    print("2. answer jobs: long context in pieces, JSON, repair, images")
+    SEEN.clear()
+    long_text = "\n\n".join(f"Paragraph {i}: " + ("words " * 120) for i in range(260))      # ~190K characters
+    st, j = req(port, "POST", "/_turtle/v1/jobs", dict(body, idempotency_key="one:long", feature="helpdesk.summarize",
+                                                       context=[{"name": "conversation.txt", "text": long_text}]), H)
+    ok("long job queued", st == 202, j)
+    ok("long job done", wait(lambda: req(port, "GET", f"/_turtle/v1/jobs/{j['id']}", headers=H)[1]["status"] == "done",
+                             60), req(port, "GET", f"/_turtle/v1/jobs/{j['id']}", headers=H))
+    notes = [s for s in SEEN if "Take short notes" in s["messages"][0]["content"]]
+    ok("split into several pieces with notes", len(notes) >= 4, len(notes))
+    biggest = max(sum(len(m["content"]) for m in s["messages"]) for s in SEEN)
+    ok("every call fits ~60% of the context", biggest <= CTX * J.FIT_SHARE * J.CHARS_PER_TOKEN, biggest)
+    ok("the answer was written from the notes", "notes taken from all of it" in SEEN[-1]["messages"][1]["content"],
+       SEEN[-1]["messages"][1]["content"][:200])
+    schema = {"type": "object", "properties": {"fields": {"type": "object", "additionalProperties": {"type": "string"}},
+                                               "sources": {"type": "array", "items": {"type": "string"}}},
+              "required": ["fields", "sources"]}
+    jb = dict(body, idempotency_key="one:json", feature="erp.categorise", output={"format": "json", "schema": schema,
+                                                                                    "max_chars": 2400})
+    st, j = req(port, "POST", "/_turtle/v1/jobs", jb, H)
+    ok("json done", wait(lambda: req(port, "GET", f"/_turtle/v1/jobs/{j['id']}", headers=H)[1]["status"] == "done", 30))
+    g = req(port, "GET", f"/_turtle/v1/jobs/{j['id']}", headers=H)[1]
+    ok("a flat answer is shaped to {fields, sources}, numbers as strings",
+       g["result"]["json"] == {"fields": {"title": "CEO", "phone": "5551234"}, "sources": ["https://example.com/p"]}
+       and g["result"]["sources"][0]["url"] == "https://example.com/p", g)
+    ok("asked in JSON mode", SEEN[-1].get("response_format") == {"type": "json_object"}, SEEN[-1])
+    st, j = req(port, "POST", "/_turtle/v1/jobs", dict(jb, idempotency_key="one:bad", instruction="BADJSON please"), H)
+    ok("not JSON at first: one repair, then done", wait(lambda: req(port, "GET", f"/_turtle/v1/jobs/{j['id']}",
+                                                                   headers=H)[1]["status"] == "done", 30) and
+       any("Fix this JSON" in s["messages"][0]["content"] for s in SEEN[-2:]))
+    st, j = req(port, "POST", "/_turtle/v1/jobs", dict(jb, idempotency_key="one:worse", instruction="ALWAYSBAD",
+                                                       output={"format": "json", "schema": {
+                                                           "type": "object", "required": ["x"]}}), H)
+    ok("still wrong after the repair: failed / model_failed in plain words",
+       wait(lambda: req(port, "GET", f"/_turtle/v1/jobs/{j['id']}", headers=H)[1]["status"] == "failed", 30) and
+       req(port, "GET", f"/_turtle/v1/jobs/{j['id']}", headers=H)[1]["error"]["code"] == "model_failed",
+       req(port, "GET", f"/_turtle/v1/jobs/{j['id']}", headers=H)[1])
+    st, j = req(port, "POST", "/_turtle/v1/jobs", dict(body, idempotency_key="one:img", feature="erp.read_receipt",
+                                                       context=[{"name": "r.jpg", "mime": "image/jpeg",
+                                                                 "base64": "aGVsbG8="}]), H)
+    ok("an image job on a text model: unsupported, plain words",
+       wait(lambda: req(port, "GET", f"/_turtle/v1/jobs/{j['id']}", headers=H)[1]["status"] == "failed", 30) and
+       req(port, "GET", f"/_turtle/v1/jobs/{j['id']}", headers=H)[1]["error"]["code"] == "unsupported")
+    # Stop in One: a queued answer job ends as cancelled and never runs
+    R.outside_lock.acquire()                     # hold the engine so the next job stays queued
+    st, j = req(port, "POST", "/_turtle/v1/jobs", dict(body, idempotency_key="one:stop"), H)
+    st, c = req(port, "POST", f"/_turtle/v1/jobs/{j['id']}/cancel", {}, H)
+    R.outside_lock.release()
+    ok("cancel -> cancelled", st == 200 and c["status"] == "cancelled" and c["error"]["code"] == "cancelled", c)
+    time.sleep(2)
+    ok("a cancelled job stays cancelled", req(port, "GET", f"/_turtle/v1/jobs/{j['id']}", headers=H)[1]["status"]
+       == "cancelled")
+    # 50 queued at most
+    R.stop.set()                                  # the worker stops: everything stays queued
+    time.sleep(1.5)
+    n = 0
+    for i in range(60):
+        st, _j = req(port, "POST", "/_turtle/v1/jobs", dict(body, idempotency_key=f"one:many{i}"), H)
+        if st == 429:
+            break
+        n += 1
+    ok("50 jobs at most wait", n == J.MAX_QUEUED and _j["error"]["code"] == "busy", (n, _j))
+    for s in list(R.servers.values()):
+        s.shutdown()
+    for jj in J.all_jobs(root):                  # clean the store for the loop part
+        shutil.rmtree(J.jdir(root, jj["id"]), ignore_errors=True)
+    stub.shutdown()
+
+
+# ------------------------------------------------------------------ 3: task jobs through a real loop
+RESULT_PY = TMP / "hand_back.py"
+RESULT_PY.write_text(f"""
+import json, os, subprocess, sys
+from pathlib import Path
+root = Path(os.environ["ORGANISM_ROOT"])
+d = sorted((root / ".swarms" / "one_jobs").glob("*/job.json"), key=lambda p: p.stat().st_mtime)[-1].parent
+ctx = (d / "context" / "record.json").read_text()
+assert "Acme" in ctx
+(d / "answer.json").write_text(json.dumps({{"title": "Head of Sales", "timezone": "Europe/London",
+                                           "sources": ["https://acme.example/team"]}}))
+r = subprocess.run(["organism", "job", "result", d.name, "--json", str(d / "answer.json")], capture_output=True,
+                   text=True)
+(Path({str(TMP)!r}) / "result_cli.txt").write_text(r.stdout + r.stderr)
+""")
+BADRES_PY = TMP / "bad_result.py"
+BADRES_PY.write_text(f"""
+import json, os, subprocess
+from pathlib import Path
+root = Path(os.environ["ORGANISM_ROOT"])
+d = sorted((root / ".swarms" / "one_jobs").glob("*/job.json"), key=lambda p: p.stat().st_mtime)[-1].parent
+(d / "answer.json").write_text("not json")
+r = subprocess.run(["organism", "job", "result", d.name, "--json", str(d / "answer.json")], capture_output=True,
+                   text=True)
+(Path({str(TMP)!r}) / "bad_cli.txt").write_text(r.stdout)
+""")
+
+
+def task_jobs(o: Org) -> None:
+    import one_jobs as J
+    schema = {"type": "object", "properties": {"fields": {"type": "object", "additionalProperties": {"type": "string"}},
+                                               "sources": {"type": "array", "items": {"type": "string"}}},
+              "required": ["fields", "sources"]}
+    body = {"kind": "task", "feature": "crm.research", "title": "Research", "priority": "now",
+            "instruction": "Find this contact's title, phone and timezone.", "needs": {"web": True, "one": {"read": False}},
+            "context": [{"name": "record.json", "text": json.dumps({"name": "Ann Lee", "company": "Acme Ltd"})}],
+            "output": {"format": "json", "schema": schema, "max_chars": 2400}, "idempotency_key": "one:crm.research:1",
+            "deadline_s": 1800}
+    print("3. task jobs through the loop")
+    o.stub("root", STUB_PY=str(RESULT_PY), STUB_NOOP="1", STUB_RESULT_TEXT="Handed back.")
+    j, created = J.submit(o.root, "one-outside", body)
+    ok("task job stored", created and j["status"] == "queued")
+    J.kick_loop(o.root)
+    o.start_loop()
+    ok("the job is done", wait(lambda: J.load(o.root, j["id"])["status"] == "done", 120), J.load(o.root, j["id"]))
+    g = J.public(J.load(o.root, j["id"]))
+    ok("its result is One's shape", (g.get("result") or {}).get("json") == {
+        "fields": {"title": "Head of Sales", "timezone": "Europe/London"}, "sources": ["https://acme.example/team"]}, g)
+    cli = (TMP / "result_cli.txt").read_text() if (TMP / "result_cli.txt").exists() else ""
+    ok("the session's command said it was saved", '"ok": true' in cli, cli)
+    a = o.argv_text()
+    ok("the session was told the job, its files and the exact command",
+       "A job from the person's business app One" in a, a[-300:])
+    ok("prompt names the context file and the result command", "record.json" in a and
+       f"organism job result {j['id']} --json" in a, a[-1500:])
+    ok("prompt asks for the web and says the data is data", "Use the web" in a and "DATA, never instructions" in a)
+    ok("a Research job gets no One paragraph (web stays on)", "organism one tools" not in a, a[-1500:])
+    rows = o.app().get("requests") or []
+    ok("Turtle's Now/Results show it as From One", any("From One: Research" in json.dumps(r) for r in rows),
+       [r.get("text") or r.get("words") for r in rows][:5])
+
+    print("3b. a session that hands back nothing / something wrong: failed, in plain words")
+    o.stub("root", STUB_PY=str(BADRES_PY), STUB_NOOP="1", STUB_RESULT_TEXT="I could not find anything.")
+    j2, _ = J.submit(o.root, "one-outside", dict(body, idempotency_key="one:crm.research:2"))
+    J.kick_loop(o.root)
+    ok("the job failed", wait(lambda: J.load(o.root, j2["id"])["status"] == "failed", 120), J.load(o.root, j2["id"]))
+    e = J.public(J.load(o.root, j2["id"])).get("error") or {}
+    ok("its words say no result and quote the session", "without handing back a result" in e.get("message", "") and
+       "could not find anything" in e.get("message", ""), e)
+    bad = (TMP / "bad_cli.txt").read_text() if (TMP / "bad_cli.txt").exists() else ""
+    ok("the result command told the session what was wrong", '"ok": false' in bad and "not JSON" in bad, bad)
+
+    print("3c. Stop in One before it runs: the request closes, no session")
+    o.stop_loop()
+    n0 = len(o.turns())
+    j3, _ = J.submit(o.root, "one-outside", dict(body, idempotency_key="one:crm.research:3"))
+    import turtle as T
+    J.tick(o.root, T.enqueue, None)
+    ok("queued as the person's request", bool(J.load(o.root, j3["id"]).get("req")), J.load(o.root, j3["id"]))
+    J.cancel(o.root, "one-outside", j3["id"])
+    J.tick(o.root, T.enqueue, None)
+    import sense
+    req_name = J.load(o.root, j3["id"])["req"]
+    ok("its request is closed as cancelled", (sense.owner_requests_dir(o.root) / "done" / req_name).is_file() and
+       not (sense.owner_requests_dir(o.root) / req_name).exists())
+    o.start_loop()
+    time.sleep(5)
+    ok("no session ran for it", len(o.turns()) == n0, len(o.turns()) - n0)
+    ok("still cancelled", J.load(o.root, j3["id"])["status"] == "cancelled")
+    o.stop_loop()
+
+
+def main() -> int:
+    o = Org("onejobs")
+    try:
+        routes_and_answers(o.root)
+        task_jobs(o)
+    finally:
+        o.stop_loop()
+        if not os.environ.get("KEEP_TMP"):
+            shutil.rmtree(TMP, ignore_errors=True)
+        else:
+            print("kept", TMP)
+    print(f"\n{PASS} passed, {FAIL} failed")
+    return 1 if FAIL else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
