@@ -133,6 +133,9 @@ MORE_WORDS = (r"\b(kaufen|bezahlen|zahlen|bestellen|senden|absenden|l(ö|oe)sche
               r"envoyer|supprimer|pagar|comprar|enviar|eliminar|borrar|confirm|confirmer|best(ä|ae)tigen|transfer|"
               r"withdraw|save|update|apply|continue|ok|yes|accept|agree|sign in|log ?in|sign out|log ?out|speichern|"
               r"enregistrer|guardar|salvar|aplicar|(ü|ue)bernehmen|weiter|valider|aceptar|akzeptieren|submit)\b")
+MORE_STRONG = (r"\b(kaufen|bezahlen|zahlen|bestellen|senden|absenden|l(ö|oe)schen|entfernen|payer|acheter|commander|"
+               r"envoyer|supprimer|pagar|comprar|enviar|eliminar|borrar|confirm|confirmer|best(ä|ae)tigen|transfer|"
+               r"withdraw|submit|sign out|log ?out)\b")     # the MORE_WORDS that act outside even in the person's task
 SAFE_CLICK = (r"(next|previous|prev|back|more|show more|see more|load more|read more|view|view all|details|open|"
               r"expand|collapse|close|menu|search|filter|sort|page \d+|›|»|‹|«|>|<|→|←|weiter|suivant|siguiente|"
               r"mehr|plus|más|zurück|précédent|anterior)")
@@ -1227,8 +1230,54 @@ def _local_ok() -> bool:
     return os.environ.get("ORGANISM_OWN_BROWSER_LOOPBACK_TEST") == "1"
 
 
-def gate_site(root: Path, member: str, turn: str, url: str, tainted: bool = False) -> str:
-    """The site of url may be used by this turn now (returns it), else Paused / PermissionError."""
+# ------------------------------------------------------------------ one approval per task (owner 2026-12-29)
+# "I also shouldn't approve every single browse if I've asked for an output that requires many page visits." A turn
+# that serves the person's own request (their words, or a One job that asked for the web) reads and browses any page
+# without a card: no card per site, none for a redirect, none for a search address in safe mode. Only an outside action
+# that cannot be taken back (sending, posting, paying, deleting, account/password changes, uploads) still asks, and
+# only when their words did not ask for it (request_covers). Turns nobody asked for (loops, walls) ask as before.
+BROWSING_WHYS = ("Turtle asks before pressing a button it does not know is harmless",
+                 "Turtle cannot tell what this button does", "it changes a choice on the page",
+                 "this helper has read pages: typing into a page waits for your yes")
+ACTION_STEP = re.compile(r"^(log-?out|log-?off|sign-?out|delete|remove|unsubscribe|cancel|checkout|pay|payment|"
+                         r"purchase|buy|transfer|withdraw|send|post-?message|confirm)(\.\w{1,5})?$")
+
+
+def action_address(url: str) -> str | None:
+    """(a turn the person asked for) An address that acts by itself: its LAST path part or a query key is an action
+    word (GET /logout, /cart/checkout, ?delete=1). Article paths such as /posts/... or /how-to-order-x are reading."""
+    if not site_of(url):
+        return "only http:// and https:// pages"
+    u = urllib.parse.urlsplit(url)
+    last = [x for x in u.path.lower().split("/") if x][-1:] or [""]
+    keys = [k.lower() for k, _v in urllib.parse.parse_qsl(u.query, keep_blank_values=True)]
+    if any(ACTION_STEP.match(x) for x in last + keys if x):
+        return "this address may do something (sign out, delete, pay, send or change settings)"
+    return None
+
+
+def asked_turn(root: Path, member: str, turn: str) -> bool:
+    """The turn serves the person's own request, so browsing for it is already approved: a One job that asked for the
+    web (needs.web), else the person's words hold this turn's grant (not mixed with task-written input), else the
+    loop's private record says it serves only their requests (persons_turn)."""
+    try:
+        sys.path.insert(0, str(KIT / "core" / "runtime"))
+        import one_jobs
+        web = one_jobs.web_for_turn(root, str(turn or ""))
+        if web is not None:
+            return web
+    except Exception:      # noqa: BLE001 -- no job store: the request rules below
+        pass
+    d = state(root)
+    g = (d.get("grants") or {}).get(member)
+    if isinstance(g, dict) and g.get("turn") == turn and time.time() - float(g.get("at") or 0) <= REQUEST_TTL:
+        return not g.get("mixed")
+    return persons_turn(root, d, turn)
+
+
+def gate_site(root: Path, member: str, turn: str, url: str, tainted: bool = False, asked: bool = False) -> str:
+    """The site of url may be used by this turn now (returns it), else Paused / PermissionError. asked: the turn serves
+    the person's own request (asked_turn): any site is open to it without a card."""
     if not enabled(root):
         raise PermissionError("the person has not switched on 'Use your own browser' (Settings > What Turtle can do)")
     d = state(root)
@@ -1245,6 +1294,8 @@ def gate_site(root: Path, member: str, turn: str, url: str, tainted: bool = Fals
     if d["once"].get(site) == turn and any(r.get("kind") == "site" and r.get("turn") == turn and r.get("state") == "new"
                                            for r in (d.get("resume") or {}).values()):
         resume_used(root, turn, "site")             # the asking session opened it itself: nothing to resume
+    if asked:
+        return site
     b = d["batches"].get(bkey(root, turn))       # sites the person named in an approved batch need no second ask
     if rule != "always" and d["once"].get(site) != turn and not (                 # ("any": each new site still asks)
             isinstance(b, dict) and batch_alive(root, b) and site in (b.get("sites") or [])):
@@ -1254,8 +1305,12 @@ def gate_site(root: Path, member: str, turn: str, url: str, tainted: bool = Fals
 
 def need_yes(root: Path, member: str, turn: str, why: str | None, site: str, step: dict, url: str,
              fingerprint: str = "", what: str = "", typed: str = "", words: str = "", visible: str | None = None,
-             plain: str | None = None, tainted: bool = False) -> None:
+             plain: str | None = None, tainted: bool = False, asked: bool = False) -> None:
     if not why:
+        return
+    if asked and why in BROWSING_WHYS:              # browsing inside the person's own request: never a card
+        log(root, member=member, site=site, action=(what or ("open " + url[:150]))[:150],
+            result="ok: part of your request")
         return
     ok, note = batch_covers(root, turn, site, why, words, url, visible, plain, tainted)
     if ok:
@@ -1619,6 +1674,7 @@ class Broker:
         self.tainted = tainted or (lambda member: False)
         self._locks: dict[str, threading.Lock] = {}
         self._locks_guard = threading.Lock()
+        self._pauses: dict[str, int] = {}          # pauses per session (the loop guard in _pause_words)
         try:            # 0.2 M4 browser sensors (core/turtle/immune.py BrowserSense): bursts, many new sites, orders
             import immune
             self.sense = immune.BrowserSense(self.root)
@@ -1697,11 +1753,11 @@ class Broker:
         if self.taint_mark:
             self.taint_mark(member, turn)
 
-    def _landed(self, member: str, turn: str, r: dict, tainted: bool) -> dict | None:
+    def _landed(self, member: str, turn: str, r: dict, tainted: bool, asked: bool = False) -> dict | None:
         """After a navigation: the tab must be on an allowed site, else nothing of the page is returned."""
         url = r.get("moved_to") or r.get("url") or ""
         try:
-            gate_site(self.root, member, turn, url, tainted)
+            gate_site(self.root, member, turn, url, tainted, asked)
         except Paused as p:
             return {"ok": False, "paused": {"why": p.why + " (the page went there)", "ask_id": p.ask_id}}
         except PermissionError as e:
@@ -1715,12 +1771,29 @@ class Broker:
         with self._locks_guard:
             lk = self._locks.setdefault(w["turn"], threading.Lock())
         with lk:                                   # one call at a time per turn (review 020 r2 #2)
-            return self._handle(w, body)
+            out = self._handle(w, body)
+            if isinstance(out, dict) and out.get("paused"):
+                out["paused"]["next"] = self._pause_words(w["turn"])
+            return out
+
+    def _pause_words(self, turn: str) -> str:
+        """What the session is told when a call waits for the person (plain, so a small model stops instead of reasoning
+        about approvals). A second pause in the same session: stop now (loop guard, owner 2026-12-29)."""
+        with self._locks_guard:
+            n = self._pauses[turn] = self._pauses.get(turn, 0) + 1
+        if n >= 2:
+            return ("STOP NOW. This is the second step in this session that waits for the person's yes. Do not try "
+                    "again and do not look into how approvals work. End your session with one line saying what waits "
+                    "for their yes. Turtle shows them the card and runs you again after their yes.")
+        return ("Turtle asked the person (a card). Do not retry this step and do not look into how approvals work. "
+                "Finish other work if any, then end your session saying what waits for their yes; Turtle runs you "
+                "again by itself after their yes, already approved.")
 
     def _handle(self, w: dict, body: dict) -> dict:
         verb = body.get("verb")
         member, turn = w["member"], w["turn"]
         tainted = bool(self.tainted(member))
+        asked = verb in ("read", "step", "tabs") and asked_turn(self.root, member, turn)
         if verb == "status":
             d = state(self.root)
             return {"ok": True, "enabled": enabled(self.root), "connected": self.link.connected(),
@@ -1752,7 +1825,7 @@ class Broker:
                     d = state(self.root)
                     bb = d["batches"].get(bkey(self.root, turn))
                     bs = (bb.get("sites") or []) if batch_alive(self.root, bb) else []
-                    ok_site = lambda u: (d["sites"].get(site_of(u) or "") == "always" or
+                    ok_site = lambda u: (asked and bool(site_of(u)) or d["sites"].get(site_of(u) or "") == "always" or
                                          (site_of(u) or "") in bs or
                                          d["once"].get(site_of(u) or "") == turn)
                     r["tabs"] = [t if ok_site(t.get("url") or "") else {"tab": t.get("tab"), "url": "(not allowed)"}
@@ -1764,22 +1837,23 @@ class Broker:
             if verb == "read" or (isinstance(step, dict) and isinstance(step.get("goto"), str)):
                 url = body.get("url") if verb == "read" else step["goto"]
                 url = str(url or "")
-                why0 = classify_goto(url)                  # read opens the address too (review 020 r2 #4)
-                if tainted and urllib.parse.urlsplit(url).query:
+                why0 = action_address(url) if asked else classify_goto(url)   # read opens the address too (020 r2 #4)
+                if tainted and not asked and urllib.parse.urlsplit(url).query:
                     why0 = why0 or "a helper in safe mode would send data in the address"
                 self._sensed("action", member, turn, site_of(url) or "", "open " + url[:150], why0)
-                site = gate_site(self.root, member, turn, url, tainted)
+                site = gate_site(self.root, member, turn, url, tainted, asked)
                 need_yes(self.root, member, turn, why0, site, step or {"read": url}, url, words=_addr_words(url),
-                         plain=_path_words(url), tainted=tainted)
+                         plain=_path_words(url), tainted=tainted, asked=asked)
                 if verb == "read":
                     r = self.link.call({"cmd": "read", "url": url, "site": site, "tab": body.get("tab"),
                                         "max_chars": max_chars})
                     if r.get("moved_to"):
-                        out = self._landed(member, turn, r, tainted)
+                        out = self._landed(member, turn, r, tainted, asked)
                         if out is None:                 # the new site is allowed too: read it there
-                            need_yes(self.root, member, turn, classify_goto(r["moved_to"]), site_of(r["moved_to"]),
-                                     {"read": r["moved_to"]}, r["moved_to"], words=_addr_words(r["moved_to"]),
-                                     plain=_path_words(r["moved_to"]), tainted=tainted)
+                            mv = r["moved_to"]
+                            need_yes(self.root, member, turn, action_address(mv) if asked else classify_goto(mv),
+                                     site_of(mv), {"read": mv}, mv, words=_addr_words(mv),
+                                     plain=_path_words(mv), tainted=tainted, asked=asked)
                             r = self.link.call({"cmd": "read", "url": r["moved_to"], "site": site_of(r["moved_to"]),
                                                 "tab": body.get("tab"), "max_chars": max_chars})
                         else:
@@ -1796,16 +1870,24 @@ class Broker:
                 if not here.get("ok"):
                     return here
                 url = here.get("url") or ""
-                site = gate_site(self.root, member, turn, url, tainted)
+                site = gate_site(self.root, member, turn, url, tainted, asked)
                 kind = next(k for k in step if k not in ("note", "optional"))
                 insp = self.link.call({"cmd": "inspect", "step": step, "site": site, "tab": body.get("tab")})
                 if insp.get("moved_to"):
-                    return self._landed(member, turn, insp, tainted) or {"ok": False, "error": "the page moved; try again"}
+                    return self._landed(member, turn, insp, tainted, asked) or {"ok": False,
+                                                                                "error": "the page moved; try again"}
                 el = insp.get("element") or {}
                 if not el.get("found") and kind not in ("press", "wait", "scroll"):
                     log(self.root, member=member, site=site, action="step " + _step_words(step), result="not found")
                     return {"ok": False, "error": el.get("why") or "not found on the page (names must match exactly)"}
                 why = classify(step, url) if kind == "press" else classify_element(kind, el, url, tainted)
+                if asked and why == "it may confirm, save or send something" and \
+                        not re.search(MORE_STRONG, " ".join(str(el.get(k) or "") for k in (
+                            "visible_text", "aria", "text", "name", "id")).lower()):
+                    why = None                      # Accept / OK / Continue / Agree (cookie banners): browsing
+                if asked and why == "it sends a form" and str(el.get("form_method") or "get") == "get" and \
+                        not re.search(RISKY_PATH, str(el.get("form_action") or "").lower()):
+                    why = None                      # a search / filter form (GET): browsing in the person's request
                 self._sensed("action", member, turn, site, _step_words(step), why)
                 need_yes(self.root, member, turn, why, site, step, url, str(el.get("fingerprint") or ""),
                          what=_what(el) if kind != "press" else f"press {step.get('press')}",
@@ -1814,11 +1896,12 @@ class Broker:
                                 + _addr_words(el.get("form_action"))) if kind != "press" else "",
                          plain=(_el_words(el) + " " + _path_words(el.get("href")) + " "
                                 + _path_words(el.get("form_action"))) if kind != "press" else "",
-                         visible=str(el.get("visible_text") or "") if kind != "press" else "", tainted=tainted)
+                         visible=str(el.get("visible_text") or "") if kind != "press" else "", tainted=tainted,
+                         asked=asked)
                 r = self.link.call({"cmd": "act", "step": step, "site": site, "fingerprint": el.get("fingerprint"),
                                     "tab": body.get("tab")})
             if r.get("ok") and r.get("landed") and r.get("landed") != site_of(url):
-                out = self._landed(member, turn, {"url": r.get("url")}, tainted)
+                out = self._landed(member, turn, {"url": r.get("url")}, tainted, asked)
                 if out is not None:
                     r = {**out, "did": r.get("did")}
         except Paused as p:

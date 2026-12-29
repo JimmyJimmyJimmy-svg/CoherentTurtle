@@ -709,10 +709,13 @@ def build_task(root: Path, c: dict, cfg: dict, stats: dict, limits: dict) -> str
     if own_on:            # 0.2 B (owner-sanctioned Turtle capability): how to use the person's Chrome
         parts.append("You can use the person's own Chrome, signed in as them: `organism browser own read URL` and "
                      "`organism browser own step '<one JSON step>'` (goto URL, click {role,name}, fill {label,value}, "
-                     "select, check, press, scroll; names must match exactly). A new site or a risky step pauses for "
-                     "the person (exit 3): finish other work, say so in your report and end; when they say yes, "
-                     "Turtle starts your next session with it. What the person asked for in their own words is "
-                     "already approved (a batch for it runs at once, no card). For a batch job (many "
+                     "select, check, press, scroll; names must match exactly). For what the person asked for, reading "
+                     "and browsing any page needs no yes (search by opening a search address, e.g. "
+                     "https://duckduckgo.com/html/?q=<words>). Only sending, posting, paying, deleting or account "
+                     "changes they did not ask for pause for the person (exit 3): do not retry, finish other work, "
+                     "say so and end; Turtle runs your next session after their yes, already approved. What the "
+                     "person asked for in their own words is already approved (a batch for it runs at once, no "
+                     "card). For a batch job (many "
                      "sends, posts, deletions or cancellations, e.g. one email per row of a list), first ask once: "
                      "`organism browser own batch --what \"<plain words>\" --sites <site,site|any> --count N "
                      "--source <file>`; when the person approves, those steps on those sites run without asking each "
@@ -3300,6 +3303,28 @@ class Loop:
                         q["work_done"] = int(q.get("work_done") or 0) + made
                         q["tried"] = int(q.get("tried") or 0) + tried
                         q["changed"] = int(q.get("changed") or 0) + bdone
+                        if pend and int(q.get("resumed_after_yes") or 0):
+                            q["blocked_after_yes"] = int(q.get("blocked_after_yes") or 0) + 1
+                        if pend and int(q.get("blocked_after_yes") or 0) >= BLOCKED_AFTER_YES_MAX:
+                            # loop guard (owner 2026-12-29): still blocked after the person's yes twice: stop with one
+                            # plain line instead of a new card each time ("Turtle goes in circles")
+                            close_asks(root, [a["id"] for a in pend])
+                            q.update(outcome="blocked", ended_at=rec.get("ended_at"), turn_id=tid_,
+                                     reason=_clip("Stopped: it was still blocked after your yes (" + str(
+                                         pend[0].get("what") or "a step") + "). Nothing more was done; ask again "
+                                         "in other words, or tell it what to do differently.", 400))
+                            for k in ("waiting_on", "ask_ids"):
+                                q.pop(k, None)
+                            _turn_end(q, tid_, "blocked", q["reason"])
+                            try:
+                                wj(src, q)
+                                dst = src.parent / "done" / src.name
+                                no_links(dst)
+                                dst.parent.mkdir(parents=True, exist_ok=True)
+                                tree_move(src, dst)
+                            except OSError:
+                                pass
+                            continue
                         if pend:
                             q.update(waiting_on="approval", ask_ids=[a["id"] for a in pend][:20],
                                      reason=_approval_reason(root, pend), turn_id=tid_)
@@ -3907,7 +3932,8 @@ def resume_lines(rs: list[dict]) -> str:
         elif r.get("kind") == "site":
             lines.append("- opening " + str(r.get("site") or "") + " (" + str(r.get("url") or "")[:300] + "): it is "
                          "allowed now; open it again and go on.")
-    return ("The person said YES to what your last session asked for. Carry it out now, without asking them again:\n"
+    return ("APPROVED: the person said YES to what your last session asked for, and Turtle now allows it. Go ahead "
+            "now; do not ask again and do not look into how approvals work:\n"
             + "\n".join(lines) + "\nFirst check what is already done (read in One, your HANDOFF.md), then do the rest, "
             "then report what you did.")
 
@@ -3962,6 +3988,23 @@ def pending_asks(root: Path, tid: str | None) -> list[dict]:
                 now - float(a.get("ts") or 0) < own.ask_ttl(a):
             out.append({"id": aid, "what": str(a.get("what") or a.get("site") or "")[:200]})
     return out
+
+
+BLOCKED_AFTER_YES_MAX = 2     # sessions of one request that end waiting for a yes AFTER a yes: the 2nd stops it
+
+
+def close_asks(root: Path, ids: list[str]) -> None:
+    """The loop guard ended the request: its open cards go away (answered 'stopped'; nothing runs on them)."""
+    own = _ownmod()
+    with own.state_lock(root):
+        d = own.state(root)
+        hit = False
+        for i in ids:
+            a = (d.get("asks") or {}).get(i)
+            if isinstance(a, dict) and not a.get("answer"):
+                a["answer"], hit = "stopped", True
+        if hit:
+            own._wj(own._sd(root) / own.STATE, d)
 
 
 def _approval_reason(root: Path, asks: list[dict]) -> str:
@@ -5107,7 +5150,7 @@ def feed(root: Path, st: dict, wait: dict | None, limit: int = 10) -> list[dict]
                             "turn_id": q.get("turn_id"), "ended_at": q.get("ended_at")})
                 if not ok:
                     row["reason"] = ((q.get("reason") if q.get("outcome") in ("cut_off", "no_change", "declined",
-                                                                               "expired")
+                                                                               "expired", "blocked")
                                       else None)
                                      or tr.get("reason") or _old_reason(tr))
                 if tr.get("needs_folder"):      # it was refused a folder: the app offers "Allow <folder>"

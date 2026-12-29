@@ -1002,6 +1002,18 @@ def ref_for_turn(root: Path, turn: str) -> str:
     return ""
 
 
+def web_for_turn(root: Path, turn: str) -> bool | None:
+    """None when the turn serves no live One job; else whether one of its jobs asked for the web (its pages are then
+    part of what the person's click in One approved: no card per site, owner 2026-12-29)."""
+    if not turn:
+        return None
+    hit = [j for j in all_jobs(root) if j.get("kind") == "task" and turn in (j.get("turns") or [j.get("turn")])
+           and j.get("status") not in ENDED]
+    if not hit:
+        return None
+    return any(bool((j.get("needs") or {}).get("web")) for j in hit)
+
+
 def _card_spec(a: dict) -> dict | None:
     """What a Turtle card would change in One: {tools, count}, or None (a web-page question: Turtle only)."""
     stp = a.get("step") or {}
@@ -1191,7 +1203,7 @@ def end_from_request(root: Path, j: dict, q: dict) -> None:
         code, msg = "refused", reason or "The person said no."
     elif out == "expired":
         code, msg = "timeout", "Did not finish: " + (reason or "nobody answered Turtle's question in time.")
-    elif out == "cancelled":
+    elif out in ("cancelled", "blocked"):       # blocked: Turtle's loop guard (still blocked after the person's yes)
         code, msg = "cancelled", reason or "Stopped."
     elif isinstance(res, dict) and res.get("ok"):
         update(root, j["id"], lambda x: x.update(status="done", ended_at=now_iso(), result=res["result"],

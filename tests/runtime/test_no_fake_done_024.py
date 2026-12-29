@@ -303,6 +303,34 @@ def main() -> int:
     o.stub("root")
     own.answer(o.root, asked()[-1], "yes")
     ok("after the yes it runs again and is done", o.wait(lambda: o.row(rid9).get("state") == "done", 90), o.row(rid9))
+
+    print("7c. loop guard (owner 2026-12-29): still blocked after the person's yes twice -> one plain stop, no circling")
+    RISKY_PY = TMP / "ask_risky.py"                  # every session pauses on a browser step (a new card each time)
+    RISKY_PY.write_text(ASK_PY.read_text().split("spec = ")[0] + (
+        'aid = own._ask(root, "risky", "mail.example", os.environ.get("ORGANISM_MEMBER") or "root", cur["turn_id"], '
+        '"https://mail.example/", {"click": {"role": "button", "name": "Send"}}, "it may send or publish something", '
+        '"", "press Send", "")\n'
+        f'(Path({str(TMP)!r}) / "asked.txt").open("a").write(aid + "\\n")\n'))
+    o.stub("root", STUB_PY=str(RISKY_PY), STUB_NOOP="1", STUB_RESULT_TEXT="Still pausing despite the YES note.")
+    n0, k0 = len(o.turns()), len(asked())
+    rid10 = o.ask("Send the update to Jo")
+    ok("first card: waiting", o.wait(lambda: o.row(rid10).get("waiting_on") == "approval" and len(asked()) > k0, 60),
+       o.row(rid10))
+    own.answer(o.root, asked()[-1], "yes")
+    ok("after the yes it ran and paused again (one more card allowed)", o.wait(
+        lambda: len(asked()) > k0 + 1 and o.row(rid10).get("waiting_on") == "approval", 90), o.row(rid10))
+    ok("the resumed session was told plainly it is approved", "APPROVED" in o.argv_text("root") and
+       "do not look into how approvals work" in o.argv_text("root"), o.argv_text("root")[-600:])
+    own.answer(o.root, asked()[-1], "yes")
+    ok("blocked again after the 2nd yes: the request stops with one plain line", o.wait(
+        lambda: o.row(rid10).get("outcome") == "blocked", 90), o.row(rid10))
+    r10 = o.row(rid10)
+    ok("it says it was still blocked after your yes", "still blocked after your yes" in str(r10.get("reason")), r10)
+    ok("no card is left open for it", not [a for a in own.state(o.root)["asks"].values()
+                                         if not a.get("answer") and a.get("kind") == "risky"],
+       [a for a in own.state(o.root)["asks"].values() if not a.get("answer")])
+    time.sleep(5)
+    ok("nothing runs after the stop (3 sessions in all)", len(o.turns()) == n0 + 3, len(o.turns()) - n0)
     o.stop_loop()
 
     print("8. units: re-ask in other words, follow-up keeps the grant, two cards one yes")
