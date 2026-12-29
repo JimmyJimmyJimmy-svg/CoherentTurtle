@@ -47,13 +47,13 @@ struct OwnBrowserBar: View {
 struct ApprovedJobsCard: View {
     @EnvironmentObject var m: AppModel
     var lines: [String] {
-        (m.ownBrowser?.stopped == true ? [] : OwnBrowser.batchLines(m.ownBrowser)) + OneLink.batchLines(m.one)
+        (m.ownBrowser?.stopped == true ? [] : OwnBrowser.openBatchLines(m.ownBrowser)) + OneLink.batchLines(m.one)
     }
     var body: some View {
         if !lines.isEmpty {
             Card {
                 Text("Approved jobs").font(.caption).foregroundColor(.secondary).textCase(.uppercase)
-                ForEach(lines, id: \.self) { l in
+                ForEach(Array(lines.enumerated()), id: \.offset) { _, l in
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         Image(systemName: l.hasPrefix("Finished") ? "checkmark.circle" : l.hasPrefix("Under way")
                               ? "arrow.triangle.2.circlepath" : "clock")

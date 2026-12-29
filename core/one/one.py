@@ -796,9 +796,8 @@ def app_state(root: Path) -> dict:
     batches = []
     for b in live:
         n, used = int(b["one"].get("count") or 0), int(b.get("one_used") or 0)
-        same = [x for x in live if x is not b and x.get("member") == b.get("member")
-                and sorted(x["one"].get("tools") or []) == sorted(b["one"].get("tools") or [])
-                and str(x.get("source") or "") == str(b.get("source") or "")]
+        same = [x for x in live if x is not b and own.same_job(x, str(b.get("member") or ""), b)
+                and sorted(x["one"].get("tools") or []) == sorted(b["one"].get("tools") or [])]
         # owner 0.2.4-test.2: bare "(0 of 206 changes)" lines above the tabs read as queued tasks. A state word per
         # job; an approval never used because the same job was approved again later is not shown at all
         word = ("done" if used >= n else "started" if used else

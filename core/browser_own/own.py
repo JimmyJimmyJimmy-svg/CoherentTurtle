@@ -1031,6 +1031,35 @@ def same_job(b: dict, member: str, spec: dict) -> bool:
     return bool(src) and b.get("member") == member and str(b.get("source") or "").strip() == src
 
 
+def persons_turn(root: Path, d: dict, turn: str) -> bool:
+    """Did this session serve only the person's own requests? Proof from the loop's private records, never from what a
+    task can write: its turn_reqs record (non-empty, not mixed), else its row in the loop's turn ledger (every ref is
+    one of the person's requests). No record = no (independent check 2f84772 B1/M1: a wall-only turn has none, and
+    turn_reqs keeps only the newest 60)."""
+    tr = (d.get("turn_reqs") or {}).get(turn) if isinstance(d.get("turn_reqs"), dict) else None
+    if isinstance(tr, dict):
+        return bool(tr.get("reqs")) and not tr.get("mixed")
+    try:
+        with (_sd(root) / "turns.jsonl").open("rb") as f:
+            f.seek(0, 2)
+            f.seek(max(0, f.tell() - 4_000_000))
+            tail = f.read().decode("utf-8", "replace").splitlines()
+    except OSError:
+        return False
+    for line in reversed(tail):
+        if f'"{turn}"' not in line:
+            continue
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if row.get("turn_id") == turn:
+            refs = row.get("refs") or []
+            return bool(refs) and all(isinstance(r, str) and r.startswith("owner-requests/") and ".." not in r
+                                      for r in refs)
+    return False
+
+
 def covering_job(root: Path, d: dict, member: str, spec: dict, g: dict | None = None, mixed: bool = False) -> str:
     """(under the state lock) The key of the person's newest live approval of this same job when it covers this ask
     (job_covers: nothing more than approved, uses counted) and the person's newer words do not refuse it; else ''.
@@ -1040,7 +1069,10 @@ def covering_job(root: Path, d: dict, member: str, spec: dict, g: dict | None = 
     if not same:
         return ""
     k, b = max(same, key=lambda kb: float(kb[1].get("at") or 0))
-    return k if has_room(b) and job_covers(b, spec) and job_usable(b, g, mixed) else ""
+    one, bone = spec.get("one") or {}, b.get("one") if isinstance(b.get("one"), dict) else {}
+    room_ok = (not one or int(bone.get("count", 0)) - int(b.get("one_used", 0)) >= int(one.get("count", 0))) and \
+        int(b.get("count", 0)) - int(b.get("used", 0)) >= int(spec.get("count") or 0)    # never a silent shortfall
+    return k if room_ok and has_room(b) and job_covers(b, spec) and job_usable(b, g, mixed) else ""
 
 
 def resolve_covered(root: Path) -> list[str]:
@@ -1058,9 +1090,8 @@ def resolve_covered(root: Path) -> list[str]:
                 continue
             spec = (a.get("step") or {}).get("batch") or {}
             member = str(a.get("member") or "")
-            tr = (d.get("turn_reqs") or {}).get(a.get("turn")) if isinstance(d.get("turn_reqs"), dict) else None
-            if isinstance(tr, dict) and tr.get("mixed"):
-                continue                   # asked by a session that also served task-written input: the person
+            if not persons_turn(root, d, str(a.get("turn") or "")):
+                continue                   # not provably a session of the person's own requests: the person answers
             g = (d.get("grants") or {}).get(member)
             key = covering_job(root, d, member, spec, g if isinstance(g, dict) else None)
             if not key:
@@ -1070,13 +1101,13 @@ def resolve_covered(root: Path) -> list[str]:
             for t in [a.get("turn")] + [x for x in (a.get("also_turns") or []) if isinstance(x, str)]:
                 if isinstance(t, str) and turn_alive(root, t):
                     d["batch_active"][t] = key
-            done.append(aid)
+            done.append((aid, str(a.get("site") or "")))
         if done:
             _wj(_sd(root) / STATE, d)
-    for aid in done:
-        log(root, member="you", site="One", action="card already approved",
+    for aid, site in done:
+        log(root, member="you", site=site, action="card already approved",
             result=f"answered by your earlier yes to the same job ({aid})")
-    return done
+    return [x[0] for x in done]
 
 
 def revoke_turn(root: Path, turn: str) -> None:
@@ -1273,8 +1304,7 @@ def batch_request(root: Path, member: str, turn: str, body: dict, one: dict | No
             return {"approved": True, "attached": True, **{k: b.get(k) for k in ("what", "sites", "count", "used",
                                                                                   "source", "also", "one", "one_used")
                                                            if k in b}}
-        tr = (d.get("turn_reqs") or {}).get(turn) if isinstance(d.get("turn_reqs"), dict) else None
-        ck = "" if mixed0 or (isinstance(tr, dict) and tr.get("mixed")) else \
+        ck = "" if mixed0 or not persons_turn(root, d, turn) else \
             covering_job(root, d, member, spec, g0, False)     # the same file's job approved earlier, not attached
         if ck:                                                  # to this session (a new request in other words; never
                                                                 # in a session that also serves task-written input)
@@ -1358,8 +1388,14 @@ def _answer_locked(root: Path, ask_id: str, choice: str, owner_seal, keys: dict 
                 if spec.get("one"):
                     d["batches"][key]["one_used"] = 0
                 for k0, b0 in d["batches"].items():        # the same file's older approvals end here (never two live)
-                    if k0 != key and batch_alive(root, b0) and same_job(b0, str(a.get("member") or ""), spec):
+                    o0 = b0.get("one") if isinstance(b0, dict) and isinstance(b0.get("one"), dict) else {}
+                    if k0 != key and batch_alive(root, b0) and same_job(b0, str(a.get("member") or ""), spec) and \
+                            set(o0.get("tools") or []) <= set((spec.get("one") or {}).get("tools") or []) and \
+                            set(b0.get("sites") or []) <= set(spec.get("sites") or []):
                         b0["superseded_by"] = key
+                        for t0, k1 in list(d["batch_active"].items()):   # a session still on it goes on with the new
+                            if k1 == k0:                                  # approval (check 2f84772 M2)
+                                d["batch_active"][t0] = key
             for t in [a["turn"]] + [x for x in (a.get("also_turns") or []) if isinstance(x, str)]:
                 if turn_alive(root, t):
                     d["batch_active"][t] = key

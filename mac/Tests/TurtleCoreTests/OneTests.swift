@@ -12,6 +12,9 @@ final class OneTests: XCTestCase {
             "Finished in One: Import 103 leads again (206 of 206 changes made)",
             "Approved, not started yet: Tag them (0 of 5 changes made)",
             "Finished in One: Old toolkit (4 of 4 changes made)"])
+        let b = #"{"batches": [{"what": "send", "sites": ["mail.example"], "count": 3, "used": 1}, {"what": "old", "sites": ["x.example"], "count": 2, "used": 2}]}"#
+        XCTAssertEqual(OwnBrowser.openBatchLines(try? JSONDecoder().decode(OwnBrowserState.self, from: Data(b.utf8))),
+                       ["Batch: send on mail.example (1 of 3 done)"])                                // finished drops off
     }
 
     func testStateDecodesToolkitAnswer() {

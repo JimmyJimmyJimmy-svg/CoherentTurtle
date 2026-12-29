@@ -145,7 +145,8 @@ public enum OneLink {
         switch jobState(b) {
         case "done": return "Finished in One: \(what) (\(used) of \(n) changes made)"
         case "started": return "Under way in One: \(what) (\(used) of \(n) changes made so far)"
-        default: return "Approved, not started yet: \(what) (0 of \(n) changes made)"
+        default: return used > 0 ? "Under way in One: \(what) (\(used) of \(n) changes made so far)"
+                                  : "Approved, not started yet: \(what) (0 of \(n) changes made)"
         }
     }
 }

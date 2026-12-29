@@ -345,9 +345,15 @@ def main() -> int:
         ok("a session with task-written input the job is not attached to asks", False)
     except own.Paused:
         ok("a session with task-written input the job is not attached to asks", True)
-    r = own.batch_request(o.root, "root", "tNOT", other, one_part)
+    try:
+        own.batch_request(o.root, "root", "tNOT", other, one_part)       # no record of serving the person's request
+        ok("a session with no record of the person's request asks", False)
+    except own.Paused:
+        ok("a session with no record of the person's request asks", True)
+    own.note_turn_reqs(o.root, "tOWN", ["R8.json"], False)
+    r = own.batch_request(o.root, "root", "tOWN", other, one_part)
     ok("a session of the person's own requests gets the same file's approved job", r.get("approved") and
-       own.bkey(o.root, "tNOT") == key, r)
+       own.bkey(o.root, "tOWN") == key, r)
     g = own.set_grant(o.root, "root", "add all of these leads into my One CRM and email each of them", "tA")
     with own.state_lock(o.root):
         d = own.state(o.root)

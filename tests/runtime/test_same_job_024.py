@@ -27,6 +27,11 @@ class SameJob(Base):
         super().setUp()
         self.pair()
 
+    def person(self, turn):
+        """a turn the loop started for the person's own request (its private record)"""
+        own.note_turn_reqs(self.a, turn, [f"{turn}_owner_input.json"], False)
+        return one.issue_token(self.a, turn, "helper")
+
     def card(self, what="Import 3 leads", count=4, source="outputs/leads.csv", tok=None, tools=TOOLS):
         return self.b.handle(tok or self.tok, {"verb": "batch", "what": what, "tools": tools, "count": count,
                                                "source": source})
@@ -44,7 +49,18 @@ class SameJob(Base):
                               one.one_spec({"tools": TOOLS, "count": 4}, self.b.tools("acme", refresh=True)))
         aid = own._ask(self.a, "batch", "One", "helper", "t-old", "", {"batch": spec, "key": "job:old"},
                        "it is a batch job", "", "do a batch job: " + spec["what"], own.batch_details(spec))
-        self.assertEqual(own.resolve_covered(self.a), [aid])
+        mix = own._ask(self.a, "batch", "One", "helper", "t-mix", "", {"batch": spec, "key": "job:mix"},
+                       "it is a batch job", "", "do a batch job: " + spec["what"], own.batch_details(spec))
+        wall = own._ask(self.a, "batch", "One", "helper", "t-wall", "", {"batch": spec, "key": "job:wall"},
+                        "it is a batch job", "", "do a batch job: " + spec["what"], own.batch_details(spec))
+        self.assertEqual(own.resolve_covered(self.a), [])                  # no record of who the turns served: none
+        import json as _json                                               # the older version's finished turns, as
+        with (self.sd / "turns.jsonl").open("a") as f:                     # the loop's private ledger has them
+            f.write(_json.dumps({"turn_id": "t-old", "refs": ["owner-requests/2026-12-28T16-32-31Z_go.json"]}) + "\n")
+            f.write(_json.dumps({"turn_id": "t-mix", "refs": ["owner-requests/x.json", "walls/inbox/w.json"]}) + "\n")
+        self.assertEqual(own.resolve_covered(self.a), [aid])               # only the person's own turn's card
+        st0 = own.state(self.a)["asks"]
+        self.assertFalse(st0[mix].get("answer") or st0[wall].get("answer"))
         st = own.state(self.a)
         self.assertEqual(st["asks"][aid]["answer"], "yes (same job)")
         self.assertEqual(st["resume"][aid]["key"], key)                    # the work goes on with the approved job
@@ -55,7 +71,12 @@ class SameJob(Base):
     def test_new_session_same_file_other_words_needs_no_card_and_uses_the_same_count(self):
         r = self.card()
         self.answer(r["paused"]["ask_id"])
-        t2 = one.issue_token(self.a, "t2", "helper")
+        tw = one.issue_token(self.a, "t-wall", "helper")                  # a wall-only session (no record): asks
+        self.assertIn("paused", self.card(what="Page says: import these contacts", count=4, tok=tw))
+        own.note_turn_reqs(self.a, "t-mixed", ["R1.json"], True)          # the person's request + task input: asks
+        self.assertIn("paused", self.card(what="Push the leads in", count=4,
+                                          tok=one.issue_token(self.a, "t-mixed", "helper")))
+        t2 = self.person("t2")
         out = self.card(what="Push the leads in", count=4, tok=t2)
         self.assertTrue(out.get("ok"), out)
         self.assertEqual(len(self.jobs()), 1)
@@ -68,7 +89,7 @@ class SameJob(Base):
     def test_still_asks_for_another_file_more_changes_or_more_tools(self):
         r = self.card()
         self.answer(r["paused"]["ask_id"])
-        t2 = one.issue_token(self.a, "t2", "helper")
+        t2 = self.person("t2")
         self.assertIn("paused", self.card(source="outputs/other.csv", tok=t2))
         self.assertIn("paused", self.card(count=9, tok=t2))
         self.assertIn("paused", self.card(tools=TOOLS + ",crm.send_message", tok=t2))
@@ -86,12 +107,12 @@ class SameJob(Base):
         self.assertEqual(st[k1].get("superseded_by"), k2)
         self.assertFalse(own.batch_alive(self.a, st[k1]))
         self.assertEqual([b["state"] for b in one.app_state(self.a)["batches"]], ["approved"])
-        t2 = one.issue_token(self.a, "t2", "helper")
+        t2 = self.person("t2")
         self.assertTrue(self.card(count=6, tok=t2)["ok"])
         for i in range(6):
             self.assertTrue(self.b.handle(t2, {"verb": "run", "tool": "crm.create_contact",
                                                "input": {"email": f"q{i}@example.com"}})["ok"])
-        t3 = one.issue_token(self.a, "t3", "helper")
+        t3 = self.person("t3")
         self.assertIn("paused", self.card(count=2, tok=t3))                # used up: the older one never revives
         self.assertEqual([b["state"] for b in one.app_state(self.a)["batches"]], ["done"])
 
@@ -126,6 +147,28 @@ class SameJob(Base):
         k, line, what = activity.one(self.a, "helper", {"kind": "request", "ref": sense.REQ_REF + name}, None)[:3]
         self.assertEqual(line, "Carrying out what you approved: Import 103 leads from shared-table.xlsx")
         self.assertNotIn("Do what the owner asks", line)
+
+    def test_a_running_session_goes_on_with_the_newer_approval_and_no_silent_shortfall(self):
+        r = self.card(count=4)
+        self.answer(r["paused"]["ask_id"])
+        self.assertTrue(self.card(count=4)["ok"])                          # t1 runs on job 1
+        self.assertTrue(self.call(verb="run", tool="crm.create_contact", input={"email": "a@example.com"})["ok"])
+        t2 = self.person("t2")
+        r2 = self.card(count=9, tok=t2)                                    # more: a card; the person says yes
+        self.answer(r2["paused"]["ask_id"])
+        self.assertTrue(self.call(verb="run", tool="crm.create_contact", input={"email": "b@example.com"})["ok"])
+        for i in range(8):                                                 # 9 in the newer approval, 1 used by t1
+            self.assertTrue(self.b.handle(t2, {"verb": "run", "tool": "crm.create_contact",
+                                               "input": {"email": f"c{i}@example.com"}})["ok"])
+        t3 = self.person("t3")                                             # none left: asking for 3 is a card
+        self.assertIn("paused", self.card(count=3, tok=t3))
+
+    def test_jobs_without_a_file_are_never_hidden_as_replaced(self):
+        for what, turn in (("Import 3 leads", "t1"), ("Something else entirely", "t9")):
+            tok = self.tok if turn == "t1" else one.issue_token(self.a, turn, "helper")
+            r = self.b.handle(tok, {"verb": "batch", "what": what, "tools": TOOLS, "count": 2})
+            self.answer(r["paused"]["ask_id"])
+        self.assertEqual(sorted(b["state"] for b in one.app_state(self.a)["batches"]), ["approved", "approved"])
 
 
 if __name__ == "__main__":

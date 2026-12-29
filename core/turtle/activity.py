@@ -186,8 +186,13 @@ def one(root: Path, mid: str, it: dict, task: str | None) -> tuple:
             import own as _own
             rs = (_own.state(root).get("resume") or {}).values()
             name = Path(ref).name
-            ws = [str(r.get("what") or "") for r in rs if isinstance(r, dict) and r.get("req") == name]
-            w = clean(re.sub(r"^do a batch job: ", "", ws[0]) if ws else "", 90)
+            ws = sorted((r for r in rs if isinstance(r, dict) and r.get("req") == name and r.get("member") == mid),
+                        key=lambda r: -float(r.get("at") or 0))
+            r0 = ws[0] if ws else {}
+            w = clean(re.sub(r"^do a batch job: ", "", str(r0.get("what") or "")), 90) \
+                if r0.get("kind") == "batch" else ("a change in One" if r0.get("kind") == "one" else "")
+            if INTERNAL.search(w):
+                w = ""
         except Exception:      # noqa: BLE001 -- the plain line below
             w = ""
         line = "Carrying out what you approved" + (f": {w}" if w else "")

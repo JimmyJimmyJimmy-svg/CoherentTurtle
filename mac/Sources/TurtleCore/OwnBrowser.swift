@@ -88,6 +88,13 @@ public enum OwnBrowser {
         }
     }
 
+    /// Browser jobs still open (Now's approved jobs; a finished one drops off).
+    public static func openBatchLines(_ s: OwnBrowserState?) -> [String] {
+        guard var t = s else { return [] }
+        t.batches = (t.batches ?? []).filter { ($0.used ?? 0) < ($0.count ?? 0) }
+        return batchLines(t)
+    }
+
     /// What the waiting line names: One when every open question is about One, else the person's Chrome.
     public static func waitingLine(_ s: OwnBrowserState?, turtle: String) -> String? {
         let asks = s?.asks ?? []
