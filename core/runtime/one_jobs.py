@@ -52,6 +52,7 @@ DEFAULT_CTX = 8192                  # when the engine does not say
 MAX_DEPTH = 3                       # notes of notes
 IDLE_STEP_S = 20.0                  # a running turn that sent no model request for this long is in a tool step
 RESULT_MAX = 2_000_000
+NAME_MAX = 80                       # a person's or teammate's name / id
 KINDS = ("answer", "task")
 STATUSES = ("queued", "running", "waiting", "done", "failed", "cancelled")
 ENDED = ("done", "failed", "cancelled")
@@ -266,12 +267,13 @@ def validate(body: dict) -> tuple[dict, list[dict]]:
     except (TypeError, ValueError):
         deadline = 1800
     key = _clip(body.get("idempotency_key"), 200)
+    nm = NAME_MAX
     j = {"kind": kind, "feature": feature, "title": _clip(body.get("title") or feature, 140),
          "instruction": instr, "output": {"format": fmt, "schema": schema, "max_chars": max_chars},
          "needs": {"web": bool(needs.get("web")), "one": {"read": bool(one.get("read")),
                                                           "changes": {"tools": tools, "count": count}}},
-         "requested_by": {"person": _clip(rb.get("person"), 80), "name": _clip(rb.get("name"), 80)},
-         "teammate": ({"id": _clip(tm.get("id"), 80), "name": _clip(tm.get("name"), 80)} if tm else None),
+         "requested_by": {"person": _clip(rb.get("person"), nm), "name": _clip(rb.get("name"), nm)},
+         "teammate": ({"id": _clip(tm.get("id"), nm), "name": _clip(tm.get("name"), nm)} if tm else None),
          "priority": "background" if body.get("priority") == "background" else "now",
          "idempotency_key": key, "deadline_s": deadline}
     return j, items
