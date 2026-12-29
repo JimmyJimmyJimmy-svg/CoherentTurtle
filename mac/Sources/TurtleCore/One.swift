@@ -9,6 +9,7 @@ public struct OneState: Codable, Equatable {
         public var tools: [String]?
         public var count: Int?
         public var used: Int?
+        public var state: String?       // done | started | approved | replaced (toolkit 0.2.4-test.3; nil = older)
     }
     public struct Row: Codable, Equatable {
         public var ts: String?
@@ -122,9 +123,29 @@ public enum OneLink {
         return a.error ?? "Pairing did not work. Try again."
     }
 
+    /// Approved One jobs still open (owner 0.2.4-test.2: bare "(0 of 206 changes)" lines above the tabs read as
+    /// queued tasks; an approval replaced by a later yes for the same job is never shown; finished jobs drop off,
+    /// Settings > One keeps them: historyLines).
     public static func batchLines(_ s: OneState?) -> [String] {
-        (s?.batches ?? []).map { b in
-            "One: \(b.what ?? "a batch job") (\(b.used ?? 0) of \(b.count ?? 0) changes)"
+        (s?.batches ?? []).filter { jobState($0) == "started" || jobState($0) == "approved" }.map(jobLine)
+    }
+
+    /// Every approved One job of the last 24 hours with where it stands (Settings > One).
+    public static func historyLines(_ s: OneState?) -> [String] {
+        (s?.batches ?? []).filter { jobState($0) != "replaced" }.map(jobLine)
+    }
+
+    static func jobState(_ b: OneState.Batch) -> String {
+        let used = b.used ?? 0, n = b.count ?? 0
+        return b.state ?? (used >= n && n > 0 ? "done" : used > 0 ? "started" : "approved")
+    }
+
+    static func jobLine(_ b: OneState.Batch) -> String {
+        let what = b.what ?? "a batch job", used = b.used ?? 0, n = b.count ?? 0
+        switch jobState(b) {
+        case "done": return "Finished in One: \(what) (\(used) of \(n) changes made)"
+        case "started": return "Under way in One: \(what) (\(used) of \(n) changes made so far)"
+        default: return "Approved, not started yet: \(what) (0 of \(n) changes made)"
         }
     }
 }

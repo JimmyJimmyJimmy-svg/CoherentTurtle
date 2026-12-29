@@ -790,10 +790,21 @@ def app_state(root: Path) -> dict:
     except Refused:
         running = False
     import own
-    batches = [{"what": str(b.get("what") or "")[:300], "tools": list(b["one"].get("tools") or [])[:20],
-                "count": int(b["one"].get("count") or 0), "used": int(b.get("one_used") or 0)}
-               for b in own.state(root)["batches"].values()
-               if isinstance(b, dict) and isinstance(b.get("one"), dict) and own.batch_alive(root, b)]
+    live = sorted((b for b in own.state(root)["batches"].values()
+                   if isinstance(b, dict) and isinstance(b.get("one"), dict) and own.batch_alive(root, b)),
+                  key=lambda b: float(b.get("at") or 0))
+    batches = []
+    for b in live:
+        n, used = int(b["one"].get("count") or 0), int(b.get("one_used") or 0)
+        same = [x for x in live if x is not b and x.get("member") == b.get("member")
+                and sorted(x["one"].get("tools") or []) == sorted(b["one"].get("tools") or [])
+                and str(x.get("source") or "") == str(b.get("source") or "")]
+        # owner 0.2.4-test.2: bare "(0 of 206 changes)" lines above the tabs read as queued tasks. A state word per
+        # job; an approval never used because the same job was approved again later is not shown at all
+        word = ("done" if used >= n else "started" if used else
+                "replaced" if any(float(x.get("at") or 0) > float(b.get("at") or 0) for x in same) else "approved")
+        batches.append({"what": str(b.get("what") or "")[:300], "tools": list(b["one"].get("tools") or [])[:20],
+                        "count": n, "used": used, "state": word})
     return {"paired": bool(st.get("paired")), "on": bool(st.get("on")), "workspace": st.get("workspace"),
             "one_running": running, "turtle_running": _pid_alive(beat.get("pid")),
             "turtle_has_key": bool(beat.get("has_key")) and _pid_alive(beat.get("pid")),

@@ -1019,8 +1019,64 @@ def has_room(b: dict) -> bool:
 
 
 def batch_alive(root: Path, b: dict) -> bool:
-    """An approved job lasts at most 24 hours (and until Stop, or until its count is used)."""
-    return isinstance(b, dict) and time.time() - float(b.get("at") or 0) <= BATCH_TTL
+    """An approved job lasts at most 24 hours (and until Stop, or until its count is used, or until the person
+    approved the same job again: superseded_by)."""
+    return isinstance(b, dict) and time.time() - float(b.get("at") or 0) <= BATCH_TTL and not b.get("superseded_by")
+
+
+def same_job(b: dict, member: str, spec: dict) -> bool:
+    """The same job by its file: the same member working from the same named source file (owner 0.2.4-test.2: the
+    import of one leads file was approved twice and its first approval later showed as a queued '0 of 206' line)."""
+    src = str(spec.get("source") or "").strip()
+    return bool(src) and b.get("member") == member and str(b.get("source") or "").strip() == src
+
+
+def covering_job(root: Path, d: dict, member: str, spec: dict, g: dict | None = None, mixed: bool = False) -> str:
+    """(under the state lock) The key of the person's newest live approval of this same job when it covers this ask
+    (job_covers: nothing more than approved, uses counted) and the person's newer words do not refuse it; else ''.
+    Only the newest approval of a file counts: once it is used up, an older one never revives."""
+    same = [(k, b) for k, b in (d.get("batches") or {}).items()
+            if isinstance(b, dict) and batch_alive(root, b) and same_job(b, member, spec)]
+    if not same:
+        return ""
+    k, b = max(same, key=lambda kb: float(kb[1].get("at") or 0))
+    return k if has_room(b) and job_covers(b, spec) and job_usable(b, g, mixed) else ""
+
+
+def resolve_covered(root: Path) -> list[str]:
+    """(the loop, every step) A card still open for a job the person already approved and that approval still covers
+    (asked by an older version, or before the approval was attached) is answered by that approval: no second yes
+    (owner 0.2.4-test.2: "on start of the new version, Turtle prompted me for the approval once more"). The asking
+    work goes on with the approved job as after any yes. Returns the card ids answered."""
+    done = []
+    with state_lock(root):
+        d = state(root)
+        now = time.time()
+        for aid, a in (d.get("asks") or {}).items():
+            if not isinstance(a, dict) or a.get("kind") != "batch" or a.get("answer") or \
+                    now - float(a.get("ts") or 0) >= ask_ttl(a):
+                continue
+            spec = (a.get("step") or {}).get("batch") or {}
+            member = str(a.get("member") or "")
+            tr = (d.get("turn_reqs") or {}).get(a.get("turn")) if isinstance(d.get("turn_reqs"), dict) else None
+            if isinstance(tr, dict) and tr.get("mixed"):
+                continue                   # asked by a session that also served task-written input: the person
+            g = (d.get("grants") or {}).get(member)
+            key = covering_job(root, d, member, spec, g if isinstance(g, dict) else None)
+            if not key:
+                continue
+            a["answer"] = "yes (same job)"
+            note_resume(d, a, aid, key)
+            for t in [a.get("turn")] + [x for x in (a.get("also_turns") or []) if isinstance(x, str)]:
+                if isinstance(t, str) and turn_alive(root, t):
+                    d["batch_active"][t] = key
+            done.append(aid)
+        if done:
+            _wj(_sd(root) / STATE, d)
+    for aid in done:
+        log(root, member="you", site="One", action="card already approved",
+            result=f"answered by your earlier yes to the same job ({aid})")
+    return done
 
 
 def revoke_turn(root: Path, turn: str) -> None:
@@ -1217,6 +1273,20 @@ def batch_request(root: Path, member: str, turn: str, body: dict, one: dict | No
             return {"approved": True, "attached": True, **{k: b.get(k) for k in ("what", "sites", "count", "used",
                                                                                   "source", "also", "one", "one_used")
                                                            if k in b}}
+        tr = (d.get("turn_reqs") or {}).get(turn) if isinstance(d.get("turn_reqs"), dict) else None
+        ck = "" if mixed0 or (isinstance(tr, dict) and tr.get("mixed")) else \
+            covering_job(root, d, member, spec, g0, False)     # the same file's job approved earlier, not attached
+        if ck:                                                  # to this session (a new request in other words; never
+                                                                # in a session that also serves task-written input)
+            d["batch_active"][turn] = ck
+            _wj(_sd(root) / STATE, d)
+            b = d["batches"][ck]
+            log(root, member=member, site=",".join(spec["sites"]) or "One",
+                action="batch asked again: " + spec["what"][:120],
+                result="your earlier yes to the same job covers it (no second ask)")
+            return {"approved": True, "attached": True, **{k: b.get(k) for k in ("what", "sites", "count", "used",
+                                                                                  "source", "also", "one", "one_used")
+                                                           if k in b}}
     g = grant_for(root, member, turn)                      # the person asked for exactly this kind of work
     ok, why_not = request_covers(g, spec, tainted)
     if ok:
@@ -1287,6 +1357,9 @@ def _answer_locked(root: Path, ask_id: str, choice: str, owner_seal, keys: dict 
                 d["batches"][key] = {**spec, "used": 0, "at": time.time(), "member": a.get("member")}
                 if spec.get("one"):
                     d["batches"][key]["one_used"] = 0
+                for k0, b0 in d["batches"].items():        # the same file's older approvals end here (never two live)
+                    if k0 != key and batch_alive(root, b0) and same_job(b0, str(a.get("member") or ""), spec):
+                        b0["superseded_by"] = key
             for t in [a["turn"]] + [x for x in (a.get("also_turns") or []) if isinstance(x, str)]:
                 if turn_alive(root, t):
                     d["batch_active"][t] = key

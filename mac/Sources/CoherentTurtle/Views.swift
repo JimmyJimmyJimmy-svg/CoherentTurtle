@@ -174,6 +174,7 @@ struct PanelView: View {
         case .now:
             taskBox
             current
+            ApprovedJobsCard()
             ForEach(m.state.map(Presenter.openDecisions) ?? []) { d in DecisionCard(d: d) }
             requests
             results

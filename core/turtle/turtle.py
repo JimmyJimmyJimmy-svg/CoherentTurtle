@@ -4021,6 +4021,10 @@ def approval_requests(root: Path) -> None:
     runs again (its approvals go to that session); all answered no, or unanswered for the card's lifetime: it ends
     and says so."""
     own = _ownmod()
+    try:
+        own.resolve_covered(root)      # a card for a job the person already approved is answered by that yes
+    except Exception:      # noqa: BLE001 -- the card stays for the person
+        pass
     d_own = sense.owner_requests_dir(root)
     try:
         files = sorted(d_own.glob("*.json"))

@@ -2,13 +2,25 @@ import XCTest
 @testable import TurtleCore
 
 final class OneTests: XCTestCase {
+    /// owner 0.2.4-test.2: approved jobs read as grey queued tasks above the tabs. Each line says where it stands; an
+    /// approval replaced by a later yes for the same job is not shown.
+    func testJobLinesSayWhereEachJobStands() {
+        let j = #"{"paired": true, "batches": [{"what": "Import 103 leads", "count": 206, "used": 0, "state": "replaced"}, {"what": "Import 103 leads again", "count": 206, "used": 206, "state": "done"}, {"what": "Tag them", "count": 5, "used": 0, "state": "approved"}, {"what": "Old toolkit", "count": 4, "used": 4}]}"#
+        let s = OneState.decode(Data(j.utf8))
+        XCTAssertEqual(OneLink.batchLines(s), ["Approved, not started yet: Tag them (0 of 5 changes made)"])  // Now
+        XCTAssertEqual(OneLink.historyLines(s), [                                                            // Settings
+            "Finished in One: Import 103 leads again (206 of 206 changes made)",
+            "Approved, not started yet: Tag them (0 of 5 changes made)",
+            "Finished in One: Old toolkit (4 of 4 changes made)"])
+    }
+
     func testStateDecodesToolkitAnswer() {
         let j = #"{"ok": true, "paired": true, "on": true, "workspace": "my-business", "one_running": true, "turtle_running": true, "turtle_has_key": true, "batches": [{"what": "add the people", "tools": ["crm.create_contact"], "count": 20, "used": 18}], "activity": [{"ts": "2026-12-27T18:00:00Z", "tool": "crm.create_contact", "kind": "send", "result": "ok", "member": "helper"}]}"#
         let s = OneState.decode(Data(j.utf8))
         XCTAssertEqual(s?.workspace, "my-business")
         XCTAssertEqual(OneLink.status(s, turtle: "Turtle"),
                        "Connected to One (my-business). Turtle works there as the teammate \"Turtle\".")
-        XCTAssertEqual(OneLink.batchLines(s), ["One: add the people (18 of 20 changes)"])
+        XCTAssertEqual(OneLink.batchLines(s), ["Under way in One: add the people (18 of 20 changes made so far)"])
         var off = s; off?.on = false
         XCTAssertTrue(OneLink.status(off, turtle: "Turtle").contains("switched off"))
         var nokey = s; nokey?.turtleHasKey = false; nokey?.turtleRunning = true

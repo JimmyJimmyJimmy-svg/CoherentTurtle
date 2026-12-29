@@ -32,12 +32,35 @@ struct OwnBrowserBar: View {
                     }
                     .accessibilityElement(children: .combine)
                 }
-                ForEach((s.stopped == true ? [] : OwnBrowser.batchLines(s)) + OneLink.batchLines(m.one), id: \.self) { l in
-                    Text(l).font(.caption).foregroundColor(.secondary)
-                }
                 ForEach(s.asks ?? []) { a in OwnBrowserAskCard(ask: a) }
                 if let n = m.ownBrowserNote {
                     Text(n).font(.caption).foregroundColor(.red).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+    }
+}
+
+/// Approved jobs still open (browser and One) in the Now tab with where each stands (owner 0.2.4-test.2: they showed
+/// as grey lines above Now / Loops / Artifacts and read as queued tasks; finished ones drop off, Settings > One lists
+/// them).
+struct ApprovedJobsCard: View {
+    @EnvironmentObject var m: AppModel
+    var lines: [String] {
+        (m.ownBrowser?.stopped == true ? [] : OwnBrowser.batchLines(m.ownBrowser)) + OneLink.batchLines(m.one)
+    }
+    var body: some View {
+        if !lines.isEmpty {
+            Card {
+                Text("Approved jobs").font(.caption).foregroundColor(.secondary).textCase(.uppercase)
+                ForEach(lines, id: \.self) { l in
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Image(systemName: l.hasPrefix("Finished") ? "checkmark.circle" : l.hasPrefix("Under way")
+                              ? "arrow.triangle.2.circlepath" : "clock")
+                            .foregroundColor(l.hasPrefix("Finished") ? .green : .secondary)
+                        Text(l).font(.callout).fixedSize(horizontal: false, vertical: true)
+                    }
+                    .accessibilityElement(children: .combine)
                 }
             }
         }

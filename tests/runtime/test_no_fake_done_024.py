@@ -336,11 +336,18 @@ def main() -> int:
         ok("more changes than approved asks", False)
     except own.Paused:
         ok("more changes than approved asks", True)
+    # 0.2.4-test.3 (owner: "asked again for an already-approved import"): the same file's job, nothing more than
+    # approved, in a session serving only the person's requests is the job they approved; with task-written input
+    # (or another file: above) it asks
+    own.note_turn_reqs(o.root, "tMIX", ["R9.json"], True)
     try:
-        own.batch_request(o.root, "root", "tNOT", other, one_part)
-        ok("a session the job is not attached to asks", False)
+        own.batch_request(o.root, "root", "tMIX", other, one_part)
+        ok("a session with task-written input the job is not attached to asks", False)
     except own.Paused:
-        ok("a session the job is not attached to asks", True)
+        ok("a session with task-written input the job is not attached to asks", True)
+    r = own.batch_request(o.root, "root", "tNOT", other, one_part)
+    ok("a session of the person's own requests gets the same file's approved job", r.get("approved") and
+       own.bkey(o.root, "tNOT") == key, r)
     g = own.set_grant(o.root, "root", "add all of these leads into my One CRM and email each of them", "tA")
     with own.state_lock(o.root):
         d = own.state(o.root)

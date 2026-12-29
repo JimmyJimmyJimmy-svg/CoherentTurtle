@@ -120,7 +120,7 @@ struct OneSection: View {
                     .uiProbe("one-switch") {}
                 Text("\(m.turtleName) reads in One at once. Changes wait for your yes: one card for a whole job, or a yes for one change. While connected, tasks on this Mac's model work without internet, so what they read in One stays on this Mac.")
                     .font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
-                ForEach(OneLink.batchLines(s), id: \.self) { l in Text(l).font(.caption) }
+                ForEach(OneLink.historyLines(s), id: \.self) { l in Text(l).font(.caption) }
                 DisclosureGroup("Recent One activity", isExpanded: $showActivity) {
                     let rows = s?.activity ?? []
                     if rows.isEmpty {
