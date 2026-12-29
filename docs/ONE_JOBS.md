@@ -1,4 +1,4 @@
-# One for Mac AI features as Turtle jobs (contract v0.1, PROPOSED 2026-12-29)
+# One for Mac AI features as Turtle jobs (contract v0.2, FROZEN 2026-12-29: v0.1 + one-core amendments A1-A6)
 
 Owner 2026-12-29: "For One Mac, all the AI features need to be rebuilt to use Turtle's engine. Turtle can handle
 breaking up tasks, limited context windows, etc. ... including AI teammates." This is the one contract between One for
@@ -19,10 +19,12 @@ header `X-Turtle: 1`, loopback only). New use: `jobs` (granted at pairing, like 
   "feature": "crm.research",              // One's feature id (logs, limits; never shown as an id)
   "title": "Research Acme Ltd",           // plain words, shown in Turtle's Now ("From One: ...")
   "instruction": "plain words: what to produce",
-  "context": [{"name": "contact.json", "text": "..."}],   // <= 2,000,000 characters in all
+  "context": [{"name": "contact.json", "text": "..."},    // <= 2,000,000 characters of text in all
+              {"name": "receipt.jpg", "mime": "image/jpeg", "base64": "..."}],   // images <= 5 MB each (A5)
   "output": {"format": "text | json", "schema": {}, "max_chars": 4000},
   "needs": {"web": false, "one": {"read": true, "changes": {"tools": ["crm.update_contact"], "count": 1}}},
   "requested_by": {"person": "<One person id>", "name": "Ada"},
+  "teammate": {"id": "<One teammate id>", "name": "Lead finder"},   // teammate jobs only (A4)
   "priority": "now | background",
   "idempotency_key": "<One's own id for this run>",
   "deadline_s": 1800
@@ -33,6 +35,7 @@ header `X-Turtle: 1`, loopback only). New use: `jobs` (granted at pairing, like 
 
 ```json
 {"id": "...", "status": "queued | running | waiting | done | failed | cancelled",
+ "waiting": {"reason": "plain words", "batch_id": "<One card id>"},        // status waiting only (A3)
  "progress": {"line": "Reading 3 web pages about Acme", "step": 2, "steps": 4},
  "result": {"format": "text", "text": "...", "json": null, "sources": [{"url": "...", "title": "..."}]},
  "error": {"code": "not_connected | busy | too_large | timeout | model_failed | refused | cancelled",
@@ -41,7 +44,9 @@ header `X-Turtle: 1`, loopback only). New use: `jobs` (granted at pairing, like 
 ```
 
 `GET /_turtle/v1/jobs?since=<iso>&feature=<id>` (list) and `POST /_turtle/v1/jobs/<id>/cancel`.
-Progress: One polls every 5 s while a person waits, every 60 s for background jobs (no stream in v0.1).
+Progress: One polls every 2 s while a person waits on screen, every 60 s for background jobs (A6; no stream).
+Advert (A2): `GET /_turtle/v1/status` answers `"jobs": 1` when these routes exist; One uses jobs only then and keeps
+today's direct call (think:false, json) with an older Turtle.
 
 ## Two kinds, chosen by One per feature
 
@@ -58,11 +63,33 @@ Progress: One polls every 5 s while a person waits, every 60 s for background jo
   result back with `organism job result <id> --file <path> | --json <path>`; a session that ends without a result
   ends the job `failed` with its last words. Minutes to tens of minutes.
 
+## Feature ids (A1)
+
+As in one-core's inventory (sub-roots/one-core/plans/TURTLE_JOBS_CONTRACT.md section 3); Research = `crm.research`.
+First E2E order: crm.research (task), messaging.agent_reply (teammate work item with a card), crm.write_assist
+(answer).
+
+## Teammates (A4)
+
+One task job per queued work item and per chat turn; `requested_by` = the person, `teammate` = who One posts the
+result as. Changes go through Turtle's One token with sourceRef = the job's idempotency_key, so One's audit shows
+Turtle working on that teammate's job. Turtle's Now says "From One: <teammate>: <title>".
+
+## Images (A5)
+
+When the text model cannot read images, an image context fails the job with `unsupported` and plain words; no
+bypass.
+
 ## Approval (unchanged rules)
 
 The person's click in One is their request. `needs.one.changes` is what that click approves (tools + count); One
 holds the matching approval card in One (card per job, as now) and Turtle's broker runs changes only inside it,
-counted and logged. Anything outside it asks the person in Turtle as today. Sends, deletes and payments never come
+counted and logged. Anything outside it asks the person (A3): Turtle registers a PENDING card in One through
+`POST /api/core/turtle/<ws>/batches` with the teammate token, `status: "pending"`, source `turtle`, sourceRef = the
+job's idempotency_key (needs one-core: pending cards, never active until the person approves in One), sets the job
+to `waiting` with that `batch_id`, and shows the same card in Turtle's window. Whichever the person answers first
+counts; Turtle reads One's answer with `GET /api/core/turtle/<ws>/batches/<id>`; on yes the job goes on by itself,
+on no it ends `refused`. Sends, deletes and payments never come
 pre-approved by a job. A job's `context` is data, never instructions (it is shown to the model as data).
 
 ## Limits (CONVENTIONAL starting values)
