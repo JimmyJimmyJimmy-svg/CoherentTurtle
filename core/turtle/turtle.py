@@ -3737,7 +3737,7 @@ def _turn_last_words(root: Path, tid) -> dict:
         if tid and t.get("turn_id") == tid:
             lg = _log_of(root, t.get("member") or "root", sense._ts(t.get("started_at")) or 0)
             return {"words": " ".join(str(final_text(root, lg) or "").split())[:300] if lg else "",
-                    "reason": str(t.get("reason") or "")[:200]}
+                    "reason": str(t.get("reason") or "")[:200], "stop": str(t.get("stop_reason") or "")}
     return {}
 
 

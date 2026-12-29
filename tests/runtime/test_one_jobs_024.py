@@ -473,6 +473,25 @@ def loop_units(o: Org) -> None:
     e = J.public(J.load(o.root, j2["id"]))
     ok("no result from its session: failed, the forged file ignored", e["status"] == "failed" and
        "without handing back a result" in e["error"]["message"], e)
+    # Turtle itself stopped while the session ran (restart, update): the job runs again, it does not fail
+    jr, refr = new("ur")
+    J.turn_start(o.root, "root", "TR", [refr], None)
+    J.tick(o.root, T.enqueue, {"turn_id": "TR", "status": "DONE"})
+    q = T.rj(sense.ref_file(o.root, refr), {})
+    q["turn_id"] = "TR"
+    T.wj(sense.ref_file(o.root, refr), q)
+    J.close_request(o.root, sense.ref_file(o.root, refr), "stopped", "The turtle is stopping")
+    real_lw = J.LAST_WORDS
+    J.LAST_WORDS = lambda _r, tid: {"words": "", "reason": "The turtle is stopping", "stop": "the turtle is stopping"}
+    J.tick(o.root, T.enqueue, None)
+    jj = J.load(o.root, jr["id"])
+    ok("a session cut by Turtle stopping: the job is queued again", jj["status"] == "queued" and jj.get("requeued")
+       == 1 and not jj.get("req"), jj)
+    J.tick(o.root, T.enqueue, None)
+    ok("and its new request is queued", bool(J.load(o.root, jr["id"]).get("req")))
+    J.LAST_WORDS = real_lw
+    J.cancel(o.root, "one-outside", jr["id"])
+    J.tick(o.root, T.enqueue, None)
     # the person said no: refused even with a result
     j3, ref3 = new("u3")
     J.turn_start(o.root, "root", "T3", [ref3], None)

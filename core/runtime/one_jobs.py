@@ -1033,6 +1033,14 @@ def end_from_request(root: Path, j: dict, q: dict) -> None:
         return
     else:
         lw = last_words(root, q)
+        if lw.get("stop") == "the turtle is stopping" and int(j.get("requeued") or 0) < 3 and not res:
+            # Turtle itself stopped (a restart, an update, the Mac going down): not the job's failure. It goes back
+            # to the queue as a new request of the person's (box E2E 2026-12-29: a loop restart failed One's Research)
+            update(root, j["id"], lambda x: x.update(status="queued", req=None, turn=None, harvested=None,
+                                                     requeued=int(x.get("requeued") or 0) + 1, progress={
+                                                         "line": "Turtle restarted; it runs again", "step": 0,
+                                                         "steps": 0}))
+            return
         said = str(lw.get("words") or "")
         reason = reason or str(lw.get("reason") or "")
         code = "model_failed"
