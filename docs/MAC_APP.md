@@ -89,8 +89,9 @@ browser (a headless Chromium, downloaded on first use; separate from yours, with
 Web search needs no account or key: searches go to Exa's search service (the search words leave your Mac; the results
 come back). Each of these can be turned off. Use your own browser (0.2, off until you switch it on): Turtle uses your
 Chrome, signed in as you, through the Turtle extension (you add it once: Settings shows the steps). It works only in
-its own "Turtle" tab group, asks before each new site and again before paying, sending, posting, deleting, changing
-account settings or filling passwords and codes; Chrome shows a bar while it drives, and Stop lets go. It cannot read
+its own "Turtle" tab group. For a task you asked for, reading and browsing pages needs no yes (0.2.4); it asks once
+before paying, sending, posting, deleting, changing account settings or filling passwords and codes that you did not
+ask for (work you did not ask for, such as its own loops, still asks before each new site); Chrome shows a bar while it drives, and Stop lets go. It cannot read
 your saved passwords, cookies or history, and a helper that read your pages works in safe mode until you clear it.
 Listed as not available: reading your notifications (macOS does not let any app read other apps' notifications).
 

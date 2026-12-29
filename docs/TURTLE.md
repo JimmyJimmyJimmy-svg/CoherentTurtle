@@ -533,8 +533,10 @@ submitting, deleting and cancelling on those sites run without asking each time,
 buttons there (Compose, Next, Continue) run without asking and are not counted; every step is in Recent activity.
 Paying or buying (also any step on a payment or checkout page that is not a cancellation), passwords, codes and
 security settings (also on sign-in and security pages), signing out and uploading files still ask each time unless
-the task named them and you approved that. With "any site", each new site it finds still asks you once (Allow once or
-Always), because pages it reads could steer it elsewhere; a site you said Never to stays refused. The approval belongs
+the task named them and you approved that. In a task you asked for (your words, or a One job that needs the web),
+reading and browsing any site needs no card at all (0.2.4: one approval per task at most); in work you did not ask for,
+each new site still asks you once (Allow once or Always). A site you said Never to stays refused. If a task is still
+blocked after your yes twice, it stops and says so in one line instead of asking again. The approval belongs
 to that job (the same helper asking for exactly the same job): its later sessions continue it and share the count. It
 lasts until the actions are used up, you press Stop, or 24 hours pass. Limits: a task that read a received file or a page is in safe
 mode, and a helper on a cloud model in safe mode waits for you at its next turn (local models keep going); Turtle
