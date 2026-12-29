@@ -414,7 +414,7 @@ def loop_units(o: Org) -> None:
     import own
     print("4. the loop's side (no sessions)")
     body = {"kind": "task", "feature": "messaging.agent_reply", "title": "Log the call", "instruction": "Log it.",
-            "context": [{"name": "conversation.txt", "text": "Vlad: log the call with Ann"}],
+            "context": [{"name": "conversation.txt", "text": "Sam: log the call with Ann"}],
             "output": {"format": "text", "max_chars": 2000}, "teammate": {"id": "t1", "name": "Lead finder"},
             "needs": {"one": {"read": True, "changes": {"tools": ["crm.log_activity", "crm.send_message"],
                                                          "count": 2}}}}
@@ -433,7 +433,7 @@ def loop_units(o: Org) -> None:
     jobs = J.turn_start(o.root, "root", "T1", [ref], kinds)
     d = J.job_folder(o.root, "root", J.load(o.root, j["id"])["folder"], create=False)
     ok("turn start: the context is in the member's folder", (d / "context" / "conversation.txt").read_text()
-       == "Vlad: log the call with Ann" and len(jobs) == 1)
+       == "Sam: log the call with Ann" and len(jobs) == 1)
     b = own.state(o.root)["batches"].get("job:" + j["id"])
     ok("the job's approval: writes only (the send still asks), One's key as sourceRef",
        b and b["one"]["tools"] == ["crm.log_activity"] and b["one"]["count"] == 2 and b["source_ref"] == "u1"
