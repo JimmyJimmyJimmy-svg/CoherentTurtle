@@ -58,6 +58,7 @@ class SameJob(Base):
         with (self.sd / "turns.jsonl").open("a") as f:                     # the loop's private ledger has them
             f.write(_json.dumps({"turn_id": "t-old", "refs": ["owner-requests/2026-12-28T16-32-31Z_go.json"]}) + "\n")
             f.write(_json.dumps({"turn_id": "t-mix", "refs": ["owner-requests/x.json", "walls/inbox/w.json"]}) + "\n")
+            f.write(_json.dumps({"turn_id": "t-wall", "refs": ["owner-requests/y.json"], "migrated": True}) + "\n")
         self.assertEqual(own.resolve_covered(self.a), [aid])               # only the person's own turn's card
         st0 = own.state(self.a)["asks"]
         self.assertFalse(st0[mix].get("answer") or st0[wall].get("answer"))
@@ -148,7 +149,25 @@ class SameJob(Base):
         self.assertEqual(line, "Carrying out what you approved: Import 103 leads from shared-table.xlsx")
         self.assertNotIn("Do what the owner asks", line)
 
+    def test_a_newer_approval_never_widens_what_another_session_may_do(self):
+        r = self.card(count=4)                                             # create-only, 4
+        self.answer(r["paused"]["ask_id"])
+        tw = one.issue_token(self.a, "t-wall", "helper")                   # a wall-only session on the same job
+        with own.state_lock(self.a):
+            d = own.state(self.a)
+            d["batch_active"]["t-wall"] = next(iter(d["batches"]))
+            own._wj(own._sd(self.a) / own.STATE, d)
+        t2 = self.person("t2")
+        r2 = self.card(count=20, tools=TOOLS + ",crm.send_message", tok=t2)   # adds sending: a card, yes
+        self.answer(r2["paused"]["ask_id"])
+        out = self.b.handle(tw, {"verb": "run", "tool": "crm.send_message", "input": {"to": "x@example.com"}})
+        self.assertFalse(out.get("ok"), out)                               # never moved onto the wider job
+        self.assertNotIn("t-wall", own.state(self.a)["batch_active"])
+        self.assertTrue(self.b.handle(t2, {"verb": "run", "tool": "crm.send_message",
+                                           "input": {"to": "y@example.com"}})["ok"])
+
     def test_a_running_session_goes_on_with_the_newer_approval_and_no_silent_shortfall(self):
+        own.note_turn_reqs(self.a, "t1", ["t1_owner_input.json"], False)  # t1 serves the person's own request
         r = self.card(count=4)
         self.answer(r["paused"]["ask_id"])
         self.assertTrue(self.card(count=4)["ok"])                          # t1 runs on job 1

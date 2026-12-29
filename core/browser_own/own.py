@@ -1054,6 +1054,8 @@ def persons_turn(root: Path, d: dict, turn: str) -> bool:
         except ValueError:
             continue
         if row.get("turn_id") == turn:
+            if row.get("migrated"):
+                return False                  # copied once from the task-writable logs/turns.jsonl: not proof
             refs = row.get("refs") or []
             return bool(refs) and all(isinstance(r, str) and r.startswith("owner-requests/") and ".." not in r
                                       for r in refs)
@@ -1393,9 +1395,19 @@ def _answer_locked(root: Path, ask_id: str, choice: str, owner_seal, keys: dict 
                             set(o0.get("tools") or []) <= set((spec.get("one") or {}).get("tools") or []) and \
                             set(b0.get("sites") or []) <= set(spec.get("sites") or []):
                         b0["superseded_by"] = key
-                        for t0, k1 in list(d["batch_active"].items()):   # a session still on it goes on with the new
-                            if k1 == k0:                                  # approval (check 2f84772 M2)
+                        nb, nk = d["batches"][key], (spec.get("one") or {}).get("kinds") or {}
+                        same_powers = set((spec.get("one") or {}).get("tools") or []) <= set(o0.get("tools") or []) \
+                            and set(nk.values()) <= set((o0.get("kinds") or {}).values()) \
+                            and set(spec.get("sites") or []) <= set(b0.get("sites") or [])
+                        for t0, k1 in list(d["batch_active"].items()):   # a session still on the older approval:
+                            if k1 != k0:                                  # goes on with the new one only when that
+                                continue                                  # adds nothing and it is the person's own
+                            g0 = (d.get("grants") or {}).get(str(a.get("member") or ""))  # session; else it lets go
+                            if same_powers and persons_turn(root, d, t0) and \
+                                    job_usable(nb, g0 if isinstance(g0, dict) else None, False):   # (f5c5096)
                                 d["batch_active"][t0] = key
+                            else:
+                                d["batch_active"].pop(t0, None)
             for t in [a["turn"]] + [x for x in (a.get("also_turns") or []) if isinstance(x, str)]:
                 if turn_alive(root, t):
                     d["batch_active"][t] = key

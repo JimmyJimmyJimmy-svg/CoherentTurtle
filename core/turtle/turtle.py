@@ -4155,8 +4155,17 @@ def migrate_owner_private(root: Path) -> dict:
                 data = fh.read().decode("utf-8", "replace").splitlines()
             lines = data[1:] if old.stat().st_size > 2_000_000 else data     # skip a cut first line
             turns_path(root).parent.mkdir(parents=True, exist_ok=True)
+            rows = []
+            for x in lines:
+                try:
+                    r = json.loads(x)
+                except ValueError:
+                    continue
+                if isinstance(r, dict):
+                    r["migrated"] = True       # copied from a task-writable file: never proof (own.persons_turn)
+                    rows.append(json.dumps(r))
             with open(turns_path(root), "w") as fh:
-                fh.write("".join(x + "\n" for x in lines if x.strip()))
+                fh.write("".join(x + "\n" for x in rows))
         except OSError:
             pass
     for ch, f, w in pil_iter_walls(root):
