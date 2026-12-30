@@ -81,6 +81,11 @@ CITY_RE = re.compile(r"^[A-Z][A-Za-z.'\- ]{1,40},\s*(?:[A-Z]{2}|[A-Z][a-z]+(?: [
 PHONE_LABEL = re.compile(r"(phone|tel|telephone|call|mobile|office|fax|t:|p:|ph\.?|☎|\U0001f4de)", re.I)
 
 
+def _strip_prefix(s: str, prefix: str) -> str:
+    """str.removeprefix (Python 3.9+; the kit still runs on 3.8)."""
+    return s[len(prefix):] if s.startswith(prefix) else s
+
+
 # ------------------------------------------------------------------ fetching (polite, public, bounded)
 def public_host(url: str) -> bool:
     """http/https to a host whose every address is public: never this Mac, its network, or a cloud metadata address
@@ -596,7 +601,7 @@ def candidates(record: dict) -> list[tuple[str, str]]:
                     out.append((f"https://{g}{t}", "the company's name as a web address (checked against the site)"))
     seen, res = set(), []
     for u, why in out:
-        h = urllib.parse.urlsplit(u).netloc.removeprefix("www.")
+        h = _strip_prefix(urllib.parse.urlsplit(u).netloc, "www.")
         if h not in seen:
             seen.add(h)
             res.append((u, why))
@@ -623,9 +628,9 @@ def matches_company(p: Page, company: str, url: str, loose: bool = False) -> boo
     toks = company_tokens(company)
     if not toks:
         return not str(company or "").strip()     # a name we cannot check against ('X') never verifies a page
-    host = urllib.parse.urlsplit(url).netloc.lower().removeprefix("www.")
+    host = _strip_prefix(urllib.parse.urlsplit(url).netloc.lower(), "www.")
     if PARKED.search(fold(p.title + " " + p.meta.get("description", "") + " " + p.text[:1500])) or \
-            p.title.strip().lower().removeprefix("www.") == host:
+            _strip_prefix(p.title.strip().lower(), "www.") == host:
         return False                   # a parked or for-sale domain (its title only its own address) is nobody's site
     names = " ".join([site_name(p), p.title, p.meta.get("og:title", ""), p.meta.get("og:site_name", "")])
     low = fold(names).lower().replace("\u2019", "'")
@@ -642,9 +647,44 @@ def matches_company(p: Page, company: str, url: str, loose: bool = False) -> boo
     if (hits >= (len(toks) if len(toks) <= 2 else -(-2 * len(toks) // 3)) and has(toks[0])) or joined in words:
         return True        # all of a 1-2 word name; 2 in 3 of a longer one incl. its first word; the name as one word
     if loose:                          # the mail domain spells the whole name (bluefinch-roofing.example)
-        label = re.sub(r"[^a-z0-9]", "", urllib.parse.urlsplit(url).netloc.lower().removeprefix("www.").split(".")[0])
+        label = re.sub(r"[^a-z0-9]", "", _strip_prefix(urllib.parse.urlsplit(url).netloc.lower(), "www.").split(".")[0])
         return label == joined
     return False
+
+
+def crawl(f: "Fetcher", base: str, home: "Page", trail: list) -> tuple[str, str, list]:
+    """The site's home page plus its contact / about / team pages (same site, at most MAX_PAGES, in time).
+    -> (site, its domain, [(url, Page)])"""
+    root = urllib.parse.urlsplit(base)
+    site = f"{root.scheme}://{root.netloc}"
+    domain = _strip_prefix(root.netloc.lower(), "www.")
+    pages = [(base, home)]
+    queue: list = []
+    for u, t in home.links:
+        sp = urllib.parse.urlsplit(u)
+        if _strip_prefix(sp.netloc.lower(), "www.") != domain or sp.scheme not in ("http", "https"):
+            continue
+        key = (sp.path + " " + t).lower()
+        if any(k in key for k in KEYWORDS) and not re.search(r"\.(pdf|jpe?g|png|zip|docx?)$", sp.path, re.I):
+            clean = urllib.parse.urlunsplit((sp.scheme, sp.netloc, sp.path, "", ""))
+            score = min((i for i, k in enumerate(KEYWORDS) if k in key), default=99)
+            queue.append((score, clean))
+    queue = [u for _s, u in sorted(set(queue))]
+    if not queue:
+        queue = [f"{site}{p}" for p in FALLBACK_PATHS]
+    seen = {base.rstrip("/")}
+    for u in queue:
+        if len(pages) >= MAX_PAGES or time.time() > f.deadline:
+            break
+        if u.rstrip("/") in seen:
+            continue
+        seen.add(u.rstrip("/"))
+        r = f.get(u)
+        if r.get("status") != 200 or not r.get("body"):
+            trail.append({"url": u, "gave": [], "error": r.get("error") or f"HTTP {r.get('status')}"})
+            continue
+        pages.append((r.get("final") or u, parse(r.get("final") or u, r["body"])))
+    return site, domain, pages
 
 
 def research(record: dict, site: str | None = None, fetcher: Fetcher | None = None, search_ok: bool = True) -> dict:
@@ -704,35 +744,7 @@ def research(record: dict, site: str | None = None, fetcher: Fetcher | None = No
         rep["note"] = ("Turtle could not find the company's website from the record"
                        + (f" (tried {len(tried)} addresses)" if tried else "") + "; search the web for it.")
         return rep
-    root = urllib.parse.urlsplit(base)
-    rep["site"] = f"{root.scheme}://{root.netloc}"
-    domain = root.netloc.lower().removeprefix("www.")
-    pages = [(base, home)]
-    queue: list = []
-    for u, t in home.links:
-        sp = urllib.parse.urlsplit(u)
-        if sp.netloc.lower().removeprefix("www.") != domain or sp.scheme not in ("http", "https"):
-            continue
-        key = (sp.path + " " + t).lower()
-        if any(k in key for k in KEYWORDS) and not re.search(r"\.(pdf|jpe?g|png|zip|docx?)$", sp.path, re.I):
-            clean = urllib.parse.urlunsplit((sp.scheme, sp.netloc, sp.path, "", ""))
-            score = min((i for i, k in enumerate(KEYWORDS) if k in key), default=99)
-            queue.append((score, clean))
-    queue = [u for _s, u in sorted(set(queue))]
-    if not queue:
-        queue = [f"{rep['site']}{p}" for p in FALLBACK_PATHS]
-    seen = {base.rstrip("/")}
-    for u in queue:
-        if len(pages) >= MAX_PAGES or time.time() > f.deadline:
-            break
-        if u.rstrip("/") in seen:
-            continue
-        seen.add(u.rstrip("/"))
-        r = f.get(u)
-        if r.get("status") != 200 or not r.get("body"):
-            trail.append({"url": u, "gave": [], "error": r.get("error") or f"HTTP {r.get('status')}"})
-            continue
-        pages.append((r.get("final") or u, parse(r.get("final") or u, r["body"])))
+    rep["site"], domain, pages = crawl(f, base, home, trail)
     rep["pages_read"] = len(pages)
     facts: dict = {}
 
@@ -1092,7 +1104,7 @@ def fields_for(rep: dict, company_job: bool) -> tuple[dict, list[str]]:
             f[k] = x["value"]
             src.extend(x["sources"])
     site = rep.get("site")
-    dom = urllib.parse.urlsplit(site).netloc.removeprefix("www.") if site else ""
+    dom = _strip_prefix(urllib.parse.urlsplit(site).netloc, "www.") if site else ""
     if company_job:
         if site:
             f["website"], f["domain"] = site, dom
@@ -1266,9 +1278,13 @@ def _job_file(jid: str) -> str | None:
 
 
 def cli(argv: list[str]) -> int:
-    """organism research record <file.json> [--site URL] [--out FILE] | site <url> [--person NAME] [--company NAME]"""
+    """organism research record <file.json> [--site URL] [--out FILE] | site <url> [--person NAME] [--company NAME]
+    [--job ID] | people <url> [--job ID]"""
     def flag(n):
         return argv[argv.index(n) + 1] if n in argv and argv.index(n) + 1 < len(argv) else None
+    if argv[:1] == ["people"]:
+        import prospects
+        return prospects.cli(argv)
     if len(argv) < 2 or argv[0] not in ("record", "site"):
         print(cli.__doc__)
         return 2

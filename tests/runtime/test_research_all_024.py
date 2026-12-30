@@ -471,6 +471,65 @@ def research_e2e(o: Org) -> None:
     J.tick(o.root, T.enqueue, None)
 
 
+PSESSION_PY = TMP / "psession.py"
+PSESSION_PY.write_text(f"""
+import json, os, subprocess
+from pathlib import Path
+root = Path(os.environ["ORGANISM_ROOT"])
+d = [p.parent for p in (root / ".swarms" / "one_jobs").glob("*/job.json")
+     if json.loads(p.read_text()).get("feature") == "crm.find_prospects"][-1]
+req = json.loads((d / "context" / "prospect-request.json").read_text())
+B = B_SITE_VALUE
+page = {{"prospects": [
+  {{"name": "Mara Quill", "title": "Operations Director", "company": "Bluefinch Roofing", "company_website": B,
+    "email": "mara.quill@bluefinch-roofing.example", "sources": [B + "/our-team"]}},
+  {{"name": "Dee Park", "company_website": "https://quietharbor-dental.example", "sources": ["https://x.example/l"]}},
+  {{"name": "Lu Fen", "company_website": "https://" + req["skip_websites"][0], "sources": ["https://x.example/l"]}}],
+  "dropped": [], "cursor": "next"}}
+(d / "answer.json").write_text(json.dumps(page))
+subprocess.run(["organism", "job", "result", d.name.split(".")[0], "--json", str(d / "answer.json")],
+               capture_output=True, text=True)
+""")
+
+
+def prospects_e2e(o: Org) -> None:
+    import one_jobs as J
+    sys.path.insert(0, str(KIT / "tests" / "runtime"))
+    import test_prospects_024 as PT
+    print("5. Find prospects through the loop: Turtle checks every prospect before One sees it")
+    import access
+    import slot as slotmod
+    access.set_cap(slotmod.state_dir(o.root), "web_fetch", True)      # (4c switched it off)
+    rp = TMP / "replay_p.json"
+    rp.write_text(json.dumps(PT.replay()))
+    o.env.update(RESEARCH_REPLAY=str(rp), RESEARCH_NO_DNS="1", RESEARCH_NO_SEARCH="1")
+    PSESSION_PY.write_text(PSESSION_PY.read_text().replace("B_SITE_VALUE", repr(PT.B)))
+    o.stub("root", STUB_PY=str(PSESSION_PY), STUB_NOOP="1", STUB_RESULT_TEXT="Handed back.")
+    req = {"looking_for": {"who": "roofing companies", "role": "director"}, "how_many_more": 10, "cursor": None,
+           "skip_websites": ["known.example"]}
+    schema = {"type": "object", "properties": {"prospects": {"type": "array"}, "dropped": {"type": "array"},
+                                               "cursor": {"type": ["string", "null"]}}, "required": ["prospects"]}
+    body = {"kind": "task", "feature": "crm.find_prospects", "title": "Find prospects", "priority": "background",
+            "instruction": "Find public business contacts that match prospect-request.json.",
+            "needs": {"web": True, "one": {"read": False}},
+            "context": [{"name": "prospect-request.json", "text": json.dumps(req)}],
+            "output": {"format": "json", "schema": schema, "max_chars": 16000}, "idempotency_key": "one:p:1"}
+    j, _ = J.submit(o.root, "one-outside", body)
+    o.start_loop()
+    ok("the page is done after Turtle's check", wait(lambda: J.load(o.root, j["id"])["status"] in ("done", "failed"),
+                                                     150) and J.load(o.root, j["id"])["status"] == "done",
+       J.load(o.root, j["id"]))
+    g = J.public(J.load(o.root, j["id"]))
+    js = g["result"]["json"]
+    ok("only the real, new business is kept", [p["name"] for p in js["prospects"]] == ["Mara Quill"], js)
+    why = {d["name"]: d["reason"] for d in js["dropped"]}
+    ok("the others dropped with why", "parked" in why.get("Dee Park", "") and "already in your CRM" in why.get("Lu Fen",
+                                                                                                          ""), why)
+    ok("cursor passed on; the summary is the result's text", js["cursor"] == "next" and "kept" in (g["result"]["text"]
+                                                                                                  or ""), g["result"])
+    o.stop_loop()
+
+
 def main() -> int:
     try:
         scheduler_units(Org("bgunits"))
@@ -479,6 +538,8 @@ def main() -> int:
             real_loop(o)
             o.stop_loop()
             research_e2e(o)
+            o.stop_loop()
+            prospects_e2e(o)
         finally:
             o.stop_loop()
             try:

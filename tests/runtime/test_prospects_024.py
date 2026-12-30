@@ -1,0 +1,141 @@
+#!/usr/bin/env python3
+# test-timeout: 300
+"""0.2.4-test.8 (owner 2026-12-29: "Find prospects ... scrape for publicly available contacts / emails at scale, filter
+low quality / irrelevant contacts"): core/research/prospects.py on recorded pages of invented businesses, no network.
+  people(): named people with titles, their own published emails and LinkedIn from a company's team pages;
+  check(): every prospect needs a source page and a real business (site opens, not parked or for sale), not a site
+  One already has, no one twice; emails only business addresses on the company's own domain that take mail, never a
+  shared inbox when a named person is kept; LinkedIn only theirs; fit score + reason; how_many_more; the cursor."""
+from __future__ import annotations
+
+import json
+import os
+import sys
+from pathlib import Path
+
+KIT = Path(__file__).resolve().parents[2]
+sys.path[:0] = [str(KIT / "core" / "research"), str(KIT / "tests" / "runtime")]
+os.environ["RESEARCH_NO_DNS"] = "1"
+os.environ["RESEARCH_NO_SEARCH"] = "1"
+import research as R  # noqa: E402
+import prospects as P  # noqa: E402
+import test_research_playbook_024 as PB  # noqa: E402
+
+PASS = FAIL = 0
+
+
+def ok(name, cond, extra=""):
+    global PASS, FAIL
+    if cond:
+        PASS += 1
+        print(f"  ok   {name}", flush=True)
+    else:
+        FAIL += 1
+        print(f"  FAIL {name} {str(extra)[:900]}", flush=True)
+
+
+B = PB.B
+PARKED_SITE = "https://quietharbor-dental.example"
+OTHER = "https://northgate-roofing.example"
+
+
+def replay() -> dict:
+    r = PB.replay()
+    r[f"{PARKED_SITE}/"] = {"status": 200, "final": f"{PARKED_SITE}/",
+                            "body": "<title>quietharbor-dental.example is for sale</title><p>Buy this domain</p>"}
+    r[f"{OTHER}/"] = {"status": 200, "final": f"{OTHER}/", "body": "<title>Northgate Roofing</title>"}
+    return r
+
+
+def main() -> int:
+    print("1. people on a company's own site")
+    out = P.people(B, fetcher=R.Fetcher(replay=replay()))
+    ppl = {p["name"]: p for p in out["people"]}
+    ok("the site and its company name", out["site"] == B and out["company"].startswith("Bluefinch"), out)
+    ok("named people with their titles", ppl.get("Tomas Reyne", {}).get("title", "").startswith("Founder") and
+       ppl.get("Mara Quill", {}).get("title") == "Operations Director", ppl)
+    ok("their own published email and LinkedIn, with the page", ppl["Mara Quill"]["email"] ==
+       "mara.quill@bluefinch-roofing.example" and ppl["Tomas Reyne"]["linkedin"].endswith("tomas-reyne-4410a") and
+       all(s.startswith(B) for p in ppl.values() for s in p["sources"]), ppl)
+    ok("headings and menu words are not people", not any(n in ppl for n in ("Our Team", "Contact Us", "Our team")),
+       list(ppl))
+    ok("a parked domain lists nobody", not P.people(PARKED_SITE, fetcher=R.Fetcher(replay=replay()))["people"])
+
+    print("2. the quality gate")
+    good = {"name": "Mara Quill", "title": "Operations Director", "company": "Bluefinch Roofing", "company_website": B,
+            "email": "mara.quill@bluefinch-roofing.example", "phone": "555.201.4401",
+            "linkedin": "https://www.linkedin.com/in/tomas-reyne-4410a", "location": "Riverton, ON",
+            "sources": [f"{B}/our-team"]}
+    page = {"prospects": [
+        good,
+        dict(good, name="Tomas Reyne", email="info@bluefinch-roofing.example", linkedin="", title="Founder & CEO"),
+        dict(good, name="Mara Quill"),                                                    # twice
+        dict(good, name="Ann Lee", sources=[]),                                           # no source
+        dict(good, name="Dee Park", company_website=PARKED_SITE, email="dee@quietharbor-dental.example"),
+        dict(good, name="Cy North", company_website=OTHER, email="cy.north@" + sorted(R.FREE_MAIL)[0]),
+        dict(good, name="Jo Pell", email="jo.pell@another-firm.example", linkedin="", fit_score=81,
+             fit_reason="estimator in the region"),
+        dict(good, name="Bo Ray", company_website="https://gone.example", email=""),     # site does not open
+        dict(good, name="Lu Fen", company_website="https://known.example"),               # in the CRM
+        "not a prospect"],
+        "dropped": [{"name": "X", "reason": "not a roofer"}], "cursor": "page 2 of the roofing directory"}
+    req = {"looking_for": {"who": "roofing companies", "role": "director", "region": "Riverton"},
+           "how_many_more": 10, "cursor": None, "skip_websites": ["known.example"]}
+    res = P.check(page, req, fetcher=R.Fetcher(replay=replay()), today="2026-12-30")
+    kept = {p["name"]: p for p in res["prospects"]}
+    why = {d["name"]: d["reason"] for d in res["dropped"]}
+    ok("kept: Mara, Tomas, Jo, Cy", set(kept) == {"Mara Quill", "Tomas Reyne", "Jo Pell", "Cy North"}, (kept, why))
+    ok("dropped with reasons", why.get("Ann Lee") == "no page it came from" and "parked" in why.get("Dee Park", "")
+       and why.get("Bo Ray") == "its website does not open" and why.get("Lu Fen") == "the company is already in your CRM"
+       and why.get("X") == "not a roofer", why)
+    ok("no one twice", sum(1 for d in res["dropped"] if d["reason"] == "listed twice") == 1, res["dropped"])
+    ok("a shared inbox is left out when a named person is kept", kept["Tomas Reyne"]["email"] == "", kept["Tomas Reyne"])
+    ok("a free-mail address is left out", kept["Cy North"]["email"] == "")
+    ok("an address on another company's domain is left out", kept["Jo Pell"]["email"] == "")
+    ok("a LinkedIn that is not theirs is left out; theirs stays", kept["Mara Quill"]["linkedin"] == "" and
+       not kept["Tomas Reyne"]["linkedin"], kept["Mara Quill"])
+    ok("the business address on the company's domain stays", kept["Mara Quill"]["email"] ==
+       "mara.quill@bluefinch-roofing.example")
+    ok("fit: the session's score kept; computed from the description otherwise",
+       kept["Jo Pell"]["fit_score"] == 81 and kept["Mara Quill"]["fit_score"] >= 90 and
+       "role matches" in kept["Mara Quill"]["fit_reason"], (kept["Jo Pell"], kept["Mara Quill"]))
+    ok("found_on and the cursor", kept["Mara Quill"]["found_on"] == "2026-12-30" and
+       res["cursor"] == "page 2 of the roofing directory")
+    ok("a plain summary", "kept" in P.summary(res) and "dropped" in P.summary(res), P.summary(res))
+    R_mx = R.mx_ok
+    R.mx_ok = lambda d, timeout=3.0: False
+    res2 = P.check({"prospects": [good]}, req, fetcher=R.Fetcher(replay=replay()))
+    R.mx_ok = R_mx
+    ok("an email whose domain takes no mail is left out", res2["prospects"][0]["email"] == "", res2)
+    res3 = P.check({"prospects": [dict(good, name=f"{n} Quill", email="", linkedin="")
+                                    for n in ("Ada", "Ben", "Cal", "Dot", "Eve")]},
+                   dict(req, how_many_more=2), fetcher=R.Fetcher(replay=replay()))
+    ok("never more than how_many_more", len(res3["prospects"]) == 2, len(res3["prospects"]))
+    for junk in (None, [], "x", {"prospects": "x"}, {"prospects": [{"name": {"a": 1}, "sources": "nope"}]}):
+        try:
+            P.check(junk, {}, fetcher=R.Fetcher(replay={}))
+            good_ = True
+        except Exception as e:      # noqa: BLE001
+            good_ = e
+        ok(f"a malformed page never breaks the check ({str(junk)[:30]})", good_ is True, good_)
+    print("3. One's own schema (a list type for the cursor)")
+    sys.path.insert(0, str(KIT / "core" / "runtime"))
+    import one_jobs as J
+    sch = {"type": "object", "properties": {
+        "prospects": {"type": "array", "items": {"type": "object", "properties": {
+            "name": {"type": "string"}, "fit_score": {"type": "number"}, "sources": {"type": "array",
+                                                                                     "items": {"type": "string"}}},
+            "required": ["sources"]}},
+        "dropped": {"type": "array"}, "cursor": {"type": ["string", "null"]}}, "required": ["prospects"]}
+    job = {"output": {"format": "json", "schema": sch, "max_chars": 16000}}
+    ok("a page with cursor null or text fits; a number cursor does not (no crash)",
+       J.shape_result(job, {"json": {"prospects": [{"name": "a", "sources": ["https://x.example/"]}],
+                                     "cursor": None}})["json"]["cursor"] is None and
+       J.check_schema({"prospects": [], "cursor": "p2"}, sch) is None and
+       "string or null" in (J.check_schema({"prospects": [], "cursor": 3}, sch) or ""))
+    print(f"\n{PASS} passed, {FAIL} failed")
+    return 1 if FAIL else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
