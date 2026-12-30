@@ -245,7 +245,25 @@ Tomas Reyne. Founder at Bluefinch Roofing.</a></div>""".replace("\n", "")
                            "<p>Office Assistant</p>"}}
     r = R.research({"name": "Ann Lee", "website": B}, fetcher=R.Fetcher(replay={**lay, f"{B}/": {
         "status": 200, "body": "<title>Bluefinch Roofing</title><a href='/team'>Team</a>", "final": f"{B}/"}}))
-    ok("titles above and below names: unclear, no title", "title" not in r["person_facts"], r["person_facts"])
+    ok("this page puts titles above names: hers is the one above", r["person_facts"].get("title", {}).get("value")
+       == "Office Assistant", r["person_facts"])
+    alt = {f"{B}/": {"status": 200, "body": "<title>Bluefinch Roofing</title><a href='/team'>Team</a>", "final": f"{B}/"},
+           f"{B}/team": {"status": 200, "final": f"{B}/team", "body": "<p>Alice Jones</p><p>CEO</p><p>Bob Smith</p>"
+                         "<p>Carol White</p><p>CTO</p>"}}
+    r = R.research({"name": "Bob Smith", "website": B}, fetcher=R.Fetcher(replay=alt))
+    ok("a card without a title never takes a neighbour's", "title" not in r["person_facts"], r["person_facts"])
+    ok("realtors and dealers are not parked domains", R.matches_company(R.parse("https://x.example/",
+       "<title>Smith Realty | Homes for sale</title>"), "Smith Realty", "https://x.example/") and
+       R.matches_company(R.parse("https://y.example/", "<title>Bob's Autos</title><p>Used cars for sale</p>"),
+                         "Bob's Autos", "https://y.example/"))
+    ok("A&B is 'ab'; a name with no checkable word verifies nothing", R.company_tokens("A&B Plumbing") == ["ab", "plumbing"]
+       and not R.matches_company(R.parse("https://z.example/", "<title>Joe's Plumbing</title>"), "A&B Plumbing",
+                                 "https://z.example/") and
+       not R.matches_company(R.parse("https://z.example/", "<title>Anything</title>"), "X", "https://z.example/"))
+    res5 = [{"url": "https://example.org/a", "title": "Alice Smith - Lead Generation Experts - Acme",
+             "snippet": "Alice Smith Acme"}]
+    ok("a search title part that is not only a title is not taken", "title" not in R.person_from_search(
+        res5, "Alice Smith", "Acme"), R.person_from_search(res5, "Alice Smith", "Acme"))
     r = R.research({"name": "Ann Lee", "website": B}, fetcher=R.Fetcher(replay={**lay, f"{B}/": {
         "status": 200, "body": "<title>Bluefinch Roofing</title><a href='/people'>People</a>", "final": f"{B}/"}}))
     ok("titles below names: theirs", r["person_facts"].get("title", {}).get("value") == "CFO", r["person_facts"])

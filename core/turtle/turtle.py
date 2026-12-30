@@ -3206,7 +3206,8 @@ class Loop:
                 cap = rec.get("cap")
                 c = rec.get("context") or {}
                 sw, given = where_lines(root, mid)
-                for f2, q2 in sense.open_requests(root):      # newest wins: one open continuation per member
+                bg_turn = "background" in (cur.get("kinds") or [])     # its job goes on from its own request
+                for f2, q2 in ([] if bg_turn else sense.open_requests(root)):     # newest wins: one per member
                     if q2.get("kind") == "again" and q2.get("member") == mid and q2.get("continuation") \
                             and q2.get("by") == "turtle" and f2.parent == sense.requests_dir(root) \
                             and not (q2.get("plan_join") and not rec.get("plan_wait")):

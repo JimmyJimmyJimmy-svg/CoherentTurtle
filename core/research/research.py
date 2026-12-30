@@ -456,8 +456,19 @@ def slug_names(url: str, t: list[str]) -> bool:
 def company_tokens(name: str) -> list[str]:
     stop = {"inc", "ltd", "llc", "limited", "corp", "corporation", "co", "company", "the", "and", "of", "group", "gmbh",
             "plc", "pty", "srl", "sa", "ag", "bv", "llp", "lp", "pvt", "private"}
-    return [x for x in re.sub(r"[^a-z0-9 ]", " ", fold(name).lower().replace("&", " and ").replace("'s ", "s ")
-                              .replace("'", "")).split() if x not in stop and len(x) >= 2]
+    raw = re.sub(r"[^a-z0-9 ]", " ", fold(name).lower().replace("'s ", "s ").replace("'", "")
+                 .replace("&", " ")).split()
+    out, run = [], ""
+    for x in raw + [""]:                 # A&B, A.B.C. -> 'ab', 'abc'; a lone letter (a possessive 's') is dropped
+        if len(x) == 1:
+            run += x
+            continue
+        if len(run) >= 2:
+            out.append(run)
+        run = ""
+        if x and x not in stop:
+            out.append(x)
+    return out
 
 
 # ------------------------------------------------------------------ search (one public search page; robots.txt allows it)
@@ -525,8 +536,9 @@ def person_from_search(results: list[dict], person: str, company: str) -> dict:
             nw = set(re.findall(r"[a-z]+", fold(parts[0]).lower())) if parts else set()
             if len(parts) >= 2 and t[0] in nw and t[-1] in nw:
                 for x in parts[1:]:
-                    x2 = re.sub(r"\s+(at|@)\s+.*$", "", x)
-                    if TITLE_RE.search(x2) and len(x2) <= 60 and not any(c in x2.lower() for c in ct[:1]):
+                    x2 = re.sub(r"\s+(at|@)\s+.*$", "", x).strip()
+                    tm = TITLE_AFTER.match(x2)
+                    if tm and len(x2) <= 60 and tm.end() >= len(x2) - 1 and not any(c in x2.lower() for c in ct[:1]):
                         out["title"] = {"value": x2, "sources": [r["url"]], "how": "a search result's title line",
                                         "note": r["title"]}
                         break
@@ -597,9 +609,9 @@ def site_name(p: Page) -> str:
     return (p.meta.get("og:site_name") or p.title or "").strip()
 
 
-PARKED = re.compile(r"for sale|is parked|parked (free|domain)|buy this domain|domain (name )?(may be|is) (for sale|"
-                    r"available)|hugedomains|sedo\b|dan\.com|afternic|this domain (has expired|is registered)|"
-                    r"domain parking", re.I)
+PARKED = re.compile(r"(\.[a-z]{2,}|domain( name)?)\s+(is|may be)\s+(for sale|available|parked)|buy this domain|"
+                    r"hugedomains|\bsedo\b|dan\.com|afternic|this domain (has expired|is registered)|domain parking|"
+                    r"parked (free|domain)", re.I)
 
 
 def matches_company(p: Page, company: str, url: str, loose: bool = False) -> bool:
@@ -608,11 +620,11 @@ def matches_company(p: Page, company: str, url: str, loose: bool = False) -> boo
     the name in the page's name or the domain's own label (an ISP's or a university's mail domain fails)."""
     toks = company_tokens(company)
     if not toks:
-        return True
-    if PARKED.search(fold(p.title + " " + p.meta.get("description", "") + " " + p.text[:1500])):
+        return not str(company or "").strip()     # a name we cannot check against ('X') never verifies a page
+    if PARKED.search(fold(p.title + " " + p.meta.get("description", ""))):
         return False                   # a parked or for-sale domain is nobody's site
-    words = set(re.findall(r"[a-z0-9]+", fold(" ".join([site_name(p), p.title, p.meta.get("og:title", ""),
-                                                        p.meta.get("og:site_name", "")])).lower()))
+    names = " ".join([site_name(p), p.title, p.meta.get("og:title", ""), p.meta.get("og:site_name", "")])
+    words = set(re.findall(r"[a-z0-9]+", fold(names).lower())) | set(company_tokens(names))   # same form as the name
     joined = "".join(toks)
     hits = sum(1 for t in toks if t in words)
     if (hits >= (len(toks) if len(toks) <= 2 else -(-2 * len(toks) // 3)) and toks[0] in words) or joined in words:
@@ -638,7 +650,7 @@ def research(record: dict, site: str | None = None, fetcher: Fetcher | None = No
     tried = [(site, "given")] if site else []
     cands = candidates(record)
     tried += [c for c in cands if not c[1].startswith("the company's name")]
-    given = any(w.startswith("the record's") for _u, w in tried)
+    given = any(w.startswith("the record's") or w == "given" for _u, w in tried)
     found_by_search: list = []
     if not tried and company:
         res = search(f, f'"{company}"' + (" official site" if len(company_tokens(company)) < 2 else ""))
@@ -816,9 +828,10 @@ def research(record: dict, site: str | None = None, fetcher: Fetcher | None = No
                     add("addresses", f"{line.strip().rstrip(',')}, {city}", url, "on the page")
                     gave.append("address")
         if person:
+            lay_side = layout(txt)
             for m, after in _mentions(txt, person):
                 add("person_mentions", m, url, "the person's name on the site")
-                afters.append((after, url, m))
+                afters.append(({**after, "layout": lay_side}, url, m))
                 gave.append("person mentioned")
         trail.append({"url": url, "gave": sorted(set(gave))})
     # emails: the company's own domain only (a page may list partners' addresses); generic vs personal
@@ -865,10 +878,11 @@ def research(record: dict, site: str | None = None, fetcher: Fetcher | None = No
                     break
                 if lay["same"].strip():
                     continue          # their line goes on with something else: the lines around it are not theirs
-                above, below = title_line(lay["prev"]), title_line(lay["next"])
-                if bool(above) != bool(below):   # titles both above and below names: whose is whose is unclear
-                    pf["title"] = {"value": above or below, "sources": [url], "how": "the line " +
-                                   ("above" if above else "below") + " their name on the site", "note": snip}
+                side = lay.get("layout")         # the page's own pattern: titles under names, or above them
+                got = title_line(lay["next"]) if side == "below" else title_line(lay["prev"]) if side == "above" else None
+                if got:
+                    pf["title"] = {"value": got, "sources": [url], "how": f"the line {side} their name (this page puts "
+                                   f"titles {side} names)", "note": snip}
                     break
         if "email" not in pf and len(t) >= 2:
             pat = email_pattern(facts.get("emails", []), rep["people_on_site"])
@@ -880,7 +894,7 @@ def research(record: dict, site: str | None = None, fetcher: Fetcher | None = No
                                           "note": f"the {pat['form']} pattern of {pat['evidence']} published "
                                                   f"address(es) on {pat['domain']}; mail server "
                                                   + ("found" if mx else "not checked") + "; never sent to"}
-    _person_search(f, person, company, pf, trail)
+    _person_search(f, person, company or ((facts.get("company_name") or [{}])[0].get("value") or ""), pf, trail)
     rep["facts"] = facts
     rep["person_facts"] = pf
     want = ["website", "company_phone", "address", "linkedin_company", "description"]
@@ -920,6 +934,26 @@ def _gave(trail: list, url: str, what: str) -> None:
 TITLE_AFTER = re.compile(r"^[\s,:\-\u2013\u2014|(]*(?:is\s+(?:the\s+|our\s+|a\s+)?|serves\s+as\s+(?:the\s+|our\s+)?)?"
                          r"(" + TITLE_RE.pattern + r")")
 FOUNDED_AFTER = re.compile(r"^\W{0,3}(?:(?:who|has|had)\s+)?(?:co-?)?(?:started|founded)\b", re.I)
+
+
+NAME_LINE = re.compile(r"^(?:[A-Z][A-Za-z'\-]+\.?\s+){1,3}[A-Z][A-Za-z'\-]+$")
+
+
+def layout(txt: str) -> str | None:
+    """Does this page put job titles on the line below people's names, or above them? From its own title lines next
+    to name lines (at least two agreeing more than disagreeing); None when unclear."""
+    ls = [x.strip() for x in txt.splitlines() if x.strip()]
+    isname = [bool(NAME_LINE.match(x)) and not title_line(x) for x in ls]
+    below = above = 0
+    for i, x in enumerate(ls):
+        if title_line(x):
+            below += bool(i and isname[i - 1])
+            above += bool(i + 1 < len(ls) and isname[i + 1])
+    if below >= 2 and below > above:
+        return "below"
+    if above >= 2 and above > below:
+        return "above"
+    return None
 
 
 def title_line(line: str) -> str | None:
@@ -1163,13 +1197,18 @@ def merge(v: dict, rep: dict, company_job: bool) -> tuple[dict, int]:
 # ------------------------------------------------------------------ the verb
 def _job_record(d: str) -> dict:
     """The record One sent with the job (its context file in the task's job folder)."""
-    try:
-        for n in sorted(os.listdir(os.path.join(d, "context"))):
-            if n.endswith(".json") and n != "research.json":
+    try:        # One's own order and names, as Turtle wrote them in job.json (never a file the session added)
+        names = json.loads(open(os.path.join(d, "job.json")).read()).get("context") or []
+        for n in names:
+            if not isinstance(n, str) or "/" in n or n == "research.json":
+                continue
+            try:
                 v = json.loads(open(os.path.join(d, "context", n)).read())
-                if isinstance(v, dict):
-                    return {**v, **({"kind": "company"} if n.startswith("company") else {})}
-    except (OSError, ValueError):
+            except (OSError, ValueError):
+                continue
+            if isinstance(v, dict):
+                return {**v, **({"kind": "company"} if n.startswith("company") else {})}
+    except (OSError, ValueError, AttributeError):
         pass
     return {}
 
@@ -1230,8 +1269,9 @@ def cli(argv: list[str]) -> int:
             return 2
         rep = research(rec if isinstance(rec, dict) else {}, site=flag("--site"), search_ok=search_ok)
     else:
-        rec = {"name": flag("--person") or jrec.get("name") or "", "company": jrec.get("company") or
-               flag("--company") or "", **({"kind": "company"} if jrec.get("kind") == "company" else {})}
+        rec = {"name": flag("--person") or jrec.get("name") or "",
+               "company": (jrec.get("company") or "") if flag("--job") else (flag("--company") or ""),
+               **({"kind": "company"} if jrec.get("kind") == "company" else {})}
         if jrec.get("kind") == "company":
             rec["company"] = rec["company"] or jrec.get("name") or ""
             rec["name"] = ""

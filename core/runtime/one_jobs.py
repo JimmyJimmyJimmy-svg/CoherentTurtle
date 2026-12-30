@@ -1641,6 +1641,7 @@ def turn_start(root: Path, mid: str, tid: str, refs: list, one_kinds=None) -> li
                     write_new(c_dir, "research.json", json.dumps(R.for_session(rr), ensure_ascii=False,
                                                                  indent=1).encode())
         write_new(d, "job.json", json.dumps({"id": j["id"], "title": j["title"], "feature": j["feature"],
+                                             "context": [str(c.get("name")) for c in j.get("context") or []],
                                              "instruction": j["instruction"], "output": j["output"],
                                              "needs": j["needs"], "teammate": j.get("teammate"),
                                              "requested_by": j.get("requested_by")}).encode())
