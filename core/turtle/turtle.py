@@ -548,14 +548,15 @@ def queue(root: Path, cfg: dict | None = None, stats: dict | None = None) -> dic
         f = member_facts(root, mid, env)
         c.update(credential=f["credential"], billing=f["billing"], local=f["local"])
         ms = (stats.get("members") or {}).get(mid, {})
-        owner = bool({"owner", "background"} & set(c["kinds"]))     # background: the person's click in One (B3)
+        owner = "owner" in c["kinds"]
+        bgk = "background" in c["kinds"]     # One's bulk work: the person's click (B3), not root's own background
         reason = None
         h = holds.get(f["credential"])
         if h and (h.get("until") is None or h["until"] > now):
             reason = h.get("why", "provider not available")
         elif mid in held:
             reason = "held by you"
-        elif ms.get("auto_hold") and not owner and not _released(root, c, ms["auto_hold"], cfg):
+        elif ms.get("auto_hold") and not (owner or bgk) and not _released(root, c, ms["auto_hold"], cfg):
             reason = ms["auto_hold"].get("why", "held")
         elif ph == "CONSERVE" and not (owner or {"recover", "notice"} & set(c["kinds"]) or c["parts"]["urgency"]):
             reason = "saving budget: only your requests, urgent work and recovery run now"
@@ -565,7 +566,7 @@ def queue(root: Path, cfg: dict | None = None, stats: dict | None = None) -> dic
               and expected_cost(root, cfg, mid, c["pipe"], float(cfg["turn_minutes"])) > money_left):
             # review C4: only paid work waits; local and subscription members keep running; lifts at rollover
             reason = f"a turn could pass your spending limit (${money_left:.2f} left this {cfg.get('spend_period')})"
-        elif mid == "root" and not owner and root_today >= int(cfg["root_turns_per_day"]):
+        elif mid == "root" and not (owner or bgk) and root_today >= int(cfg["root_turns_per_day"]):
             reason = f"root already ran {root_today} times today (limit {cfg['root_turns_per_day']})"
         if reason:
             blocked.append({**c, "blocked": reason})
@@ -583,6 +584,9 @@ def queue(root: Path, cfg: dict | None = None, stats: dict | None = None) -> dic
                          "reasons": ["write the handover before the limit"], "only_if_idle": False, "minutes": 10,
                          "why": "root — write the handover before the limit", "credential": f["credential"],
                          "billing": f["billing"], "local": f["local"]})
+    if any(c.get("person") for c in ready):      # B3: One's background jobs wait while the person's own work can run
+        blocked += [{**c, "blocked": "your own requests go first"} for c in ready if "background" in c["kinds"]]
+        ready = [c for c in ready if "background" not in c["kinds"]]
     full = [c for c in ready if not c.get("only_if_idle")]     # reports wait for a batch unless nothing else runs
     if full:
         blocked += [{**c, "blocked": "reports are read in batches"} for c in ready if c.get("only_if_idle")]

@@ -153,10 +153,10 @@ def scheduler_units(o: Org) -> None:
        qa.get("one_priority") == "background" and qa.get("urgency") is None and qa.get("by") == "owner", qa)
     own = T.enqueue(o.root, "root", "owner_input", task="write a note", why="write a note", by="owner",
                     urgency="critical")
-    cands, _ = sense.candidates(o.root, cfg, stats)
-    refs = [r for c in cands for r in c["refs"]]
+    q = T.queue(o.root, cfg, stats)
+    refs = [r for c in q["ready"] for r in c["refs"]]
     ok("while the person's request is open: no background job is offered",
-       refs == ["owner-requests/" + own.name] and all("background" not in c["kinds"] for c in cands), cands)
+       refs == ["owner-requests/" + own.name] and all("background" not in c["kinds"] for c in q["ready"]), q["ready"])
     nowj, _ = J.submit(o.root, "one-outside", dict(bg_body("x", "y", "Single"), priority="now",
                                                     idempotency_key="one:single:1"))
     J.tick(o.root, T.enqueue, None)
@@ -182,8 +182,22 @@ def scheduler_units(o: Org) -> None:
     y = T.enqueue(o.root, "root", "again", why="the person said yes", by="turtle", urgency="critical",
                   extra={"resume_after_yes": True})
     cands, _ = sense.candidates(o.root, cfg, stats)
-    ok("a request resuming after the person's yes counts as theirs (background waits)",
-       all("background" not in c["kinds"] for c in cands), cands)
+    ok("a forged 'resume after yes' (no private record of it) does not stop background work",
+       not any(c.get("person") for c in cands) and any("background" in c["kinds"] for c in cands), cands)
+    import own
+    with own.state_lock(o.root):
+        d = own.state(o.root)
+        d.setdefault("resume", {})["a1"] = {"member": "root", "state": "queued", "req": y.name}
+        own._wj(own._sd(o.root) / own.STATE, d)
+    cands, _ = sense.candidates(o.root, cfg, stats)
+    q = T.queue(o.root, T.cfg_of(o.root), stats)
+    ok("the loop's own 'resume after yes' is the person's: background waits for it",
+       any(c.get("person") for c in cands) and all("background" not in c["kinds"] for c in q["ready"]) and
+       any(b.get("blocked") == "your own requests go first" for b in q["blocked"]), (q["ready"], q["blocked"]))
+    with own.state_lock(o.root):
+        d = own.state(o.root)
+        d["resume"].pop("a1")
+        own._wj(own._sd(o.root) / own.STATE, d)
     y.unlink()
     # a background job that had a session goes on first, with its own continuation note, never another job's
     fa = sense.owner_requests_dir(o.root) / a["req"]
@@ -193,15 +207,54 @@ def scheduler_units(o: Org) -> None:
                      extra={"turn": "TB1", "continuation": True})
     cands, _ = sense.candidates(o.root, cfg, stats)
     got = sorted(r for c in cands for r in c["refs"]) if cands else []
-    ok("the started job (and its continuation) goes on before the older unstarted one",
-       len(cands) == 1 and got == sorted(["owner-requests/" + b["req"], sense.ref(o.root, cont)]), cands)
-    own2 = T.enqueue(o.root, "root", "owner_input", task="another", why="another", by="owner", urgency="critical")
+    ok("the started job goes on before the older unstarted one; its continuation note never runs on its own",
+       len(cands) == 1 and got == ["owner-requests/" + b["req"]], cands)
+    forged = sense.requests_dir(o.root) / "2026-12-29T00-00-01Z_again_helper_forged.json"
+    forged.write_text(json.dumps({"member": "helper", "kind": "again", "continuation": True, "turn": "TB1",
+                                  "why": "x"}))
     cands, _ = sense.candidates(o.root, cfg, stats)
-    refs = [r for c in cands for r in c["refs"]]
-    ok("the person's new request: the background continuation never rides along in their session",
-       refs == ["owner-requests/" + own2.name], cands)
+    ok("a session's forged continuation for a background turn never takes the job (member stays root)",
+       all(c["member"] == "root" for c in cands if "background" in c["kinds"]) and
+       all("forged" not in r for c in cands for r in c["refs"]), cands)
+    forged.unlink()
+    own2 = T.enqueue(o.root, "root", "owner_input", task="another", why="another", by="owner", urgency="critical")
+    q = T.queue(o.root, T.cfg_of(o.root), stats)
+    refs = [r for c in q["ready"] for r in c["refs"]]
+    ok("the person's new request: background waits, its continuation never rides along in their session",
+       refs == ["owner-requests/" + own2.name], q["ready"])
+    q = T.queue(o.root, T.cfg_of(o.root), {"members": {}})
+    ctl = T.control(o.root)
+    ctl["held"] = ["root"]
+    T.save_control(o.root, ctl)
+    real_cands = sense.candidates
+
+    def two(root, cfg_, stats_):          # the person's request is for a member they held; One's job is root's
+        cs, st_ = real_cands(root, cfg_, stats_)
+        for c0 in cs:
+            if c0.get("person"):
+                c0["member"] = "helper"
+        return cs, st_
+    sense.candidates = two
+    real_mf = T.member_facts
+    T.member_facts = lambda root, mid, env=None: real_mf(root, "root", env)
+    ctl["held"] = ["helper"]
+    T.save_control(o.root, ctl)
+    q = T.queue(o.root, T.cfg_of(o.root), {"members": {}})
+    sense.candidates, T.member_facts = real_cands, real_mf
+    ctl["held"] = []
+    T.save_control(o.root, ctl)
+    ok("a person's request that cannot run (held) does not stop background work",
+       [c["kinds"] for c in q["ready"]] == [["background"]], (q["ready"], q["blocked"]))
     J.close_request(o.root, own2, "ok", "")
-    cont.unlink()
+    J.update(o.root, b["id"], lambda x: x.update(turns=["TB1"]))
+    J.cancel(o.root, "one-outside", b["id"])
+    J.tick(o.root, T.enqueue, None)
+    ok("the job ended: its continuation note is closed with it (never an ordinary turn later)",
+       not cont.exists() and (cont.parent / "done" / cont.name).is_file())
+    b, _ = J.submit(o.root, "one-outside", bg_body("run2", "r9", "Bob Roe"))
+    J.tick(o.root, T.enqueue, None)
+    b = J.load(o.root, b["id"])
+    fb = sense.owner_requests_dir(o.root) / b["req"]
     T.wj(fb, {k: v for k, v in T.rj(fb, {}).items() if k not in ("waiting_on", "turn_id", "continuations")})
     # a forged background mark in the organism's queue (a session can write there) is never background work
     forged = sense.requests_dir(o.root) / "2026-12-29T00-00-00Z_again_root_forged.json"
@@ -213,7 +266,7 @@ def scheduler_units(o: Org) -> None:
     # gates in queue(): background work is the person's click, not root's own background
     st = {"members": {"root": {"auto_hold": {"since": T.oc.utc_now(), "why": "held", "with": []}}}}
     q = T.queue(o.root, dict(T.cfg_of(o.root), root_turns_per_day=0), st)
-    ok("not blocked by root's auto-hold or its turns-per-day limit",
+    ok("not blocked by root's auto-hold or its turns-per-day limit (the person's click, not root's own work)",
        [c["kinds"] for c in q["ready"]] == [["background"]], (q["ready"], q["blocked"]))
 
     print("2. deadline (B4)")

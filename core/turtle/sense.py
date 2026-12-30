@@ -97,6 +97,22 @@ def ref(root: Path, f: Path) -> str:
     return str(f.relative_to(root))
 
 
+JOB_MEMBER = "root"      # One's jobs are the person's requests to the turtle's root (one_jobs.JOB_MEMBER)
+
+
+def _resume_reqs(root: Path) -> set:
+    """File names of the requests the loop queued to carry out the person's yes (private record, never a task's)."""
+    try:
+        import slot
+        p = slot.state_dir(root) / "own_browser.json"
+        d = pil.read_json(p) if not p.is_symlink() else None
+        rs = (d or {}).get("resume") if isinstance(d, dict) else None
+        return {str(r.get("req")) for r in (rs or {}).values() if isinstance(r, dict) and r.get("state") == "queued"
+                and r.get("req")}
+    except Exception:      # noqa: BLE001
+        return set()
+
+
 def is_background(root: Path, f: Path, q: dict) -> bool:
     """A request that serves one of One's background jobs (ONE_JOBS v0.4 B3): only in the person's private queue."""
     return bool(isinstance(q, dict) and q.get("one_job") and q.get("one_priority") == "background"
@@ -224,7 +240,8 @@ def candidates(root: Path, cfg: dict, stats: dict) -> tuple[list[dict], list[str
     # the background session running now. Only the private queue can mark a job background (the loop writes it).
     bg_turns = {str(q.get("turn_id")) for f, q in opened if is_background(root, f, q) and q.get("turn_id")}
     bg: list = []
-    person_after_yes = False
+    person_groups: set = set()
+    resumes = _resume_reqs(root)
     for f, q in opened:
         mid, kind = q.get("member"), q.get("kind", "request")
         rel = ref(root, f)
@@ -238,15 +255,14 @@ def candidates(root: Path, cfg: dict, stats: dict) -> tuple[list[dict], list[str
                 continue      # this branch waits for the owner; the member's other reasons still run
         if kind == "again" and q.get("plan_join") and _plan_waits(root, mid):
             continue      # 0.1.7 A2: the planner's join waits until every part of its plan has ended
-        if is_background(root, f, q) or (kind == "again" and q.get("continuation")
-                                          and str(q.get("turn") or "") in bg_turns):
+        if is_background(root, f, q):
             bg.append((f, q, rel))      # never merged with anything else (below)
             continue
+        if kind == "again" and q.get("continuation") and str(q.get("turn") or "") in bg_turns:
+            continue      # a background job's continuation note: its next session restarts from the job (closed with it)
         k = {"notice": "notice", "owner_input": "owner", "owner_loop": "scheduled"}.get(kind, "request")
-        if q.get("resume_after_yes") and kind == "again":
-            # the person's own work going on after their yes: background waits for it (the loop queues these; a
-            # forged one could only delay background work, never run anything as the person: kind stays "request")
-            person_after_yes = True
+        if q.get("resume_after_yes") and kind == "again" and f.name in resumes:
+            person_groups.add(mid)      # the person's own work going on after their yes (private record says so)
         add(mid, k, _ts(q.get("created_at")), q.get("why") or ("asked to run" if kind == "water" else "asked for another turn"),
             q.get("urgency"), rel, pin=bool(q.get("pin")))
 
@@ -259,7 +275,7 @@ def candidates(root: Path, cfg: dict, stats: dict) -> tuple[list[dict], list[str
         for lp in _loops_due(root, m, fired):
             add(mid, "loop_due", lp["since"], f"its open loop '{lp['id']}' is due", ref="loop:" + lp["key"])
 
-    if bg and not person_after_yes and not any("owner" in e["kinds"] for e in c.values()):
+    if bg:      # B3: queue() lets it run only while none of the person's own requests can run
         # the job a session already worked on goes on first (its continuation and its own request), then the oldest
         go = [x for x in bg if x[1].get("waiting_on") == "continue" or x[1].get("kind") == "again"]
         if go:
@@ -270,7 +286,7 @@ def candidates(root: Path, cfg: dict, stats: dict) -> tuple[list[dict], list[str
             pick = sorted(bg, key=lambda x: (str(x[1].get("queued_at") or x[1].get("created_at") or ""),
                                              str(x[1].get("created_at") or ""), x[0].name))[:1]
         for f, q, rel in pick:
-            add(q.get("member"), "background", _ts(q.get("created_at")), q.get("why") or "background work from One",
+            add(JOB_MEMBER, "background", _ts(q.get("created_at")), q.get("why") or "background work from One",
                 None, rel, group="#background")
 
     cad = str(cfg.get("root_cadence", "needed"))
@@ -302,6 +318,7 @@ def candidates(root: Path, cfg: dict, stats: dict) -> tuple[list[dict], list[str
             and (now - e["oldest_report"]) / 3600 < float(cfg.get("reports_max_age_h", 2))
         never = e["never_offered_since"]
         cand = {"member": mid, "pipe": pipe, "kinds": sorted(e["kinds"]), "refs": e["refs"], "pin": e["pin"],
+                "person": "owner" in e["kinds"] or (mid in person_groups and "background" not in e["kinds"]),
                 "score": round(score, 2), "parts": {"base": base, "unblock": unblock, "urgency": urg,
                                                     "age": round(age, 1), "cost": round(cost, 2), "streak": streak},
                 "oldest_age_h": round(age_h, 2), "never_offered_age_h": round((now - never) / 3600, 2) if never else 0,

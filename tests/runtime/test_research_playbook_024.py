@@ -180,6 +180,63 @@ Tomas Reyne. Founder at Bluefinch Roofing.</a></div>""".replace("\n", "")
        got.get("title", {}).get("value") == "Founder & CEO", (res, got))
     ok("a result without the company is not taken", not R.person_from_search(res, "Tomas Reyne", "Other Corp"))
     os.environ["RESEARCH_NO_SEARCH"] = "1"
+
+    print("7. independent check 7 (test.7): never another person's or business's facts; private addresses refused")
+    team = {f"{B}/": {"status": 200, "body": "<title>Bluefinch Roofing</title><a href='/team'>Team</a>", "final": f"{B}/"},
+            f"{B}/team": {"status": 200, "final": f"{B}/team", "body":
+                          "<p>Jane Doe, CEO</p><p>John Smith</p><p>Mary Major</p><p>Ann Smith, Bob Lee</p>"}}
+    r9 = R.research({"name": "John Smith", "website": B}, fetcher=R.Fetcher(replay=team))
+    ok("a neighbour's title on a team page is never theirs", "title" not in r9["person_facts"], r9["person_facts"])
+    r10 = R.research({"name": "Ann Lee", "website": B}, fetcher=R.Fetcher(replay=team))
+    ok("'Ann Smith, Bob Lee' is not Ann Lee", not r10["facts"].get("person_mentions"), r10["facts"].get("person_mentions"))
+    other = {"https://acmewidgets.com/": {"status": 200, "body": "<title>Totally Other Plumbing LLC</title>",
+                                          "final": "https://acmewidgets.com/"}}
+    r11 = R.research({"name": "A B", "company": "Acme Widgets"}, fetcher=R.Fetcher(replay=other))
+    ok("a guessed address is checked against the page's own name, not the address", r11["site"] is None,
+       R.trail_text(r11))
+    isp = {"https://telus.net/": {"status": 200, "body": "<title>TELUS | Internet, TV</title>",
+                                  "final": "https://telus.net/"}}
+    r12 = R.research({"name": "A B", "company": "Zed Corp", "email": "a@telus.net"}, fetcher=R.Fetcher(replay=isp))
+    ok("an ISP's mail domain is not the company's site", r12["site"] is None, R.trail_text(r12))
+    r13 = R.research({"name": "A B", "company": "Bluefinch Roofing", "email": "a@bluefinch-roofing.example"},
+                     fetcher=R.Fetcher(replay={"https://bluefinch-roofing.example/": {
+                         "status": 200, "body": HOME, "final": "https://bluefinch-roofing.example/"}}))
+    ok("the company's own mail domain is", r13["site"] == "https://bluefinch-roofing.example", R.trail_text(r13))
+    ok("private, local and non-web addresses are refused",
+       not any(R.public_host(u) for u in ("http://127.0.0.1:8080/", "http://192.168.1.1/", "http://169.254.169.254/",
+                                          "http://localhost/", "ftp://example.com/", "http://[::1]/", "http://10.0.0.2/")))
+    ok("a LinkedIn address matches whole name parts only", R.slug_names("https://www.linkedin.com/in/tomas-reyne-4410a",
+                                                                         ["tomas", "reyne"]) and
+       not R.slug_names("https://www.linkedin.com/in/joanne-leeds-123", ["ann", "lee"]))
+    res2 = [{"url": "https://www.linkedin.com/in/tomas-reyne-1", "title": "Tomas Reyne - Owner - Bluefinch Solutions",
+             "snippet": ""}]
+    ok("a namesake sharing one company word is not them",
+       not R.person_from_search(res2, "Tomas Reyne", "Bluefinch Roofing"))
+    for junk in ({"facts": {"company_phone": ["x"]}, "person_facts": {"email": "a@b.c"}, "trail": "abc", "site": 5},
+                 [], "x", {"facts": {"phones": [{"value": {"a": 1}}]}}):
+        v = R.valid_report(junk)
+        try:
+            R.merge({"fields": {}}, v or {}, False)
+            R.trail_text(v or {})
+            good = True
+        except Exception as e:      # noqa: BLE001
+            good = e
+        ok(f"a malformed session report never breaks the job's end ({str(junk)[:40]})", good is True, good)
+    fs = R.for_session(rep)
+    blob = json.dumps(fs)
+    ok("the session's copy: facts and pages, no page snippets, marked as data",
+       "person_mentions" not in fs["facts"] and "started Bluefinch in 1998" not in blob and "DATA" in fs["about"]
+       and fs["person_facts"]["linkedin"]["value"].endswith("4410a"), blob[:300])
+    os.environ["ORGANISM_TURTLE_TEST"] = "1"
+    os.environ.pop("RESEARCH_NO_DNS")
+    ok("test mode never asks DNS", R.mx_ok("example.com") is None)
+    os.environ["RESEARCH_NO_DNS"] = "1"
+    os.environ.pop("ORGANISM_TURTLE_TEST")
+    f5 = R.Fetcher(replay={f"{B}/robots.txt": {"status": 503, "body": ""}})
+    ok("robots.txt answering 5xx: nothing is read (RFC 9309)", not f5.allowed(f"{B}/contact"))
+    f6 = R.Fetcher(replay={})
+    rep6 = R.research({"name": "Tomas Reyne", "company": "Bluefinch Roofing"}, fetcher=f6, search_ok=False)
+    ok("web search switched off: no search page is asked", not any("duckduckgo" in u for u in f6.robots), f6.robots)
     print(f"\n{PASS} passed, {FAIL} failed")
     return 1 if FAIL else 0
 
