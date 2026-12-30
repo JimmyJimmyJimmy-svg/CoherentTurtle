@@ -61,16 +61,6 @@ SEEN: list[dict] = []
 CTX = 16384
 
 
-def ok(name, cond, extra=""):
-    global PASS, FAIL
-    if cond:
-        PASS += 1
-        print(f"  ok   {name}", flush=True)
-    else:
-        FAIL += 1
-        print(f"  FAIL {name} {str(extra)[:900]}", flush=True)
-
-
 PASS = FAIL = 0
 
 

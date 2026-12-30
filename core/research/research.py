@@ -19,6 +19,7 @@ Stdlib only. `organism research record <file.json> [--site URL]` / `organism res
 """
 from __future__ import annotations
 
+import contextlib
 import html
 import json
 import os
@@ -63,6 +64,7 @@ PROFILE_SITES = {"linkedin.com": "linkedin", "twitter.com": "twitter", "x.com": 
 TITLE_WORDS = ("Chief Executive Officer", "Chief Technology Officer", "Chief Operating Officer", "Chief Financial "
                "Officer", "Chief Marketing Officer", "Managing Director", "Managing Partner", "Vice President",
                "Head of [A-Z][A-Za-z&]+(?: [A-Z][A-Za-z&]+)?", "Director of [A-Z][A-Za-z&]+(?: [A-Z][A-Za-z&]+)?",
+               "Chief [A-Z][a-z]+(?: [A-Z][a-z]+)? Officer", "Chief [A-Z][a-z]+",
                "Co-Founder", "Cofounder", "Co-founder", "Founder", "CEO", "CTO", "COO", "CFO", "CMO", "CIO",
                "President", "Owner", "Principal", "Partner", "Director", "General Manager", "Manager", "VP [A-Z][a-z]+",
                "(?:[A-Z][a-z]+ ){0,2}(?:Manager|Director|Partner|President|Assistant|Coordinator|Specialist|Associate|Consultant|Engineer|"
@@ -1229,7 +1231,14 @@ def trail_text(rep: dict) -> str:
 
 def merge(v: dict, rep: dict, company_job: bool) -> tuple[dict, int]:
     """A session's {fields, sources} + the report: fields the session left empty are filled from what Turtle read
-    (the session's values always stay). -> (merged, how many fields were added)"""
+    (the session's values always stay). -> (merged, how many fields were added). A person report (person.py:
+    research_person.json) fills the person's fields (linkedin, title, location, email, email_likely, phone, social)
+    and gives the result a top-level "persona" in One's shape: the session's own persona when it checks out
+    (person.check_persona against the pages Turtle opened), else Turtle's; only for a confirmed person with at least
+    one person-level fact."""
+    import person as P
+    if P.is_person_report(rep):
+        return _merge_person(v, rep, company_job)
     mf, ms = fields_for(rep, company_job)
     out = dict(v) if isinstance(v, dict) else {}
     fields = dict(out.get("fields") or {}) if isinstance(out.get("fields"), dict) else {}
@@ -1241,6 +1250,39 @@ def merge(v: dict, rep: dict, company_job: bool) -> tuple[dict, int]:
     srcs = out.get("sources") if isinstance(out.get("sources"), list) else []
     out["fields"] = fields
     out["sources"] = list(dict.fromkeys([s for s in srcs if isinstance(s, str)] + (ms if n else [])))[:10]
+    return out, n
+
+
+def _merge_person(v: dict, rep: dict, company_job: bool) -> tuple[dict, int]:
+    import person as P
+    out = dict(v) if isinstance(v, dict) else {}
+    fields = dict(out.get("fields") or {}) if isinstance(out.get("fields"), dict) else {}
+    n = 0
+    mf, ms = ({}, []) if company_job else P.person_fields(rep)
+    for k, x in mf.items():
+        if not str(fields.get(k) or "").strip():
+            fields[k] = x
+            n += 1
+    out["fields"] = fields
+    out.pop("activity", None)         # One 1.3.16: activity lives in persona lines (aspect "activity")
+    seen = P.seen_urls(rep)
+    level = any(str(fields.get(k) or "").strip() for k in ("email", "phone", "title", "timezone", "location",
+                                                            "linkedin", "social"))
+    own = (v.get("fields") if isinstance(v, dict) and isinstance(v.get("fields"), dict) else {})
+    confirmed = bool(rep.get("confirmed")) or any(str(own.get(k) or "").strip() for k in ("linkedin", "email"))
+    persona = None
+    if not company_job and level and confirmed:
+        persona, _why = P.check_persona(out.get("persona"), seen, str(rep.get("company") or "")) if out.get("persona") is not None else (None, [])
+        if persona is None and isinstance(rep.get("persona"), dict):
+            persona, _w = P.check_persona(rep["persona"], seen, str(rep.get("company") or ""))
+    if persona:
+        out["persona"] = persona
+    else:
+        out.pop("persona", None)
+    srcs = out.get("sources") if isinstance(out.get("sources"), list) else []
+    opened = [u for u in rep.get("opened") or [] if isinstance(u, str) and u.startswith("http")]
+    out["sources"] = list(dict.fromkeys([s for s in srcs if isinstance(s, str)] + (ms if n else []) +
+                                        (opened if (n or persona) else [])))[:40]
     return out, n
 
 
@@ -1292,14 +1334,76 @@ def _job_file(jid: str) -> str | None:
 
 
 
+def _person_cli(argv: list[str], flag) -> int:
+    """organism research person --job ID | --person NAME --company NAME [--site URL] [--out FILE]"""
+    import person as P
+    if os.environ.get("ORGANISM_WEB_FETCH") == "0":
+        print(json.dumps({"ok": False, "error": "reading web pages is switched off in Turtle's settings"}))
+        return 3
+    out, rec, site_rep = flag("--out"), {}, None
+    if flag("--job"):
+        site_file = _job_file(flag("--job"))
+        if not site_file:
+            print(json.dumps({"ok": False, "error": "no such job in this task (use the id from your task)"}))
+            return 2
+        d = os.path.dirname(site_file)
+        rec = _job_record(d)
+        out = os.path.join(d, "research_person.json")
+        try:                           # Turtle's own site report for this job, read back as data (the session
+            site_rep = valid_report(json.loads(open(site_file).read()))     # could have touched it)
+            if site_rep is not None:
+                site_rep["by_session"] = False
+        except (OSError, ValueError):
+            site_rep = None
+        if rec.get("kind") == "company":
+            print(json.dumps({"ok": False, "error": "this job is about a company: there is no person to research"}))
+            return 2
+    else:
+        rec = {"name": flag("--person") or "", "company": flag("--company") or ""}
+    site = flag("--site")
+    if not site and site_rep is None and flag("--job"):
+        # no site run of the session's own: the site Turtle found before the session (context/research.json, a short
+        # copy) or the record's own website is read again in full (its people and pages), never searched for again
+        with contextlib.suppress(OSError, ValueError):
+            ctx = json.loads(open(os.path.join(os.path.dirname(_job_file(flag("--job"))), "context",
+                                               "research.json")).read())
+            site = ctx.get("site") if isinstance(ctx, dict) and isinstance(ctx.get("site"), str) else None
+        site = site or str(rec.get("website") or rec.get("company_website") or "").strip() or None
+    if site:
+        site_rep = research(rec, site=site, search_ok=False)
+    if not R_name(rec):
+        print(json.dumps({"ok": False, "error": "a person's full name and their company are needed "
+                                                "(--person NAME --company NAME)"}))
+        return 2
+    f = Fetcher(deadline=time.time() + 120)
+    rep = P.deep_person(rec, site_rep, P.searcher("auto", fetcher=f), fetcher=f)
+    if out:
+        tmp = f"{out}.{os.getpid()}.tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        with os.fdopen(fd, "w") as fh:
+            json.dump(rep, fh, indent=1)
+        os.replace(tmp, out)
+    print(json.dumps(P.summary(rep), ensure_ascii=False))
+    return 0
+
+
+def R_name(rec: dict) -> bool:
+    nm = str(rec.get("name") or rec.get("full_name") or
+             f"{rec.get('first_name', '')} {rec.get('last_name', '')}").strip()
+    co = str(rec.get("company") or rec.get("company_name") or rec.get("employer") or "").strip()
+    return len(name_tokens(nm)) >= 2 and bool(co)
+
+
 def cli(argv: list[str]) -> int:
     """organism research record <file.json> [--site URL] [--out FILE] | site <url> [--person NAME] [--company NAME]
-    [--job ID] | people <url> [--job ID]"""
+    [--job ID] | people <url> [--job ID] | person --job ID | person --person NAME --company NAME [--site URL]"""
     def flag(n):
         return argv[argv.index(n) + 1] if n in argv and argv.index(n) + 1 < len(argv) else None
     if argv[:1] == ["people"]:
         import prospects
         return prospects.cli(argv)
+    if argv[:1] == ["person"]:
+        return _person_cli(argv[1:], flag)
     if len(argv) < 2 or argv[0] not in ("record", "site"):
         print(cli.__doc__)
         return 2

@@ -3041,6 +3041,7 @@ class Loop:
             return
         ms = st.setdefault("members", {}).setdefault(mid, {})
         ms["last_turn_id"] = rec.get("turn_id")
+        jobs_turn = _jobs_only_turn(root, cur.get("refs") or [])
         gone = abandon.gate(root).turn(rec.get("turn_id"))     # the owner abandoned this turn's task while it ran
         out = rec["outcome"]
         cred = rec.get("credential") or rec.get("pipe") or "claude"
@@ -3085,13 +3086,13 @@ class Loop:
                 holds[cred] = {"until": None, "kind": out, "since": oc.utc_now(), "files_mtime": cred_mtime(root),
                                "why": txt + " (fix it under AI providers; checked again every 6 h)"}
                 notice(root, f"{txt}. Work on that provider waits until it is fixed.", "provider")
-            if worked:
+            if worked and not jobs_turn:       # 0.2.5: a One job's next try starts from the job, not a recovery
                 ms["needs_recovery"] = True
                 ms["last_outcome"] = out
         elif rec.get("app_update"):
             # stopped for the app update: the owner's requests are not consumed (they run again after the update),
             # no crash or no-progress count, and the member's next session is told to read its handoff first
-            ms["needs_recovery"] = True
+            ms["needs_recovery"] = not jobs_turn
             ms["last_outcome"] = "stopped"
             ms["last_stop"] = "the app was updated while it ran"
             ms["crashes"] = 0
@@ -3272,7 +3273,11 @@ class Loop:
             # trying to go back and finish old tasks even when I asked it not to"); Try Again starts it anew
             ms["needs_recovery"] = (out in ("crash", "unknown") or bool(rec.get("crashed_loop"))
                                     or bool(rec.get("stop_reason"))) \
-                and rec.get("stop_reason") not in ("stopped by you", "abandoned by you")
+                and rec.get("stop_reason") not in ("stopped by you", "abandoned by you") \
+                and not jobs_turn
+            # 0.2.5 (owner logs 2026-12-30): a session that served only One jobs is never followed by a generic
+            # "pick up where the last session stopped" session (it read HANDOFF/state and searched the disk for 23
+            # min with no job in hand); the job itself is tried again with its state handed in, or fails with why
             ms["last_outcome"] = out
             ms["last_stop"] = rec.get("stop_reason") or ""
             ms["quarantined"] = rec.get("quarantined") or []
@@ -3302,6 +3307,12 @@ class Loop:
             tid_ = cur.get("turn_id")
             by_you = rec.get("stop_reason") in ("stopped by you", "abandoned by you")
             pend = [] if gone or out not in ("ok", "stopped") or by_you else pending_asks(root, tid_)
+            if pend and _results_handed_back(root, cur.get("refs") or []):
+                # 0.2.5 (owner logs 2026-12-30): every One job this session served already handed back its result;
+                # an open card of it is no longer needed and its yes must not run the whole job again (0.2.4 ran a
+                # second Research session after the yes for a result One already had)
+                close_asks(root, [p_["id"] for p_ in pend])
+                pend = []
             # a yes that came while this session still ran and that it did not use: the request runs again for it
             # (never "done" with the approved work not done, never a separate resume session: check B1)
             owner_refs = [Path(r).name for r in cur.get("refs", []) if isinstance(r, str)
@@ -3785,7 +3796,55 @@ def _jobsmod():
     if one_jobs.LAST_WORDS is None:
         one_jobs.LAST_WORDS = _turn_last_words
         one_jobs.LIVE = live
+        one_jobs.STEPS = _turn_steps
     return one_jobs
+
+
+def _turn_steps(root: Path, tid) -> list[dict]:
+    """The tool steps of a turn's session [{tool, input, at}] (the running turn, or one that just ended): One jobs'
+    flail check and the pages a try opened (0.2.5)."""
+    cur = (status(root).get("now") or {}) if tid else {}
+    t = cur if cur.get("turn_id") == tid else next((x for x in turns(root, 50) if x.get("turn_id") == tid), None)
+    if not t:
+        return []
+    lg = _log_of(root, t.get("member") or "root", sense._ts(t.get("started_at")) or 0)
+    return _raw_steps(lg) if lg else []
+
+
+def _raw_steps(lg, tail: int = 600_000) -> list[dict]:
+    out = []
+    p = Path(lg)
+    try:
+        with open(p, "rb") as fh:
+            fh.seek(max(0, p.stat().st_size - tail))
+            lines = fh.read().decode("utf-8", "replace").splitlines()
+    except OSError:
+        return out
+    for line in lines:
+        line = line.strip()
+        if not (line.startswith("{") and line.endswith("}")):
+            continue
+        try:
+            o = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(o, dict):
+            continue
+        ts = o.get("timestamp")
+        at = ts / 1000 if isinstance(ts, (int, float)) and ts > 1e12 else None
+        part = o.get("part") if isinstance(o.get("part"), dict) else {}
+        if part.get("type") == "tool":            # OpenCode --format json (one line per finished tool step)
+            stt = part.get("state") if isinstance(part.get("state"), dict) else {}
+            inp = stt.get("input") if isinstance(stt.get("input"), dict) else {}
+            out.append({"tool": str(part.get("tool") or ""), "input": inp, "at": at})
+            continue
+        msg = o.get("message") if isinstance(o.get("message"), dict) else None
+        if o.get("type") == "assistant" and msg and isinstance(msg.get("content"), list):     # Claude stream-json
+            for c in msg["content"]:
+                if isinstance(c, dict) and c.get("type") == "tool_use":
+                    out.append({"tool": str(c.get("name") or ""),
+                                "input": c.get("input") if isinstance(c.get("input"), dict) else {}, "at": at})
+    return out
 
 
 def _turn_last_words(root: Path, tid) -> dict:
@@ -4049,6 +4108,39 @@ def blocked_again(root: Path, q: dict, pend: list[dict]) -> list[dict]:
     except Exception:      # noqa: BLE001
         return []
     return [p for p in pend if isinstance(asks.get(p["id"]), dict) and ask_sig(asks[p["id"]]) in yes]
+
+
+def _jobs_only_turn(root: Path, refs: list) -> bool:
+    """The turn served only One jobs (each ref is a request of the person's private queue that carries a one_job)."""
+    try:
+        own = [r for r in refs if isinstance(r, str)]
+        if not own or not all(r.startswith(sense.OWNER_REF) for r in own):
+            return False
+        for r in own:
+            f = sense.ref_file(root, r)
+            q = rj(f, {}) or rj(f.parent / "done" / f.name, {}) or {}
+            if not isinstance(q.get("one_job"), str):
+                return False
+        return True
+    except Exception:      # noqa: BLE001
+        return False
+
+
+def _results_handed_back(root: Path, refs: list) -> bool:
+    """The turn served only One jobs (by the person's private queue) and each of them took an ok result."""
+    try:
+        jm = _jobsmod()
+        import sense as _sense
+        own = [r for r in refs if isinstance(r, str)]
+        if not own or not all(r.startswith(_sense.OWNER_REF) for r in own):
+            return False
+        ids = [(rj(_sense.ref_file(root, r), {}) or {}).get("one_job") for r in own]
+        if not ids or not all(isinstance(i, str) for i in ids):
+            return False
+        js = [jm.load(root, i) for i in ids]
+        return all(isinstance(j, dict) and isinstance(j.get("taken"), dict) and j["taken"].get("ok") for j in js)
+    except Exception:      # noqa: BLE001 -- unknown: the cards stay
+        return False
 
 
 def close_asks(root: Path, ids: list[str]) -> None:
@@ -6142,7 +6234,8 @@ def main(argv: list[str]) -> int:
                 extra = []
         oclog = support.opencode_log()
         r = support.bundle(root, sdir(root), dest, stories=stories, extra_logs=[oclog] if oclog else [],
-                           app_version=ver, redact=extra)
+                           app_version=ver, redact=extra,
+                           fallback_dir=None if "--out" in a else root / "Support logs")
         print(json.dumps(r) if "--json" in a else (r.get("path") or r.get("error")))
         return 0 if r.get("ok") else 1
     if cmd == "results":

@@ -150,9 +150,25 @@ def _clean(data: bytes, secrets: list[str]) -> bytes:
 
 def bundle(root: Path, state: Path, out_dir: Path, stories: list[dict] | None = None,
            extra_logs: list[Path] | None = None, app_version: str | None = None,
-           redact: list[str] | None = None) -> dict:
+           redact: list[str] | None = None, fallback_dir: Path | None = None) -> dict:
     """Write the zip; {ok, path, files, bytes} or {ok: False, error}. redact: more secret values (the app's Keychain
-    keys, given on stdin), replaced like the rest."""
+    keys, given on stdin), replaced like the rest. fallback_dir (0.2.5, owner 2026-12-30: "Save logs for support left
+    no zip in Downloads"): when out_dir cannot be written (macOS asks before an app's helper writes to Downloads; a no
+    or no answer is EPERM), the zip goes there instead and the answer says why."""
+    r = _bundle(root, state, out_dir, stories, extra_logs, app_version, redact)
+    if r.get("ok") or fallback_dir is None or not r.get("os_error"):
+        r.pop("os_error", None)
+        return r
+    r2 = _bundle(root, state, Path(fallback_dir), stories, extra_logs, app_version, redact)
+    r2.pop("os_error", None)
+    if r2.get("ok"):
+        r2["note"] = (f"{out_dir} could not be written ({r.get('error')}); saved in {fallback_dir} instead")[:400]
+    return r2
+
+
+def _bundle(root: Path, state: Path, out_dir: Path, stories: list[dict] | None = None,
+            extra_logs: list[Path] | None = None, app_version: str | None = None,
+            redact: list[str] | None = None) -> dict:
     root, state, out_dir = Path(root), Path(state), Path(out_dir)
     secrets = _secret_values(state, root, redact)
     picked: list[tuple[str, Path]] = []
@@ -180,7 +196,10 @@ def bundle(root: Path, state: Path, out_dir: Path, stories: list[dict] | None = 
     bad = [x for x in names if any(s in x for s in SECRET_FILES) or any(("/" + d + "/") in "/" + x for d in SECRET_DIRS)]
     if bad:      # the allowlist never names a key file (a test checks this too)
         return {"ok": False, "error": "a key file was about to be saved: " + ", ".join(bad)}
-    out_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        out_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as e:
+        return {"ok": False, "os_error": True, "error": f"the logs could not be saved ({e.strerror or e})"}
     stamp = time.strftime("%Y-%m-%d_%H-%M-%S")
     dest = out_dir / f"Coherent-Turtle-logs-{stamp}.zip"
     i = 1
@@ -224,7 +243,8 @@ def bundle(root: Path, state: Path, out_dir: Path, stories: list[dict] | None = 
             pass
         if not isinstance(e, Exception):
             raise
-        return {"ok": False, "error": f"the logs could not be saved ({getattr(e, 'strerror', None) or e})"}
+        return {"ok": False, "os_error": isinstance(e, OSError),
+                "error": f"the logs could not be saved ({getattr(e, 'strerror', None) or e})"}
     return {"ok": True, "path": str(dest), "files": count, "bytes": dest.stat().st_size}
 
 

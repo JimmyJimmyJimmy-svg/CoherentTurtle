@@ -1284,6 +1284,31 @@ def safe_mode_address(url: str, site: str, words: str) -> str | None:
     return "a helper in safe mode would send data in the address"
 
 
+# a page of the person's own account where Confirm / Save / OK changes something (0.2.5: public /profile/<name> and
+# /privacy-policy pages are reading; their cookie banner's Accept is browsing)
+ACCOUNT_PAGE = (r"settings|account|preferences|billing|security|edit-?profile|profile-?edit|profile/(edit|settings|"
+                r"security)|(^|/)(my-?)?profile/?($|\.)")      # anywhere in the path, as in 0.2.4 (review 025 #5);
+# only a public profile of someone (/profile/<name>, /in/<name>, /@name) and /privacy-policy left out
+BLOB_MAX = 512          # 0.2.5: in a turn the person asked for, only a data blob this long (one query value, path part or
+# fragment) off a search engine is a send, not reading; real research addresses (article slugs, profile and tracking
+# parameters) stay far below it (tests/runtime/test_research_browse_025.py measures a corpus of real flows)
+
+
+def asked_send_address(url: str, site: str) -> str | None:
+    """(a tainted turn the person asked for) What still asks when only reading: a form answer sent by address
+    (Google Forms formResponse) or a data blob of BLOB_MAX+ characters on a site that is not a search engine."""
+    u = urllib.parse.urlsplit(url)
+    if re.search(r"/formresponse/?$", u.path.lower()):
+        return "it would send a form by its address"
+    if search_site(site):
+        return None
+    vals = [v for _k, v in urllib.parse.parse_qsl(u.query, keep_blank_values=True)]
+    parts = [x for x in urllib.parse.unquote(u.path).split("/") if x]
+    if any(len(x) >= BLOB_MAX for x in vals + parts + [urllib.parse.unquote(u.fragment)]):
+        return "a helper in safe mode would send data in the address"
+    return None
+
+
 ACTION_STEP = re.compile(r"^(log-?out|log-?off|sign-?out|delete|remove|unsubscribe|cancel|checkout|pay|payment|"
                          r"purchase|buy|transfer|withdraw|send|post-?message|confirm)(\.\w{1,5})?$")
 
@@ -1895,10 +1920,16 @@ class Broker:
                 url = body.get("url") if verb == "read" else step["goto"]
                 url = str(url or "")
                 why0 = action_address(url) if asked else classify_goto(url)   # read opens the address too (020 r2 #4)
+                # 0.2.5 (owner 2026-12-30 "still getting browser_risky for normal browsing during research"): in a
+                # turn the person asked for (their words, a One job) reading any address is part of the request, in
+                # or out of safe mode; only an address that acts by itself (action_address) asks. The 0.2.4 cards came
+                # from safe_mode_address on article addresses (a path part over 60 characters).
                 if tainted and not asked and urllib.parse.urlsplit(url).query:
                     why0 = why0 or "a helper in safe mode would send data in the address"
-                elif tainted:
+                elif tainted and not asked:
                     why0 = why0 or safe_mode_address(url, site_of(url) or "", gw)
+                elif tainted:
+                    why0 = why0 or asked_send_address(url, site_of(url) or "")
                 self._sensed("action", member, turn, site_of(url) or "", "open " + url[:150], why0)
                 site = gate_site(self.root, member, turn, url, tainted, asked)
                 need_yes(self.root, member, turn, why0, site, step or {"read": url}, url, words=_addr_words(url),
@@ -1941,17 +1972,18 @@ class Broker:
                     return {"ok": False, "error": el.get("why") or "not found on the page (names must match exactly)"}
                 why = classify(step, url) if kind == "press" else classify_element(kind, el, url, tainted)
                 if asked and why in ("it may confirm, save or send something", *BROWSING_WHYS[:2]) and \
-                        not acts_outside(el) and not re.search(r"(settings|account|profile|preferences|billing|"
-                                                               r"security|privacy)", urllib.parse.urlsplit(url).path.lower()):
+                        not acts_outside(el) and not re.search(ACCOUNT_PAGE, urllib.parse.urlsplit(url).path.lower()):
                     why = None                      # Accept / OK / Continue / Next (cookie banners): browsing
                 if asked and why == "it sends a form" and str(el.get("form_method") or "get") == "get" and \
                         not acts_outside(el) and not re.search(RISKY_PATH, str(el.get("form_action") or "").lower()) \
                         and (el.get("form_search") or re.search(r"(search|find|results|query|filter)",
                                                                  str(el.get("form_action") or "").lower())) and \
-                        (not tainted or search_site(site) or (gw and site_in_words(site, gw))):
-                    why = None                      # a search form (GET): browsing in the person's request
-                if asked and why == BROWSING_WHYS[3] and (search_site(site) or (gw and site_in_words(site, gw))):
-                    why = None                      # safe mode: typing only on a search engine or a site they named
+                        True:
+                    why = None                      # a search form (GET): browsing in the person's request (0.2.5:
+                    # in safe mode too; the form's own address is checked for actions above)
+                if asked and why == BROWSING_WHYS[3] and kind != "press":
+                    why = None                      # 0.2.5: typing into a page inside the person's request is browsing;
+                    # what would send it (a button, a POST form, a password/code/card field) still asks
                 self._sensed("action", member, turn, site, _step_words(step), why)
                 need_yes(self.root, member, turn, why, site, step, url, str(el.get("fingerprint") or ""),
                          what=_what(el) if kind != "press" else f"press {step.get('press')}",
