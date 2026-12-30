@@ -975,8 +975,18 @@ FOUNDED_AFTER = re.compile(r"^\W{0,3}(?:(?:who|has|had)\s+)?(?:co-?)?(?:started|
 NAME_LINE = re.compile(r"^(?:[A-Z][A-Za-z'\-]+\.?\s+){1,3}[A-Z][A-Za-z'\-]+$")
 
 
+HEADING_WORDS = {"contact", "about", "team", "our", "meet", "the", "services", "service", "home", "careers", "news",
+                 "blog", "leadership", "company", "people", "staff", "management", "board", "directors", "partners",
+                 "clients", "projects", "portfolio", "locations", "office", "get", "in", "touch", "follow", "privacy",
+                 "terms", "policy", "menu", "read", "more", "learn", "view", "all", "join", "us", "book", "now", "call",
+                 "email", "reviews", "testimonials", "gallery", "faq", "shop", "store"}
+
+
 def _is_name(line: str) -> bool:
-    return bool(NAME_LINE.match((line or "").strip())) and not title_line(line or "")
+    """A line that is a person's name: 2-4 capitalised words, not a title, not a heading ('Our Team')."""
+    ln = (line or "").strip()
+    return bool(NAME_LINE.match(ln)) and not title_line(ln) and \
+        not any(w.lower().strip(".,") in HEADING_WORDS for w in ln.split())
 
 
 def layout(txt: str) -> str | None:

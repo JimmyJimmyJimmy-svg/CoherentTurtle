@@ -28,30 +28,35 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import research as R  # noqa: E402
 _strip_prefix = R._strip_prefix
 
-NOT_NAMES = {"contact", "about", "team", "our", "meet", "the", "services", "service", "home", "careers", "news", "blog",
-             "leadership", "company", "people", "staff", "management", "board", "directors", "partners", "clients",
-             "projects", "portfolio", "locations", "office", "get", "in", "touch", "follow", "privacy", "terms",
-             "policy", "menu", "read", "more", "learn", "view", "all", "join", "us", "book", "now", "call", "email"}
+NOT_NAMES = R.HEADING_WORDS
 CHECK_BUDGET_S = 150.0
-PLACES = {"alabama", "alaska", "arizona", "arkansas", "california", "colorado", "connecticut", "delaware", "florida",
-          "georgia", "hawaii", "idaho", "illinois", "indiana", "iowa", "kansas", "kentucky", "louisiana", "maine",
-          "maryland", "massachusetts", "michigan", "minnesota", "mississippi", "missouri", "montana", "nebraska",
-          "nevada", "hampshire", "jersey", "mexico", "york", "carolina", "dakota", "ohio", "oklahoma", "oregon",
-          "pennsylvania", "rhode", "tennessee", "texas", "utah", "vermont", "virginia", "washington", "wisconsin",
-          "wyoming", "ontario", "quebec", "alberta", "manitoba", "saskatchewan", "brunswick", "scotia", "columbia",
-          "newfoundland", "labrador", "yukon", "nunavut", "territories", "edward", "island", "canada", "usa",
-          "kingdom", "england", "scotland", "wales", "ireland", "australia", "zealand", "city", "county", "valley",
-          "street", "avenue", "road", "suite", "downtown", "north", "south", "east", "west"}
-QUOTE_RE = re.compile("^[\"\u201c\u201d\u00ab\u00bb'\u2018\u2019]|[\"\u201c\u201d\u00ab\u00bb\u2019]$")
-REVIEW_HEAD = re.compile(r"testimonial|what (our )?(clients|customers) say|reviews?\b|clients say|kind words|"
-                         r"our clients|case stud", re.I)
+REGIONS = {"alabama", "alaska", "arizona", "arkansas", "california", "colorado", "connecticut", "delaware", "florida",
+           "hawaii", "idaho", "illinois", "indiana", "iowa", "kansas", "kentucky", "louisiana", "maine", "maryland",
+           "massachusetts", "michigan", "minnesota", "mississippi", "missouri", "montana", "nebraska", "nevada",
+           "ohio", "oklahoma", "oregon", "pennsylvania", "tennessee", "texas", "utah", "vermont", "wisconsin",
+           "wyoming", "ontario", "quebec", "alberta", "manitoba", "saskatchewan", "nunavut", "yukon", "canada", "usa",
+           "australia", "city", "county", "valley", "region", "province", "district", "metro", "area"}
+PLATFORMS = ("wordpress.com", "wixsite.com", "squarespace.com", "blogspot.com", "github.io", "netlify.app",
+             "vercel.app", "myshopify.com", "weebly.com", "godaddysites.com", "webflow.io", "carrd.co", "medium.com")
+COMPANY_SUFFIX = re.compile(r"\b(inc|ltd|llc|llp|corp|co|company|group|homes|logistics|solutions|services|partners|"
+                            r"holdings|realty|construction|consulting|agency|studio|labs|technologies|gmbh|plc)\.?$",
+                            re.I)
+ROLE_GROUPS = (
+    {"owner", "founder", "cofounder", "president", "ceo", "chief executive", "principal", "proprietor",
+     "managing director", "managing partner"},
+    {"coo", "chief operating", "operations", "operation"},
+    {"cto", "chief technology", "technology", "engineering"},
+    {"cfo", "chief financial", "finance", "financial", "controller"},
+    {"cmo", "chief marketing", "marketing", "growth"},
+    {"gm", "general manager"})
+
 
 
 def _name_ok(line: str) -> bool:
     if not R._is_name(line):
         return False
-    words = [w.lower().strip(".") for w in line.split()]
-    return not any(w in NOT_NAMES or w in PLACES for w in words) and 2 <= len(words) <= 4
+    words = [w.lower().strip(".,") for w in line.split()]
+    return not any(w in NOT_NAMES for w in words) and words[-1] not in REGIONS and 2 <= len(words) <= 4
 
 
 def _own_title(line: str, company_toks: list) -> str | None:
@@ -60,9 +65,10 @@ def _own_title(line: str, company_toks: list) -> str | None:
     t = R.title_line(line)
     if not t:
         return None
-    tail = line[line.find(t) + len(t):].strip(" .,;|-\u2013\u2014")
-    tail = re.sub(r"^(at|@|of)\s+", "", tail, flags=re.I)
-    if tail and re.match(r"^[A-Z]", tail) and not (set(R.company_tokens(tail)) & set(company_toks)):
+    rest = line[line.find(t) + len(t):].strip(" .,;|-\u2013\u2014")
+    m = re.match(r"^(?:at|@|of)\s+(.+)$", rest, re.I)
+    other = m[1] if m else (rest if COMPANY_SUFFIX.search(rest) else "")     # 'CEO, Major Homes Inc'; not
+    if other and not (set(R.company_tokens(other)) & set(company_toks)):       # 'Owner, Licensed Plumber'
         return None
     return t
 
@@ -113,9 +119,8 @@ def people(site: str, fetcher: "R.Fetcher | None" = None) -> dict:
         side = R.layout(txt)
         ctoks = R.company_tokens(company)
         for i, line in enumerate(ls):
-            near = ls[max(0, i - 4):i]
-            if any(QUOTE_RE.search(x) for x in near[-2:]) or any(REVIEW_HEAD.search(x) for x in near):
-                continue          # a testimonial's or a client's name, not the company's staff
+            if any(len(x) > 25 and re.search("[\"\u201d\u00bb\u2019]$", x) for x in ls[max(0, i - 2):i]):
+                continue          # right after a quoted sentence: the one who said it (a testimonial), not staff
             m = re.match("^(.{3,60}?)\\s*[,\u2013\u2014|-]\\s+(.+)$", line)
             if m and _name_ok(m[1]) and _own_title(m[2], ctoks):          # "Jane Doe, Operations Director"
                 put(m[1], url, title=_own_title(m[2], ctoks))
@@ -195,7 +200,11 @@ def check(result: dict, request: dict, fetcher: "R.Fetcher | None" = None, today
     f = fetcher or R.Fetcher(deadline=time.time() + CHECK_BUDGET_S)
     today = today or time.strftime("%Y-%m-%d", time.gmtime())
     req = request if isinstance(request, dict) else {}
-    skip = {_strip_prefix(str(d).lower(), "www.").strip(".") for d in (req.get("skip_websites") or []) if isinstance(d, str)}
+    skip = set()
+    for d in (req.get("skip_websites") or [])[:2000]:
+        sd = R._site_from(str(d)) if isinstance(d, str) else None
+        if sd:
+            skip.add(_strip_prefix(urllib.parse.urlsplit(sd).netloc, "www."))
     lf = req.get("looking_for") if isinstance(req.get("looking_for"), dict) else {}
     try:
         want = max(1, int(req.get("how_many_more") or 50))
@@ -206,6 +215,7 @@ def check(result: dict, request: dict, fetcher: "R.Fetcher | None" = None, today
     sites: dict = {}
     mx: dict = {}
     seen: set = set()
+    emails_used: set = set()
     kept: list = []
     notes: dict = {}
 
@@ -232,7 +242,9 @@ def check(result: dict, request: dict, fetcher: "R.Fetcher | None" = None, today
                     sites[dom] = (f"{fin.scheme}://{fin.netloc}", "")
         return sites[dom]
 
-    role_words = _stems(lf.get("role")) if R.TITLE_RE.search(str(lf.get("role") or "").title()) else set()
+    role = str(lf.get("role") or "")
+    is_title = bool(R.TITLE_RE.search(role) or R.TITLE_RE.search(role.title()) or _groups(role))
+    role_words, role_groups = (_stems(role), _groups(role)) if is_title else (set(), set())
     for p in (v.get("prospects") if isinstance(v.get("prospects"), list) else [])[:200]:
         if not isinstance(p, dict):
             continue
@@ -266,7 +278,8 @@ def check(result: dict, request: dict, fetcher: "R.Fetcher | None" = None, today
             drop(p, "the company is already in your CRM")
             continue
         p["company_website"] = site
-        if role_words and p["title"] and not (_stems(p["title"]) & role_words):
+        if role_words and p["title"] and not (_stems(p["title"]) & role_words) and \
+                not (_groups(p["title"]) & role_groups):
             drop(p, f"their role ({p['title'][:40]}) does not fit")
             continue
         p["location"] = _place(p["location"])
@@ -281,7 +294,8 @@ def check(result: dict, request: dict, fetcher: "R.Fetcher | None" = None, today
             first = re.split(r"[._\-+]", local)[0]
             if edom in R.FREE_MAIL:
                 why_not = "a personal (free-mail) address was left out"
-            elif edom not in (dom, gd) and not edom.endswith("." + dom) and not edom.endswith("." + gd):
+            elif edom not in (dom, gd) and not edom.endswith("." + dom) and not edom.endswith("." + gd) and \
+                    not (dom.endswith("." + edom) and dom.count(".") == edom.count(".") + 1 and edom not in PLATFORMS):
                 why_not = "an address on another company's domain was left out"
             elif p["name"] and (local in R.GENERIC_LOCAL or first in R.GENERIC_LOCAL
                                 or re.sub(r"\d+$", "", first) in R.GENERIC_LOCAL):
@@ -307,17 +321,28 @@ def check(result: dict, request: dict, fetcher: "R.Fetcher | None" = None, today
                 note.append("a LinkedIn address that is not theirs was left out")
             else:
                 p["linkedin"] = so[1]
-        keys = {k for k in (p["email"], p["linkedin"],
-                            " ".join(R.name_tokens(p["name"])) + "@" + dom if p["name"] else "") if k}
+        keys = {k for k in (p["linkedin"], " ".join(R.name_tokens(p["name"])) + "@" + dom if p["name"] else "") if k}
         if keys & seen:
             drop(p, "listed twice")
             continue
         seen |= keys
+        if p["email"] and p["email"] in emails_used:     # one address for two people is nobody's: cleared for both
+            for q in kept:
+                if q["email"] == p["email"]:
+                    q["email"] = ""
+                    notes.setdefault(q["name"] or q["company"], []).append("an address also given to someone else "
+                                                                           "was left out")
+            note.append("an address also given to someone else was left out")
+            p["email"] = ""
+        elif p["email"]:
+            emails_used.add(p["email"])
         try:
+            if isinstance(p["fit_score"], bool):
+                raise ValueError("not a number")
             sc = float(p["fit_score"])
             if not math.isfinite(sc):
                 raise ValueError("not a finite number")
-            sc = sc * 100 if 0 < sc <= 1 else sc            # 0.7 = 70 (One reads a fraction the same way)
+            sc = sc * 100 if 0 < sc < 1 else sc             # 0.7 = 70 (One reads a fraction the same way)
             sc = max(0, min(100, int(round(sc))))
         except (TypeError, ValueError, OverflowError):
             sc = None
@@ -349,21 +374,39 @@ def _stems(s) -> set:
             if len(w) >= 3 and w not in ("and", "the", "for", "with", "head", "senior", "junior")}
 
 
+def _groups(s) -> set:
+    """Which kind of role (owner/CEO, operations, technology, finance, marketing, general manager) a title names."""
+    low = " " + " ".join(re.findall(r"[a-z]+", R.fold(str(s or "")).lower().replace("co-founder", "cofounder"))) + " "
+    return {i for i, g in enumerate(ROLE_GROUPS) if any(f" {w} " in low for w in g)}
+
+
 def _mine(local: str, name: str) -> bool:
-    """A business address made of this person's own name (jane.doe@, jdoe@, jane@, doe@); never someone else's."""
+    """A business address made of this person's own name (jane.doe@, jdoe@, jane@, doe@, jane-doe@, jane.d@, and the
+    joined forms of compound names: jeanluc.picard@, maryann.smith@, anna.vanderberg@); never someone else's."""
     t = R.name_tokens(name)
     if len(t) < 2:
         return False
     loc = local.lower()
-    return any(loc == v for v in R.email_forms(t[0], t[-1]).values())
+    firsts = {t[0], "".join(t[:-1])}
+    lasts = {t[-1], "".join(t[1:])}
+    for fi in firsts:
+        for la in lasts:
+            forms = set(R.email_forms(fi, la).values()) | {f"{fi}-{la}", f"{fi}.{la[0]}", f"{la}{fi[0]}", f"{fi[0]}-{la}",
+                                                            f"{fi}{la[0]}"}
+            if loc in forms:
+                return True
+    return False
 
 
 def _place(loc: str) -> str:
-    """Where they work as city / region / country only: a street address, unit or postcode is left out."""
-    parts = [x.strip() for x in str(loc or "").split(",") if x.strip()]
-    keep = [x for x in parts if not re.search(r"\d", x) and not re.search(r"\b(street|st|ave|avenue|road|rd|suite|"
-                                                                          r"unit|apt|po box|blvd|drive|dr)\b\.?", x, re.I)]
-    return ", ".join(keep[:3])[:120]
+    """Where they work as city / region / country only: a part with a street number or unit is left out, a postcode
+    is cut ('12 Elm Street, Riverton, ON K0A 1A0' -> 'Riverton, ON'; 'St. Catharines, ON' stays)."""
+    out = []
+    for x in [x.strip() for x in str(loc or "").split(",") if x.strip()]:
+        x = re.sub(r"\b(\d{5}(-\d{4})?|[A-Za-z]\d[A-Za-z]\s?\d[A-Za-z]\d)\b", "", x).strip()
+        if x and not re.search(r"\d", x):
+            out.append(x)
+    return ", ".join(out[:3])[:120]
 
 
 def summary(out: dict) -> str:

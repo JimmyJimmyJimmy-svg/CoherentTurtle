@@ -147,7 +147,8 @@ def main() -> int:
        one(email="info.toronto@bluefinch-roofing.example")["prospects"][0]["email"] == "" and
        one(email="sales-team@bluefinch-roofing.example")["prospects"][0]["email"] == "")
     ok("a street address in the location is cut to city and region",
-       one(location="12 Elm Street, Riverton, ON K0A 1A0")["prospects"][0]["location"] == "Riverton", 
+       one(location="12 Elm Street, Riverton, ON K0A 1A0")["prospects"][0]["location"] == "Riverton, ON" and
+       one(location="St. Catharines, ON")["prospects"][0]["location"] == "St. Catharines, ON",
        one(location="12 Elm Street, Riverton, ON K0A 1A0")["prospects"][0]["location"])
     ok("a fraction score is a percentage; a future date is today",
        one(fit_score=0.7)["prospects"][0]["fit_score"] == 70 and
@@ -168,10 +169,10 @@ def main() -> int:
     late = P.check({"prospects": [good]}, req, fetcher=R.Fetcher(replay=replay(), deadline=0.0))
     ok("out of time: 'not checked', never a false reason, never kept",
        not late["prospects"] and "ran out of time" in late["dropped"][-1]["reason"], late["dropped"])
-    plat = P.check({"prospects": [dict(good, company_website="https://bob.hostsite.example",
-                                       email="mara.quill@hostsite.example")]},
-                   req, fetcher=R.Fetcher(replay={"https://bob.hostsite.example/": {
-                       "status": 200, "body": "<title>Bob</title>", "final": "https://bob.hostsite.example/"}}))
+    pf = P.PLATFORMS[0]
+    plat = P.check({"prospects": [dict(good, company_website=f"https://bob.{pf}", email=f"mara.quill@{pf}")]},
+                   req, fetcher=R.Fetcher(replay={f"https://bob.{pf}/": {
+                       "status": 200, "body": "<title>Bob</title>", "final": f"https://bob.{pf}/"}}))
     ok("a platform's own domain is not the company's (bob.hostsite -> @hostsite)", plat["prospects"][0]["email"] == "",
        plat)
     team = {f"{B}/": {"status": 200, "final": f"{B}/", "body": "<title>Bluefinch Roofing</title><a href='/team'>Team</a>"},
@@ -184,6 +185,37 @@ def main() -> int:
        not pp.get("Jane Smith", {}).get("email"), pp)
     ok("reviewers, clients and cities are not staff", not any(n in pp for n in ("Mary Major", "Tom Hardy",
                                                                                  "Toronto Ontario")), list(pp))
+    print("5. re-check of test.8")
+    rr = lambda role, title: P.check({"prospects": [dict(good, title=title)]}, dict(req, role=None, looking_for={  # noqa
+        "who": "x", "role": role}), fetcher=R.Fetcher(replay=replay()))["prospects"]
+    ok("an owner is the CEO; a CEO is the Chief Executive Officer; the marketing director is the CMO",
+       rr("Owner", "Founder & CEO") and rr("CEO", "Chief Executive Officer") and rr("Marketing Director", "CMO")
+       and rr("General Manager", "GM") and not rr("CEO", "Receptionist"))
+    shop = {"https://shop.bluefinch-roofing.example/": {"status": 200, "body": "<title>Bluefinch Roofing shop</title>",
+                                                       "final": "https://shop.bluefinch-roofing.example/"}}
+    ok("the company's own parent domain is theirs (shop.acme -> @acme)", P.check(
+        {"prospects": [dict(good, company_website="https://shop.bluefinch-roofing.example")]}, req,
+        fetcher=R.Fetcher(replay=shop))["prospects"][0]["email"] == "mara.quill@bluefinch-roofing.example")
+    ok("a skip entry written as a full address still skips", not P.check({"prospects": [good]}, dict(
+        req, skip_websites=["https://www.bluefinch-roofing.example/"]), fetcher=R.Fetcher(replay=replay()))["prospects"])
+    ok("a yes/no is not a score", one(fit_score=True)["prospects"][0]["fit_score"] != 100 or
+       one(fit_score=True)["prospects"][0]["fit_reason"] != "")
+    two = P.check({"prospects": [dict(good, name="John Smith", email="jsmith@bluefinch-roofing.example", linkedin=""),
+                                 dict(good, name="Jane Smith", email="jsmith@bluefinch-roofing.example", linkedin="")]},
+                  req, fetcher=R.Fetcher(replay=replay()))
+    ok("one address handed for two people: both kept, the address for neither",
+       [x["name"] for x in two["prospects"]] == ["John Smith", "Jane Smith"] and
+       all(x["email"] == "" for x in two["prospects"]), two)
+    ok("compound and hyphenated names' own addresses", all(P._mine(l, n) for l, n in (
+        ("jane-doe", "Jane Doe"), ("jeanluc.picard", "Jean-Luc Picard"), ("maryann.smith", "Mary Ann Smith"),
+        ("anna.vanderberg", "Anna van der Berg"), ("jane.d", "Jane Doe"))) and not P._mine("bob.smith", "Jane Doe"))
+    team2 = {f"{B}/": {"status": 200, "final": f"{B}/", "body": "<title>Bluefinch Roofing</title><a href='/team'>Team</a>"},
+             f"{B}/team": {"status": 200, "final": f"{B}/team", "body": "".join(f"<p>{x}</p>" for x in (
+                 "Home", "Services", "Reviews", "Contact", "We put our clients first", "Our Team", "Jane Doe",
+                 "Owner, Licensed Plumber", "Edward Jones", "Operations Manager", "Georgia Smith", "Office Manager"))}}
+    pp2 = {x["name"]: x for x in P.people(B, fetcher=R.Fetcher(replay=team2))["people"]}
+    ok("menus with 'Reviews', 'our clients', a qualifier after the title and place-like names do not hide staff",
+       {"Jane Doe", "Edward Jones", "Georgia Smith"} <= set(pp2), list(pp2))
     print(f"\n{PASS} passed, {FAIL} failed")
     return 1 if FAIL else 0
 
