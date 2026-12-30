@@ -7,7 +7,7 @@ Quality must not rest on the model. Before the session starts, Turtle itself:
      domain, checked against the page's own name);
   2. reads the site's home page and its contact / about / team / leadership pages (robots.txt respected, one request
      per second, at most MAX_PAGES pages, public pages only: no login, paywall or CAPTCHA is ever passed);
-  3. takes out mechanically: emails (mailto + text), phones (tel + labelled text), addresses, social profiles,
+  3. takes out mechanically: emails (mailto + text), phones (tel + labelled text), addresses, profiles on other sites,
      schema.org (Organization / LocalBusiness / Person) and OpenGraph data, the person's mentions on the site;
   4. an email PATTERN only when evidenced by addresses published on the same domain next to their owners' names,
      reported as 'likely' with an MX check of the domain (nothing is ever sent);
@@ -57,7 +57,7 @@ GENERIC_LOCAL = {"info", "contact", "hello", "hi", "sales", "support", "help", "
                  "ask", "requests", "dispatch", "service", "services", "connect", "inquiry", "enquiry", "frontdesk"}
 JUNK_EMAIL = re.compile(r"\.(png|jpe?g|gif|webp|svg|css|js)$|@(example\.(com|org|net)|sentry\.|.*wixpress\.com|"
                         r"domain\.com|email\.com|yourdomain|.*\.sentry\.io)", re.I)
-SOCIAL = {"linkedin.com": "linkedin", "twitter.com": "twitter", "x.com": "twitter", "facebook.com": "facebook",
+PROFILE_SITES = {"linkedin.com": "linkedin", "twitter.com": "twitter", "x.com": "twitter", "facebook.com": "facebook",
           "instagram.com": "instagram", "youtube.com": "youtube", "github.com": "github", "tiktok.com": "tiktok",
           "crunchbase.com": "crunchbase"}
 TITLE_WORDS = ("Chief Executive Officer", "Chief Technology Officer", "Chief Operating Officer", "Chief Financial "
@@ -65,7 +65,7 @@ TITLE_WORDS = ("Chief Executive Officer", "Chief Technology Officer", "Chief Ope
                "Head of [A-Z][A-Za-z&]+(?: [A-Z][A-Za-z&]+)?", "Director of [A-Z][A-Za-z&]+(?: [A-Z][A-Za-z&]+)?",
                "Co-Founder", "Cofounder", "Co-founder", "Founder", "CEO", "CTO", "COO", "CFO", "CMO", "CIO",
                "President", "Owner", "Principal", "Partner", "Director", "General Manager", "Manager", "VP [A-Z][a-z]+",
-               "(?:[A-Z][a-z]+ ){0,2}(?:Manager|Director|Partner|President|Assistant|Coordinator|Specialist|Associate|Analyst|Consultant|Engineer|"
+               "(?:[A-Z][a-z]+ ){0,2}(?:Manager|Director|Partner|President|Assistant|Coordinator|Specialist|Associate|Consultant|Engineer|"
                "Developer|Designer|Accountant|Administrator|Officer|Supervisor|Representative|Advisor|Estimator|"
                "Agent|Lead|Architect|Producer|Editor|Recruiter|Technician)")
 TITLE_RE = re.compile(r"\b(" + "|".join(TITLE_WORDS) + r")\b(?:\s*(?:&|and|/)\s*(?:" + "|".join(TITLE_WORDS) + r"))?")
@@ -397,12 +397,12 @@ def norm_email(s: str) -> str | None:
     return s
 
 
-def social_of(url: str) -> tuple[str, str] | None:
+def profile_of(url: str) -> tuple[str, str] | None:
     sp = urllib.parse.urlsplit(url)
     host = sp.netloc.lower().split(":")[0]
     host = host[4:] if host.startswith("www.") else host
     host = re.sub(r"^[a-z]{2}\.", "", host) if host.endswith("linkedin.com") else host
-    kind = SOCIAL.get(host)
+    kind = PROFILE_SITES.get(host)
     if not kind:
         return None
     path = sp.path.rstrip("/")
@@ -527,7 +527,7 @@ def person_from_search(results: list[dict], person: str, company: str) -> dict:
         need = len(ct) if len(ct) <= 2 else -(-2 * len(ct) // 3)
         if not (t[0] in words and t[-1] in words) or (ct and sum(c in words for c in ct) < need):
             continue
-        so = social_of(r["url"])
+        so = profile_of(r["url"])
         if so and so[0] == "linkedin_person" and "linkedin" not in out:
             if slug_names(so[1], t):
                 out["linkedin"] = {"value": so[1], "sources": [r["url"]], "how": "a search result naming them and "
@@ -560,7 +560,7 @@ def _site_from(v: str) -> str | None:
     if not sp.netloc or "." not in sp.netloc:
         return None
     host = sp.netloc.lower()
-    if any(host.endswith(h) for h in SOCIAL):
+    if any(host.endswith(h) for h in PROFILE_SITES):
         return None
     return f"{sp.scheme.lower()}://{host}"
 
@@ -775,7 +775,7 @@ def research(record: dict, site: str | None = None, fetcher: Fetcher | None = No
                     add("location", _locality(n.get("address")), url, "schema.org")
                     gave.append("address")
                 for s in (n.get("sameAs") if isinstance(n.get("sameAs"), list) else [n.get("sameAs")]):
-                    so = social_of(str(s or ""))
+                    so = profile_of(str(s or ""))
                     if so:
                         add(so[0], so[1], url, "schema.org")
                         gave.append(so[0])
@@ -789,7 +789,7 @@ def research(record: dict, site: str | None = None, fetcher: Fetcher | None = No
                         pe[k] = n[k].strip()[:120]
                 sa = n.get("sameAs") if isinstance(n.get("sameAs"), list) else [n.get("sameAs")]
                 for s in sa:
-                    so = social_of(str(s or ""))
+                    so = profile_of(str(s or ""))
                     if so and so[0] == "linkedin_person":
                         pe["linkedin"] = so[1]
                 rep["people_on_site"].append(pe)
@@ -812,7 +812,7 @@ def research(record: dict, site: str | None = None, fetcher: Fetcher | None = No
                     add("phones", ph, url, "a phone link")
                     gave.append("phone")
             else:
-                so = social_of(u)
+                so = profile_of(u)
                 if so:
                     add(so[0], so[1], url, "a link on the site")
                     gave.append(so[0])

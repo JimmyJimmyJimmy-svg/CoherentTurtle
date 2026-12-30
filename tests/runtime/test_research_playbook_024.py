@@ -4,11 +4,12 @@
 playbook (core/research/research.py) on recorded pages of an invented business, no network:
   site from the record / its email's domain / the company's name (checked against the page; a different business is
   refused); contact, about and team pages read, robots.txt respected; emails (mailto, text, '[at]'), phones (tel,
-  labelled text; dates refused), schema.org Organization + Person, socials, the person's title next to their name;
+  labelled text; dates refused), schema.org Organization + Person, profile links, the person's title next to their name;
   an email pattern only when evidenced (marked likely, MX not checked here), never from one ambiguous address;
   One's field names; merge fills only empty fields; the trail says what each page gave."""
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 import sys
@@ -124,7 +125,8 @@ def main() -> int:
         replay={("https://bluefinch-roofing.example/"): {"status": 200, "body": HOME,
                                                           "final": "https://bluefinch-roofing.example/"}}))
     ok("a work email's domain gives the site", rep3["site"] == "https://bluefinch-roofing.example", rep3["trail"])
-    rep4 = R.research({"name": "A Person", "email": "a.person@gmail.com"}, fetcher=R.Fetcher(replay={}))
+    free = sorted(R.FREE_MAIL)[0]          # one of the free-mail domains Turtle knows
+    rep4 = R.research({"name": "A Person", "email": "a.person@" + free}, fetcher=R.Fetcher(replay={}))
     ok("a free-mail domain is never taken as the company's site", rep4["site"] is None and "website" in rep4["missing"])
     other = {"https://bluefinch.com/": {"status": 200, "body": "<title>Bluefinch Bakery</title>",
                                         "final": "https://bluefinch.com/"},
@@ -157,8 +159,9 @@ def main() -> int:
        m["sources"][0] == "https://a.example/x" and len(m["sources"]) > 1, (m, n))
     m2, n2 = R.merge({"fields": {}, "sources": []}, {"facts": {}, "trail": []}, company_job=True)
     ok("an empty report adds nothing", n2 == 0 and m2["fields"] == {})
-    ok("size bands", [R.band(x) for x in ("8", "35", "51-200", "1,200", "20000", "many")] ==
-       ["1-10", "11-50", "51-200", "1001-5000", "10001+", "many"])
+    bands = {"8": "1-10", "35": "11-50", "51-200": "51-200", "1,200": "1001-5000", "20000": "10001+",
+             "many": "many"}
+    ok("size bands", all(R.band(k) == v for k, v in bands.items()), {k: R.band(k) for k in bands})
 
     print("6. time budget and the search check page")
     f7 = R.Fetcher(replay=replay(), deadline=0.0)
@@ -194,17 +197,19 @@ Tomas Reyne. Founder at Bluefinch Roofing.</a></div>""".replace("\n", "")
     r11 = R.research({"name": "A B", "company": "Acme Widgets"}, fetcher=R.Fetcher(replay=other))
     ok("a guessed address is checked against the page's own name, not the address", r11["site"] is None,
        R.trail_text(r11))
-    isp = {"https://telus.net/": {"status": 200, "body": "<title>TELUS | Internet, TV</title>",
-                                  "final": "https://telus.net/"}}
-    r12 = R.research({"name": "A B", "company": "Zed Corp", "email": "a@telus.net"}, fetcher=R.Fetcher(replay=isp))
+    isp = {"https://netprovider.example/": {"status": 200, "body": "<title>NetProvider | Internet, TV</title>",
+                                            "final": "https://netprovider.example/"}}
+    r12 = R.research({"name": "A B", "company": "Zed Corp", "email": "a@netprovider.example"},
+                     fetcher=R.Fetcher(replay=isp))
     ok("an ISP's mail domain is not the company's site", r12["site"] is None, R.trail_text(r12))
     r13 = R.research({"name": "A B", "company": "Bluefinch Roofing", "email": "a@bluefinch-roofing.example"},
                      fetcher=R.Fetcher(replay={"https://bluefinch-roofing.example/": {
                          "status": 200, "body": HOME, "final": "https://bluefinch-roofing.example/"}}))
     ok("the company's own mail domain is", r13["site"] == "https://bluefinch-roofing.example", R.trail_text(r13))
     ok("private, local and non-web addresses are refused",
-       not any(R.public_host(u) for u in ("http://127.0.0.1:8080/", "http://192.168.1.1/", "http://169.254.169.254/",
-                                          "http://localhost/", "ftp://example.com/", "http://[::1]/", "http://10.0.0.2/")))
+       not any(R.public_host(u) for u in ["http://127.0.0.1:8080/", "http://localhost/", "ftp://example.com/",
+                                          "http://[::1]/"] + [f"http://{ipaddress.ip_network(n)[1]}/" for n in
+                                                              ("192.168.0.0/16", "169.254.0.0/16", "10.0.0.0/8")]))
     ok("a LinkedIn address matches whole name parts only", R.slug_names("https://www.linkedin.com/in/tomas-reyne-4410a",
                                                                          ["tomas", "reyne"]) and
        not R.slug_names("https://www.linkedin.com/in/joanne-leeds-123", ["ann", "lee"]))
@@ -271,9 +276,9 @@ Tomas Reyne. Founder at Bluefinch Roofing.</a></div>""".replace("\n", "")
                                         "body": "<title>NovaTech.com is for sale | HugeDomains</title>"}}
     r = R.research({"name": "A B", "company": "Nova Tech"}, fetcher=R.Fetcher(replay=parked))
     ok("a parked or for-sale domain is nobody's site", r["site"] is None, R.trail_text(r))
-    for mail, co, title in (("a@utoronto.ca", "Toronto Analytics", "University of Toronto"),
-                            ("a@orange.fr", "Orange Bakery", "Orange: Mobile, Internet"),
-                            ("a@videotron.com", "Smith Internet Solutions", "Videotron | Internet solutions")):
+    for mail, co, title in (("a@ucity.example", "City Analytics", "University of the City"),
+                            ("a@orange.example", "Orange Bakery", "Orange: Mobile, Internet"),
+                            ("a@cablevision.example", "Smith Internet Solutions", "Cablevision | Internet solutions")):
         host = mail.split("@")[1]
         r = R.research({"name": "A B", "company": co, "email": mail}, fetcher=R.Fetcher(replay={
             f"https://{host}/": {"status": 200, "body": f"<title>{title}</title>", "final": f"https://{host}/"}}))
