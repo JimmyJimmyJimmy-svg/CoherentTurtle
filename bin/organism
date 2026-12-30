@@ -70,6 +70,7 @@ usage: organism <command> [args]   (every command takes --help)
   browser <command>                 headless Chromium checks: setup, check, capture, runtime, flow, review, slot
   one status|tools|run|batch        (inside a Turtle task) act in One for Mac through Turtle's broker; see core/one/one.py
   job result <id> --file|--json P   (inside a Turtle task) hand a One job's result back; see core/runtime/one_jobs.py
+  research site <url> [--person N] [--job ID]   read a company's own site (contact/about/team pages) for public facts
 EOF
 }
 
@@ -161,6 +162,7 @@ case "$cmd" in
   browser)   exec bash "$KIT/integrations/browser/browser" "$@" ;;
   one)       exec $PY "$KIT/core/one/one.py" "$@" ;;
   job)       exec $PY "$KIT/core/runtime/one_jobs.py" "$@" ;;
+  research)  exec $PY "$KIT/core/research/research.py" "$@" ;;
   backup|restore) exec $PY "$KIT/core/backup/backup.py" "$cmd" "$@" ;;
   env-example|smoke)
     tool="$KIT/core/integrations-cli/${cmd//-/_}"

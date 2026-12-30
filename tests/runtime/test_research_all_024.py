@@ -336,12 +336,96 @@ def real_loop(o: Org) -> None:
     o.stop_loop()
 
 
+RSESSION_PY = TMP / "rsession.py"
+RSESSION_PY.write_text(f"""
+import json, os, subprocess, time
+from pathlib import Path
+root = Path(os.environ["ORGANISM_ROOT"])
+mode = (Path({str(TMP)!r}) / "rmode.txt").read_text().strip()
+d = [p.parent for p in (root / ".swarms" / "one_jobs").glob("*/job.json")][-1]
+rj = d / "context" / "research.json"
+r = json.loads(rj.read_text()) if rj.exists() else None
+(Path({str(TMP)!r}) / "rsession.json").write_text(json.dumps({{"had_research": bool(r), "site": (r or {{}}).get("site")}}))
+if mode == "title":
+    (d / "answer.json").write_text(json.dumps({{"fields": {{"title": "Owner"}}, "sources": ["https://x.example/p"]}}))
+    subprocess.run(["organism", "job", "result", d.name.split(".")[0], "--json", str(d / "answer.json")],
+                   capture_output=True, text=True)
+""")
+
+
+def research_e2e(o: Org) -> None:
+    import one_jobs as J
+    sys.path.insert(0, str(KIT / "tests" / "runtime"))
+    import test_research_playbook_024 as P
+    print("4. Research through the loop: Turtle reads the company's site first, the session builds on it")
+    rp = TMP / "replay.json"
+    rp.write_text(json.dumps(P.replay()))
+    o.env.update(RESEARCH_REPLAY=str(rp), RESEARCH_NO_DNS="1", RESEARCH_NO_SEARCH="1")
+    o.stub("root", STUB_PY=str(RSESSION_PY), STUB_NOOP="1", STUB_RESULT_TEXT="Handed back.")
+    (TMP / "rmode.txt").write_text("title")
+    body = {"kind": "task", "feature": "crm.research", "title": "Research Tomas Reyne", "priority": "now",
+            "instruction": "Find public facts about the person in contact-details.json.",
+            "needs": {"web": True, "one": {"read": False}},
+            "context": [{"name": "contact-details.json", "text": json.dumps({"name": "Tomas Reyne",
+                                                                            "company": "Bluefinch Roofing",
+                                                                            "website": P.B})}],
+            "output": {"format": "json", "schema": SCHEMA, "max_chars": 4000}, "idempotency_key": "one:r:1"}
+    j, _ = J.submit(o.root, "one-outside", body)
+    o.start_loop()
+    ok("the Research job is done", wait(lambda: J.load(o.root, j["id"])["status"] == "done", 150),
+       J.load(o.root, j["id"]))
+    ss = json.loads((TMP / "rsession.json").read_text())
+    ok("the session started with research.json (the site already read)", ss["had_research"] and ss["site"] == P.B, ss)
+    g = J.public(J.load(o.root, j["id"]))
+    fl = g["result"]["json"]["fields"]
+    ok("its own title stays; the facts it left out are added from the site",
+       fl.get("title") == "Owner" and fl.get("company_website") == P.B and fl.get("linkedin", "").endswith(
+           "tomas-reyne-4410a") and fl.get("email_likely") == "tomas.reyne@bluefinch-roofing.example"
+       and "email" not in fl, fl)
+    ok("sources: its own first, then the site's pages", g["result"]["json"]["sources"][0] == "https://x.example/p" and
+       any(P.B in x for x in g["result"]["json"]["sources"]), g["result"]["json"]["sources"])
+    ok("the result's text is the trail (what each page gave)", "What Turtle read" in (g["result"].get("text") or "")
+       and "our-team" in g["result"]["text"], g["result"].get("text"))
+    st = json.loads(o.run("turtle", "story", J.load(o.root, j["id"])["turns"][-1], "--json", check=False).stdout
+                    or "{}")
+    ok("What happened says facts were added from the company's pages", "from the company's own pages" in
+       json.dumps(st), st.get("why"))
+    print("4b. the session hands back nothing: the site's facts alone, said plainly")
+    (TMP / "rmode.txt").write_text("nothing")
+    j2, _ = J.submit(o.root, "one-outside", dict(body, idempotency_key="one:r:2"))
+    J.kick_loop(o.root)
+    ok("done with what Turtle read", wait(lambda: J.load(o.root, j2["id"])["status"] in ("done", "failed"), 150) and
+       J.load(o.root, j2["id"])["status"] == "done", J.load(o.root, j2["id"]))
+    g2 = J.public(J.load(o.root, j2["id"]))
+    ok("company site + LinkedIn + likely email, no title invented", (g2.get("result") or {}).get("json", {}).get(
+        "fields", {}).get("company_website") == P.B and "title" in g2["result"]["json"]["fields"]
+       and g2["result"]["json"]["fields"]["title"].startswith("Founder"), g2)
+    ok("the job notes it was only Turtle's reading", "handed back nothing usable" in
+       str(J.load(o.root, j2["id"]).get("research_added")))
+    print("4c. web pages switched off in Settings: Turtle reads nothing itself")
+    o.stop_loop()
+    o.run("turtle", "allow", "web_fetch", "off", check=False)
+    import access
+    import slot as slotmod
+    if access.caps_on(slotmod.state_dir(o.root)).get("web_fetch"):
+        access.set_cap(slotmod.state_dir(o.root), "web_fetch", False)
+    j3, _ = J.submit(o.root, "one-outside", dict(body, idempotency_key="one:r:3"))
+    import turtle as T
+    J.tick(o.root, T.enqueue, None)
+    time.sleep(1)
+    ok("no research.json for it", not (J.jdir(o.root, j3["id"]) / "research.json").exists())
+    J.cancel(o.root, "one-outside", j3["id"])
+    J.tick(o.root, T.enqueue, None)
+
+
 def main() -> int:
     try:
         scheduler_units(Org("bgunits"))
         o = Org("bgloop")
         try:
             real_loop(o)
+            o.stop_loop()
+            research_e2e(o)
         finally:
             o.stop_loop()
             try:

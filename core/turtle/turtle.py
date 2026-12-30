@@ -4966,7 +4966,8 @@ def _job_words(j: dict) -> tuple[str, str | None]:
         if n:
             line = (line or "") + f" ({n} source{'s' if n != 1 else ''})"
     if st == "done":
-        return "Its answer was handed back to One.", line
+        add = str(j.get("research_added") or "")
+        return "Its answer was handed back to One" + (f" ({add})." if add else "."), line
     err = (j.get("error") or {}) if isinstance(j.get("error"), dict) else {}
     msg = str(err.get("message") or "").strip()
     if st in ("failed", "timeout", "cancelled", "refused", "model_failed"):
