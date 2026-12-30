@@ -303,10 +303,41 @@ Tomas Reyne. Founder at Bluefinch Roofing.</a></div>""".replace("\n", "")
     r = R.research({"name": "A B", "company": "Bluefinch Roofing", "website": B}, fetcher=R.Fetcher(replay=sister))
     ok("the record's own site refuses us: never a guessed sister site in its place", r["site"] is None and
        "HTTP 403" in R.trail_text(r), R.trail_text(r))
-    ok("1-letter name parts and possessives", R.company_tokens("Zingerman\u2019s Delicatessen") == ["zingerman",
-                                                                                                "delicatessen"]
+    ok("1-letter name parts and possessives", R.company_tokens("Zingerman\u2019s Delicatessen") == ["zingermans",
+                                                                                                 "delicatessen"]
        and R.company_tokens("Joe's Pizza") == ["joes", "pizza"], (R.company_tokens("Zingerman\u2019s Delicatessen"),
                                                                    R.company_tokens("Joe's Pizza")))
+    print("9. check 4")
+    pg = lambda u, b: R.parse(u, b)      # noqa: E731
+    ok("parked pages: 'This website is for sale', 'is parked free' in the body, a title that is only the address",
+       not R.matches_company(pg("https://acme.com/", "<title>acme.com - This website is for sale! - acme Resources"
+                                "</title>"), "Acme", "https://acme.com/") and
+       not R.matches_company(pg("https://acme.com/", "<title>Acme</title><p>acme.com is parked free</p>"), "Acme",
+                             "https://acme.com/") and
+       not R.matches_company(pg("https://acme.com/", "<title>acme.com</title>"), "Acme", "https://acme.com/"))
+    grid = {f"{B}/": {"status": 200, "body": "<title>Bluefinch Roofing</title><a href='/team'>Team</a>", "final": f"{B}/"},
+            f"{B}/team": {"status": 200, "final": f"{B}/team", "body": "".join(f"<p>{x}</p>" for x in (
+                "Ann Lee", "Bob Stone", "Cara Diaz", "CEO", "CFO", "COO", "Dan Fox", "Eve Ray", "Fay Kim", "Owner",
+                "Partner", "Estimator"))}}
+    r = R.research({"name": "Cara Diaz", "website": B}, fetcher=R.Fetcher(replay=grid))
+    ok("a row of names then a row of titles: nobody takes a neighbour's", "title" not in r["person_facts"],
+       r["person_facts"])
+    ok("A&B Plumbing = 'A and B Plumbing'; not 'Vitamin A & B supplies' for AB Supplies, not J. K. Smith for JK Homes;"
+       " AT&T cannot be checked; curly apostrophes",
+       R.matches_company(pg("https://x.example/", "<title>A and B Plumbing | Toronto</title>"), "A&B Plumbing",
+                         "https://x.example/") and
+       not R.matches_company(pg("https://x.example/", "<title>Vitamin A &amp; B supplies</title>"), "AB Supplies",
+                             "https://x.example/") and
+       not R.matches_company(pg("https://x.example/", "<title>Homes by J. K. Smith</title>"), "JK Homes",
+                             "https://x.example/") and
+       not R.matches_company(pg("https://x.example/", "<title>Meet at the park</title>"), "AT&T", "https://x.example/")
+       and R.matches_company(pg("https://x.example/", "<title>Bob\u2019s Burgers | Home</title>"), "Bob's Burgers",
+                             "https://x.example/"))
+    other_site = {"https://other.example/": {"status": 200, "final": "https://other.example/",
+                                             "body": "<title>Other Bank</title>"}}
+    r = R.research({"name": "Tomas Reyne", "company": "Bluefinch Roofing"}, site="https://other.example/",
+                   fetcher=R.Fetcher(replay=other_site))
+    ok("a site a session names for a known company is checked like a guess", r["site"] is None, R.trail_text(r))
     print(f"\n{PASS} passed, {FAIL} failed")
     return 1 if FAIL else 0
 

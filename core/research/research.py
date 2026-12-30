@@ -65,7 +65,7 @@ TITLE_WORDS = ("Chief Executive Officer", "Chief Technology Officer", "Chief Ope
                "Head of [A-Z][A-Za-z&]+(?: [A-Z][A-Za-z&]+)?", "Director of [A-Z][A-Za-z&]+(?: [A-Z][A-Za-z&]+)?",
                "Co-Founder", "Cofounder", "Co-founder", "Founder", "CEO", "CTO", "COO", "CFO", "CMO", "CIO",
                "President", "Owner", "Principal", "Partner", "Director", "General Manager", "Manager", "VP [A-Z][a-z]+",
-               "(?:[A-Z][a-z]+ ){0,2}(?:Assistant|Coordinator|Specialist|Associate|Analyst|Consultant|Engineer|"
+               "(?:[A-Z][a-z]+ ){0,2}(?:Manager|Director|Partner|President|Assistant|Coordinator|Specialist|Associate|Analyst|Consultant|Engineer|"
                "Developer|Designer|Accountant|Administrator|Officer|Supervisor|Representative|Advisor|Estimator|"
                "Agent|Lead|Architect|Producer|Editor|Recruiter|Technician)")
 TITLE_RE = re.compile(r"\b(" + "|".join(TITLE_WORDS) + r")\b(?:\s*(?:&|and|/)\s*(?:" + "|".join(TITLE_WORDS) + r"))?")
@@ -456,8 +456,9 @@ def slug_names(url: str, t: list[str]) -> bool:
 def company_tokens(name: str) -> list[str]:
     stop = {"inc", "ltd", "llc", "limited", "corp", "corporation", "co", "company", "the", "and", "of", "group", "gmbh",
             "plc", "pty", "srl", "sa", "ag", "bv", "llp", "lp", "pvt", "private"}
-    raw = re.sub(r"[^a-z0-9 ]", " ", fold(name).lower().replace("'s ", "s ").replace("'", "")
-                 .replace("&", " ")).split()
+    nm = fold(name).lower().replace("\u2019", "'").replace("\u2018", "'")
+    nm = re.sub(r"\b([a-z])\s+and\s+([a-z])\b", r"\1 \2", nm)          # 'A and B' = A&B
+    raw = re.sub(r"[^a-z0-9 ]", " ", (nm + " ").replace("'s ", "s ").replace("'", "").replace("&", " ")).split()
     out, run = [], ""
     for x in raw + [""]:                 # A&B, A.B.C. -> 'ab', 'abc'; a lone letter (a possessive 's') is dropped
         if len(x) == 1:
@@ -609,7 +610,8 @@ def site_name(p: Page) -> str:
     return (p.meta.get("og:site_name") or p.title or "").strip()
 
 
-PARKED = re.compile(r"(\.[a-z]{2,}|domain( name)?)\s+(is|may be)\s+(for sale|available|parked)|buy this domain|"
+PARKED = re.compile(r"(\.[a-z]{2,}|domain( name)?|(web)?site|page)\s+(is|may be)\s+(for sale|available|parked)|"
+                    r"buy this domain|is parked free|"
                     r"hugedomains|\bsedo\b|dan\.com|afternic|this domain (has expired|is registered)|domain parking|"
                     r"parked (free|domain)", re.I)
 
@@ -621,13 +623,23 @@ def matches_company(p: Page, company: str, url: str, loose: bool = False) -> boo
     toks = company_tokens(company)
     if not toks:
         return not str(company or "").strip()     # a name we cannot check against ('X') never verifies a page
-    if PARKED.search(fold(p.title + " " + p.meta.get("description", ""))):
-        return False                   # a parked or for-sale domain is nobody's site
+    host = urllib.parse.urlsplit(url).netloc.lower().removeprefix("www.")
+    if PARKED.search(fold(p.title + " " + p.meta.get("description", "") + " " + p.text[:1500])) or \
+            p.title.strip().lower().removeprefix("www.") == host:
+        return False                   # a parked or for-sale domain (its title only its own address) is nobody's site
     names = " ".join([site_name(p), p.title, p.meta.get("og:title", ""), p.meta.get("og:site_name", "")])
-    words = set(re.findall(r"[a-z0-9]+", fold(names).lower())) | set(company_tokens(names))   # same form as the name
+    low = fold(names).lower().replace("\u2019", "'")
+    words = set(re.findall(r"[a-z0-9]+", low)) | {t for t in company_tokens(names) if len(t) >= 3}
     joined = "".join(toks)
-    hits = sum(1 for t in toks if t in words)
-    if (hits >= (len(toks) if len(toks) <= 2 else -(-2 * len(toks) // 3)) and toks[0] in words) or joined in words:
+
+    def has(t):            # a word of the name; initials (A&B, J.K.) as their letters with or without & . and
+        if len(t) <= 3 and t.isalpha() and t not in re.findall(r"[a-z0-9]+", fold(company).lower()):
+            return bool(re.search(r"\b" + r"(?:\s*(?:&|\+|\.|and)?\s*)".join(t) + r"\b", low))
+        return t in words
+    if all(len(t) < 3 for t in toks):
+        return False                   # AT&T, X: nothing on a page can confirm it (the record's own site still works)
+    hits = sum(1 for t in toks if has(t))
+    if (hits >= (len(toks) if len(toks) <= 2 else -(-2 * len(toks) // 3)) and has(toks[0])) or joined in words:
         return True        # all of a 1-2 word name; 2 in 3 of a longer one incl. its first word; the name as one word
     if loose:                          # the mail domain spells the whole name (bluefinch-roofing.example)
         label = re.sub(r"[^a-z0-9]", "", urllib.parse.urlsplit(url).netloc.lower().removeprefix("www.").split(".")[0])
@@ -672,7 +684,8 @@ def research(record: dict, site: str | None = None, fetcher: Fetcher | None = No
             trail.append({"url": u, "why": why, "gave": [], "error": r.get("error") or f"HTTP {r.get('status')}"})
             continue
         p = parse(r.get("final") or u, r["body"])
-        named = why.startswith("the company's name") or why == "a search for the company"
+        named = why.startswith("the company's name") or why == "a search for the company" or \
+            (why == "given" and bool(company_tokens(company)))       # a site a session names: checked like a guess
         by_mail = why.startswith("the domain of the record's email") and company_tokens(company)
         if (named and not matches_company(p, company, r.get("final") or u)) or \
                 (by_mail and not matches_company(p, company, r.get("final") or u, loose=True)):
@@ -879,7 +892,10 @@ def research(record: dict, site: str | None = None, fetcher: Fetcher | None = No
                 if lay["same"].strip():
                     continue          # their line goes on with something else: the lines around it are not theirs
                 side = lay.get("layout")         # the page's own pattern: titles under names, or above them
-                got = title_line(lay["next"]) if side == "below" else title_line(lay["prev"]) if side == "above" else None
+                # and the name starts its card (no name right before it / after it): a row of names then a row of
+                # titles is never read as name, title
+                got = (title_line(lay["next"]) if not _is_name(lay["prev"]) else None) if side == "below" else \
+                    (title_line(lay["prev"]) if not _is_name(lay["next"]) else None) if side == "above" else None
                 if got:
                     pf["title"] = {"value": got, "sources": [url], "how": f"the line {side} their name (this page puts "
                                    f"titles {side} names)", "note": snip}
@@ -894,7 +910,10 @@ def research(record: dict, site: str | None = None, fetcher: Fetcher | None = No
                                           "note": f"the {pat['form']} pattern of {pat['evidence']} published "
                                                   f"address(es) on {pat['domain']}; mail server "
                                                   + ("found" if mx else "not checked") + "; never sent to"}
-    _person_search(f, person, company or ((facts.get("company_name") or [{}])[0].get("value") or ""), pf, trail)
+    own_site = str((trail[0] if trail else {}).get("why") or "").startswith("the record's") or any(
+        str(t.get("why") or "").startswith("the record's") and t.get("gave") for t in trail)
+    _person_search(f, person, company or (((facts.get("company_name") or [{}])[0].get("value") or "") if own_site
+                                          else ""), pf, trail)
     rep["facts"] = facts
     rep["person_facts"] = pf
     want = ["website", "company_phone", "address", "linkedin_company", "description"]
@@ -937,6 +956,10 @@ FOUNDED_AFTER = re.compile(r"^\W{0,3}(?:(?:who|has|had)\s+)?(?:co-?)?(?:started|
 
 
 NAME_LINE = re.compile(r"^(?:[A-Z][A-Za-z'\-]+\.?\s+){1,3}[A-Z][A-Za-z'\-]+$")
+
+
+def _is_name(line: str) -> bool:
+    return bool(NAME_LINE.match((line or "").strip())) and not title_line(line or "")
 
 
 def layout(txt: str) -> str | None:
@@ -1260,7 +1283,8 @@ def cli(argv: list[str]) -> int:
         if not out:
             print(json.dumps({"ok": False, "error": "no such job in this task (use the id from your task)"}))
             return 2
-        jrec = _job_record(os.path.dirname(out))      # the person and company One sent (never left to the session)
+        jrec = _job_record(os.path.dirname(out))      # One's record as Turtle put it in the task's folder (the
+        # session's own reading only fills what its answer left empty: it has the trust of that answer, no more)
     if argv[0] == "record":
         try:
             rec = json.loads(open(argv[1]).read())
