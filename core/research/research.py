@@ -562,12 +562,17 @@ def _site_from(v: str) -> str | None:
     if not re.match(r"https?://", v, re.I):
         v = "https://" + v
     sp = urllib.parse.urlsplit(v)
-    if not sp.netloc or "." not in sp.netloc:
+    try:
+        host, port = (sp.hostname or "").strip(".").lower(), sp.port
+    except ValueError:
         return None
-    host = sp.netloc.lower()
-    if any(host.endswith(h) for h in PROFILE_SITES):
+    if not host or "." not in host or "@" in sp.netloc:
         return None
-    return f"{sp.scheme.lower()}://{host}"
+    if any(host == h or host.endswith("." + h) for h in PROFILE_SITES):
+        return None
+    scheme = sp.scheme.lower()
+    keep = port and port != (443 if scheme == "https" else 80)     # acme.example., :443 and ACME are one site
+    return f"{scheme}://{host}" + (f":{port}" if keep else "")
 
 
 def candidates(record: dict) -> list[tuple[str, str]]:

@@ -68,7 +68,8 @@ def main() -> int:
             "sources": [f"{B}/our-team"]}
     page = {"prospects": [
         good,
-        dict(good, name="Tomas Reyne", email="info@bluefinch-roofing.example", linkedin="", title="Founder & CEO"),
+        dict(good, name="Tomas Reyne", email="info@bluefinch-roofing.example", linkedin="", title="Managing Director"),
+        dict(good, name="Ray Desk", email="", linkedin="", title="Receptionist"),
         dict(good, name="Mara Quill"),                                                    # twice
         dict(good, name="Ann Lee", sources=[]),                                           # no source
         dict(good, name="Dee Park", company_website=PARKED_SITE, email="dee@quietharbor-dental.example"),
@@ -85,6 +86,7 @@ def main() -> int:
     kept = {p["name"]: p for p in res["prospects"]}
     why = {d["name"]: d["reason"] for d in res["dropped"]}
     ok("kept: Mara, Tomas, Jo, Cy", set(kept) == {"Mara Quill", "Tomas Reyne", "Jo Pell", "Cy North"}, (kept, why))
+    ok("a role that does not fit is dropped", "does not fit" in why.get("Ray Desk", ""), why)
     ok("dropped with reasons", why.get("Ann Lee") == "no page it came from" and "parked" in why.get("Dee Park", "")
        and why.get("Bo Ray") == "its website does not open" and why.get("Lu Fen") == "the company is already in your CRM"
        and why.get("X") == "not a roofer", why)
@@ -133,6 +135,55 @@ def main() -> int:
                                      "cursor": None}})["json"]["cursor"] is None and
        J.check_schema({"prospects": [], "cursor": "p2"}, sch) is None and
        "string or null" in (J.check_schema({"prospects": [], "cursor": 3}, sch) or ""))
+    print("4. check of test.8")
+    one = lambda **kw: P.check({"prospects": [dict(good, **kw)]}, req, fetcher=R.Fetcher(replay=replay()))  # noqa
+    r1 = one(fit_score=float("inf"))
+    ok("an infinite fit score never breaks the page", len(r1["prospects"]) == 1 and r1["prospects"][0]["fit_score"] >= 0)
+    ok("an email that is not made of their name is left out (never a guess)",
+       one(email="bob.smith@bluefinch-roofing.example")["prospects"][0]["email"] == "")
+    ok("their first-name address stays", one(email="mara@bluefinch-roofing.example")["prospects"][0]["email"] ==
+       "mara@bluefinch-roofing.example")
+    ok("info.toronto@ and sales-team@ are shared inboxes",
+       one(email="info.toronto@bluefinch-roofing.example")["prospects"][0]["email"] == "" and
+       one(email="sales-team@bluefinch-roofing.example")["prospects"][0]["email"] == "")
+    ok("a street address in the location is cut to city and region",
+       one(location="12 Elm Street, Riverton, ON K0A 1A0")["prospects"][0]["location"] == "Riverton", 
+       one(location="12 Elm Street, Riverton, ON K0A 1A0")["prospects"][0]["location"])
+    ok("a fraction score is a percentage; a future date is today",
+       one(fit_score=0.7)["prospects"][0]["fit_score"] == 70 and
+       one(found_on="2099-12-31")["prospects"][0]["found_on"] != "2099-12-31" and
+       one(found_on="2026-99-99")["prospects"][0]["found_on"] != "2026-99-99")
+    many = P.check({"prospects": [dict(good, name=f"{n} Quill", email="", linkedin="") for n in ("Ada", "Ben", "Cal")]},
+                   dict(req, how_many_more=1), fetcher=R.Fetcher(replay=replay()))
+    ok("over the page's count: listed as dropped, never lost",
+       len(many["prospects"]) == 1 and sum(d["reason"] == "more than this page asked for" for d in many["dropped"]) == 2)
+    forms = P.check({"prospects": [dict(good, name="Jose Garcia", company_website=u, email="", linkedin="")
+                                   for u in ("https://www.bluefinch-roofing.example", B + ".", B + ":443")]},
+                    dict(req, skip_websites=[]), fetcher=R.Fetcher(replay=replay()))
+    ok("www, a trailing dot and :443 are the same site (one Jose Garcia)", len(forms["prospects"]) == 1,
+       forms["dropped"])
+    skipf = P.check({"prospects": [dict(good, company_website=B + ":443")]},
+                    dict(req, skip_websites=["bluefinch-roofing.example"]), fetcher=R.Fetcher(replay=replay()))
+    ok("and the CRM's skip list sees through them", not skipf["prospects"], skipf)
+    late = P.check({"prospects": [good]}, req, fetcher=R.Fetcher(replay=replay(), deadline=0.0))
+    ok("out of time: 'not checked', never a false reason, never kept",
+       not late["prospects"] and "ran out of time" in late["dropped"][-1]["reason"], late["dropped"])
+    plat = P.check({"prospects": [dict(good, company_website="https://bob.hostsite.example",
+                                       email="mara.quill@hostsite.example")]},
+                   req, fetcher=R.Fetcher(replay={"https://bob.hostsite.example/": {
+                       "status": 200, "body": "<title>Bob</title>", "final": "https://bob.hostsite.example/"}}))
+    ok("a platform's own domain is not the company's (bob.hostsite -> @hostsite)", plat["prospects"][0]["email"] == "",
+       plat)
+    team = {f"{B}/": {"status": 200, "final": f"{B}/", "body": "<title>Bluefinch Roofing</title><a href='/team'>Team</a>"},
+            f"{B}/team": {"status": 200, "final": f"{B}/team", "body": "".join(f"<p>{x}</p>" for x in (
+                "John Smith", "Office Manager", "Jane Smith", "Project Manager", "jsmith@bluefinch-roofing.example",
+                "What our clients say", "\u201cGreat roof, on time.\u201d", "Mary Major", "CEO, Major Homes Inc",
+                "Toronto Ontario", "Office Manager", "Tom Hardy", "Director, Hardy Logistics"))}}
+    pp = {x["name"]: x for x in P.people(B, fetcher=R.Fetcher(replay=team))["people"]}
+    ok("jsmith@ for two Smiths is nobody's", not pp.get("John Smith", {}).get("email") and
+       not pp.get("Jane Smith", {}).get("email"), pp)
+    ok("reviewers, clients and cities are not staff", not any(n in pp for n in ("Mary Major", "Tom Hardy",
+                                                                                 "Toronto Ontario")), list(pp))
     print(f"\n{PASS} passed, {FAIL} failed")
     return 1 if FAIL else 0
 

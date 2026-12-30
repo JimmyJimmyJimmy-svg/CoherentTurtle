@@ -1075,6 +1075,9 @@ def prospects_result(root: Path, j: dict, res: dict) -> dict | None:
         req = prospect_request(root, j)
         web = _web_on(root)
         box: dict = {}
+        import prospects as P0
+        import research as R0
+        fetcher = R0.Fetcher(deadline=time.time() + P0.CHECK_BUDGET_S)
 
         def run():
             import prospects as P
@@ -1086,14 +1089,14 @@ def prospects_result(root: Path, j: dict, res: dict) -> dict | None:
                                                          if isinstance(p, dict)][:200],
                            "cursor": (base.get("json") or {}).get("cursor"), "checked": {"kept": 0}}
                 else:
-                    out = P.check(base.get("json") or {}, req)
+                    out = P.check(base.get("json") or {}, req, fetcher=fetcher)
                 box["out"] = {"format": "json", "text": P.summary(out),
                               "json": {k: out[k] for k in ("prospects", "dropped", "cursor")},
                               "sources": base.get("sources") or []}
             except Exception as e:      # noqa: BLE001 -- never pass an unchecked page as checked
                 box["out"] = {"error": f"{type(e).__name__}: {str(e)[:160]}"}
         t = threading.Thread(target=run, name=f"prospects-{j['id']}", daemon=True)
-        _CHECKS[j["id"]] = c = {"thread": t, "box": box}
+        _CHECKS[j["id"]] = c = {"thread": t, "box": box, "fetcher": fetcher}
         t.start()
         update(root, j["id"], lambda x: x.update(progress={"line": "Checking what was found (websites, emails, "
                                                                     "duplicates)", "step": 1, "steps": 0}))
@@ -1166,6 +1169,9 @@ def _tick_one(root: Path, j: dict, enqueue, cur: dict | None, control, save_cont
             stop_cards(root, j)
             drop_folder(root, mid, jid)
             close_continuations(root, j)
+            ck = _CHECKS.pop(jid, None)
+            if ck:                              # Stop in One while Turtle checked the page: no more sites are opened
+                ck["fetcher"].deadline = 0.0
             update(root, jid, lambda x: x.update(closed=True), force=True)
         return
     q = (_rj(open_f, {}) or {}) if open_f is not None and open_f.is_file() else None
