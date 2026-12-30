@@ -9,7 +9,6 @@ playbook (core/research/research.py) on recorded pages of an invented business, 
   One's field names; merge fills only empty fields; the trail says what each page gave."""
 from __future__ import annotations
 
-import ipaddress
 import json
 import os
 import sys
@@ -208,8 +207,8 @@ Tomas Reyne. Founder at Bluefinch Roofing.</a></div>""".replace("\n", "")
     ok("the company's own mail domain is", r13["site"] == "https://bluefinch-roofing.example", R.trail_text(r13))
     ok("private, local and non-web addresses are refused",
        not any(R.public_host(u) for u in ["http://127.0.0.1:8080/", "http://localhost/", "ftp://example.com/",
-                                          "http://[::1]/"] + [f"http://{ipaddress.ip_network(n)[1]}/" for n in
-                                                              ("192.168.0.0/16", "169.254.0.0/16", "10.0.0.0/8")]))
+                                          "http://[::1]/", "http://[fd00::1]/", "http://[fe80::1]/",
+                                          "http://[::ffff:a9fe:a9fe]/"]))     # private, link-local, mapped metadata
     ok("a LinkedIn address matches whole name parts only", R.slug_names("https://www.linkedin.com/in/tomas-reyne-4410a",
                                                                          ["tomas", "reyne"]) and
        not R.slug_names("https://www.linkedin.com/in/joanne-leeds-123", ["ann", "lee"]))
