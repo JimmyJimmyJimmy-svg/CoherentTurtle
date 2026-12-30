@@ -3177,7 +3177,8 @@ class Loop:
                 else:
                     q.pop("waiting_on", None)
                     for f2, q2 in sense.open_requests(root):      # its continuation job is not needed any more
-                        if q2.get("kind") == "again" and q2.get("member") == mid and q2.get("continuation"):
+                        if q2.get("kind") == "again" and q2.get("member") == mid and q2.get("continuation") and \
+                                "background" not in (cur.get("kinds") or []):     # never the person's own chain
                             try:
                                 no_links(f2)
                                 f2.unlink()
@@ -3236,7 +3237,9 @@ class Loop:
                        f"where it stopped: look at what was written (files, {sw}/HANDOFF.md), then go on. " + given +
                        "Write long "
                        "files in parts: create with the first part, then add the rest with further edits.")
-                if not gone:
+                if not gone and "background" not in (cur.get("kinds") or []):
+                    # (a One background job goes on from its own request in its next session: no note that could
+                    # share the person's own continuation note, re-check 7)
                     nxt = enqueue(root, mid, "again", by="turtle", why=why,
                                   extra={"turn": cur.get("turn_id"), "continuation": True,
                                          **({"plan_join": True} if rec.get("plan_wait") else {})})

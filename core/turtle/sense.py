@@ -107,8 +107,8 @@ def _resume_reqs(root: Path) -> set:
         p = slot.state_dir(root) / "own_browser.json"
         d = pil.read_json(p) if not p.is_symlink() else None
         rs = (d or {}).get("resume") if isinstance(d, dict) else None
-        return {str(r.get("req")) for r in (rs or {}).values() if isinstance(r, dict) and r.get("state") == "queued"
-                and r.get("req")}
+        return {(str(r.get("req")), str(r.get("member"))) for r in (rs or {}).values() if isinstance(r, dict)
+                and r.get("state") == "queued" and r.get("req")}
     except Exception:      # noqa: BLE001
         return set()
 
@@ -261,7 +261,8 @@ def candidates(root: Path, cfg: dict, stats: dict) -> tuple[list[dict], list[str
         if kind == "again" and q.get("continuation") and str(q.get("turn") or "") in bg_turns:
             continue      # a background job's continuation note: its next session restarts from the job (closed with it)
         k = {"notice": "notice", "owner_input": "owner", "owner_loop": "scheduled"}.get(kind, "request")
-        if q.get("resume_after_yes") and kind == "again" and f.name in resumes:
+        if q.get("resume_after_yes") and kind == "again" and (f.name, str(mid)) in resumes and \
+                f.parent == requests_dir(root) and q.get("by") == "turtle":
             person_groups.add(mid)      # the person's own work going on after their yes (private record says so)
         add(mid, k, _ts(q.get("created_at")), q.get("why") or ("asked to run" if kind == "water" else "asked for another turn"),
             q.get("urgency"), rel, pin=bool(q.get("pin")))

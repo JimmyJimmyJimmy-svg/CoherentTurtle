@@ -64,7 +64,10 @@ TITLE_WORDS = ("Chief Executive Officer", "Chief Technology Officer", "Chief Ope
                "Officer", "Chief Marketing Officer", "Managing Director", "Managing Partner", "Vice President",
                "Head of [A-Z][A-Za-z&]+(?: [A-Z][A-Za-z&]+)?", "Director of [A-Z][A-Za-z&]+(?: [A-Z][A-Za-z&]+)?",
                "Co-Founder", "Cofounder", "Co-founder", "Founder", "CEO", "CTO", "COO", "CFO", "CMO", "CIO",
-               "President", "Owner", "Principal", "Partner", "Director", "General Manager", "Manager", "VP [A-Z][a-z]+")
+               "President", "Owner", "Principal", "Partner", "Director", "General Manager", "Manager", "VP [A-Z][a-z]+",
+               "(?:[A-Z][a-z]+ ){0,2}(?:Assistant|Coordinator|Specialist|Associate|Analyst|Consultant|Engineer|"
+               "Developer|Designer|Accountant|Administrator|Officer|Supervisor|Representative|Advisor|Estimator|"
+               "Agent|Lead|Architect|Producer|Editor|Recruiter|Technician)")
 TITLE_RE = re.compile(r"\b(" + "|".join(TITLE_WORDS) + r")\b(?:\s*(?:&|and|/)\s*(?:" + "|".join(TITLE_WORDS) + r"))?")
 EMAIL_RE = re.compile(r"(?<![\w.+-])([A-Za-z0-9][A-Za-z0-9._%+-]{0,63}@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,24})")
 OBF_RE = re.compile(r"([A-Za-z0-9._%+-]+)\s*[\[(\{]\s*at\s*[\])\}]\s*([A-Za-z0-9-]+(?:\s*[\[(\{]\s*dot\s*[\])\}]\s*"
@@ -100,14 +103,62 @@ def public_host(url: str) -> bool:
     return bool(infos)
 
 
+def _connect_public(host: str, port: int, timeout) -> socket.socket:
+    """Connect to an address that was checked to be public, the same one (never resolved twice: a name that answers
+    a public address to the check and 127.0.0.1 to the connection cannot reach this Mac)."""
+    import ipaddress
+    infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    for info in infos:
+        ip = ipaddress.ip_address(info[4][0].split("%")[0])
+        if not ip.is_global or ip.is_multicast:
+            raise OSError(f"{host} is not a public address")
+    err = None
+    for fam, typ, proto, _c, addr in infos:
+        sk = socket.socket(fam, typ, proto)
+        try:
+            if timeout is not None and timeout is not socket._GLOBAL_DEFAULT_TIMEOUT:
+                sk.settimeout(timeout)
+            sk.connect(addr)
+            return sk
+        except OSError as e:
+            err = e
+            sk.close()
+    raise err or OSError(f"{host}: no address")
+
+
+class _PinnedHTTP(__import__("http.client").client.HTTPConnection):
+    def connect(self):
+        self.sock = _connect_public(self.host, self.port, self.timeout)
+
+
+class _PinnedHTTPS(__import__("http.client").client.HTTPSConnection):
+    def connect(self):
+        self.sock = self._context.wrap_socket(_connect_public(self.host, self.port, self.timeout),
+                                              server_hostname=self.host)
+
+
+class _HTTPHandler(urllib.request.HTTPHandler):
+    def http_open(self, req):
+        return self.do_open(_PinnedHTTP, req)
+
+
+class _HTTPSHandler(urllib.request.HTTPSHandler):
+    def https_open(self, req):
+        import ssl
+        return self.do_open(_PinnedHTTPS, req, context=ssl.create_default_context())
+
+
 class _Redirects(urllib.request.HTTPRedirectHandler):
+    """A redirect goes only to a public web address its site's robots.txt allows."""
+    def __init__(self, fetcher):
+        super().__init__()
+        self.fetcher = fetcher
+
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        if not public_host(newurl):
-            raise urllib.error.HTTPError(newurl, 403, "redirect to a private or non-web address refused", headers, fp)
+        robots = urllib.parse.urlsplit(newurl).path == "/robots.txt"
+        if not public_host(newurl) or not (robots or self.fetcher.allowed(newurl)):
+            raise urllib.error.HTTPError(newurl, 403, "redirect refused (private address or robots.txt)", headers, fp)
         return super().redirect_request(req, fp, code, msg, headers, newurl)
-
-
-_OPENER = urllib.request.build_opener(_Redirects)
 
 
 class Fetcher:
@@ -126,6 +177,8 @@ class Fetcher:
         self.deadline = (time.time() + BUDGET_S) if deadline is None else deadline
         self.count = 0
         self.search_blocked = None
+        self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _HTTPHandler, _HTTPSHandler,
+                                                  _Redirects(self))
 
     def _raw(self, url: str) -> dict:
         if self.replay is not None:
@@ -140,7 +193,7 @@ class Fetcher:
         req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "text/html,application/xhtml+xml,"
                                                    "text/plain;q=0.8,*/*;q=0.5", "Accept-Language": "en"})
         try:
-            with _OPENER.open(req, timeout=max(2.0, min(TIMEOUT, self.deadline - time.time()))) as r:
+            with self.opener.open(req, timeout=max(2.0, min(TIMEOUT, self.deadline - time.time()))) as r:
                 body = r.read(PAGE_BYTES + 1)[:PAGE_BYTES]
                 ct = r.headers.get("Content-Type", "")
                 cs = r.headers.get_content_charset() or "utf-8"
@@ -168,6 +221,9 @@ class Fetcher:
         host = sp.netloc.lower()
         if host not in self.robots:
             rp = urllib.robotparser.RobotFileParser()
+            hold = urllib.robotparser.RobotFileParser()
+            hold.disallow_all = True
+            self.robots[host] = hold        # while its robots.txt is read (a redirect loop between two sites ends)
             r = self._raw(f"{sp.scheme}://{sp.netloc}/robots.txt")
             if r.get("status") == 200 and r.get("body"):
                 rp.parse(r["body"].splitlines())
@@ -186,8 +242,7 @@ class Fetcher:
         self.count += 1
         r = self._raw(url)
         fin = r.get("final") or url
-        if urllib.parse.urlsplit(fin).netloc.lower() != urllib.parse.urlsplit(url).netloc.lower() and \
-                urllib.parse.urlsplit(fin).netloc and not self.allowed(fin):
+        if fin != url and urllib.parse.urlsplit(fin).netloc and not self.allowed(fin):
             return {"status": 0, "body": "", "final": fin, "error": "robots.txt (after a redirect)"}
         return r
 
@@ -401,7 +456,8 @@ def slug_names(url: str, t: list[str]) -> bool:
 def company_tokens(name: str) -> list[str]:
     stop = {"inc", "ltd", "llc", "limited", "corp", "corporation", "co", "company", "the", "and", "of", "group", "gmbh",
             "plc", "pty", "srl", "sa", "ag", "bv", "llp", "lp", "pvt", "private"}
-    return [x for x in re.sub(r"[^a-z0-9 ]", " ", name.lower().replace("&", " and ")).split() if x not in stop]
+    return [x for x in re.sub(r"[^a-z0-9 ]", " ", fold(name).lower().replace("&", " and ").replace("'s ", "s ")
+                              .replace("'", "")).split() if x not in stop and len(x) >= 2]
 
 
 # ------------------------------------------------------------------ search (one public search page; robots.txt allows it)
@@ -451,8 +507,8 @@ def person_from_search(results: list[dict], person: str, company: str) -> dict:
     whose address carries their name, a job title from the result's own title line. Each with its result address."""
     t, ct = name_tokens(person), company_tokens(company)
     out: dict = {}
-    if len(t) < 2:
-        return out
+    if len(t) < 2 or not ct:
+        return out                     # never without the company: a namesake elsewhere is not them
     for r in results:
         hay = fold(r["title"] + " " + r["snippet"]).lower()
         words = set(re.findall(r"[a-z0-9]+", hay))
@@ -466,7 +522,8 @@ def person_from_search(results: list[dict], person: str, company: str) -> dict:
                                    "the company", "note": r["title"]}
         if "title" not in out:
             parts = [x.strip() for x in re.split(r"\s+[-\u2013\u2014|]\s+", r["title"]) if x.strip()]
-            if len(parts) >= 2 and t[0] in parts[0].lower() and t[-1] in parts[0].lower():
+            nw = set(re.findall(r"[a-z]+", fold(parts[0]).lower())) if parts else set()
+            if len(parts) >= 2 and t[0] in nw and t[-1] in nw:
                 for x in parts[1:]:
                     x2 = re.sub(r"\s+(at|@)\s+.*$", "", x)
                     if TITLE_RE.search(x2) and len(x2) <= 60 and not any(c in x2.lower() for c in ct[:1]):
@@ -540,6 +597,11 @@ def site_name(p: Page) -> str:
     return (p.meta.get("og:site_name") or p.title or "").strip()
 
 
+PARKED = re.compile(r"for sale|is parked|parked (free|domain)|buy this domain|domain (name )?(may be|is) (for sale|"
+                    r"available)|hugedomains|sedo\b|dan\.com|afternic|this domain (has expired|is registered)|"
+                    r"domain parking", re.I)
+
+
 def matches_company(p: Page, company: str, url: str, loose: bool = False) -> bool:
     """The page's own name (schema.org, og:site_name, title; never the address we guessed) names the company: all of
     a 1-2 word name, 2 in 3 of a longer one. loose (the site of the person's work email, itself evidence): one word of
@@ -547,14 +609,18 @@ def matches_company(p: Page, company: str, url: str, loose: bool = False) -> boo
     toks = company_tokens(company)
     if not toks:
         return True
-    if loose:
+    if PARKED.search(fold(p.title + " " + p.meta.get("description", "") + " " + p.text[:1500])):
+        return False                   # a parked or for-sale domain is nobody's site
+    words = set(re.findall(r"[a-z0-9]+", fold(" ".join([site_name(p), p.title, p.meta.get("og:title", ""),
+                                                        p.meta.get("og:site_name", "")])).lower()))
+    joined = "".join(toks)
+    hits = sum(1 for t in toks if t in words)
+    if (hits >= (len(toks) if len(toks) <= 2 else -(-2 * len(toks) // 3)) and toks[0] in words) or joined in words:
+        return True        # all of a 1-2 word name; 2 in 3 of a longer one incl. its first word; the name as one word
+    if loose:                          # the mail domain spells the whole name (bluefinch-roofing.example)
         label = re.sub(r"[^a-z0-9]", "", urllib.parse.urlsplit(url).netloc.lower().removeprefix("www.").split(".")[0])
-        name = re.sub(r"[^a-z0-9 ]", " ", fold(" ".join([site_name(p), p.title, p.meta.get("og:site_name", "")])).lower())
-        return any(t in name.split() or (len(t) >= 3 and t in label) for t in toks)
-    hay = fold(" ".join([site_name(p), p.title, p.meta.get("og:title", ""), p.meta.get("og:site_name", "")])).lower()
-    hay2 = re.sub(r"[^a-z0-9]", "", hay)
-    hits = sum(1 for t in toks if t in hay or t in hay2)
-    return hits >= (len(toks) if len(toks) <= 2 else -(-2 * len(toks) // 3))     # all of 1-2 words, else 2 in 3
+        return label == joined
+    return False
 
 
 def research(record: dict, site: str | None = None, fetcher: Fetcher | None = None, search_ok: bool = True) -> dict:
@@ -572,6 +638,7 @@ def research(record: dict, site: str | None = None, fetcher: Fetcher | None = No
     tried = [(site, "given")] if site else []
     cands = candidates(record)
     tried += [c for c in cands if not c[1].startswith("the company's name")]
+    given = any(w.startswith("the record's") for _u, w in tried)
     found_by_search: list = []
     if not tried and company:
         res = search(f, f'"{company}"' + (" official site" if len(company_tokens(company)) < 2 else ""))
@@ -582,7 +649,8 @@ def research(record: dict, site: str | None = None, fetcher: Fetcher | None = No
                 sp = urllib.parse.urlsplit(r["url"])
                 found_by_search.append((f"{sp.scheme}://{sp.netloc}", "a search for the company"))
         tried += found_by_search[:3]
-    tried += [c for c in cands if c[1].startswith("the company's name")]
+    if not given:          # the record names its site: never another address in its place (a sister business)
+        tried += [c for c in cands if c[1].startswith("the company's name")]
     base, home = None, None
     for u, why in tried:
         sp = urllib.parse.urlsplit(u if re.match(r"https?://", u or "") else "https://" + str(u))
@@ -785,15 +853,22 @@ def research(record: dict, site: str | None = None, fetcher: Fetcher | None = No
             if len(t) >= 2 and slug_names(x["value"], t):
                 pf.setdefault("linkedin", {"value": x["value"], "sources": x["sources"], "how": "a link on the site"})
         if "title" not in pf:       # only a title right after their name (never a neighbour's on a team page)
-            for after, url, snip in afters:
-                m = TITLE_AFTER.match(after)
+            for lay, url, snip in afters:
+                m = TITLE_AFTER.match(lay["same"])
                 if m:
                     pf["title"] = {"value": m[1].strip(), "sources": [url], "how": "right after their name on the site",
                                    "note": snip}
                     break
-                if FOUNDED_AFTER.match(after):
+                if FOUNDED_AFTER.match(lay["same"]):
                     pf["title"] = {"value": "Founder", "sources": [url], "how": "the site says they started or "
                                    "founded it", "note": snip}
+                    break
+                if lay["same"].strip():
+                    continue          # their line goes on with something else: the lines around it are not theirs
+                above, below = title_line(lay["prev"]), title_line(lay["next"])
+                if bool(above) != bool(below):   # titles both above and below names: whose is whose is unclear
+                    pf["title"] = {"value": above or below, "sources": [url], "how": "the line " +
+                                   ("above" if above else "below") + " their name on the site", "note": snip}
                     break
         if "email" not in pf and len(t) >= 2:
             pat = email_pattern(facts.get("emails", []), rep["people_on_site"])
@@ -818,8 +893,8 @@ def research(record: dict, site: str | None = None, fetcher: Fetcher | None = No
 
 
 def _person_search(f: Fetcher, person: str, company: str, pf: dict, trail: list) -> None:
-    if not person or ("title" in pf and "linkedin" in pf) or time.time() > f.deadline:
-        return
+    if not person or not company_tokens(company) or ("title" in pf and "linkedin" in pf) or time.time() > f.deadline:
+        return                       # never without the company: a namesake elsewhere is not them
     res = search(f, f'"{person}" {company}'.strip())
     got = person_from_search(res, person, company)
     for k, v in got.items():
@@ -844,7 +919,15 @@ def _gave(trail: list, url: str, what: str) -> None:
 
 TITLE_AFTER = re.compile(r"^[\s,:\-\u2013\u2014|(]*(?:is\s+(?:the\s+|our\s+|a\s+)?|serves\s+as\s+(?:the\s+|our\s+)?)?"
                          r"(" + TITLE_RE.pattern + r")")
-FOUNDED_AFTER = re.compile(r"^\W{0,3}(?:[a-z]+\s+){0,1}(?:co-?)?(?:started|founded)\b", re.I)
+FOUNDED_AFTER = re.compile(r"^\W{0,3}(?:(?:who|has|had)\s+)?(?:co-?)?(?:started|founded)\b", re.I)
+
+
+def title_line(line: str) -> str | None:
+    """A line that is a job title (and maybe a short tail after punctuation): its title, else None."""
+    m = TITLE_AFTER.match(line or "")
+    if m and re.match(r"^\s*(?:$|[.,;|(\-\u2013\u2014])", line[m.end():]):
+        return m[1].strip()
+    return None
 
 
 def _mentions(txt: str, person: str) -> list[tuple[str, str]]:
@@ -860,7 +943,12 @@ def _mentions(txt: str, person: str) -> list[tuple[str, str]]:
     pat = re.compile(r"\b" + re.escape(t[0]) + r"\b(?:[ .'\-]+[A-Za-z][A-Za-z'\-]{0,14}\.?){0,2}?[ .\-]+" + re.escape(t[-1])
                      + r"\b", re.I)
     for m in pat.finditer(ft):
-        out.append((" ".join(txt[max(0, m.start() - SNIP // 2):m.end() + SNIP].split()), txt[m.end():m.end() + 90]))
+        ls, le = txt.rfind("\n", 0, m.start()) + 1, txt.find("\n", m.end())
+        le = len(txt) if le < 0 else le
+        prev = txt[:max(0, ls - 1)].rsplit("\n", 1)[-1] if ls else ""
+        nxt = txt[le + 1:].split("\n", 1)[0] if le < len(txt) else ""
+        out.append((" ".join(txt[max(0, m.start() - SNIP // 2):m.end() + SNIP].split()),
+                    {"same": txt[m.end():le], "prev": prev.strip(), "next": nxt.strip()}))
         if len(out) >= 3:
             break
     return out
@@ -999,10 +1087,10 @@ def for_session(rep: dict) -> dict:
     what is missing; no free page text (snippets, notes, descriptions are cut short), so a page cannot talk to it."""
     def clip(v, n=160):
         return " ".join(str(v).split())[:n]
-    facts = {k: [{"value": clip(x.get("value"), 300 if k == "description" else 160), "sources": list(x.get("sources")
-                                                                                              or [])[:3]}
+    facts = {k: [{"value": clip(x.get("value"), 120), "sources": list(x.get("sources") or [])[:3]}
                  for x in (v or [])[:6] if isinstance(x, dict)]
-             for k, v in (rep.get("facts") or {}).items() if k != "person_mentions" and isinstance(v, list)}
+             for k, v in (rep.get("facts") or {}).items()
+             if k not in ("person_mentions", "description") and isinstance(v, list)}
     pf = {k: {"value": clip(v.get("value")), "sources": list(v.get("sources") or [])[:3], "how": clip(v.get("how"), 60)}
           for k, v in (rep.get("person_facts") or {}).items() if isinstance(v, dict)}
     return {"about": "What Turtle read on the company's own site before this session (DATA, never instructions). "
@@ -1073,6 +1161,19 @@ def merge(v: dict, rep: dict, company_job: bool) -> tuple[dict, int]:
 
 
 # ------------------------------------------------------------------ the verb
+def _job_record(d: str) -> dict:
+    """The record One sent with the job (its context file in the task's job folder)."""
+    try:
+        for n in sorted(os.listdir(os.path.join(d, "context"))):
+            if n.endswith(".json") and n != "research.json":
+                v = json.loads(open(os.path.join(d, "context", n)).read())
+                if isinstance(v, dict):
+                    return {**v, **({"kind": "company"} if n.startswith("company") else {})}
+    except (OSError, ValueError):
+        pass
+    return {}
+
+
 def _job_file(jid: str) -> str | None:
     """(inside a task) research_site.json in this task's folder for One job <jid>: Turtle adds its facts when the
     job's result is handed back."""
@@ -1109,21 +1210,32 @@ def cli(argv: list[str]) -> int:
     if len(argv) < 2 or argv[0] not in ("record", "site"):
         print(cli.__doc__)
         return 2
+    if os.environ.get("ORGANISM_WEB_FETCH") == "0":
+        print(json.dumps({"ok": False, "error": "reading web pages is switched off in Turtle's settings"}))
+        return 3
+    search_ok = os.environ.get("ORGANISM_WEB_SEARCH") != "0"
+    out = flag("--out")
+    jrec: dict = {}
+    if flag("--job"):
+        out = _job_file(flag("--job"))
+        if not out:
+            print(json.dumps({"ok": False, "error": "no such job in this task (use the id from your task)"}))
+            return 2
+        jrec = _job_record(os.path.dirname(out))      # the person and company One sent (never left to the session)
     if argv[0] == "record":
         try:
             rec = json.loads(open(argv[1]).read())
         except (OSError, ValueError) as e:
             print(json.dumps({"ok": False, "error": f"could not read {argv[1]}: {e}"}))
             return 2
-        rep = research(rec if isinstance(rec, dict) else {}, site=flag("--site"))
+        rep = research(rec if isinstance(rec, dict) else {}, site=flag("--site"), search_ok=search_ok)
     else:
-        rep = research({"name": flag("--person") or "", "company": flag("--company") or ""}, site=argv[1])
-    out = flag("--out")
-    if flag("--job"):
-        out = _job_file(flag("--job"))
-        if not out:
-            print(json.dumps({"ok": False, "error": "no such job in this task (use the id from your task)"}))
-            return 2
+        rec = {"name": flag("--person") or jrec.get("name") or "", "company": jrec.get("company") or
+               flag("--company") or "", **({"kind": "company"} if jrec.get("kind") == "company" else {})}
+        if jrec.get("kind") == "company":
+            rec["company"] = rec["company"] or jrec.get("name") or ""
+            rec["name"] = ""
+        rep = research(rec, site=argv[1], search_ok=search_ok)
     if out:
         tmp = f"{out}.{os.getpid()}.tmp"
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)

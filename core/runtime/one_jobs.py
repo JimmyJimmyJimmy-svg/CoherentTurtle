@@ -991,8 +991,9 @@ def research_report(root: Path, j: dict, wait: float = 0.0) -> dict | None:
     """The private report; wait = how long a starting turn may wait for a reading that is already under way (never
     for one still queued behind another job's: the facts are added at the job's end anyway)."""
     t = _RESEARCH.get(j["id"])
-    if t is not None and wait and j["id"] in _RESEARCH_RUNNING:
-        t.join(wait)
+    if t is not None and wait and t.is_alive() and (j["id"] in _RESEARCH_RUNNING or
+                                                    not (_RESEARCH_LOCK and _RESEARCH_LOCK.locked())):
+        t.join(wait)          # under way, or about to take the free lock (never behind another job's reading)
     r = _rj(jdir(root, j["id"]) / "research.json")
     return r if isinstance(r, dict) else None
 
