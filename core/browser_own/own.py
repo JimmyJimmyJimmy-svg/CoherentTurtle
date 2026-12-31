@@ -1183,7 +1183,7 @@ def risky_subject(site: str, step: dict, url: str, fingerprint: str = "") -> dic
     return {"site": site, "step": step, "url": url, "element": fingerprint}
 
 
-LOCAL_REFUSED = ("this page is on this Mac itself (a local address), or Turtle cannot look its address up: Turtle "
+LOCAL_REFUSED = ("this page is on this computer itself (a local address), or Turtle cannot look its address up: Turtle "
                  "never drives local apps such as One through your browser")
 
 

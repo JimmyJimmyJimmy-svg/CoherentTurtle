@@ -107,6 +107,9 @@ class BrowserCase(unittest.TestCase):
         cls.w.mkdir()
         os.environ["XDG_STATE_HOME"] = str(cls.w / "state")
         os.environ["ORGANISM_MACHINE_DIR"] = str(cls.w / "machine")
+        # Mac 0.2.4 (Turtle x One): the broker refuses local addresses; the fixture pages are on 127.0.0.1, as in the
+        # Mac suite (tests/runtime/test_own_browser_chrome.py): the loop's own environment, a task cannot set it
+        os.environ["ORGANISM_OWN_BROWSER_LOOPBACK_TEST"] = "1"
         for k in ("ORGANISM_TURN", "ORGANISM_ROOT"):
             os.environ.pop(k, None)
         import access

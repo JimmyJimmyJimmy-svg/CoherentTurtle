@@ -785,6 +785,7 @@ class RealTurnBrowser(TasksAccount, RealTurn):
         threading.Thread(target=self.web.serve_forever, daemon=True).start()
         self.base = f"http://127.0.0.1:{self.web.server_address[1]}"
         self.env["ORGANISM_MACHINE_DIR"] = str(self.h / "machine")
+        self.env["ORGANISM_OWN_BROWSER_LOOPBACK_TEST"] = "1"   # the page is on 127.0.0.1 (Mac 0.2.4 refuses local pages)
 
     def tearDown(self):
         if self.chrome:
