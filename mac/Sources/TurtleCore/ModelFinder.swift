@@ -80,6 +80,8 @@ public struct ModelFinder: Decodable, Equatable {
         /// the model in use only: the context it runs at, and whether its engine is loaded now
         public var context: Int?
         public var loaded: Bool?
+        /// the model in use only: the memory guard's smaller context for now (other apps needed the memory)
+        public var contextGuard: ContextGuard?
         /// source "hub" only (a trusted Hugging Face account): the model family, who made the quant, its repo, the
         /// catalog model it matches, and the other sizes of the same model with their fit on this Mac
         public var family: String?
@@ -91,7 +93,7 @@ public struct ModelFinder: Decodable, Equatable {
             case id, name, badge, format, quant, fit, here, source, experimental, tested, licence, tags, context, loaded
             case family, account, repo
             case sizeGb = "size_gb", contextMax = "context_max", inUse = "in_use", forWhat = "for"
-            case catalogId = "catalog_id", otherSizes = "other_sizes"
+            case catalogId = "catalog_id", otherSizes = "other_sizes", contextGuard = "context_guard"
         }
         public init(id: String, name: String, badge: Badge, format: String? = "gguf", quant: String? = nil,
                     sizeGb: Double? = nil, contextMax: Int? = nil, fit: Fit, here: Bool = false, inUse: Bool = false,
@@ -153,6 +155,20 @@ public struct ModelFinder: Decodable, Equatable {
     }
 
     /// "Runs at 256K context": the context a model will run at on this Mac, shown before it is loaded.
+    /// `organism model finder --json` current.context_guard: the memory guard lowered the context for now.
+    public struct ContextGuard: Decodable, Equatable {
+        public var context: Int
+        public var normal: Int?
+        public init(context: Int, normal: Int? = nil) { self.context = context; self.normal = normal }
+    }
+
+    /// Settings > Model, under the model in use, when the memory guard lowered its context (owner 2026-12-31).
+    public static func guardLine(_ g: ContextGuard) -> String {
+        let normal = g.normal.map { " (normal on this Mac: \($0 / 1024)K)" } ?? ""
+        return "Running at \(g.context / 1024)K context for now\(normal): other apps were using most of the memory. "
+            + "It goes back up by itself once memory is free for a while."
+    }
+
     public static func contextLine(_ fit: Fit, inUse: Int? = nil) -> String? {
         if let c = inUse, c > 0 { return "Runs at \(c / 1024)K context" }
         guard let c = fit.context, c > 0 else { return nil }
@@ -293,10 +309,26 @@ public struct UnloadReply: Decodable, Equatable {
     }
 }
 
+/// `organism model context reset --json` (Settings > Model > Reset to normal).
+public struct ContextResetReply: Decodable, Equatable {
+    public var ok: Bool
+    public var changed: Bool?
+    public var normal: Int?
+    public var why: String?
+    public var sentence: String {
+        if ok && changed == true {
+            return "Reset. The model goes back to \((normal ?? 0) / 1024)K context when it next starts (before the next task)."
+        }
+        if ok { return "The context is already normal." }
+        return "Not reset: \(why ?? "the context could not be reset")."
+    }
+}
+
 /// Which toolkit verb each Settings > Model control runs (tested: one control, one verb).
 public enum ModelCommands {
     public static let finder = ["model", "finder", "--json"]
     public static let unload = ["model", "unload", "--json"]
+    public static let contextReset = ["model", "context", "reset", "--json"]
     public static func deletePlan(_ id: String) -> [String] { ["model", "delete", id, "--json"] }
     public static func delete(_ id: String) -> [String] { ["model", "delete", id, "--yes", "--json"] }
     /// Use (downloading first when needed). A context is passed only when the advisor or the fit rule named one.

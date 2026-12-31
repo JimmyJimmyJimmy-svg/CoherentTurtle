@@ -250,7 +250,8 @@ def finder(mm, root: Path | None, search: str | None = None, fits_only: bool = F
             "why": "served by Unsloth Studio"}, "in_use": True, "here": True, "source": "server"}
     if cur is not None:
         cur = dict(cur, context=(ch or {}).get("context"),
-                   loaded=bool(root and ch and ch.get("port") and mm.holders(root, ch)[0]))
+                   loaded=bool(root and ch and ch.get("port") and mm.holders(root, ch)[0]),
+                   context_guard=mm.guard_state(root, ch) if root and ch and ch.get("engine") != "unsloth" else None)
     return {"machine": {"total_mb": ram, "budget_mb": mm.fitmod.model_budget_mb(ram) if ram else None,
                         "apple_silicon": apple},
             "current": cur, "rows": select(rs, search, fits_only, tag), "count_all": len(rs),

@@ -16,6 +16,7 @@
                                            every model Turtle can get or has, with a family badge and whether it fits
                                            this Mac (fits / tight / won't fit, why); a suggestion only when it helps
   organism model unload [--json]           stop this turtle's model now (memory back to your apps; the next job loads it)
+  organism model context reset [--json]    undo the memory guard's smaller context now (refused while memory is tight)
   organism model delete <id> [--yes] [--json]
                                            delete a model Turtle downloaded (size freed); an imported one is forgotten,
                                            never deleted; refuses the model in use or one an engine has loaded
@@ -987,6 +988,9 @@ def refit(root: Path, ch: dict | None = None, say=print) -> dict | None:
     if own and int(own) > want and (ch.get("model") in cat or want == fitmod.LAUNCH_CTX):
         want = int(own)
     new = fitted_context(ch.get("path"), ch.get("format"), want)
+    ch, said = _guard_recover(root, ch, new, say)
+    if ch.get("guard_cap"):
+        new = min(new, int(ch["guard_cap"]))
     if ch.get("context_cap") and not _cap_expired(ch):
         new = min(new, int(ch["context_cap"]))
     if not ch.get("context_by") and ch.get("context"):
@@ -997,12 +1001,159 @@ def refit(root: Path, ch: dict | None = None, say=print) -> dict | None:
     old = ch.get("context")
     ch = dict(ch, context=new, context_want=want, context_by="fit")
     _write_choice(root, ch)
-    say(f"model: {ch['model']} starts with a {new // 1024}k context on this machine (was {(old or 0) // 1024}k) so "
+    if not said:
+        say(f"model: {ch['model']} starts with a {new // 1024}k context on this machine (was {(old or 0) // 1024}k) so "
         "it stays inside the memory it can use")
     return ch
 
 
 CAP_DAYS = 7        # the memory guard's lower context holds this long (a spike from other apps does not last forever)
+# owner 2026-12-31 (200K Mac stuck at 48K after QuickTime videos): the guard's lower context is temporary. After this
+# long with no memory pressure (since the last lowering, step up or pressure seen), the next engine start (before a
+# turn: a safe point) raises it one step, up to the machine's own fit. A lowering soon after a step up doubles the wait
+# (no flapping), up to RECOVER_MAX_SEC.
+RECOVER_SEC = float(os.environ.get("ORGANISM_TEST_RECOVER_SEC") or 600)
+RECOVER_MAX_SEC = 7200
+_GUARD_KEYS = ("guard_cap", "downshifted_at", "downshift_why", "raised_at", "guard_wait")
+
+
+def pressure_path(root: Path) -> Path:
+    return slotmod.state_dir(root) / "memory_pressure.json"
+
+
+def note_pressure(root: Path, level: str) -> None:
+    """The loop saw macOS memory pressure that is not the engine's own (critical, or warn with no engine held): the
+    guard's lower context waits for a calm stretch from now. At most one write a minute."""
+    p = pressure_path(root)
+    try:
+        last = json.loads(p.read_text()).get("t") or 0
+    except (OSError, ValueError, AttributeError):
+        last = 0
+    if time.time() - float(last) < 60:
+        return
+    try:
+        tmp = p.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"t": time.time(), "at": oc.utc_now(), "level": level}) + "\n")
+        os.replace(tmp, p)
+    except OSError:
+        pass
+
+
+def _ts(s) -> float:
+    import datetime as dt
+    try:
+        return dt.datetime.strptime(str(s), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc).timestamp()
+    except ValueError:
+        return 0.0
+
+
+def _migrate_guard(ch: dict) -> dict:
+    """Choices from 0.2.4/0.2.5-test.1..3 kept the guard's cap in context_cap (with downshifted_at): moved to guard_cap
+    so it can recover (the metal limit's context_cap is a fact of the machine and is re-derived at every start)."""
+    if ch.get("downshifted_at") and ch.get("context_cap") and not ch.get("guard_cap"):
+        ch = dict(ch, guard_cap=int(ch["context_cap"]))
+        ch.pop("context_cap", None)
+    return ch
+
+
+def _clear_guard(ch: dict) -> dict:
+    ch = dict(ch)
+    for k in _GUARD_KEYS:
+        ch.pop(k, None)
+    return ch
+
+
+def guard_state(root: Path, ch: dict | None = None) -> dict | None:
+    """For Settings: the guard's lower context now, the machine's own, and when it may step back up. None: not lowered."""
+    ch = _migrate_guard(ch or choice(root) or {})
+    cap = ch.get("guard_cap")
+    if not cap or _cap_expired(ch):
+        return None
+    try:
+        pt = float(json.loads(pressure_path(root).read_text()).get("t") or 0)
+    except (OSError, ValueError, AttributeError):
+        pt = 0.0
+    since = max(_ts(ch.get("downshifted_at")), _ts(ch.get("raised_at")), pt)
+    try:
+        normal = normal_context(ch)
+    except (Exception, SystemExit):      # noqa: BLE001  (Settings still shows the lowered context)
+        normal = None
+    return {"context": int(cap), "normal": normal, "why": ch.get("downshift_why"),
+            "lowered_at": ch.get("downshifted_at"), "calm_needed_sec": int(ch.get("guard_wait") or RECOVER_SEC),
+            "calm_for_sec": int(max(0.0, time.time() - since))}
+
+
+def normal_context(ch: dict) -> int:
+    """The context this model gets on this machine without the memory guard (the fit; what you set wins)."""
+    if ch.get("context_by") == "you":
+        return int(ch.get("context") or fitmod.LAUNCH_CTX)
+    cat = {c["id"]: c for c in catalog()}
+    want = int(ch.get("context_want") or (cat.get(ch.get("model")) or {}).get("context") or ch.get("context")
+               or fitmod.LAUNCH_CTX)
+    own = (cat.get(ch.get("model")) or {}).get("context") or (
+        fitmod.native_context(Path(ch.get("path") or "")) if ch.get("format", "gguf") == "gguf" else None)
+    if own and int(own) > want and (ch.get("model") in cat or want == fitmod.LAUNCH_CTX):
+        want = int(own)
+    new = fitted_context(ch.get("path"), ch.get("format"), want)
+    if ch.get("context_cap") and not _cap_expired(ch):
+        new = min(new, int(ch["context_cap"]))
+    return new
+
+
+def _calm_now() -> bool:
+    return proc.memory().get("pressure") in (None, "normal")
+
+
+def _guard_recover(root: Path, ch: dict, fit: int, say=print) -> tuple[dict, bool]:
+    """Refit's safe point (an engine start, before a turn): the guard's lower context steps back up one step after a
+    calm stretch, and goes away at the machine's fit or after CAP_DAYS. Writes the choice when it changes. Returns
+    (choice, whether a line was said)."""
+    mig = _migrate_guard(ch)
+    cap = mig.get("guard_cap")
+    if not cap:
+        return ch, False
+    if _cap_expired(mig):
+        out = _clear_guard(mig)
+        _write_choice(root, out)
+        say(f"memory has been fine for a while: the model's context is back to normal ({fit // 1024}K)")
+        return out, True
+    g = guard_state(root, mig) or {}
+    if not _calm_now() or g.get("calm_for_sec", 0) < g.get("calm_needed_sec", RECOVER_SEC):
+        if mig is not ch:
+            _write_choice(root, mig)
+        return mig, False
+    up = [s for s in sorted(fitmod.CTX_STEPS) if s > int(cap)]
+    if not up or up[0] >= fit:
+        out = _clear_guard(mig)
+        _write_choice(root, out)
+        say(f"memory is free again: the model's context is back to normal ({fit // 1024}K)")
+        return out, True
+    out = dict(mig, guard_cap=up[0], raised_at=oc.utc_now())
+    _write_choice(root, out)
+    say(f"memory is free again: the model's context goes back up to {up[0] // 1024}K (normal here: "
+        f"{fit // 1024}K), one step at a time")
+    return out, True
+
+
+def reset_context(root: Path) -> dict:
+    """Settings 'Reset to normal': clear the guard's lower context when memory is calm now. The engine picks it up
+    at its next start (before the next task; a loaded engine is restarted then)."""
+    ch = choice(root)
+    if not ch:
+        return {"ok": False, "why": "no model is set up yet"}
+    mig = _migrate_guard(ch)
+    if not mig.get("guard_cap"):
+        return {"ok": True, "changed": False, "context": ch.get("context"), "normal": normal_context(mig),
+                "why": "the context is already normal"}
+    pr = proc.memory().get("pressure")
+    if pr not in (None, "normal"):
+        return {"ok": False, "context": ch.get("context"), "normal": normal_context(mig), "pressure": pr,
+                "why": "macOS says memory is still tight (other apps are using most of it); close some apps or "
+                       "windows and try again"}
+    out = _clear_guard(mig)
+    _write_choice(root, out)
+    return {"ok": True, "changed": True, "context": ch.get("context"), "normal": normal_context(out),
+            "why": "the model goes back to its normal context when it next starts (before the next task)"}
 
 
 def _cap_expired(ch: dict) -> bool:
@@ -1032,6 +1183,7 @@ def downshift(root: Path, why: str) -> int | None:
     ch = choice(root)
     if not ch or ch.get("engine") in ("unsloth", None):
         return None
+    ch = _migrate_guard(ch)
     cur = int(ch.get("context") or fitmod.LAUNCH_CTX)
     lower = [s for s in fitmod.CTX_STEPS if s < cur and s >= fitmod.MIN_CTX]
     if not lower:
@@ -1039,8 +1191,12 @@ def downshift(root: Path, why: str) -> int | None:
                            line=f"this Mac ran short of memory with {ch.get('model')} loaded ({why}); a smaller model "
                                 "runs without slowing the Mac down")
         return None
-    ch = dict(ch, context=lower[0], context_cap=lower[0], context_by="memory guard",
+    wait = float(ch.get("guard_wait") or RECOVER_SEC)
+    if ch.get("raised_at") and time.time() - _ts(ch["raised_at"]) < 2 * wait:
+        wait = min(2 * wait, RECOVER_MAX_SEC)        # it came back too soon after a step up: wait longer next time
+    ch = dict(ch, context=lower[0], guard_cap=lower[0], context_by="memory guard", guard_wait=wait,
               downshifted_at=oc.utc_now(), downshift_why=why)
+    ch.pop("raised_at", None)
     _write_choice(root, ch)
     return lower[0]
 
@@ -2895,6 +3051,11 @@ def main(argv: list[str]) -> int:
     if cmd in ("finder", "unload", "delete"):     # 0.1.7 M2: Settings > Model (core/model/finder.py)
         import finder
         return finder.cli(sys.modules[__name__], cmd, root, rest, as_json)
+    if cmd == "context" and rest == ["reset"]:     # Settings > Model 'Reset to normal' (memory guard, 2026-12-31)
+        owner_only("context reset")
+        r = reset_context(need_root())
+        print(json.dumps(r, indent=1) if as_json else f"model: {r['why']}")
+        return 0 if r["ok"] else 1
     if cmd == "get" and len(rest) == 1:
         return cmd_get(rest[0])
     if cmd == "forget" and len(rest) == 1:

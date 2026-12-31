@@ -1692,6 +1692,15 @@ final class AppModel: ObservableObject {
         await loadFinder()
     }
 
+    /// Settings > Model > Reset to normal: undo the memory guard's smaller context (refused while memory is tight).
+    func resetContext() async {
+        guard !preview else { return }
+        let r = await toolkit.run(ModelCommands.contextReset, timeout: 60)
+        let u = Toolkit.jsonCandidates(r.out).lazy.compactMap { try? JSONDecoder().decode(ContextResetReply.self, from: Data($0.utf8)) }.first
+        modelsNote = u?.sentence ?? "Not reset: \(r.message)"
+        await loadFinder()
+    }
+
     /// What deleting would do (size freed, or why not), for the confirm sheet. Nothing changes.
     func deletePlan(_ id: String) async -> DeletePlan? {
         guard !preview else { return previewDeletePlan }

@@ -197,4 +197,22 @@ final class ModelFinderTests: XCTestCase {
         """.utf8))
         XCTAssertEqual(none.sentence, "No model is loaded right now.")
     }
+
+    /// Owner 2026-12-31: the memory guard's smaller context is shown with the normal one and can be reset.
+    func testContextGuardLineAndReset() {
+        XCTAssertEqual(ModelCommands.contextReset, ["model", "context", "reset", "--json"])
+        let g = try! JSONDecoder().decode(ModelFinder.ContextGuard.self, from: Data("""
+        {"context": 49152, "normal": 262144, "why": "macOS memory pressure was critical", "calm_for_sec": 3}
+        """.utf8))
+        XCTAssertEqual(g, ModelFinder.ContextGuard(context: 49152, normal: 262144))
+        XCTAssertTrue(ModelFinder.guardLine(g).hasPrefix("Running at 48K context for now (normal on this Mac: 256K)"))
+        let ok = try! JSONDecoder().decode(ContextResetReply.self, from: Data("""
+        {"ok": true, "changed": true, "context": 49152, "normal": 262144, "why": "x"}
+        """.utf8))
+        XCTAssertTrue(ok.sentence.hasPrefix("Reset. The model goes back to 256K"))
+        let no = try! JSONDecoder().decode(ContextResetReply.self, from: Data("""
+        {"ok": false, "context": 49152, "normal": 262144, "pressure": "critical", "why": "macOS says memory is still tight"}
+        """.utf8))
+        XCTAssertEqual(no.sentence, "Not reset: macOS says memory is still tight.")
+    }
 }

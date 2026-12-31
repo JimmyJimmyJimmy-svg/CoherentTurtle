@@ -153,6 +153,15 @@ struct ModelSection: View {
                     if let line = ModelFinder.contextLine(c.fit, inUse: c.context) {
                         Text(line).font(.caption.weight(.semibold)).padding(.leading, 30)
                     }
+                    if let g = c.contextGuard {
+                        Text(ModelFinder.guardLine(g)).font(.caption).foregroundColor(.orange)
+                            .fixedSize(horizontal: false, vertical: true).padding(.leading, 30)
+                        Button("Reset to normal") { Task { await m.resetContext() } }
+                            .controlSize(.small).padding(.leading, 30)
+                            .help("Use the normal context again from the next task. Turtle checks memory first and "
+                                  + "says so if other apps still need it.")
+                            .uiProbe("model.context.reset") { Task { await m.resetContext() } }
+                    }
                 }
                 Spacer()
                 HStack(spacing: 6) {

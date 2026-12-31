@@ -172,6 +172,61 @@ check("at 8k: no lower step", M.downshift(org, "again") is None)
 pr = M.engine_problem(org)
 check("... the engine problem says to choose a smaller model", pr and pr["kind"] == "out_of_memory"
       and pr["fix"] == "choose_model" and "smaller model" in pr["line"], pr)
+
+print("5b. the guard's lower context recovers (owner 2026-12-31: 200K Mac stuck at 48K)")
+import datetime as _dt  # noqa: E402
+ago = lambda s: (_dt.datetime.now(_dt.timezone.utc) - _dt.timedelta(seconds=s)).strftime("%Y-%m-%dT%H:%M:%SZ")
+base = dict(ch, context_by="fit")
+base.pop("context", None)
+fit = M.normal_context(base)
+check("the fit on this 16 GB Mac is above 12k (the steps below test recovery)", fit > 12288, fit)
+M.pressure_path(org).unlink(missing_ok=True)
+legacy = dict(base, context=8192, context_cap=8192, context_by="fit", downshifted_at=ago(3600), downshift_why="x")
+M.choice_path(org).write_text(json.dumps(legacy))
+said.clear()
+r = M.refit(org, say=said.append)
+check("a 0.2.4 cap (context_cap + downshifted_at) after an hour of calm: one step up, 8k -> 12k",
+      r["context"] == 12288 and r.get("guard_cap") == 12288 and "context_cap" not in r and r.get("raised_at"), r)
+check("... said in plain words, once", len(said) == 1 and "memory is free again" in said[0], said)
+check("right after a step up: no second step yet", M.refit(org, say=said.append)["context"] == 12288)
+M.proc.memory = lambda: {"total_mb": 16384, "available_mb": 3000, "pressure": "warn"}
+M.choice_path(org).write_text(json.dumps(dict(M.choice(org), raised_at=ago(3600))))
+check("memory pressure now: no step up", M.refit(org, say=said.append)["context"] == 12288)
+M.proc.memory = lambda: {"total_mb": 16384, "available_mb": 3000, "pressure": "normal"}
+M.note_pressure(org, "critical")
+check("pressure seen a moment ago: no step up", M.refit(org, say=said.append)["context"] == 12288)
+M.pressure_path(org).unlink()
+said.clear()
+r = M.refit(org, say=said.append)
+check("calm again: back up toward the fit", r["context"] > 12288 and r["context"] <= fit, r)
+for _ in range(10):
+    c = M.choice(org)
+    if not c.get("guard_cap"):
+        break
+    M.choice_path(org).write_text(json.dumps(dict(c, raised_at=ago(3600))))
+    r = M.refit(org, say=said.append)
+check("... step by step to the machine's own fit, then the guard is gone",
+      r["context"] == fit and not any(k in M.choice(org) for k in M._GUARD_KEYS), M.choice(org))
+check("... and 'back to normal' said", any("back to normal" in x for x in said), said)
+check("never above the machine's fit", M.refit(org, say=said.append)["context"] == fit)
+M.choice_path(org).write_text(json.dumps(dict(base, context=24576, context_by="fit")))
+M.downshift(org, "t")
+M.choice_path(org).write_text(json.dumps(dict(M.choice(org), raised_at=ago(10))))
+M.downshift(org, "t2")
+check("lowered again soon after a step up: the calm wait doubles (no flapping)",
+      M.choice(org)["guard_wait"] == 2 * M.RECOVER_SEC, M.choice(org))
+M.proc.memory = lambda: {"total_mb": 16384, "available_mb": 300, "pressure": "critical"}
+rr = M.reset_context(org)
+check("Reset to normal while memory is tight: refused, says why", not rr["ok"] and "other apps" in rr["why"]
+      and M.choice(org).get("guard_cap"), rr)
+M.proc.memory = lambda: {"total_mb": 16384, "available_mb": 3000, "pressure": "normal"}
+gs = M.guard_state(org)
+check("Settings sees the lowered context and the normal one", gs and gs["context"] == 12288 and gs["normal"] == fit, gs)
+rr = M.reset_context(org)
+check("Reset to normal with memory calm: cleared, normal named", rr["ok"] and rr["changed"] and rr["normal"] == fit
+      and not M.choice(org).get("guard_cap"), rr)
+check("... the next start runs at the normal context", M.refit(org, say=said.append)["context"] == fit)
+check("Reset when nothing is lowered: ok, unchanged", M.reset_context(org) == dict(M.reset_context(org), ok=True, changed=False))
 M.proc.memory = real_mem
 
 print("6. LookAtMyQuant")

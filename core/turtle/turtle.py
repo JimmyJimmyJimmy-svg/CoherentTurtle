@@ -2617,7 +2617,7 @@ class Loop:
         cur.setdefault("i1_violations", [])
         last_mem = 0.0
         mem = {"peak_rss_mb": 0, "model_rss_mb": 0, "vram_mb": None}
-        guard: dict = {}
+        guard: dict = {"root": root}
         mem_why = None
         model_port = None
         if cur.get("billing") == "local":
@@ -2771,8 +2771,10 @@ class Loop:
                             lower = _modelmod().downshift(root, g)
                         except (Exception, SystemExit):      # noqa: BLE001
                             lower = None
-                        notice(root, (f"the model now starts with a {lower // 1024}k context so it fits this Mac's "
-                                      "memory" if lower else "the model is too big for this Mac's free memory even "
+                        notice(root, (f"other apps were using most of this Mac's memory, so the model now runs with "
+                                      f"a smaller context ({lower // 1024}K) for now; it goes back up by itself once "
+                                      "memory is free for a while (or: Settings > Model > Reset to normal)"
+                                      if lower else "the model is too big for this Mac's free memory even "
                                       "with the smallest context: choose a smaller model"), "memory")
             if time.time() - last_live >= 10:
                 last_live = time.time()
@@ -3556,6 +3558,15 @@ def _own_engine_port(root: Path) -> int | None:
     return int(ch["port"]) if ch.get("port") and ch.get("engine") in ("llama.cpp", "mlx-lm", "lamq") else None
 
 
+def _note_pressure(root: Path | None, level: str) -> None:
+    if root is None:
+        return
+    try:
+        _modelmod().note_pressure(root, level)
+    except (Exception, SystemExit):      # noqa: BLE001
+        pass
+
+
 def memory_guard(g: dict) -> str | None:
     """During a turn on the turtle's own engine (owner 2026-12-17: an 8 GB Mac froze and a user uninstalled): macOS
     memory pressure critical for GUARD_CRIT_SEC, or warn for GUARD_WARN_SEC while swap grew by GUARD_SWAP_MB since the
@@ -3563,6 +3574,8 @@ def memory_guard(g: dict) -> str | None:
     context lowered one step) or None. g holds the guard's state for one turn. Linux reports no pressure: never."""
     pr = proc.memory().get("pressure")
     now = time.time()
+    if pr == "critical":       # the guard's lower context waits for a calm stretch (model.note_pressure)
+        _note_pressure(g.get("root"), pr)
     sw = swap_used_mb()
     if sw is not None and g.get("swap0") is None:
         g["swap0"] = sw
@@ -3582,6 +3595,8 @@ def release_model_on_pressure(root: Path, force: str | None = None) -> list[int]
     the next turn on it. Linux reports no pressure level here: nothing changes there. force: the memory guard's
     reason (during a turn): stop it now."""
     pr = proc.memory().get("pressure")
+    if pr == "critical" or pr == "warn" and not MODEL_PIDS:     # not the engine's own warn: other apps need memory
+        _note_pressure(root, pr)
     if force:
         _PRESSURE["warn_since"] = None
         return _release_models(root, force)
