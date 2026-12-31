@@ -429,7 +429,7 @@ struct RequestRow: View {
                 Image(systemName: icon.0).foregroundColor(icon.1).padding(.top, 1)
             }
             VStack(alignment: .leading, spacing: 2) {
-                Text(r.asked ?? "").font(.callout).lineLimit(2)
+                ExpandableText(text: r.asked ?? "", lines: 2)
                 Text(Presenter.requestMeta(r, waitingOn: m.state?.waitingOn, name: m.turtleName)).font(.caption).foregroundColor(.secondary)
                 if let ln = r.loopName, !ln.isEmpty {
                     Label("Loop: \(ln)", systemImage: "repeat").font(.caption).foregroundColor(.secondary)
@@ -601,7 +601,7 @@ struct ResultRow: View {
                 .foregroundColor(Presenter.isGood(r.outcome) ? .green : r.failed ? .orange : .secondary)
                 .padding(.top, 1)
             VStack(alignment: .leading, spacing: 2) {
-                Text(r.title ?? r.asked ?? "").font(.callout).lineLimit(2)
+                ExpandableText(text: r.title ?? r.asked ?? "", full: r.asked, lines: 2)
                 HStack(spacing: 8) {
                     Text(meta).font(.caption).foregroundColor(.secondary)
                     if r.kind != "image" {         // 0.2.4-test.6: every task can say what happened in it
@@ -1035,6 +1035,9 @@ struct LiveView: View {
             if let l = m.live, l.running == true {
                 Text(Presenter.liveTitle(l)).font(.headline).lineLimit(3)
                     .help(l.activity?.task ?? l.request ?? "")
+                if let t = l.activity?.task ?? l.request, ExpandableText.long(t) {
+                    ExpandableText(text: t, lines: 0, font: .caption, label: "Your request")
+                }
                 ActivityDetails(items: (l.activity?.items ?? []).filter { !$0.isEmpty })
                 CrawlingTurtle()
                 let act = Presenter.activity(l, name: m.turtleName)
@@ -1817,6 +1820,35 @@ struct UpdatesSection: View {
             } else {
                 Text("This copy can't update itself. Download the newest version from the Coherent Turtle page.")
                     .font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+}
+
+/// 0.2.5-test.3 (owner 2026-12-31: "can't see my full prompt, and no way to expand"): the person's words in a row or
+/// the working card, cut to a few lines with More / Less. lines 0 = folded away behind a "Your request" link.
+struct ExpandableText: View {
+    let text: String
+    var full: String? = nil
+    var lines: Int = 2
+    var font: Font = .callout
+    var label: String? = nil
+    @State private var open = false
+
+    static func long(_ t: String) -> Bool { t.count > 110 || t.contains("\n") }
+
+    var body: some View {
+        let whole: String = (full?.isEmpty == false ? full! : text)
+        VStack(alignment: .leading, spacing: 2) {
+            if open {
+                Text(whole).font(font).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+            } else if lines > 0 {
+                Text(text).font(font).lineLimit(lines)
+            }
+            if ExpandableText.long(whole) || whole != text {
+                Button(open ? "Less" : (label ?? "More")) { open.toggle() }
+                    .font(.caption).buttonStyle(.link)
+                    .accessibilityLabel(open ? "Show less of the request" : "Show the whole request")
             }
         }
     }

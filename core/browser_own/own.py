@@ -1977,6 +1977,35 @@ class Broker:
                 "Finish other work if any, then end your session saying what waits for their yes; Turtle runs you "
                 "again by itself after their yes, already approved.")
 
+    def _status(self, member: str, turn: str) -> dict:
+        """What THIS session may open now, in plain words (0.2.5-test.3, owner logs7: `sites.allowed=[]` read as "the
+        gate is closed" was written into the task's notes and a brand-new request never tried the web). 'always' lists
+        only the sites the person set to always; this_session says what the session's request opens; waiting_for_yes
+        lists only cards still open, so a note about old cards cannot make a session wait for nothing."""
+        d = state(self.root)
+        on, stopped = enabled(self.root), bool(d.get("stopped"))
+        try:
+            asked = asked_turn(self.root, member, turn)
+        except Exception:      # noqa: BLE001 -- unknown: the plain default (sites ask once)
+            asked = False
+        if not on:
+            now = "nothing: the person has not switched on 'Use your own browser' (Settings > What Turtle can do)"
+        elif stopped:
+            now = "nothing: the person pressed Stop"
+        elif asked:
+            now = ("any site: this session serves the person's own request, so reading and browsing need no card. "
+                   "Only sending, posting, paying, deleting or account changes they did not ask for wait for a yes.")
+        else:
+            now = ("sites in 'always' at once; any other site asks the person once (a card) the first time it is "
+                   "opened. Try the step: a card is how the person is asked, not a closed gate.")
+        open_cards = sorted({str(a.get("site") or "") for a in (d.get("asks") or {}).values()
+                             if isinstance(a, dict) and a.get("turn") == turn and not a.get("answer")} - {""})
+        return {"ok": True, "enabled": on, "connected": self.link.connected(), "stopped": stopped,
+                "this_session": now, "asked_by_person": bool(asked and on and not stopped),
+                "sites": {"always": sorted(k for k, v in d["sites"].items() if v == "always")},
+                "waiting_for_yes": open_cards,
+                "batch": (lambda b: b if batch_alive(self.root, b) else None)(d["batches"].get(bkey(self.root, turn)))}
+
     def _handle(self, w: dict, body: dict) -> dict:
         verb = body.get("verb")
         member, turn = w["member"], w["turn"]
@@ -1984,11 +2013,7 @@ class Broker:
         asked = verb in ("read", "step", "tabs") and asked_turn(self.root, member, turn)
         gw = str((grant_for(self.root, member, turn) or {}).get("words") or "") if asked and tainted else ""
         if verb == "status":
-            d = state(self.root)
-            return {"ok": True, "enabled": enabled(self.root), "connected": self.link.connected(),
-                    "stopped": bool(d.get("stopped")),
-                    "sites": {"allowed": sorted(k for k, v in d["sites"].items() if v == "always")},
-                    "batch": (lambda b: b if batch_alive(self.root, b) else None)(d["batches"].get(bkey(self.root, turn)))}
+            return self._status(member, turn)
         if verb == "batch":
             try:
                 b = batch_request(self.root, member, turn, body, tainted=tainted)
