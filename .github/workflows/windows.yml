@@ -10,7 +10,7 @@ permissions:
 on:
   workflow_dispatch:
   push:
-    branches: [win-022]
+    branches: [win-022, win-025]
 concurrency:
   group: windows-${{ github.ref }}
   cancel-in-progress: true

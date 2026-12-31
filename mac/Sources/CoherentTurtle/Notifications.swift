@@ -32,8 +32,14 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         let show = UNNotificationAction(identifier: "show", title: "Show result", options: [.foreground])
         let new = UNNotificationAction(identifier: "new", title: "New task", options: [.foreground])
         let open = UNNotificationAction(identifier: "open", title: "Open", options: [.foreground])
+        // owner bug test.5: a task that did not finish, and a problem about a task, open What happened in the window
+        let story = UNNotificationAction(identifier: "story", title: StoryWords.title, options: [.foreground])
         return [UNNotificationCategory(identifier: "result", actions: [show, new], intentIdentifiers: [], options: []),
-                UNNotificationCategory(identifier: "problem", actions: [open], intentIdentifiers: [], options: [])]
+                UNNotificationCategory(identifier: "result-failed", actions: [story, new], intentIdentifiers: [],
+                                       options: []),
+                UNNotificationCategory(identifier: "problem", actions: [open], intentIdentifiers: [], options: []),
+                UNNotificationCategory(identifier: "problem-task", actions: [story], intentIdentifiers: [],
+                                       options: [])]
     }
 
     private func registerCategories() {
@@ -49,8 +55,9 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         var id = UUID().uuidString
         switch p {
         case .finished(let r):
-            c.categoryIdentifier = "result"
-            c.userInfo = ["kind": "result", "turn": r.turnId, "open": r.open ?? ""]
+            let bad = NotificationPlanner.opensStory(r)
+            c.categoryIdentifier = bad ? "result-failed" : "result"
+            c.userInfo = ["kind": "result", "turn": r.turnId, "open": r.open ?? "", "story": bad]
             id = "result-" + r.turnId
             if let img = r.image {        // the picture in the notification (macOS moves the file it is given: a copy)
                 let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".png")
@@ -74,9 +81,9 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
             c.categoryIdentifier = cat
             c.userInfo = ["kind": "decision", "path": d.path ?? "", "input": d.inputType ?? ""]
             id = "decision-" + (d.path ?? id)
-        case .problem(let cause, _):
-            c.categoryIdentifier = "problem"
-            c.userInfo = ["kind": "problem", "cause": cause]
+        case .problem(let cause, _, let turn):
+            c.categoryIdentifier = turn == nil ? "problem" : "problem-task"
+            c.userInfo = ["kind": "problem", "cause": cause, "turn": turn ?? ""]
         case .shared(let s):          // 0.2 M3: Open shows Shared with me in the Turtle window
             c.categoryIdentifier = "problem"
             c.userInfo = ["kind": "shared", "offer": s.offer]
@@ -128,6 +135,10 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
             switch (kind, action) {
             case ("result", "new"):
                 m.windows.showPanel(focusTask: true)
+            case ("result", _) where action == "story" || info["story"] as? Bool == true:
+                if let t = info["turn"] as? String, !t.isEmpty { m.showStory(t) } else { m.windows.showPanel() }
+            case ("problem", _) where !(info["turn"] as? String ?? "").isEmpty:
+                m.showStory(info["turn"] as? String ?? "")
             case ("result", _):
                 if let o = info["open"] as? String, !o.isEmpty { m.open(path: o) } else { m.windows.showPanel() }
             case ("shared", _):

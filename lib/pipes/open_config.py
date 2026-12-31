@@ -66,6 +66,13 @@ cfg = {"$schema": "https://opencode.ai/config.json", "autoupdate": False, "share
 # at its end mark (at most 93% of the budget) and the next session continues from HANDOFF.md, so OpenCode's own
 # compaction (at compact_at, 95%) is only a fallback, and a longer answer never moves it earlier.
 cfg["compaction"] = {"reserved": max(1, bud["budget"] - bud["compact_at"])}
+# A model server on this machine answers with headers only when it starts writing (llama-server; measured on the box
+# 2026-12-28: no headers while the request waits or the prompt is read). OpenCode 1.19.6 drops a call without headers
+# after 300 s (ProviderHeaderTimeoutError) and asks again from the start, so a prompt that takes more than 5 minutes to
+# read (a slow or busy Mac, a big window) never got an answer. For a local server OpenCode waits; the turtle's own
+# stall watch (no activity for stall_after_sec) still ends a turn whose engine died. Cloud endpoints keep the default.
+if re.match(r"^http://(127\.0\.0\.1|localhost|\[::1\]):\d+(/|$)", base or "") and "@" not in base:
+    cfg["provider"][pid]["options"]["headerTimeout"] = False
 # URGENT signals reach OpenCode sessions through a plugin that runs the same hook as the Claude pipe (both modes).
 # as_uri(): a toolkit path with a space ("Coherent Turtle.app") must be percent-encoded; a raw "file:///a b/x.js"
 # made OpenCode 1.19.6 hang before its first request (found by the 0.1.7 A1 review, 2026-12-21).

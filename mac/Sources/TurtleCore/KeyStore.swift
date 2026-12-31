@@ -13,33 +13,36 @@ import Security
 public enum KeyStore {
     public static let service = "Coherent Turtle frontier keys"
 
-    static func query(_ provider: String) -> [String: Any] {
+    /// Turtle x One: One's keys for Turtle (teammate key, approval key) are items of their own service.
+    public static let oneService = "Coherent Turtle One keys"
+
+    static func query(_ provider: String, service svc: String = service) -> [String: Any] {
         [kSecClass as String: kSecClassGenericPassword,
-         kSecAttrService as String: service,
+         kSecAttrService as String: svc,
          kSecAttrAccount as String: provider]
     }
 
     /// Keep the key (replacing an earlier one) and read it back; false = not kept.
     @discardableResult
-    public static func put(_ provider: String, _ key: String) -> Bool {
+    public static func put(_ provider: String, _ key: String, service svc: String = service) -> Bool {
         let k = key.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !k.isEmpty else { return false }
         let data = Data(k.utf8)
         // an existing item is updated in place (its access list stays this app's); a new one is added
-        let up = SecItemUpdate(query(provider) as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+        let up = SecItemUpdate(query(provider, service: svc) as CFDictionary, [kSecValueData as String: data] as CFDictionary)
         if up == errSecItemNotFound {
-            var q = query(provider)
+            var q = query(provider, service: svc)
             q[kSecValueData as String] = data
-            q[kSecAttrLabel as String] = "Coherent Turtle: \(provider) API key"
+            q[kSecAttrLabel as String] = svc == service ? "Coherent Turtle: \(provider) API key" : "Coherent Turtle: \(provider)"
             guard SecItemAdd(q as CFDictionary, nil) == errSecSuccess else { return false }
         } else if up != errSecSuccess {
             return false
         }
-        return get(provider) == k
+        return get(provider, service: svc) == k
     }
 
-    public static func get(_ provider: String) -> String? {
-        var q = query(provider)
+    public static func get(_ provider: String, service svc: String = service) -> String? {
+        var q = query(provider, service: svc)
         q[kSecReturnData as String] = true
         q[kSecMatchLimit as String] = kSecMatchLimitOne
         var out: CFTypeRef?
@@ -63,8 +66,8 @@ public enum KeyStore {
 
     /// true when no item is left (deleted now, or there was none)
     @discardableResult
-    public static func delete(_ provider: String) -> Bool {
-        let st = SecItemDelete(query(provider) as CFDictionary)
+    public static func delete(_ provider: String, service svc: String = service) -> Bool {
+        let st = SecItemDelete(query(provider, service: svc) as CFDictionary)
         return st == errSecSuccess || st == errSecItemNotFound
     }
 

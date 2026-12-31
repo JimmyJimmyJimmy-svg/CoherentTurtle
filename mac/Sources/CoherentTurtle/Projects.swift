@@ -1032,6 +1032,8 @@ struct MeshBar: View {
     @State private var after: MeshSheet?
     @State private var openProject: ProjectRef?
     @State private var removeLink: MeshLink?
+    @State private var messageLink: MeshLink?      // Message... from this menu (owner 2026-12-27)
+    @State private var messageAfterConsent: String?
 
     enum MeshSheet: String, Identifiable {
         case consent, connect, startProject
@@ -1046,25 +1048,41 @@ struct MeshBar: View {
         if !meshOn { return "Mesh off" }
         if paused { return "Mesh off" }
         let n = (mm.status?.links.count ?? 0) + (pm.list?["projects"].arr.count ?? 0)
-        return n == 0 ? "Mesh on" : "Mesh · \(n)"
+        return MeshMenuMessages.buttonTitle(n == 0 ? "Mesh on" : "Mesh · \(n)", unread: unread)
+    }
+
+    /// Unread messages on the mesh button (the Settings row shows them per connection too).
+    var unread: Int {
+        guard running else { return 0 }
+        return MeshMenuMessages.total((mm.status?.links ?? []).map { (unread: $0.unread ?? 0, jimmyOnly: $0.jimmyOnly) })
     }
 
     var body: some View {
         HStack(spacing: 6) {
             Spacer()
             Menu { items } label: {
-                Label(title, systemImage: "point.3.connected.trianglepath.dotted")
+                Label(title, systemImage: unread > 0 ? "envelope.badge" : "point.3.connected.trianglepath.dotted")
             }
             .menuStyle(.borderlessButton)
             .fixedSize()
             .accessibilityLabel("Turtle mesh")
+            .accessibilityValue(unread > 0 ? (MeshMenuMessages.entrySuffix(unread: unread) ?? "") : "")
         }
         .task { await reload() }
         .onAppear { take(m.meshAction) }
         .onChangeOf(m.meshAction) { a in take(a) }
-        .sheet(item: $sheet, onDismiss: { Task { await reload() } }) { s in sheetView(s) }
+        .onChangeOf(m.meshSyncedAt) { _ in Task { await reload() } }   // new messages show without a click
+        .sheet(item: $sheet, onDismiss: {
+            messageAfterConsent = nil      // consent closed without a yes: nothing waits to open (a yes ran `then`)
+            Task { await reload() }
+        }) { s in sheetView(s) }
         .background(Color.clear.sheet(item: $openProject, onDismiss: { Task { await reload() } }) { r in
             ProjectSheet(pid: r.id, pm: pm, open: $openProject).environmentObject(m)
+        })
+        .background(Color.clear.sheet(item: $messageLink, onDismiss: { Task { await reload() } }) { l in
+            MeshMessagesSheet(link: l, mm: mm,
+                              shown: Binding(get: { messageLink != nil }, set: { if !$0 { messageLink = nil } }))
+                .environmentObject(m)
         })
         .confirmationDialog("Remove \(removeLink?.name ?? "this turtle")?",
                             isPresented: Binding(get: { removeLink != nil }, set: { if !$0 { removeLink = nil } })) {
@@ -1102,6 +1120,10 @@ struct MeshBar: View {
                     if let c = l.card { Text(c.contactWords) }
                     if l.verified == true { Text("Paired by code · ID \(l.fingerprint ?? "")") }
                     else if let fp = l.fingerprint { Text("ID \(fp)") }
+                    if MeshMenuMessages.offers(state: l.state, readsMessages: l.reads_messages == true,
+                                               jimmyOnly: l.jimmyOnly, unread: l.unread ?? 0) {
+                        Button(MeshMenuMessages.itemTitle(unread: l.unread ?? 0)) { go("message:" + l.id) }
+                    }
                     if l.state == "live" {
                         Button("Ping") { Task { await mm.act(m.toolkit, ["ping", l.id]) } }
                     }
@@ -1112,7 +1134,8 @@ struct MeshBar: View {
                     }
                     Button("Remove...") { go("remove:" + l.id) }
                 } label: {
-                    Label([l.name ?? "Turtle", l.subtitle].compactMap { $0 }.joined(separator: " · "),
+                    Label([l.name ?? "Turtle", l.subtitle, l.jimmyOnly ? nil : MeshMenuMessages.entrySuffix(unread: l.unread ?? 0)]
+                            .compactMap { $0 }.joined(separator: " · "),
                           systemImage: MeshBar.dotSymbol(l))
                 }
             }
@@ -1153,17 +1176,30 @@ struct MeshBar: View {
         m.meshAction = nil
         if a.hasPrefix("project:") {
             openProject = ProjectRef(id: String(a.dropFirst(8)))
+        } else if a.hasPrefix("message:") {
+            // messages are new in 0.1.7: when the one consent is out of date, ask it first, then open them
+            let id = String(a.dropFirst(8))
+            guard let l = mm.status?.links.first(where: { $0.id == id }) else { return }
+            if mm.consentCurrent {
+                messageLink = l
+            } else {
+                mm.note = nil
+                after = nil
+                messageAfterConsent = id
+                sheet = .consent
+            }
         } else if a.hasPrefix("remove:") {
             let id = String(a.dropFirst(7))
             removeLink = mm.status?.links.first { $0.id == id }
         } else if a.hasPrefix("consent>") {
             mm.note = nil
+            messageAfterConsent = nil
             after = MeshSheet(rawValue: String(a.dropFirst(8)))
             sheet = .consent
         } else if let s = MeshSheet(rawValue: a) {
             mm.note = nil
             pm.note = nil
-            if s == .consent { after = nil }
+            if s == .consent { after = nil; messageAfterConsent = nil }
             sheet = s
         }
     }
@@ -1172,6 +1208,14 @@ struct MeshBar: View {
 
     /// After the one consent, open what the person was going for.
     var thenAfter: (() -> Void)? {
+        if let id = messageAfterConsent {
+            return {
+                Task {
+                    await reload()
+                    messageLink = mm.status?.links.first { $0.id == id }
+                }
+            }
+        }
         guard let next = after else { return nil }
         return { sheet = next }
     }

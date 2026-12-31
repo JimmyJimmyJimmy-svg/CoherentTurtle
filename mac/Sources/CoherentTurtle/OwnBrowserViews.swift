@@ -20,24 +20,47 @@ struct OwnBrowserBar: View {
                     }
                 } else if let line = OwnBrowser.drivingLine(s, turtle: m.turtleName)
                             ?? OwnBrowser.batchLines(s).first
-                            ?? ((s.asks ?? []).isEmpty ? nil : "\(m.turtleName) is waiting for your answer about your Chrome") {
+                            ?? OwnBrowser.waitingLine(s, turtle: m.turtleName) {
                     HStack(spacing: 8) {
                         Image(systemName: "globe").foregroundColor(.green)
                         Text(line).font(.callout)
                         Spacer()
-                        Button("Stop") { Task { await m.stopOwnBrowser() } }
-                            .help("Turtle lets go of Chrome now, closes its Turtle tabs and stays off until you resume. Your other tabs are untouched.")
+                        if s.enabled == true {          // Stop is the browser's; One has its own switch (Settings)
+                            Button("Stop") { Task { await m.stopOwnBrowser() } }
+                                .help("Turtle lets go of Chrome now, closes its Turtle tabs and stays off until you resume. Your other tabs are untouched.")
+                        }
                     }
                     .accessibilityElement(children: .combine)
-                }
-                if s.stopped != true {
-                    ForEach(OwnBrowser.batchLines(s), id: \.self) { l in
-                        Text(l).font(.caption).foregroundColor(.secondary)
-                    }
                 }
                 ForEach(s.asks ?? []) { a in OwnBrowserAskCard(ask: a) }
                 if let n = m.ownBrowserNote {
                     Text(n).font(.caption).foregroundColor(.red).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+    }
+}
+
+/// Approved jobs still open (browser and One) in the Now tab with where each stands (owner 0.2.4-test.2: they showed
+/// as grey lines above Now / Loops / Artifacts and read as queued tasks; finished ones drop off, Settings > One lists
+/// them).
+struct ApprovedJobsCard: View {
+    @EnvironmentObject var m: AppModel
+    var lines: [String] {
+        (m.ownBrowser?.stopped == true ? [] : OwnBrowser.openBatchLines(m.ownBrowser)) + OneLink.batchLines(m.one)
+    }
+    var body: some View {
+        if !lines.isEmpty {
+            Card {
+                Text("Approved jobs").font(.caption).foregroundColor(.secondary).textCase(.uppercase)
+                ForEach(Array(lines.enumerated()), id: \.offset) { _, l in
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Image(systemName: l.hasPrefix("Finished") ? "checkmark.circle" : l.hasPrefix("Under way")
+                              ? "arrow.triangle.2.circlepath" : "clock")
+                            .foregroundColor(l.hasPrefix("Finished") ? .green : .secondary)
+                        Text(l).font(.callout).fixedSize(horizontal: false, vertical: true)
+                    }
+                    .accessibilityElement(children: .combine)
                 }
             }
         }
@@ -54,7 +77,8 @@ struct OwnBrowserAskCard: View {
             Text(OwnBrowser.question(ask, turtle: m.turtleName)).font(.callout.weight(.semibold))
                 .fixedSize(horizontal: false, vertical: true)
             if let t = OwnBrowser.typedLine(ask) {
-                Text(t).font(.system(.callout, design: .monospaced)).lineLimit(ask.kind == "batch" ? nil : 8)
+                Text(t).font(.system(.callout, design: .monospaced))
+                    .lineLimit(ask.kind == "batch" || ask.kind == "one" ? nil : 8)     // a One yes shows all it approves
                     .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                     .accessibilityLabel(t)
             }
@@ -63,7 +87,10 @@ struct OwnBrowserAskCard: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             HStack(spacing: 8) {
-                if ask.kind == "batch" {
+                if ask.kind == "one" {
+                    Button("Yes, this change") { Task { await m.answerOwnBrowser(ask.id, "yes") } }
+                    Button("No") { Task { await m.answerOwnBrowser(ask.id, "no") } }
+                } else if ask.kind == "batch" {
                     Button("Approve the whole batch") { Task { await m.answerOwnBrowser(ask.id, "yes") } }
                     Button("No") { Task { await m.answerOwnBrowser(ask.id, "no") } }
                 } else if ask.kind == "site" {
@@ -80,8 +107,10 @@ struct OwnBrowserAskCard: View {
             if more {
                 Text(ask.kind == "site"
                      ? "Turtle opens pages only in its own Turtle tab group in your Chrome, signed in as you. It asks once per site; you can change your answer later in Settings."
+                     : ask.kind == "one"
+                     ? "Turtle reads in One without asking. A change it makes there waits for your yes; this yes covers exactly the change shown, once, and One records it as made by Turtle."
                      : ask.kind == "batch"
-                     ? "One yes covers the whole job: sending, posting, submitting, deleting and cancelling on the sites shown, up to the number shown; other buttons there run without asking and are not counted. Paying, passwords, signing out and uploads still ask unless the card says otherwise. Every step is logged (Settings > Use your own browser > Recent activity). Press Stop at any time; the batch also ends when the task ends."
+                     ? "One yes covers the whole job: sending, posting, submitting, deleting and cancelling on the sites shown, up to the number shown; other buttons there run without asking and are not counted. Paying, passwords, signing out and uploads still ask unless the card says otherwise. Every step is logged (Settings > Use your own browser > Recent activity). The approval belongs to this job (its later sessions continue it) and lasts until its counted actions are used up, you press Stop, or 24 hours pass."
                      : "Paying, sending, posting, deleting, account settings, passwords and codes always wait for your yes, and each yes is used once. The page was \(ask.url ?? "-").")
                     .font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
             }

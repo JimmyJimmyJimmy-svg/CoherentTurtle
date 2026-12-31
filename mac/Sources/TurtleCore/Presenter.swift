@@ -173,6 +173,10 @@ public enum Presenter {
         case "abandoned": parts.append("Abandoned: \(name) will not go back to it")   // Resume brings it back
         case "failed": parts.append("Did not finish")           // the reason is shown on its own line
         default:
+            if r.waitingOn == "approval" {        // its session asked you on a card; it goes on after your yes
+                parts.append("Waiting for your yes")
+                break
+            }
             if r.waitingOn == "continue" {        // it goes on in the next session (Snake; context budget)
                 if r.continueKind == "parts", let d = nonEmpty(r.detail) {   // "Split into 3 steps: 1 done; next: ..."
                     parts.append(d)
@@ -391,6 +395,9 @@ public enum Presenter {
         case "limit", "rate_limited", "quota", "usage_limit": return "Stopped at a limit"
         case "auth", "auth_error", "no_credit", "billing": return "Could not reach the AI"
         case "crash", "unknown": return "Did not finish"
+        case "waiting_for_yes": return "Asked for your yes"     // that session ended on a card (0.2.4-test.2)
+        case "no_change": return "Nothing was changed"
+        case "continues_after_yes": return "Goes on after your yes"
         default: return outcome.map { $0.replacingOccurrences(of: "_", with: " ").capitalized } ?? "Finished"
         }
     }

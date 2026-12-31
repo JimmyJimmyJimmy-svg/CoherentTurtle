@@ -70,6 +70,7 @@ RATES = {                          # CONVENTIONAL: (calls, per period) per app
     "text": (30, MINUTE),
     "images": (20, HOUR),
     "web": (20, MINUTE),
+    "jobs": (120, MINUTE),
 }
 IMAGE_WAIT_MIN = 30.0
 MAX_APPS = 50                      # CONVENTIONAL: each app holds one local port
@@ -79,6 +80,16 @@ TEXT_MAX_CHARS = 40_000
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,40}-[0-9a-f]{6}$")
 JOB_RE = re.compile(r"^[0-9a-f]{16}$")
 HIDDEN_BUILD = {"node_modules", "__pycache__"}
+# Outside apps (Turtle x One, T4): a program on this Mac with its own server (One for Mac) that thinks with Turtle's
+# text model. No folder, no page: only the text calls, OpenAI-shaped at /v1/chat/completions too. Registered only by
+# the person's pairing in Turtle's window (owner_only), never by a task.
+OUTSIDE = {"one": "One"}
+GAP_WAIT = 20.0                    # CONVENTIONAL: how long an outside call waits for a gap between a turn's steps
+BUSY_RETRY = 10                    # seconds; the Retry-After an outside app gets while the turn holds the model
+QUEUE_WAIT = 240.0                 # CONVENTIONAL: an outside call waits this long behind the program's own earlier
+                                   # call (measured: a 20 s wait starved a second job). Under 300 s: Node's fetch
+                                   # (undici) drops a call with no response headers after 300 s whatever its own
+                                   # timeout (measured UND_ERR_HEADERS_TIMEOUT at 301 s); raise once One sets its own
 TYPES = {".html": "text/html; charset=utf-8", ".htm": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
          ".mjs": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".json": "application/json",
          ".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
@@ -505,6 +516,104 @@ def text_backend(root: Path) -> dict:
     return {"why": "Turtle has no text model on this machine yet (Settings > Models)"}
 
 
+def model_limits(root: Path) -> dict:
+    """What a caller may send (T4, N2): the context the text model has loaded and the most it writes per answer.
+    context_tokens None = not known now (the engine is not running or does not say)."""
+    ctx = None
+    be = text_backend(root)
+    if be.get("base") and be.get("local"):
+        try:
+            import context_budget
+            ctx = context_budget.engine_context(be["base"], be.get("key"))[0]
+        except Exception:      # noqa: BLE001
+            ctx = None
+        if ctx is None and be.get("engine"):
+            try:
+                import model as modelmod
+                ctx = int((modelmod.choice(root) or {}).get("context") or 0) or None
+            except Exception:      # noqa: BLE001
+                ctx = None
+    out = CHAT_MAX_TOKENS if ctx is None else max(256, min(CHAT_MAX_TOKENS, ctx // 4))
+    return {"context_tokens": ctx, "max_output_tokens": out}
+
+
+def register_outside(root: Path, key: str) -> tuple[dict, str]:
+    """The person is pairing an outside program (Turtle's window, outside any task). Returns (row, code) for the
+    pairing call. The code is a NEXT code: it opens nothing until activate_outside(code), after the program accepted
+    the pairing (review T4 M2). A row that is already served keeps serving with its current code meanwhile (a new
+    pairing that fails or is abandoned never cuts the paired program off; T4 recheck Major 1). The pairing polls reuse
+    the next code; a new pairing after an accepted one gets a new code (m3)."""
+    owner_only("pairing")
+    if key not in OUTSIDE:
+        raise SystemExit(f"unknown outside app {key!r}")
+    aid = f"{key}-outside"
+    with apps_lock(root):
+        d = load_apps(root)
+        row = next((a for a in d["apps"] if a.get("id") == aid), None)
+        if row is None:
+            used = set(d.get("ports_used") or []) | {a.get("port") for a in d["apps"]}
+            port = free_port(used)
+            d["ports_used"] = sorted(used | {port})[-5000:]
+            row = {"id": aid, "outside": True, "dir": None, "port": port, "created_at": oc.utc_now(),
+                   "created_by": "owner", "owner_off": [], "paid": False, "daily_tokens": 0, "pending": True,
+                   "name": OUTSIDE[key], "uses": ["text"], "granted": {"text": True}, "revoked": False,
+                   "updated_at": oc.utc_now()}
+            d["apps"].append(row)
+            _wj(apps_path(root), d)
+    nxt = peek_token(root, aid + "+next")
+    return row, nxt or app_token(root, aid + "+next")
+
+
+def activate_outside(root: Path, key: str, code: str) -> bool:
+    """The program accepted the pairing with `code`: that code becomes the row's code and the row is served. A code
+    that is not the waiting next code (an unpair and a new pairing ran meanwhile; T4 recheck Minor 3) changes
+    nothing."""
+    aid = f"{key}-outside"
+    with apps_lock(root):
+        nxt = peek_token(root, aid + "+next")
+        d = load_apps(root)
+        row = next((a for a in d["apps"] if a.get("id") == aid), None)
+        if row is None or not nxt or not hmac.compare_digest(nxt.encode(), str(code).encode()):
+            return False
+        kp = keys_path(root)
+        t = _rj(kp, {})
+        t[aid] = nxt
+        t.pop(aid + "+next", None)
+        _wj(kp, t)
+        row.update(pending=False, revoked=False, granted={"text": True}, owner_off=[], paid=False, daily_tokens=0,
+                   updated_at=oc.utc_now())
+        _wj(apps_path(root), d)
+    kick(root)
+    return True
+
+
+def drop_next_outside(root: Path, key: str) -> None:
+    """A pairing attempt ended without being accepted: its next code is gone; a row never served goes too."""
+    aid = f"{key}-outside"
+    drop_token(root, aid + "+next")
+    with apps_lock(root):
+        d = load_apps(root)
+        n = len(d["apps"])
+        d["apps"] = [a for a in d["apps"] if not (a.get("id") == aid and a.get("pending"))]
+        if len(d["apps"]) != n:
+            _wj(apps_path(root), d)
+
+
+def remove_outside(root: Path, key: str) -> bool:
+    """Unpaired: the outside app's port closes and its code is gone."""
+    aid = f"{key}-outside"
+    with apps_lock(root):
+        d = load_apps(root)
+        n = len(d["apps"])
+        d["apps"] = [a for a in d["apps"] if a.get("id") != aid]
+        if len(d["apps"]) != n:
+            _wj(apps_path(root), d)
+    drop_token(root, aid)
+    drop_token(root, aid + "+next")
+    kick(root)
+    return True
+
+
 def use_status(root: Path, row: dict) -> dict:
     out = {}
     c = caps(root)
@@ -516,7 +625,10 @@ def use_status(root: Path, row: dict) -> dict:
         elif u == "text":
             b = text_backend(root)
             why = b.get("why")
-            if not why and not b.get("local") and not row.get("paid"):
+            if not why and row.get("outside") and not b.get("engine"):
+                # only Turtle's own engine: the endpoint list is in the organism folder a task can write (review T4 M3)
+                why = "Turtle's own model is not set up on this Mac (Settings > Models)"
+            elif not why and not b.get("local") and not row.get("paid"):
                 why = "Turtle's model is a paid one; the owner has not let this app use it"
         elif u == "images":
             import image
@@ -623,6 +735,7 @@ class Runtime:
         self.servers: dict[str, ThreadingHTTPServer] = {}
         self.lock = threading.RLock()
         self.engine_starting = threading.Event()
+        self.outside_lock = threading.Lock()      # one outside program's call at a time (D-T4)
         self.jobs: dict[str, dict] = {}
         self.jobq: list[str] = []
         self.job_cv = threading.Condition()
@@ -645,6 +758,10 @@ class Runtime:
         d = self.apps()
         want = {}
         for a in d["apps"]:
+            if a.get("outside"):
+                if not a.get("pending"):
+                    want[a["id"]] = a
+                continue
             why = folder_problem(self.root, Path(a["dir"]))      # checked again every time (review B1)
             if why is None and Path(a["dir"]).resolve() == Path(a["dir"]):
                 want[a["id"]] = a
@@ -873,6 +990,29 @@ class Runtime:
             p.unlink(missing_ok=True)
 
     # text ----------------------------------------------------------
+    def turn_gap(self, wait: float | None = None) -> bool:
+        """True when no turn thinks with the engine, or the running one is between two model requests (its tap says
+        no request is in flight). Waits up to `wait` seconds for such a gap. No tap (live view off, an older turn):
+        never a gap while the turn runs (the outside app waits for the turn to end)."""
+        import model_live
+        end = time.time() + (GAP_WAIT if wait is None else wait)
+        while True:
+            if not turn_on_engine(self.root):
+                return True
+            try:
+                tf = model_live.tap_file(self.root)
+                t = json.loads(tf.read_text())
+                import sense
+                began = sense._ts((current_turn(self.root) or {}).get("started_at")) or time.time()
+                # the tap of THIS turn (written after the turn began; it starts at requests 0), between two requests
+                if isinstance(t, dict) and tf.stat().st_mtime >= began and t.get("requests") and not t.get("in_flight"):
+                    return True
+            except (OSError, ValueError, TypeError):
+                pass
+            if time.time() >= end:
+                return False
+            time.sleep(0.5)
+
     def ensure_engine(self) -> str | None:
         """Start Turtle's engine when nothing runs it (not while a task runs: the turtle owns it then). Returns None
         when it answers, else what the app is told."""
@@ -1104,7 +1244,7 @@ def make_handler(rt: Runtime, aid: str):
 
         def authed(self, row: dict) -> bool:
             want = peek_token(rt.root, aid) or ""
-            if not want or row.get("revoked"):
+            if not want or row.get("revoked") or row.get("pending"):
                 return False
             a = self.headers.get("Authorization") or ""
             if a.startswith("Bearer ") and hmac.compare_digest(a[7:].strip().encode(), want.encode()):
@@ -1153,7 +1293,11 @@ def make_handler(rt: Runtime, aid: str):
                 if not self.origin_ok(row) or not self.authed(row):
                     return self.err(401, "open this app from Turtle (its address), not from a file or another page")
                 if path == "/_turtle/v1/status":
-                    return self.js(200, {"app": aid, "name": row.get("name"), "uses": use_status(rt.root, row)})
+                    return self.js(200, {"app": aid, "name": row.get("name"), "uses": use_status(rt.root, row),
+                                         **model_limits(rt.root),
+                                         **({"jobs": 1} if row.get("outside") and not self.jobs_ok(row) else {})})
+                if row.get("outside") and (path == "/_turtle/v1/jobs" or path.startswith("/_turtle/v1/jobs/")):
+                    return self.jobs_get(row, path)
                 m = re.fullmatch(r"/_turtle/v1/images/([0-9a-f]{16})", path)
                 if m:
                     j = rt.jobs.get(m.group(1))
@@ -1174,6 +1318,8 @@ def make_handler(rt: Runtime, aid: str):
                         return self.send(200, f.read_bytes(), "image/png")
                     return self.err(404, "no such file")
                 return self.err(404, "no such Turtle call")
+            if row.get("outside"):
+                return self.err(404, "not found")
             return self.static(row, path)
 
         def static(self, row: dict, path: str):
@@ -1254,7 +1400,11 @@ def make_handler(rt: Runtime, aid: str):
                 self.close_connection = True
                 return self.err(401, "open this app from Turtle (its address), not from a file or another page")
             path = urllib.parse.urlsplit(self.path).path
+            if row.get("outside") and (path == "/_turtle/v1/jobs" or path.startswith("/_turtle/v1/jobs/")):
+                return self.jobs_post(row, path)
             use = {"/_turtle/v1/chat": "text", "/_turtle/v1/images": "images", "/_turtle/v1/web/read": "web"}.get(path)
+            if row.get("outside"):         # an outside app: text only, also at the OpenAI path its server calls
+                use = "text" if path in ("/_turtle/v1/chat", "/v1/chat/completions") else None
             if use is None:
                 return self.err(404, "no such Turtle call")
             try:
@@ -1284,6 +1434,72 @@ def make_handler(rt: Runtime, aid: str):
             if use == "web":
                 return self.web(row, b, t0)
             return self.chat(row, b, t0)
+
+        # -- One's jobs (docs/ONE_JOBS.md v0.2): the paired outside app hands Turtle its AI features
+        def jobs_ok(self, row: dict) -> str | None:
+            g = (row.get("granted") or {})
+            if row.get("revoked") or not g.get("text"):
+                return "the person turned Turtle's model off for One"
+            return None
+
+        def job_err(self, e) -> None:
+            self.js(e.http, {"error": {"code": e.code, "message": e.message}})
+
+        def jobs_get(self, row: dict, path: str):
+            import one_jobs
+            if path == "/_turtle/v1/jobs":
+                q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+                since, feat = (q.get("since") or [""])[0], (q.get("feature") or [""])[0]
+                out = [one_jobs.public(j) for j in one_jobs.all_jobs(rt.root) if j.get("app") == aid
+                       and (not since or str(j.get("queued_at") or "") >= since)
+                       and (not feat or j.get("feature") == feat)]
+                return self.js(200, {"jobs": out[-200:]})
+            m = re.fullmatch(r"/_turtle/v1/jobs/([0-9a-f]{16})", path)
+            j = one_jobs.load(rt.root, m.group(1)) if m else None
+            if not j or j.get("app") != aid:
+                return self.js(404, {"error": {"code": "not_found", "message": "Turtle does not know this job (was "
+                                                                              "Turtle restarted, or is it older than "
+                                                                              "7 days?)"}})
+            return self.js(200, one_jobs.public(j))
+
+        def jobs_post(self, row: dict, path: str):
+            import one_jobs
+            m = re.fullmatch(r"/_turtle/v1/jobs/([0-9a-f]{16})/cancel", path)
+            if m:
+                j = one_jobs.cancel(rt.root, aid, m.group(1))
+                if not j:
+                    return self.js(404, {"error": {"code": "not_found", "message": "Turtle does not know this job"}})
+                return self.js(200, one_jobs.public(j))
+            if path != "/_turtle/v1/jobs":
+                return self.err(404, "no such Turtle call")
+            why = self.jobs_ok(row)
+            if why:
+                return self.js(403, {"error": {"code": "not_connected", "message": why}})
+            if not rt.limits.allow(aid, "jobs"):
+                return self.js(429, {"error": {"code": "busy", "message": "too many jobs at once; wait a little"}},
+                               {"Retry-After": "20"})
+            try:
+                if self.headers.get("Transfer-Encoding"):
+                    raise ValueError("send the body with a Content-Length")
+                n = int(self.headers.get("Content-Length") or 0)
+                if n < 0 or n > one_jobs.MAX_BODY:
+                    self.close_connection = True
+                    return self.js(413, {"error": {"code": "too_large", "message": "the job is too large (24 MB at "
+                                                                                   "most, pictures included)"}})
+                b = json.loads(self.rfile.read(n) or b"{}")
+                if not isinstance(b, dict):
+                    raise ValueError("the body must be a JSON object")
+            except (ValueError, json.JSONDecodeError) as e:
+                self.close_connection = True
+                return self.js(400, {"error": {"code": "refused", "message": str(e)[:200]}})
+            self.touch()
+            try:
+                j, created = one_jobs.submit(rt.root, aid, b)
+            except one_jobs.JobError as e:
+                return self.job_err(e)
+            if created and j.get("kind") == "task":
+                one_jobs.kick_loop(rt.root)          # the loop queues it as the person's request
+            return self.js(202, {"id": j["id"], "status": j["status"], "position": one_jobs.position(rt.root, j)})
 
         def touch(self):
             now = time.time()
@@ -1317,6 +1533,9 @@ def make_handler(rt: Runtime, aid: str):
                 req = chat_request(b, be)
             except (ValueError, TypeError, OverflowError) as e:
                 return self.err(400, str(e)[:200] or "bad request")
+            if row.get("outside"):
+                req["max_tokens"] = min(req["max_tokens"], model_limits(rt.root)["max_output_tokens"])
+                return self.outside_chat(be, req, t0)
             if be.get("engine"):
                 why = rt.ensure_engine()
                 if why:
@@ -1326,11 +1545,32 @@ def make_handler(rt: Runtime, aid: str):
             if not sem.acquire(timeout=300):
                 return self.err(429, "the app's earlier text calls are still running", {"Retry-After": "10"})
             try:
-                self.relay(be, req, t0, paid=not be.get("local"))
+                self.relay(be, req, t0, paid=not be.get("local"), retry_unthought=bool(row.get("outside")))
             finally:
                 sem.release()
 
-        def relay(self, be: dict, req: dict, t0: float, paid: bool):
+        def outside_chat(self, be: dict, req: dict, t0: float):
+            """D-T4: an outside program's call (One's teammates) waits for Turtle's current step: one outside call at a
+            time, sent only while no turn thinks with the engine or the turn is between two model requests (checked
+            again after the lock is held, review T4 M1). The engine has one slot: a call sent in a gap delays the
+            turn's next request by one answer (and the turn re-reads its prompt); the turn is never interrupted."""
+            if not rt.outside_lock.acquire(timeout=QUEUE_WAIT):
+                log_call(rt.root, aid, "text", False, 0, "waiting for another call from this program")
+                return self.err(503, "Turtle is busy on this Mac; ask again in a moment", {"Retry-After": str(BUSY_RETRY)})
+            try:
+                if not rt.turn_gap():
+                    log_call(rt.root, aid, "text", False, 0, "waiting for Turtle's task")
+                    return self.err(503, "Turtle is busy with a task on this Mac; ask again in a moment",
+                                    {"Retry-After": str(BUSY_RETRY)})
+                why = rt.ensure_engine()
+                if why:
+                    log_call(rt.root, aid, "text", False, 0, why)
+                    return self.err(503, why, {"Retry-After": str(BUSY_RETRY)})
+                self.relay(be, req, t0, paid=False, retry_unthought=True)
+            finally:
+                rt.outside_lock.release()
+
+        def relay(self, be: dict, req: dict, t0: float, paid: bool, retry_unthought: bool = False):
             u = urllib.parse.urlsplit(be["base"])
             conn_cls = http.client.HTTPSConnection if u.scheme == "https" else http.client.HTTPConnection
             hd = {"Content-Type": "application/json"}
@@ -1365,6 +1605,25 @@ def make_handler(rt: Runtime, aid: str):
                     return
                 data = r.read(8 << 20)
                 ok = r.status == 200
+                retried = False
+                if ok and retry_unthought and be.get("local") and unthought(data) and \
+                        (req.get("chat_template_kwargs") or {}).get("enable_thinking") is not False:
+                    # T4 (measured, Qwen3.5-4B in One): a thinking model used the caller's whole answer budget on
+                    # its reasoning and wrote nothing. Ask once more without thinking: a slower answer, not an empty one
+                    c.close()
+                    c2 = conn_cls(u.hostname, u.port, timeout=3600)
+                    try:
+                        c2.request("POST", u.path.rstrip("/") + "/chat/completions", headers=hd,
+                                   body=json.dumps(dict(req, chat_template_kwargs={"enable_thinking": False})).encode())
+                        r2 = c2.getresponse()
+                        d2 = r2.read(8 << 20)
+                        if r2.status == 200:
+                            data = d2
+                            retried = True
+                    except (OSError, http.client.HTTPException):
+                        pass              # the first (empty) answer stands
+                    finally:
+                        c2.close()
                 if ok and paid:
                     try:
                         rt.add_daily(aid, int((json.loads(data).get("usage") or {}).get("total_tokens") or 0))
@@ -1374,7 +1633,8 @@ def make_handler(rt: Runtime, aid: str):
                     msg = scrub(data.decode("utf-8", "replace"), be)[:300]
                     log_call(rt.root, aid, "text", False, int((time.time() - t0) * 1000), f"model said {r.status}")
                     return self.err(502 if r.status >= 500 else 400, f"Turtle's model answered {r.status}: {msg}")
-                log_call(rt.root, aid, "text", True, int((time.time() - t0) * 1000))
+                log_call(rt.root, aid, "text", True, int((time.time() - t0) * 1000),
+                         **({"retried_without_thinking": True} if retried else {}))
                 self.send(200, scrub(data.decode("utf-8", "replace"), be).encode(), "application/json")
             finally:
                 c.close()
@@ -1437,6 +1697,15 @@ def scrub(text: str, be: dict) -> str:
 
 
 ALLOWED_ROLES = {"system", "user", "assistant"}
+
+
+def unthought(data: bytes) -> bool:
+    """An answer cut off at the output cap with no text: the model spent it all on reasoning."""
+    try:
+        ch = (json.loads(data).get("choices") or [{}])[0]
+        return ch.get("finish_reason") == "length" and not str((ch.get("message") or {}).get("content") or "").strip()
+    except (ValueError, AttributeError, IndexError, TypeError):
+        return False
 
 
 def chat_request(b: dict, be: dict) -> dict:
@@ -1512,6 +1781,8 @@ def serve(root: Path) -> int:
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
     threading.Thread(target=rt.image_worker, daemon=True, name="pictures").start()
+    import one_jobs                     # One's answer jobs (docs/ONE_JOBS.md)
+    threading.Thread(target=one_jobs.Answerer(rt).loop, daemon=True, name="one-jobs").start()
     print(f"runtime: serving apps for {root} (pid {os.getpid()})", flush=True)
     last = 0.0
     while not rt.stop.is_set():
@@ -1798,6 +2069,8 @@ def main(argv: list[str]) -> int:
         if what != "paid":
             raise SystemExit("usage: organism app allow <id> paid --daily-tokens N | organism app allow <id> paid off")
         off = len(rest) > 2 and rest[2] == "off"
+        if not off and get_app(load_apps(root), rest[0]).get("outside"):
+            raise SystemExit("an outside program uses only Turtle's own model on this Mac, never a paid one")
         n = 0 if off else int(opt(rest, "--daily-tokens") or 0)
         if not off and n <= 0:
             raise SystemExit("--daily-tokens N is required (the most tokens a day this app may use on a paid model)")
@@ -1830,7 +2103,8 @@ def main(argv: list[str]) -> int:
             d = load_apps(root)
             row = get_app(d, rest[0])
             d["apps"] = [x for x in d["apps"] if x["id"] != row["id"]]
-            d["removed_dirs"] = ((d.get("removed_dirs") or []) + [row["dir"]])[-500:]   # a task cannot add it back
+            if row.get("dir"):
+                d["removed_dirs"] = ((d.get("removed_dirs") or []) + [row["dir"]])[-500:]   # a task cannot add it back
             _wj(apps_path(root), d)
         drop_token(root, row["id"])
         kick(root)

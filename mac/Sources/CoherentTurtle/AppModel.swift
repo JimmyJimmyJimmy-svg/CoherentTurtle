@@ -171,6 +171,9 @@ final class AppModel: ObservableObject {
     @Published var artifactsFlash: String?
     /// a mesh action chosen in the menu-bar window, done by the Turtle window (sheets need an ordinary window)
     @Published var meshAction: String?
+    /// Bumped after every mesh sync and whenever the window comes on screen: the window's mesh button reads the
+    /// mesh again (new messages and their count, 0.2.3; review: its own MeshModel otherwise read only once)
+    @Published var meshSyncedAt = 0
     /// 0.2 M3: `mesh share list` (what you shared, what others share with you). Read after each mesh sync while
     /// something travels or Shared with me / a Share sheet is shown; otherwise at most once a minute (notices).
     @Published var shares: ShareList?
@@ -249,6 +252,11 @@ final class AppModel: ObservableObject {
     @Published var routerWaiting = 0
     @Published var ownBrowser: OwnBrowserState?          // 0.2 B: the person's Chrome (indicator, asks, activity)
     @Published var ownBrowserNote: String?
+    @Published var one: OneState?                    // Turtle x One: the connection to One for Mac (OneViews.swift)
+    @Published var oneNote: String?
+    @Published var onePairing: OneCode?              // the code shown while the person types it in One
+    var onePairTask: Task<Void, Never>?
+    var oneKeyRefused = false                        // the Keychain did not give One's key: no retry every tick
     // 0.2 M4: Turtle's safety checks (SafetyViews.swift; the rules are TurtleCore Safety.swift)
     /// the Turtle window shows the Safety place instead of Now / Loops / Artifacts
     @Published var safetyShown = false
@@ -270,6 +278,12 @@ final class AppModel: ObservableObject {
     @Published var settingsFocus: String?
     /// what the last snapshot action did, or why it did not work (shown at the top of Snapshots)
     @Published var dnaNote: String?
+    // 0.2.4-test.6 (owner bug test.5): What happened in a task, Copy details, Save logs for support (StoryViews.swift)
+    /// the task shown in What happened (a sheet in the Turtle window)
+    @Published var story: TaskStory?
+    /// what Copy details / Save logs did (shown in the sheet)
+    @Published var storyNote: String?
+    @Published var storyBusy = false
     @Published var dnaNoteIsError = false
     /// what a snapshot command is running for ("take", a snapshot id, "export", ...)
     @Published var dnaBusy: String?
@@ -486,6 +500,7 @@ final class AppModel: ObservableObject {
                 // 0.2 M3: a sync that completes a shared item checks the whole file (up to ~60 s after a 40 s pull)
                 _ = await Mesh.call(toolkit, ["sync"], as: MeshOK.self, timeout: 150)
                 self.meshSyncing = false
+                self.meshSyncedAt &+= 1
                 if SharePoll.listAfterSync(active: shareActive, watching: self.sharesWatched)
                     || SharePoll.listDue(last: self.sharesReadAt) {
                     await self.loadShares()
@@ -501,9 +516,11 @@ final class AppModel: ObservableObject {
         if routerActive || meshTick % 12 == 3 { Task { await self.readRouter() } }
         // own browser (0.2 B, opt-in): every tick while it is on, so the indicator, Stop and asks stay current
         let ownBrowserOn = capabilities?.first(where: { $0.id == "own_browser" })?.on == true
-        if ownBrowserOn || ownBrowser != nil || meshTick % 12 == 5 {
+        if ownBrowserOn || ownBrowser != nil || one?.paired == true || meshTick % 12 == 5 {
             Task { await self.readOwnBrowser() }
         }
+        // Turtle x One: every tick while connected (hands the key to a restarted Turtle), about once a minute otherwise
+        if one?.paired == true || meshTick % 12 == 9 { Task { await self.readOne() } }
         // an engine problem: look once per problem for Unsloth Studio's server (offered as a fix)
         if let i = Presenter.engineIssue(s) {
             if i.line != unslothCheckedFor {
@@ -805,6 +822,7 @@ final class AppModel: ObservableObject {
         let showing = panelShowing
         defer { panelWasShowing = showing }
         guard showing, !panelWasShowing, !preview else { return }
+        meshSyncedAt &+= 1
         Task { await self.tabOpened() }
     }
 
@@ -1399,12 +1417,17 @@ final class AppModel: ObservableObject {
         guard !preview else { return }
         let r = await toolkit.run(OwnBrowser.stateArgs, timeout: 30)
         let s = r.ok ? OwnBrowserState.decode(Data(r.out.utf8)) : nil
-        if s != ownBrowser { ownBrowser = (s?.enabled == true) ? s : nil }
+        // shown while the browser is on, and whenever something waits for an answer (One's asks come here too)
+        let keep = s?.enabled == true || !(s?.asks ?? []).isEmpty || !(s?.batches ?? []).isEmpty
+        if s != ownBrowser { ownBrowser = keep ? s : nil }
     }
 
     func answerOwnBrowser(_ id: String, _ choice: String) async {
         guard !preview else { return }
-        let r = await toolkit.run(OwnBrowser.answerArgs(id, choice), timeout: 30)
+        // a yes that reaches One carries the approval key (this app's Keychain item, if it has one), on stdin only
+        let app = KeyStore.get(OneLink.appAccount, service: KeyStore.oneService)
+        let input = OneLink.answerInput(app: app)
+        let r = await toolkit.run(OneLink.answerArgs(id, choice, withKey: input != nil), timeout: 30, input: input)
         ownBrowserNote = r.ok ? nil : "That answer didn't reach \(turtleName): \(r.message)"
         await readOwnBrowser()
     }

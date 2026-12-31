@@ -161,6 +161,8 @@ struct PanelView: View {
         .padding(16)
         .frame(width: 380)
         .modifier(AbandonConfirm(from: "panel"))
+        // 0.2.4-test.6: What happened in a task (a notification, a Results row)
+        .sheet(item: $m.story) { s in StoryView(s: s).environmentObject(m) }
         // whether the panel is on screen is asked of its window (review M9), not counted from appear/disappear
         .background(WindowReader { w in m.watchPanel(w) })
         .onAppear {
@@ -174,6 +176,7 @@ struct PanelView: View {
         case .now:
             taskBox
             current
+            ApprovedJobsCard()
             ForEach(m.state.map(Presenter.openDecisions) ?? []) { d in DecisionCard(d: d) }
             requests
             results
@@ -411,6 +414,11 @@ struct RequestRow: View {
                     }
                     EngineFixButtons(issue: EngineIssue(line: line ?? "", fix: r.fix ?? Presenter.engineIssue(m.state)?.fix,
                                                         kind: m.state?.engineProblem?.kind), compact: true)
+                } else if (r.state == "stopped" || (r.state == "waiting" && r.waitingOn == "approval")),
+                          let why = r.reason, !why.isEmpty {
+                    // you said no to its card / it waits for your answer: the plain why (owner 2026-12-28)
+                    Text(verbatim: why).font(.caption).foregroundColor(.secondary)
+                        .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                 } else if r.state == "done", let f = Presenter.wantedFolder(r.needsFolder) {
                     // it finished but was refused a folder: Allow, no Try Again (review M7)
                     FailureDetails(reason: nil, details: nil, log: nil, again: nil, needsFolder: f, finished: true)
@@ -560,7 +568,15 @@ struct ResultRow: View {
                 .padding(.top, 1)
             VStack(alignment: .leading, spacing: 2) {
                 Text(r.title ?? r.asked ?? "").font(.callout).lineLimit(2)
-                Text(meta).font(.caption).foregroundColor(.secondary)
+                HStack(spacing: 8) {
+                    Text(meta).font(.caption).foregroundColor(.secondary)
+                    if r.kind != "image" {         // 0.2.4-test.6: every task can say what happened in it
+                        Button(StoryWords.title) { m.showStory(r.turnId) }
+                            .font(.caption).buttonStyle(.link)
+                            .accessibilityLabel("\(StoryWords.title): \(r.title ?? "")")
+                            .uiProbe("story-" + r.turnId) { m.showStory(r.turnId) }
+                    }
+                }
                 if r.failed {
                     FailureDetails(reason: r.reason, details: r.details, log: r.log,
                                    again: r.kind == "image" ? r.asked : r.again,
@@ -1304,6 +1320,7 @@ struct SettingsView: View {
             .id("settings-safety")
             FoldersSection()
             CapabilitiesSection()
+            OneSection()
             AppsSection()
             MeshSection()
             ProjectsSection()

@@ -175,6 +175,28 @@ def one(root: Path, mid: str, it: dict, task: str | None) -> tuple:
         if q.get("waiting_on") == "continue" or q.get("continuations"):
             return "continue", "Continuing your task: " + w, w, full
         return "task", "Working on your task: " + w, w, full
+    if kind == "request" and q.get("kind") == "again" and q.get("resume_after_yes") and isinstance(ref, str):
+        # owner 0.2.4-test.2: the run after a yes showed "Working on: Do what the owner asks ..." (the member's
+        # charter) and then plain resting. Name the approved work, from Turtle's private resume records (the request
+        # file is task-writable)
+        w = ""
+        try:
+            if str(KIT / "core" / "browser_own") not in sys.path:
+                sys.path.insert(0, str(KIT / "core" / "browser_own"))
+            import own as _own
+            rs = (_own.state(root).get("resume") or {}).values()
+            name = Path(ref).name
+            ws = sorted((r for r in rs if isinstance(r, dict) and r.get("req") == name and r.get("member") == mid),
+                        key=lambda r: -float(r.get("at") or 0))
+            r0 = ws[0] if ws else {}
+            w = clean(re.sub(r"^do a batch job: ", "", str(r0.get("what") or "")), 90) \
+                if r0.get("kind") == "batch" else ("a change in One" if r0.get("kind") == "one" else "")
+            if INTERNAL.search(w):
+                w = ""
+        except Exception:      # noqa: BLE001 -- the plain line below
+            w = ""
+        line = "Carrying out what you approved" + (f": {w}" if w else "")
+        return "task", line, ("What you approved: " + w) if w else "What you approved"
     if kind == "owner":       # an owner wall (message or answer)
         if "answer" in text:
             return "answer", "Reading your answer" + about, "Your answer" + about

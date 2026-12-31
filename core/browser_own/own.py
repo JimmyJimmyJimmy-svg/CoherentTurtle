@@ -17,8 +17,8 @@ The broker holds every gate (harness, never prompt text; SW-11):
      batch job the person approved once for this task (0.2.2, owner 2026-12-27: "When you want to do a batch job ...
      you accept the whole batch job"): named sites (or any site), up to N actions; sending, posting, submitting,
      deleting, cancelling and other buttons then run without a per-click yes, each logged and counted; paying/buying,
-     passwords/security settings and file uploads still ask per click unless the approval names them; the batch ends
-     with the task and on Stop;
+     passwords/security settings and file uploads still ask per click unless the approval names them; the batch
+     belongs to the job (its later sessions continue it) and ends when its actions are used up, on Stop, or after 24 h;
   5. every call is written to the activity log; the first page read puts the member in safe mode (core/turtle/taint).
 Nothing here reads cookies, saved passwords or history: the extension has no permission for them.
 
@@ -133,6 +133,9 @@ MORE_WORDS = (r"\b(kaufen|bezahlen|zahlen|bestellen|senden|absenden|l(ö|oe)sche
               r"envoyer|supprimer|pagar|comprar|enviar|eliminar|borrar|confirm|confirmer|best(ä|ae)tigen|transfer|"
               r"withdraw|save|update|apply|continue|ok|yes|accept|agree|sign in|log ?in|sign out|log ?out|speichern|"
               r"enregistrer|guardar|salvar|aplicar|(ü|ue)bernehmen|weiter|valider|aceptar|akzeptieren|submit)\b")
+MORE_STRONG = (r"\b(kaufen|bezahlen|zahlen|bestellen|senden|absenden|l(ö|oe)schen|entfernen|payer|acheter|commander|"
+               r"envoyer|supprimer|pagar|comprar|enviar|eliminar|borrar|confirm|confirmer|best(ä|ae)tigen|transfer|"
+               r"withdraw|submit|sign out|log ?out)\b")     # the MORE_WORDS that act outside even in the person's task
 SAFE_CLICK = (r"(next|previous|prev|back|more|show more|see more|load more|read more|view|view all|details|open|"
               r"expand|collapse|close|menu|search|filter|sort|page \d+|›|»|‹|«|>|<|→|←|weiter|suivant|siguiente|"
               r"mehr|plus|más|zurück|précédent|anterior)")
@@ -346,17 +349,21 @@ def batch_class(why: str, words: str = "", page: str = "", visible: str | None =
     return "other"
 
 
-def batch_spec(body: dict) -> dict:
-    """A task's batch request, checked: what (plain words), sites (host names, or ["any"]), count, source, also."""
+def batch_spec(body: dict, one: dict | None = None) -> dict:
+    """A task's batch request, checked: what (plain words), sites (host names, or ["any"]), count, source, also.
+    one: the One part of the card (core/one/one.py one_spec, kinds from One itself; never from the task's body).
+    With a One part the browser part may be empty (no sites, count 0)."""
     what = " ".join(str(body.get("what") or "").split())[:300]
     if len(what) < 3:
         raise ValueError("say in plain words what the batch job does (--what)")
     raw = body.get("sites")
     raw = raw.split(",") if isinstance(raw, str) else raw
-    if not isinstance(raw, list) or not raw:
+    if one is not None and (raw is None or raw == "" or raw == []):
+        raw = []
+    elif not isinstance(raw, list) or not raw:
         raise ValueError("name the site(s) the batch works on (--sites a.com,b.com) or --sites any")
     sites = sorted({str(x).strip().lower().rstrip(".") for x in raw if str(x).strip()})
-    if sites != ["any"]:
+    if sites and sites != ["any"]:
         if "any" in sites or len(sites) > 10:
             raise ValueError("--sites: up to 10 site names, or any")
         for x in sites:
@@ -364,18 +371,23 @@ def batch_spec(body: dict) -> dict:
                     site_of("https://" + x + "/") != x:
                 raise ValueError(f"not a site name: {x[:60]}")
     try:
-        count = int(body.get("count"))
+        count = int(body.get("count") or 0) if one is not None else int(body.get("count"))
     except (TypeError, ValueError):
         raise ValueError(f"--count: how many actions, 1 to {BATCH_MAX}") from None
-    if not 1 <= count <= BATCH_MAX:
+    if not (1 if one is None else 0) <= count <= BATCH_MAX:
         raise ValueError(f"--count: how many actions, 1 to {BATCH_MAX}")
+    if one is not None and not sites and count:
+        raise ValueError("--browser-count needs --sites (the browser part of the card)")
     also = body.get("also") or []
     also = also.split(",") if isinstance(also, str) else also
     also = sorted({str(x).strip().lower() for x in also if str(x).strip()}) if isinstance(also, list) else []
     if any(x not in BATCH_EXTRA for x in also):
         raise ValueError("--also: payment, account, upload")
     source = " ".join(str(body.get("source") or "").split())[:200]
-    return {"what": what, "sites": sites, "count": count, "source": source, "also": also}
+    out = {"what": what, "sites": sites, "count": count, "source": source, "also": also}
+    if one is not None:
+        out["one"] = {"tools": list(one["tools"]), "kinds": dict(one["kinds"]), "count": int(one["count"])}
+    return out
 
 
 def batch_details(spec: dict) -> str:
@@ -384,6 +396,20 @@ def batch_details(spec: dict) -> str:
     named = {"payment": "paying or buying", "account": "passwords, codes, card numbers, security settings and signing out",
              "upload": "uploading files"}
     lines = []
+    one = spec.get("one") or {}
+    money = [t for t in one.get("tools") or [] if (one.get("kinds") or {}).get(t) == "money"]
+    if money:
+        lines.append("ALSO ALLOWED WITHOUT ASKING: money in One (" + ", ".join(money) + ").")
+    if one:
+        lines.append(f"In One: up to {one['count']} changes without asking each time, only with: " + ", ".join(
+            f"{t} ({one['kinds'].get(t)})" for t in one["tools"]) + ". Reading in One does not ask. Every change "
+            "is logged in Turtle and in One.")
+    if not spec["sites"]:
+        if spec.get("source"):
+            lines.append(f"Works from: {spec['source']}.")
+        lines.append("It lasts until the changes are used up, you press Stop, or 24 hours pass; later sessions of "
+                     "this same job continue it.")
+        return " ".join(lines)
     if spec["also"]:
         lines.append("ALSO ALLOWED WITHOUT ASKING: " + ", ".join(named[x] for x in spec["also"]) + ".")
     left = [named[x] for x in BATCH_EXTRA if x not in spec["also"]]
@@ -405,7 +431,7 @@ def batch_details(spec: dict) -> str:
 
 
 def batch_covers(root: Path, turn: str, site: str, why: str, words: str, page: str = "",
-                 visible: str | None = None, plain: str | None = None) -> tuple[bool, str]:
+                 visible: str | None = None, plain: str | None = None, tainted: bool = False) -> tuple[bool, str]:
     """(covered, note). Covered steps on a counted kind use one of the batch's actions (persisted under the lock)."""
     key = bkey(root, turn)
     if not key:
@@ -427,6 +453,9 @@ def batch_covers(root: Path, turn: str, site: str, why: str, words: str, page: s
             return False, ""
         if cls in BATCH_EXTRA and cls not in b.get("also", []):
             return False, ""
+        if cls in BATCH_COUNTED and b.get("by_request") and (tainted or cls not in (b.get("allow") or [])):
+            return False, ""                       # approved by the person's words: only what those words asked for,
+                                                   # and nothing counted once the session read pages that could steer it
         if cls in BATCH_COUNTED:
             if int(b.get("used", 0)) >= int(b["count"]):
                 return False, f" (the approved batch of {b['count']} is used up)"
@@ -434,6 +463,443 @@ def batch_covers(root: Path, turn: str, site: str, why: str, words: str, page: s
             _wj(_sd(root) / STATE, d)
             return True, f"batch {cls} {b['used']}/{b['count']}"
         return True, f"batch {cls}"
+
+
+# ------------------------------------------------------------------ the person's own request is the approval
+# Owner 2026-12-28: "Approvals should only be requested when the user hasn't explicitly given instructions to do that
+# thing. Further, when approval is granted, turtle's session needs to resume to action the approval."
+# The harness (never a task) reads the person's own words: only requests from the person's private queue (Turtle's
+# window, their loops), which a turn cannot write. A card or a One change of a KIND those words ask for is approved
+# without a second ask; anything else (the model chose it, or money / deleting / sending the person did not ask for)
+# still asks. English verbs only: other languages ask as before (fail closed).
+REQUEST_TTL = 24 * 3600            # a request's grant: at most as long as a card (BATCH_TTL), or until the next request
+REQUEST_MAX = 200                  # changes one request covers in all (One + browser); more is shown on a card
+SENDS_MAX = 50                     # sends one request covers without a card
+DELETES_MAX = 50                   # deletions / cancellations one request covers
+PAYMENTS_MAX = 1                   # payments: one at a time
+KIND_MAX = {"write": REQUEST_MAX, "send": SENDS_MAX, "delete": DELETES_MAX, "money": PAYMENTS_MAX}
+AUTO_CALLS = 50                    # changes per One tool card the request makes when the session asks for no card
+_OBJ = r"(them|him|her|it|this|these|those|everyone|everybody|all|each|every|the|my|our|their|people|leads?|contacts?)"
+# verbs only counted at the start of a clause or before an object (they are nouns in "draft an intro email")
+_SEND_NOUNISH = r"(e-?mail|message|text|post|ping|contact|dm)"
+REQUEST_VERBS = {
+    "write": r"(add|create|import|set ?up|make|log|save|record|update|edit|change|put|enter|fill|"
+             r"tag|assign|move|rename|schedule|draft|write|note|store|organi[sz]e|merge|mark|"
+             r"track|register|insert|copy|copie|attach|label|load|sync|fix|correct|prepare|build|"
+             r"upload|enrich|clean ?up|dedupe|de-?duplicate)",
+    "send": r"(send|reply|replie|respond|publish|invite|share|forward|notify|notifie|submit|tweet|"
+            r"reach(es|ed|ing)? out|follow(s|ed|ing)? up|" + _SEND_NOUNISH + r"(s|ed|ing)? " + _OBJ + r")",
+    "delete": r"(delete|remove|cancel|cancell|unsubscribe|archive|erase|purge|trash|discard|deactivate|get rid of)",
+    "money": r"(pay|buy|purchase|refund|charge|transfer|check ?out|subscribe|donate|renew)",
+}
+_SUFFIX = r"(s|es|ed|d|ing)?"     # refusals ("hold off on sending"); instructions use the base form (_BASE)
+_BASE = r"(s|es)?"
+_NEG = r"\b(don'?t|do not|never|without|not|no need to|avoid|hold off( on)?|wait (for me )?(before|until)|before)\b"
+# a clause that only asks Turtle to look, tell, remind or answer: its verbs are not instructions to change anything
+_REPORT_START = (r"(who|what|when|where|why|how|which|whom|whose|should|shall|do|does|did|is|are|was|were|have|has|had|"
+                 r"remind|tell|show|check|find|look|see|list|summari[sz]e|research|search|explain|count|read|review|"
+                 r"compare|analy[sz]e|let me know|i|i'?ll|i'?m|we|we'?ll|my|our|they|he|she|it|this|that|there)\b")
+_POLITE = (r"^(please|pls|kindly|now|also|then|and|ok|okay|so|next|finally|go ahead and|can you|could you|would you|"
+           r"will you|i (want|need|would like|'d like) (you )?to|we (want|need|would like|'d like) (you )?to)\s+")
+# the person keeps an action for themselves or wants to see it first: those kinds always ask (fail closed)
+_HEDGE = (r"\b(myself|ourselves|show me (it |them )?first|check with me|ask me (first|before)|let me (see|review|check)|"
+          r"can wait|may want|might want|until i (approve|say|confirm|check|review)|after (i|my) review|"
+          r"after review|later on|not yet|once i (approve|confirm|say))\b")
+_NOT_MONEY = r"\b(pay (close )?attention|pay heed|charge ahead|in charge|free of charge|charged? up)\b"
+_TO_PERSON = r"^(\w+ ){0,1}(me|us)\b|\bwith (me|us)\b|\bto (me|us)\b"
+
+
+def _norm_words(text: str) -> str:
+    t = str(text or "").replace("’", "'").replace("‘", "'").replace("“", '"').replace("”", '"')
+    t = re.sub(r'"[^"\n]{25,}"', " ", t)                    # quoted text (a pasted email) gives no instructions
+    t = re.sub(r"\b(says|said|wrote|writes|reads|asks|asked|replied)\s*:[^\n]*", " ", t, flags=re.I)
+    t = "\n".join(x for x in t.splitlines() if not x.lstrip().startswith(">"))
+    return " ".join(t.lower().split())
+
+
+def _clauses(t: str) -> list[str]:
+    out = []
+    for c in re.split(r"[.;!\n]+|\?|,? (?:and then|then|and|but|after that|also) ", t):
+        c = c.strip(" ,:-")
+        if not c:
+            continue
+        while True:
+            c2 = re.sub(_POLITE, "", c)
+            if c2 == c:
+                break
+            c = c2
+        out.append(c)
+    return out
+
+
+def _questions(text: str) -> set[str]:
+    """Clauses the person asked as a question ('Should I add ...?'); a 'can you ...?' is still a request."""
+    qs = set()
+    for q in re.findall(r"[^.;!?\n]*\?", _norm_words(text)):
+        q = q.strip(" ,")
+        if q and not re.match(r"(please |pls )?(can|could|would|will) you\b", q):
+            qs.add(q)
+    return qs
+
+
+def _negated(t: str) -> set[str]:
+    """Kinds the person refuses: the FIRST action verb within a few words after a refusal ('don't send anything, add
+    contacts' refuses sending, not adding; 'do not, under any circumstances, send' refuses sending)."""
+    out = set()
+    for m in re.finditer(_NEG, t):
+        for tok in re.findall(r"[a-z'-]+", t[m.end():])[:6]:
+            k = next((k for k, v in REQUEST_VERBS.items() if re.fullmatch(v + _SUFFIX, tok)), None)
+            if k is None and re.fullmatch(_SEND_NOUNISH + _SUFFIX, tok):
+                k = "send"
+            if k:
+                out.add(k)
+                break
+    return out
+
+
+def request_kinds(text: str) -> list[str]:
+    """The change kinds the person's own words tell Turtle to do (write | send | delete | money). Only clauses that are
+    instructions count (not questions, reminders, 'tell me who ...', 'I'll send them myself'); a kind the words refuse
+    anywhere ("don't send anything", "no emails", "send nothing", "hold off on sending") is never granted; reading
+    never needs a grant. Unsure = not granted (the person is asked, as before)."""
+    t = _norm_words(text)
+    qs = _questions(text)
+    refused = _negated(t)
+    out = []
+    for kind, verbs in REQUEST_VERBS.items():
+        hit = False
+        vb = r"\b" + verbs + _BASE + r"\b"
+        for c in _clauses(t):
+            if any(c and c in q for q in qs) or re.match(_REPORT_START, c):
+                continue
+            if kind == "money":
+                c = re.sub(_NOT_MONEY, " ", c)
+            m = re.search(vb, c) or (re.match(_SEND_NOUNISH + r"\b", c) if kind == "send" else None)
+            if m and kind == "send" and re.search(_TO_PERSON, c[m.end():].strip()):
+                continue                     # "text me when done", "share it with me": a report to the person
+            if m:
+                hit = True
+                break
+        if not hit:
+            continue
+        if kind in refused:
+            continue
+        nouns = r"|" + _SEND_NOUNISH if kind == "send" else ""
+        if re.search(r"\b(" + verbs + nouns + r")" + _SUFFIX + r"( \w+){0,2}( (to|on|with))? (nothing|none|no one|nobody)\b", t):
+            continue
+        if kind != "write" and re.search(_HEDGE, t):
+            continue
+        if kind == "send" and re.search(r"\b(no|nothing|zero) (e-?mails?|messages?|sends?|sending|posts?)\b|"
+                                        r"\bnothing (gets |is |should be |will be )?sent\b|\bdrafts? only\b|"
+                                        r"\bonly drafts?\b|\bdon'?t (actually )?send\b", t):
+            continue
+        if kind == "delete" and re.search(r"\b(nothing|don'?t) (gets |is )?(deleted|removed)\b", t):
+            continue
+        if kind == "money" and re.search(r"\b(no|don'?t|without) (spend|spending|money|payments?|charges?)\b", t):
+            continue
+        out.append(kind)
+    return out
+
+
+def set_grant(root: Path, member: str, words: str, turn: str, mixed: bool = False) -> dict | None:
+    """The turtle loop, when a turn starts with the person's own request(s) for this member: their words become the
+    grant of THAT turn (and of the continuations / resumes the loop itself queues for it: carry_grant). The newest
+    request replaces the older one: the person's latest instruction governs. mixed: the turn also serves walls or
+    requests a task could have written (their text could steer it): the request then covers only adding/changing."""
+    words = " ".join(str(words or "").split())[:4000]
+    if not words or not member:
+        return None
+    refused = sorted(_negated(_norm_words(words)))
+    g = {"words": words, "kinds": request_kinds(words), "refused": refused,
+         "refused_at": {k: time.time() for k in refused}, "at": time.time(), "turn": turn, "carry": {},
+         "left": REQUEST_MAX, "left_by": dict(KIND_MAX), "cards": {}, "mixed": bool(mixed),
+         "id": hashlib.sha256(f"{member}\0{words}\0{time.time()}".encode()).hexdigest()[:16]}
+    with state_lock(root):
+        d = state(root)
+        d.setdefault("grants", {})[member] = g
+        _wj(_sd(root) / STATE, d)
+    return g
+
+
+FILE_LINE = re.compile(r"^File: \S", re.M)
+
+
+def refused_after(g: dict | None, kinds: set, at: float) -> bool:
+    """The person's words refused one of these kinds after `at` (an approval given before then is not carried on).
+    Unknown kinds (a browser step, a site): any refusal after `at` counts."""
+    ra = (g or {}).get("refused_at") if isinstance((g or {}).get("refused_at"), dict) else {}
+    if kinds:
+        return any(float(ra.get(k, 0)) > at for k in kinds)
+    return any(float(v) > at for v in ra.values())
+
+
+def job_kinds(b: dict) -> set:
+    return _card_kinds(b, {"send", "delete"})
+
+
+def job_usable(b: dict, g: dict | None, mixed: bool) -> bool:
+    """An approved job may go on with a later session: never one the person's newer words refuse, and in a session
+    that also serves task-written input never one their request approved (only one they approved on a card)."""
+    if mixed and b.get("by_request"):
+        return False
+    if b.get("one_job"):       # a One job's approval belongs to the turns serving that job only (one_jobs.turn_start)
+        return False
+    return not refused_after(g, job_kinds(b), float(b.get("at") or 0))
+
+
+def note_turn_reqs(root: Path, turn: str, names: list, mixed: bool) -> None:
+    """(the loop, at a turn's start) The person's requests this session serves (a "continue" also the requests it
+    continues): a yes to one of its cards may answer another open card only for the same requests."""
+    with state_lock(root):
+        d = state(root)
+        tr = d.get("turn_reqs") if isinstance(d.get("turn_reqs"), dict) else {}
+        tr[turn] = {"reqs": sorted({str(n) for n in names})[:20], "mixed": bool(mixed)}
+        d["turn_reqs"] = dict(list(tr.items())[-60:])
+        _wj(_sd(root) / STATE, d)
+
+
+def _same_work(d: dict, t1: str, t2: str) -> bool:
+    tr = d.get("turn_reqs") if isinstance(d.get("turn_reqs"), dict) else {}
+    e1, e2 = tr.get(t1) or {}, tr.get(t2) or {}
+    return t1 == t2 or (not e2.get("mixed") and bool(set(e1.get("reqs") or []) & set(e2.get("reqs") or [])))
+
+
+def follow_grant(root: Path, member: str, words: str, turn: str, mixed: bool = False,
+                 go_on: bool = False) -> dict | None:
+    """The person's words for this turn. Words that ask for changes govern (set_grant: the newest instruction). The
+    earlier grant goes on with this session (within its lifetime, never renewed, with its counters, minus what these
+    words refuse; mixed inputs narrow it as in set_grant) only for: "continue"-type words (go_on, the loop's
+    continue_ref), the same request run again (its words hold the earlier words), or a follow-up that only brings a file
+    ("This is the csv with the leads" + File:; owner 2026-12-28 log). Any other message (a question, another topic)
+    gets its own grant, usually none (check 2 B1: a question kept 'send' for 24 h)."""
+    w = " ".join(str(words or "").split())[:4000]
+    kinds = request_kinds(w)
+    follow = go_on or bool(FILE_LINE.search(str(words or ""))) and not kinds and not _questions(str(words or ""))
+    with state_lock(root):
+        d = state(root)
+        g = (d.get("grants") or {}).get(member)
+        if isinstance(g, dict) and time.time() - float(g.get("at") or 0) <= REQUEST_TTL and w and \
+                (follow and not kinds or (g.get("words") and str(g["words"]) in w and
+                                          set(kinds) <= set(g.get("kinds") or []))):
+            refused = _negated(_norm_words(w))
+            g["kinds"] = [k for k in (g.get("kinds") or []) if k not in refused]
+            g["refused"] = sorted(set(g.get("refused") or []) | refused)
+            ra = g.get("refused_at") if isinstance(g.get("refused_at"), dict) else {}
+            for k in refused:                     # when each refusal came (a job approved before it is not revived)
+                ra[k] = time.time()
+            g["refused_at"] = ra
+            g["turn"], g["mixed"] = turn, bool(g.get("mixed")) or bool(mixed)
+            _wj(_sd(root) / STATE, d)
+            return g
+    return set_grant(root, member, words, turn, mixed)
+
+
+def carry_grant(root: Path, member: str, from_turn: str, request_name: str, sha: str) -> None:
+    """The loop queued this member's next session for the same work (a continuation, a resume after a yes) and wrote
+    that request itself: the session serving exactly that file (name AND content hash) holds the same grant, once."""
+    with state_lock(root):
+        d = state(root)
+        g = (d.get("grants") or {}).get(member)
+        if isinstance(g, dict) and g.get("turn") == from_turn and request_name and sha:
+            c = g.get("carry") if isinstance(g.get("carry"), dict) else {}
+            c[request_name] = sha
+            g["carry"] = dict(list(c.items())[-20:])
+            _wj(_sd(root) / STATE, d)
+
+
+def activate_grant(root: Path, member: str, turn: str, ref_shas: dict, others: bool, recovers: str = "") -> None:
+    """A turn starts without the person's words: it holds the member's grant only when it serves a request the loop
+    carried the grant to (same name and content; used up then), or it recovers the grant's own session (recovers =
+    that session's turn id, read by the loop from its private stats). If the turn also serves walls, loops or requests a
+    task could have written (others / requests not carried), the grant covers only adding/changing. Any other turn of the member: no grant."""
+    with state_lock(root):
+        d = state(root)
+        g = (d.get("grants") or {}).get(member)
+        if not isinstance(g, dict):
+            return
+        c = g.get("carry") if isinstance(g.get("carry"), dict) else {}
+        hit = [n for n, h in (ref_shas or {}).items() if h and c.get(n) == h]
+        if hit or (recovers and g.get("turn") == recovers):
+            for n in hit:
+                c.pop(n, None)
+            g["carry"], g["turn"] = c, turn
+            g["mixed"] = bool(g.get("mixed")) or bool(others) or bool(set(ref_shas or {}) - set(hit))
+            _wj(_sd(root) / STATE, d)
+
+
+def drop_grant(root: Path, member: str) -> None:
+    with state_lock(root):
+        d = state(root)
+        if (d.get("grants") or {}).pop(member, None) is not None:
+            _wj(_sd(root) / STATE, d)
+
+
+def grant_for(root: Path, member: str, turn: str) -> dict | None:
+    g = (state(root).get("grants") or {}).get(member)
+    if not isinstance(g, dict) or g.get("turn") != turn or time.time() - float(g.get("at") or 0) > REQUEST_TTL:
+        return None
+    return g
+
+
+def kinds_now(g: dict, tainted: bool) -> set[str]:
+    """In safe mode (the session read pages that could steer it) the request still covers adding and changing records,
+    never sending, deleting or paying: the recipients / targets could be the page's, not the person's."""
+    k = set(g.get("kinds") or [])
+    return k & {"write"} if tainted or g.get("mixed") else k
+
+
+def _card_kinds(spec: dict, kinds: set) -> set:
+    """The request kinds a card spends: its One tools' kinds, and sending/deleting for counted browser actions."""
+    one = spec.get("one") or {}
+    k = {x for x in (one.get("kinds") or {}).values() if x != "read"}
+    if spec.get("sites") and int(spec.get("count") or 0) > 0:
+        k |= kinds & {"send", "delete"}
+    if "payment" in (spec.get("also") or []):
+        k.add("money")
+    return k
+
+
+_SITE_ALIAS = {"gmail": ("mail.google.com",), "outlook": ("outlook.live.com", "outlook.office.com"),
+               "hotmail": ("outlook.live.com",), "linkedin": ("linkedin.com", "www.linkedin.com"),
+               "twitter": ("x.com", "twitter.com")}
+
+
+def site_in_words(site: str, words: str) -> bool:
+    """The person named this exact site: its full host (or a fixed well-known name for it) is in their words."""
+    t = _norm_words(words)
+    if re.search(r"(^|[^a-z0-9.-])" + re.escape(site) + r"($|[^a-z0-9-])", t):
+        return True
+    return any(site in hosts and re.search(r"\b" + name + r"\b", t) for name, hosts in _SITE_ALIAS.items())
+
+
+BROWSER_CLASSES = {"send": ("send",), "delete": ("delete", "cancel"), "money": ("payment",)}
+
+
+def request_covers(g: dict | None, spec: dict, tainted: bool = False) -> tuple[bool, str]:
+    """(covered, why not). The card asks for nothing the person's words did not ask for."""
+    if not g:
+        return False, "no request from the person for this session"
+    kinds = kinds_now(g, tainted)
+    one = spec.get("one") or {}
+    need = {k for k in (one.get("kinds") or {}).values() if k != "read"}
+    if spec.get("sites"):
+        if tainted:
+            return False, "a session that read pages asks before it uses sites"
+        if "account" in (spec.get("also") or []):
+            return False, "passwords and security settings always ask"
+        if "upload" in (spec.get("also") or []):
+            return False, "uploads always ask"
+        if "payment" in (spec.get("also") or []) and "money" not in kinds:
+            return False, "the request did not ask to pay or buy"
+        if int(spec.get("count") or 0) > 0 and not kinds & {"send", "delete"}:
+            return False, "the request did not ask to send, post, delete or cancel"
+        if spec["sites"] != ["any"] and not all(site_in_words(x, g.get("words") or "") for x in spec["sites"]):
+            return False, "the request did not name " + ", ".join(
+                x for x in spec["sites"] if not site_in_words(x, g.get("words") or ""))
+    missing = sorted(need - kinds)
+    if missing:
+        return False, "the request did not ask to " + ", ".join(
+            {"write": "change", "send": "send", "delete": "delete", "money": "pay"}[m] for m in missing)
+    total = int(one.get("count") or 0) + int(spec.get("count") or 0)
+    if total > int(g.get("left", REQUEST_MAX)):
+        return False, f"more changes than the request covers ({total}; up to {int(g.get('left', 0))} left)"
+    for k in _card_kinds(spec, kinds):
+        left = int((g.get("left_by") or {}).get(k, 0))
+        if total > left:
+            return False, f"more {k} actions than the request covers without asking ({total}; up to {left})"
+    return True, ""
+
+
+def auto_approve(root: Path, member: str, turn: str, spec: dict, key: str, g: dict, register=None,
+                 attach: bool = True, tainted: bool = False) -> dict:
+    """The person's request covers this card: approve it as their yes would (same job key, registered in One first),
+    counted against the request's budget (refunded if One does not take it). A used-up job is never renewed by the
+    request (a new card asks); two identical requests at once: the second asks."""
+    kinds = kinds_now(g, tainted)
+    total = int((spec.get("one") or {}).get("count") or 0) + int(spec.get("count") or 0)
+    spend = _card_kinds(spec, kinds)
+    with state_lock(root):
+        d = state(root)
+        old = d["batches"].get(key)
+        if isinstance(old, dict) and batch_alive(root, old):
+            raise PermissionError("this job's approved changes are used up")
+        g2 = (d.get("grants") or {}).get(member)
+        lb = (g2 or {}).get("left_by") or {}
+        if not isinstance(g2, dict) or g2.get("id") != g.get("id") or total > int(g2.get("left", 0)) or \
+                any(total > int(lb.get(k, 0)) for k in spend):
+            raise PermissionError("more changes than the request covers")
+        g2["left"] = int(g2.get("left", 0)) - total
+        for k in spend:
+            lb[k] = int(lb.get(k, 0)) - total
+        g2["left_by"] = lb
+        d["batches"][key] = {**spec, "used": int(spec.get("count") or 0), "one_used": total, "at": time.time(),
+                             "member": member, "pending": True}          # taken: a parallel identical request asks
+        _wj(_sd(root) / STATE, d)
+    try:
+        if spec.get("one"):
+            if register is None:
+                raise PermissionError("One's approval key from Turtle's window is not here")
+            register(spec["one"]["tools"], spec["one"]["count"], "as you asked: " + (g.get("words") or "")[:200], key)
+    except Exception as e:      # noqa: BLE001 -- One did not take it: refund, and the person is asked as before
+        with state_lock(root):
+            d = state(root)
+            g2 = (d.get("grants") or {}).get(member)
+            if isinstance(g2, dict) and g2.get("id") == g.get("id"):
+                g2["left"] = int(g2.get("left", 0)) + total
+                for k in spend:
+                    g2.setdefault("left_by", {})[k] = int(g2["left_by"].get(k, 0)) + total
+            if (d["batches"].get(key) or {}).get("pending"):
+                d["batches"].pop(key, None)
+            _wj(_sd(root) / STATE, d)
+        raise PermissionError(str(e) if isinstance(e, PermissionError) else
+                              f"One did not take the approval ({type(e).__name__})") from None
+    with state_lock(root):
+        d = state(root)
+        b = {**spec, "used": 0, "at": time.time(), "member": member, "by_request": g.get("id"),
+             "asked": (g.get("words") or "")[:300],
+             "allow": sorted({c for k in kinds for c in BROWSER_CLASSES.get(k, ())})}
+        if spec.get("one"):
+            b["one_used"] = 0
+        d["batches"][key] = b
+        if attach:
+            d["batch_active"][turn] = key
+        _wj(_sd(root) / STATE, d)
+    log(root, member=member, site=",".join(spec.get("sites") or []) or "One",
+        action="batch approved by your request: " + spec["what"][:150], result="no second ask")
+    return {"approved": True, "by_request": True, **{k: b.get(k) for k in ("what", "sites", "count", "used", "source",
+                                                                          "also", "one", "one_used") if k in b}}
+
+
+# ------------------------------------------------------------------ resume after the person's yes
+def note_resume(d: dict, a: dict, ask_id: str, key: str = "") -> None:
+    """(under the state lock) the person said yes: the session that asked carries it out without another message."""
+    r = {"member": a.get("member"), "turn": a.get("turn"), "kind": a.get("kind"), "what": str(a.get("what") or "")[:300],
+         "at": time.time(), "state": "new",
+         "turns": [a.get("turn")] + [t for t in (a.get("also_turns") or []) if isinstance(t, str)][-10:]}
+    if key:
+        r["key"] = key
+        b = d["batches"].get(key) or {}
+        r["used_at_yes"] = [int(b.get("used", 0)), int(b.get("one_used", 0))]
+    if a.get("kind") == "one":
+        r["call"] = (a.get("step") or {}).get("one") or {}
+    if a.get("kind") in ("risky", "site"):
+        r["step"], r["url"], r["site"] = a.get("step"), a.get("url"), a.get("site")
+    d.setdefault("resume", {})[ask_id] = r
+
+
+def resume_used(root: Path, turn: str, ask_kind: str = "", call: dict | None = None) -> None:
+    """The asking session itself carried out what was approved (it was still running): no resume session for it."""
+    with state_lock(root):
+        d = state(root)
+        hit = False
+        for r in (d.get("resume") or {}).values():
+            if turn in (r.get("turns") or [r.get("turn")]) and r.get("state") == "new" and \
+                    (not ask_kind or r.get("kind") == ask_kind) and \
+                    (call is None or json.dumps(r.get("call") or {}, sort_keys=True) == json.dumps(call, sort_keys=True)):
+                r["state"] = "done_in_turn"
+                hit = True
+        if hit:
+            _wj(_sd(root) / STATE, d)
 
 
 # ------------------------------------------------------------------ private state
@@ -515,9 +981,34 @@ def spec_key(member: str, spec: dict) -> str:
     """An approval belongs to the approved JOB (this helper + exactly this description, sites, count, file, extras),
     not to one session: a later session of the same job asks with the same words and continues it, sharing the count.
     Nothing a session can write elsewhere links it to another job (final check B1: request files are writable)."""
-    raw = json.dumps({"member": member, **{k: spec.get(k) for k in ("what", "sites", "count", "source", "also")}},
-                     sort_keys=True)
+    raw = json.dumps({"member": member, **{k: spec.get(k) for k in ("what", "sites", "count", "source", "also")},
+                      **({"one": spec["one"]} if spec.get("one") else {})}, sort_keys=True)
     return "job:" + hashlib.sha256(raw.encode()).hexdigest()[:24]
+
+
+def job_covers(b: dict, spec: dict) -> bool:
+    """An approved job covers a new ask when the ask needs nothing the person did not approve: the same or fewer One
+    tools (same kinds), the same or fewer sites and extras, the same source file (or none named), no more actions or
+    changes than approved. Its words may differ (owner 0.2.4-test.1 log: "Approved, go" re-asked the approved import in other words, got a second card,
+    and ended; the uses left are still counted against the approved job)."""
+    one, bone = spec.get("one") or {}, b.get("one") if isinstance(b.get("one"), dict) else {}
+    if one:
+        kinds, bkinds = one.get("kinds") or {}, bone.get("kinds") or {}
+        if not bone or any(t not in (bone.get("tools") or []) or kinds.get(t) != bkinds.get(t)
+                           for t in one.get("tools") or []):
+            return False
+        if int(bone.get("count", 0)) - int(b.get("one_used", 0)) < 1 or int(one.get("count", 0)) > int(bone.get("count", 0)):
+            return False                      # never more changes than the person approved (uses stay counted)
+    sites, bsites = spec.get("sites") or [], b.get("sites") or []
+    if sites and bsites != ["any"] and ("any" in sites or not set(sites) <= set(bsites)):
+        return False                          # (an "any" job still asks once per new site: gate_site)
+    if int(spec.get("count") or 0) and (int(b.get("used", 0)) >= int(b.get("count", 0))
+                                        or int(spec.get("count") or 0) > int(b.get("count", 0))):
+        return False
+    if not set(spec.get("also") or []) <= set(b.get("also") or []):
+        return False
+    src, bsrc = str(spec.get("source") or "").strip(), str(b.get("source") or "").strip()
+    return not src or src == bsrc or ("/" not in src and bool(bsrc) and Path(bsrc).name == src)
 
 
 def bkey(root: Path, turn: str) -> str:
@@ -525,9 +1016,105 @@ def bkey(root: Path, turn: str) -> str:
     return str(state(root).get("batch_active", {}).get(turn) or "")
 
 
+def has_room(b: dict) -> bool:
+    """Actions left in the browser part, or changes left in the One part (core/one)."""
+    one = b.get("one") if isinstance(b.get("one"), dict) else None
+    return int(b.get("used", 0)) < int(b.get("count", 0)) or bool(
+        one and int(b.get("one_used", 0)) < int(one.get("count", 0)))
+
+
 def batch_alive(root: Path, b: dict) -> bool:
-    """An approved job lasts at most 24 hours (and until Stop, or until its count is used)."""
-    return isinstance(b, dict) and time.time() - float(b.get("at") or 0) <= BATCH_TTL
+    """An approved job lasts at most 24 hours (and until Stop, or until its count is used, or until the person
+    approved the same job again: superseded_by)."""
+    return isinstance(b, dict) and time.time() - float(b.get("at") or 0) <= BATCH_TTL and not b.get("superseded_by")
+
+
+def same_job(b: dict, member: str, spec: dict) -> bool:
+    """The same job by its file: the same member working from the same named source file (owner 0.2.4-test.2: the
+    import of one leads file was approved twice and its first approval later showed as a queued '0 of 206' line)."""
+    src = str(spec.get("source") or "").strip()
+    return bool(src) and b.get("member") == member and str(b.get("source") or "").strip() == src
+
+
+def persons_turn(root: Path, d: dict, turn: str) -> bool:
+    """Did this session serve only the person's own requests? Proof from the loop's private records, never from what a
+    task can write: its turn_reqs record (non-empty, not mixed), else its row in the loop's turn ledger (every ref is
+    one of the person's requests). No record = no (independent check 2f84772 B1/M1: a wall-only turn has none, and
+    turn_reqs keeps only the newest 60)."""
+    tr = (d.get("turn_reqs") or {}).get(turn) if isinstance(d.get("turn_reqs"), dict) else None
+    if isinstance(tr, dict):
+        return bool(tr.get("reqs")) and not tr.get("mixed")
+    try:
+        with (_sd(root) / "turns.jsonl").open("rb") as f:
+            f.seek(0, 2)
+            f.seek(max(0, f.tell() - 4_000_000))
+            tail = f.read().decode("utf-8", "replace").splitlines()
+    except OSError:
+        return False
+    for line in reversed(tail):
+        if f'"{turn}"' not in line:
+            continue
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if row.get("turn_id") == turn:
+            if row.get("migrated"):
+                return False                  # copied once from the task-writable logs/turns.jsonl: not proof
+            refs = row.get("refs") or []
+            return bool(refs) and all(isinstance(r, str) and r.startswith("owner-requests/") and ".." not in r
+                                      for r in refs)
+    return False
+
+
+def covering_job(root: Path, d: dict, member: str, spec: dict, g: dict | None = None, mixed: bool = False) -> str:
+    """(under the state lock) The key of the person's newest live approval of this same job when it covers this ask
+    (job_covers: nothing more than approved, uses counted) and the person's newer words do not refuse it; else ''.
+    Only the newest approval of a file counts: once it is used up, an older one never revives."""
+    same = [(k, b) for k, b in (d.get("batches") or {}).items()
+            if isinstance(b, dict) and batch_alive(root, b) and same_job(b, member, spec)]
+    if not same:
+        return ""
+    k, b = max(same, key=lambda kb: float(kb[1].get("at") or 0))
+    one, bone = spec.get("one") or {}, b.get("one") if isinstance(b.get("one"), dict) else {}
+    room_ok = (not one or int(bone.get("count", 0)) - int(b.get("one_used", 0)) >= int(one.get("count", 0))) and \
+        int(b.get("count", 0)) - int(b.get("used", 0)) >= int(spec.get("count") or 0)    # never a silent shortfall
+    return k if room_ok and has_room(b) and job_covers(b, spec) and job_usable(b, g, mixed) else ""
+
+
+def resolve_covered(root: Path) -> list[str]:
+    """(the loop, every step) A card still open for a job the person already approved and that approval still covers
+    (asked by an older version, or before the approval was attached) is answered by that approval: no second yes
+    (owner 0.2.4-test.2: "on start of the new version, Turtle prompted me for the approval once more"). The asking
+    work goes on with the approved job as after any yes. Returns the card ids answered."""
+    done = []
+    with state_lock(root):
+        d = state(root)
+        now = time.time()
+        for aid, a in (d.get("asks") or {}).items():
+            if not isinstance(a, dict) or a.get("kind") != "batch" or a.get("answer") or \
+                    now - float(a.get("ts") or 0) >= ask_ttl(a):
+                continue
+            spec = (a.get("step") or {}).get("batch") or {}
+            member = str(a.get("member") or "")
+            if not persons_turn(root, d, str(a.get("turn") or "")):
+                continue                   # not provably a session of the person's own requests: the person answers
+            g = (d.get("grants") or {}).get(member)
+            key = covering_job(root, d, member, spec, g if isinstance(g, dict) else None)
+            if not key:
+                continue
+            a["answer"] = "yes (same job)"
+            note_resume(d, a, aid, key)
+            for t in [a.get("turn")] + [x for x in (a.get("also_turns") or []) if isinstance(x, str)]:
+                if isinstance(t, str) and turn_alive(root, t):
+                    d["batch_active"][t] = key
+            done.append((aid, str(a.get("site") or "")))
+        if done:
+            _wj(_sd(root) / STATE, d)
+    for aid, site in done:
+        log(root, member="you", site=site, action="card already approved",
+            result=f"answered by your earlier yes to the same job ({aid})")
+    return [x[0] for x in done]
 
 
 def revoke_turn(root: Path, turn: str) -> None:
@@ -556,6 +1143,11 @@ class Paused(Exception):
         self.why, self.ask_id = why, ask_id
 
 
+def ask_ttl(a: dict) -> float:
+    """A card or a One change waits for the person as long as a card lasts (resume on yes); a click ask 15 min."""
+    return BATCH_TTL if a.get("kind") in ("batch", "one") else ASK_TTL
+
+
 def _ask(root: Path, kind: str, site: str, member: str, turn: str, url: str, step=None, why: str = "",
          fingerprint: str = "", what: str = "", typed: str = "") -> str:
     with state_lock(root):
@@ -565,15 +1157,24 @@ def _ask(root: Path, kind: str, site: str, member: str, turn: str, url: str, ste
 def _ask_locked(root, kind, site, member, turn, url, step, why, fingerprint, what, typed) -> str:
     d = state(root)
     now = time.time()
-    d["asks"] = {k: v for k, v in d["asks"].items() if now - v.get("ts", 0) < ASK_TTL or v.get("answer")}
+    d["asks"] = {k: v for k, v in d["asks"].items() if now - v.get("ts", 0) < ask_ttl(v) or v.get("answer")}
     for k, v in d["asks"].items():            # the same open question is asked once
         if (v.get("kind"), v.get("site"), v.get("turn"), json.dumps(v.get("step"), sort_keys=True)) == \
                 (kind, site, turn, json.dumps(step, sort_keys=True)) and not v.get("answer"):
             return k
+    if kind in ("batch", "one"):              # a later session of the same member asks the same open card: one card
+        for k, v in d["asks"].items():        # (owner 2026-12-28: "continue" must not stack a second approval)
+            if (v.get("kind"), v.get("site"), v.get("member"), json.dumps(v.get("step"), sort_keys=True)) == \
+                    (kind, site, member, json.dumps(step, sort_keys=True)) and not v.get("answer"):
+                also = [t for t in (v.get("also_turns") or []) if isinstance(t, str)]
+                if turn not in also and turn != v.get("turn"):
+                    v["also_turns"] = (also + [turn])[-10:]
+                    _wj(_sd(root) / STATE, d)
+                return k
     aid = secrets.token_hex(6)
     d["asks"][aid] = {"kind": kind, "site": site, "member": member, "turn": turn, "url": url, "step": step,
                       "why": why, "ts": now, "fingerprint": fingerprint, "what": str(what)[:300],
-                      "typed": str(typed)[:2000 if kind == "batch" else 400]}
+                      "typed": str(typed)[:2000 if kind in ("batch", "one") else 400]}
     _wj(_sd(root) / STATE, d)
     return aid
 
@@ -582,8 +1183,179 @@ def risky_subject(site: str, step: dict, url: str, fingerprint: str = "") -> dic
     return {"site": site, "step": step, "url": url, "element": fingerprint}
 
 
-def gate_site(root: Path, member: str, turn: str, url: str, tainted: bool = False) -> str:
-    """The site of url may be used by this turn now (returns it), else Paused / PermissionError."""
+LOCAL_REFUSED = ("this page is on this Mac itself (a local address), or Turtle cannot look its address up: Turtle "
+                 "never drives local apps such as One through your browser")
+
+
+def local_target(host: str) -> bool:
+    """The host is, or resolves to, this computer or its local link (127.0.0.0/8, 0.0.0.0, ::1, ::, IPv4-mapped forms,
+    fe80::/10, 169.254/16), or is a *.localhost name. Checked on every navigation and before every step (the page
+    address is looked up again each time: a name that moves to 127.0.0.1 later is caught then). One for Mac's approve
+    buttons live on such an address (design T1). A name that does not resolve is refused too (unsure = refuse)."""
+    import ipaddress
+    h = (host or "").strip("[]").lower().rstrip(".")
+    if h == "localhost" or h.endswith(".localhost") or ("%" in h and ":" not in h):
+        return True                            # a percent-encoded name: Chrome decodes it (127 written as %31%32%37)
+    try:
+        h = h.encode("idna").decode("ascii") if not h.isascii() else h    # what Chrome looks up (full-width digits)
+    except UnicodeError:
+        return True
+
+    def bad(a: str) -> bool:
+        try:
+            ip = ipaddress.ip_address(a.split("%")[0])
+        except ValueError:
+            return False
+        if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
+            ip = ip.ipv4_mapped
+        return ip.is_loopback or ip.is_unspecified or ip.is_link_local
+    try:
+        import ipaddress as _i
+        _i.ip_address(h.split("%")[0])
+        return bad(h)                          # an address literal (also 2130706433-style forms Chrome normalises)
+    except ValueError:
+        pass
+    try:
+        infos = socket.getaddrinfo(h, None)
+    except (OSError, UnicodeError):
+        # a name that does not resolve here is refused (Chrome uses the same resolver); the reserved test names
+        # (.example, .test, .invalid: RFC 2606) cannot resolve anywhere and stay usable in tests
+        return not re.search(r"(^|\.)(example|test|invalid)$", h)
+    return any(bad(str(i[4][0])) for i in infos)
+
+
+def _local_ok() -> bool:
+    # tests only: the real-Chrome suites serve their fixture pages on 127.0.0.1 (the loop's own environment; a task
+    # cannot set it)
+    return os.environ.get("ORGANISM_OWN_BROWSER_LOOPBACK_TEST") == "1"
+
+
+# ------------------------------------------------------------------ one approval per task (owner 2026-12-29)
+# "I also shouldn't approve every single browse if I've asked for an output that requires many page visits." A turn
+# that serves the person's own request (their words, or a One job that asked for the web) reads and browses any page
+# without a card: no card per site, none for a redirect, none for a search address in safe mode. Only an outside action
+# that cannot be taken back (sending, posting, paying, deleting, account/password changes, uploads) still asks, and
+# only when their words did not ask for it (request_covers). Turns nobody asked for (loops, walls) ask as before.
+BROWSING_WHYS = ("Turtle asks before pressing a button it does not know is harmless",
+                 "Turtle cannot tell what this button does", "it changes a choice on the page",
+                 "this helper has read pages: typing into a page waits for your yes")
+# buttons that act for the person on a site even though no pay/send/delete word names them (independent check 5 M3)
+ACTING_WORDS = (r"\b(connect|follow|unfollow|like|unlike|react|rsvp|book|reserve|vote|upvote|downvote|invite|"
+                r"join|subscribe|endorse|repost|retweet|share|star|enrol+|register|sign ?up|claim|redeem|donate|apply (now|for|to)|"
+                r"accept (the )?(invitation|invite|request|connection|offer|terms)|request|hire|message|reply|comment|"
+                r"publish|tweet|order|checkout|purchase|buy|pay)\b")
+SEARCH_SITES = re.compile(r"^((html|lite)\.)?duckduckgo\.com$|^(www\.)?bing\.com$|^search\.brave\.com$|"
+                          r"^(www\.)?startpage\.com$|^(www\.)?ecosia\.org$|^kagi\.com$|^search\.yahoo\.com$|"
+                          r"^(www\.)?google\.[a-z]{2,3}(\.[a-z]{2})?$")      # the search hosts only (never docs.google.com)
+SAFE_QUERY_MAX = 200     # safe mode: data in an address on a site that is neither a search engine nor named by the person
+
+
+def acts_outside(el: dict) -> bool:
+    """(a turn the person asked for) The element's own words say it acts for the person on the site."""
+    words = " ".join(str(el.get(k) or "") for k in ("visible_text", "aria", "text", "name", "id")).lower()
+    return any(re.search(rx, words) for rx in (*RISKY_WORDS.values(), MORE_STRONG, ACTING_WORDS))
+
+
+def search_site(site: str) -> bool:
+    return bool(SEARCH_SITES.search(str(site or "").lower()))
+
+
+def _search_address(url: str, site: str) -> bool:
+    """A search on a search engine: its host, and no address inside it (DuckDuckGo's /l/?uddg= is a redirect)."""
+    u = urllib.parse.urlsplit(url)
+    return search_site(site) and "://" not in urllib.parse.unquote(u.query) and not u.path.startswith(("/l/", "/url"))
+
+
+def safe_mode_address(url: str, site: str, words: str) -> str | None:
+    """(a tainted turn the person asked for) Data in an address may leave through it: free on a search engine and on
+    sites the person named; elsewhere only a little (pages, filters, an article address): each query value and path
+    part at most 60 characters, a host label at most 40, path + query + fragment at most SAFE_QUERY_MAX. More asks.
+    Known limit: data cut into many small addresses is not caught here (the browser sensors count new sites)."""
+    u = urllib.parse.urlsplit(url)
+    if _search_address(url, site) or (words and site_in_words(site, words)):
+        return None
+    vals = [v for _k, v in urllib.parse.parse_qsl(u.query, keep_blank_values=True)]
+    parts = [x for x in urllib.parse.unquote(u.path).split("/") if x]
+    if any("://" in v for v in vals):            # an address inside the address: a redirect carrying data elsewhere
+        return "a helper in safe mode would send data in the address"
+    if len(u.path) + len(u.query) + len(u.fragment) <= SAFE_QUERY_MAX and all(len(v) <= 60 for v in vals + parts) \
+            and all(len(x) <= 40 for x in site.split(".")):
+        return None
+    return "a helper in safe mode would send data in the address"
+
+
+# a page of the person's own account where Confirm / Save / OK changes something (0.2.5: public /profile/<name> and
+# /privacy-policy pages are reading; their cookie banner's Accept is browsing)
+ACCOUNT_PAGE = (r"settings|account|preferences|billing|security|edit-?profile|profile-?edit|profile/(edit|settings|"
+                r"security)|(^|/)(my-?)?profile/?($|\.)")      # anywhere in the path, as in 0.2.4 (review 025 #5);
+# only a public profile of someone (/profile/<name>, /in/<name>, /@name) and /privacy-policy left out
+BLOB_MAX = 512          # 0.2.5: in a turn the person asked for, only a data blob this long (one query value, path part or
+# fragment) off a search engine is a send, not reading; real research addresses (article slugs, profile and tracking
+# parameters) stay far below it (tests/runtime/test_research_browse_025.py measures a corpus of real flows)
+
+
+def asked_send_address(url: str, site: str) -> str | None:
+    """(a tainted turn the person asked for) What still asks when only reading: a form answer sent by address
+    (Google Forms formResponse) or a data blob of BLOB_MAX+ characters on a site that is not a search engine."""
+    u = urllib.parse.urlsplit(url)
+    if re.search(r"/formresponse/?$", u.path.lower()):
+        return "it would send a form by its address"
+    if search_site(site):
+        return None
+    vals = [v for _k, v in urllib.parse.parse_qsl(u.query, keep_blank_values=True)]
+    parts = [x for x in urllib.parse.unquote(u.path).split("/") if x]
+    if any(len(x) >= BLOB_MAX for x in vals + parts + [urllib.parse.unquote(u.fragment)]):
+        return "a helper in safe mode would send data in the address"
+    return None
+
+
+ACTION_STEP = re.compile(r"^(log-?out|log-?off|sign-?out|delete|remove|unsubscribe|cancel|checkout|pay|payment|"
+                         r"purchase|buy|transfer|withdraw|send|post-?message|confirm)(\.\w{1,5})?$")
+
+
+def action_address(url: str) -> str | None:
+    """(a turn the person asked for) An address that acts by itself: a path part, a query key or a query value is an
+    action word (GET /logout, /unsubscribe/<token>, /account/delete/1, ?action=logout, ?delete=1). Article paths such as
+    /posts/... or /how-to-order-x are reading."""
+    if not site_of(url):
+        return "only http:// and https:// pages"
+    u = urllib.parse.urlsplit(url)
+    parts = [x for x in urllib.parse.unquote(u.path).lower().split("/") if x]
+    token = lambda x: bool(re.fullmatch(r"[0-9]+|[a-z0-9_=-]{6,}", x)) and bool(re.search(r"[0-9]", x))
+    hit = any(ACTION_STEP.match(x) and (i == len(parts) - 1 or (i == len(parts) - 2 and token(parts[-1])))
+              for i, x in enumerate(parts))       # /cart/checkout, /unsubscribe/<token>, /delete/123 (not /buy/in-x)
+    for k, v in urllib.parse.parse_qsl(u.query, keep_blank_values=True):
+        k = k.lower()
+        hit = hit or bool(ACTION_STEP.match(k)) or (k in ("action", "do", "cmd", "op") and bool(ACTION_STEP.match(
+            v.lower())))
+    if hit:
+        return "this address may do something (sign out, delete, pay, send or change settings)"
+    return None
+
+
+def asked_turn(root: Path, member: str, turn: str) -> bool:
+    """The turn serves the person's own request, so browsing for it is already approved: a One job that asked for the
+    web (needs.web), else the person's words hold this turn's grant (not mixed with task-written input), else the
+    loop's private record says it serves only their requests (persons_turn)."""
+    try:
+        if str(KIT / "core" / "runtime") not in sys.path:
+            sys.path.insert(0, str(KIT / "core" / "runtime"))
+        import one_jobs
+        web = one_jobs.web_for_turn(root, str(turn or ""))
+        if web is not None:
+            return web
+    except Exception:      # noqa: BLE001 -- no job store: the request rules below
+        pass
+    d = state(root)
+    g = (d.get("grants") or {}).get(member)
+    if isinstance(g, dict) and g.get("turn") == turn and time.time() - float(g.get("at") or 0) <= REQUEST_TTL:
+        return not g.get("mixed")
+    return persons_turn(root, d, turn)
+
+
+def gate_site(root: Path, member: str, turn: str, url: str, tainted: bool = False, asked: bool = False) -> str:
+    """The site of url may be used by this turn now (returns it), else Paused / PermissionError. asked: the turn serves
+    the person's own request (asked_turn): any site is open to it without a card."""
     if not enabled(root):
         raise PermissionError("the person has not switched on 'Use your own browser' (Settings > What Turtle can do)")
     d = state(root)
@@ -592,9 +1364,16 @@ def gate_site(root: Path, member: str, turn: str, url: str, tainted: bool = Fals
     site = site_of(url)
     if not site:
         raise PermissionError("only http:// and https:// pages")
+    if not _local_ok() and local_target(site):
+        raise PermissionError(LOCAL_REFUSED)
     rule = d["sites"].get(site)
     if rule == "never":
         raise PermissionError(f"the person said never for {site}")
+    if d["once"].get(site) == turn and any(r.get("kind") == "site" and r.get("turn") == turn and r.get("state") == "new"
+                                           for r in (d.get("resume") or {}).values()):
+        resume_used(root, turn, "site")             # the asking session opened it itself: nothing to resume
+    if asked:
+        return site
     b = d["batches"].get(bkey(root, turn))       # sites the person named in an approved batch need no second ask
     if rule != "always" and d["once"].get(site) != turn and not (                 # ("any": each new site still asks)
             isinstance(b, dict) and batch_alive(root, b) and site in (b.get("sites") or [])):
@@ -604,31 +1383,39 @@ def gate_site(root: Path, member: str, turn: str, url: str, tainted: bool = Fals
 
 def need_yes(root: Path, member: str, turn: str, why: str | None, site: str, step: dict, url: str,
              fingerprint: str = "", what: str = "", typed: str = "", words: str = "", visible: str | None = None,
-             plain: str | None = None) -> None:
+             plain: str | None = None, tainted: bool = False, asked: bool = False) -> None:
     if not why:
         return
-    ok, note = batch_covers(root, turn, site, why, words, url, visible, plain)
+    if asked and why == BROWSING_WHYS[2]:           # a choice on a page inside the person's own request: no card
+        log(root, member=member, site=site, action=(what or ("open " + url[:150]))[:150],
+            result="ok: part of your request")
+        return
+    ok, note = batch_covers(root, turn, site, why, words, url, visible, plain, tainted)
     if ok:
         log(root, member=member, site=site, action="batch: " + (what or ("open " + url[:150]))[:150], result=note)
+        resume_used(root, turn, "batch")
         return
     why = why + note
     import owner_seal
-    if not owner_seal.require(root, "browser_risky", risky_subject(site, step, url, fingerprint)):
+    if owner_seal.require(root, "browser_risky", risky_subject(site, step, url, fingerprint)):
+        resume_used(root, turn, "risky")
+    else:
         raise Paused(f"waiting for the person's yes: {why}",
                      _ask(root, "risky", site, member, turn, url, step, why, fingerprint,
                           what or ("open " + url[:150]), typed))
 
 
-def batch_request(root: Path, member: str, turn: str, body: dict) -> dict:
+def batch_request(root: Path, member: str, turn: str, body: dict, one: dict | None = None, register=None,
+                  tainted: bool = False) -> dict:
     """A task asks for one approval of its whole batch job (the person answers in the app). Returns the approved batch,
     or raises Paused (waiting) / PermissionError / ValueError. A second, different request replaces nothing: it asks
-    again, and the newer approval replaces the older one for this task."""
-    if not enabled(root):
+    again, and the newer approval replaces the older one for this task. one: the One part (core/one, trusted)."""
+    spec = batch_spec(body, one)
+    if spec["sites"] and not enabled(root):
         raise PermissionError("the person has not switched on 'Use your own browser' (Settings > What Turtle can do)")
     d = state(root)
-    if d.get("stopped"):
+    if d.get("stopped") and spec["sites"]:
         raise PermissionError("the person pressed Stop: Turtle does not use the browser until they resume it")
-    spec = batch_spec(body)
     never = [x for x in spec["sites"] if d["sites"].get(x) == "never"]
     if never:
         raise PermissionError("the person said never for " + ", ".join(never))
@@ -636,35 +1423,104 @@ def batch_request(root: Path, member: str, turn: str, body: dict) -> dict:
     with state_lock(root):
         d = state(root)
         b = d["batches"].get(key)
-        if isinstance(b, dict) and batch_alive(root, b) and int(b.get("used", 0)) < int(b.get("count", 0)):
+        g0 = (d.get("grants") or {}).get(member)
+        g0 = g0 if isinstance(g0, dict) and g0.get("turn") == turn else None
+        mixed0 = bool((g0 or {}).get("mixed")) or tainted
+        if isinstance(b, dict) and batch_alive(root, b) and has_room(b) and job_usable(b, g0, mixed0):
             d["batch_active"][turn] = key                  # this session continues the approved job
             _wj(_sd(root) / STATE, d)
-            return {"approved": True, **{k: b.get(k) for k in ("what", "sites", "count", "used", "source", "also")}}
-    raise Paused("waiting for the person to approve the batch job",
-                 _ask(root, "batch", ",".join(spec["sites"]), member, turn, "", {"batch": spec, "key": key},
+            return {"approved": True, **{k: b.get(k) for k in ("what", "sites", "count", "used", "source", "also",
+                                                                 "one", "one_used") if k in b}}
+        ak = str(d["batch_active"].get(turn) or "")       # the job the loop attached to this session (a yes resumed,
+        b = d["batches"].get(ak) if ak else None           # "continue"): asking again in other words is the same job
+        if isinstance(b, dict) and b.get("member") == member and batch_alive(root, b) and has_room(b) and \
+                job_covers(b, spec) and (job_usable(b, g0, mixed0) or (
+                    b.get("one_job") and not refused_after(g0, job_kinds(b), float(b.get("at") or 0)))):
+            # (a One job's approval: the loop attached it to this, its serving, turn only; one_jobs.attach_job_card)
+            log(root, member=member, site=",".join(spec["sites"]) or "One",
+                action="batch asked again in other words: " + spec["what"][:120],
+                result="the approved job attached to this session covers it (no second ask)")
+            return {"approved": True, "attached": True, **{k: b.get(k) for k in ("what", "sites", "count", "used",
+                                                                                  "source", "also", "one", "one_used")
+                                                           if k in b}}
+        ck = "" if mixed0 or not persons_turn(root, d, turn) else \
+            covering_job(root, d, member, spec, g0, False)     # the same file's job approved earlier, not attached
+        if ck:                                                  # to this session (a new request in other words; never
+                                                                # in a session that also serves task-written input)
+            d["batch_active"][turn] = ck
+            _wj(_sd(root) / STATE, d)
+            b = d["batches"][ck]
+            log(root, member=member, site=",".join(spec["sites"]) or "One",
+                action="batch asked again: " + spec["what"][:120],
+                result="your earlier yes to the same job covers it (no second ask)")
+            return {"approved": True, "attached": True, **{k: b.get(k) for k in ("what", "sites", "count", "used",
+                                                                                  "source", "also", "one", "one_used")
+                                                           if k in b}}
+    g = grant_for(root, member, turn)                      # the person asked for exactly this kind of work
+    ok, why_not = request_covers(g, spec, tainted)
+    if ok:
+        try:
+            return auto_approve(root, member, turn, spec, key, g, register, tainted=tainted)
+        except PermissionError as e:                       # One did not take it: the person is asked as before
+            why_not = str(e)
+    raise Paused("waiting for the person to approve the batch job" + (f" ({why_not})" if g else ""),
+                 _ask(root, "batch", ",".join(spec["sites"]) or "One", member, turn, "", {"batch": spec, "key": key},
                       "it is a batch job", "", "do a batch job: " + spec["what"], batch_details(spec)))
 
 
-def answer(root: Path, ask_id: str, choice: str) -> dict:
-    """The person's answer (the app; never from a session). site: once | always | never (no). risky: yes | no."""
+def answer(root: Path, ask_id: str, choice: str, keys: dict | None = None, held_in_one: str = "") -> dict:
+    """The person's answer (the app; never from a session). site: once | always | never (no). risky: yes | no.
+    keys: the app's One approval key (one_app), needed to say yes to a card or call that changes something in One.
+    held_in_one: the loop read the person's yes on this card's PENDING twin in One (a One job's card, ONE_JOBS A3/A9;
+    sourceRef = this value): One already holds the approval, so none is registered again."""
     import owner_seal
     if owner_seal.in_session():
         raise PermissionError("answers come from the person, not from a task")
     with state_lock(root):
-        return _answer_locked(root, ask_id, choice, owner_seal)
+        return _answer_locked(root, ask_id, choice, owner_seal, keys or {}, held_in_one)
+
+
+def _job_ref(root: Path, turn) -> str:
+    """The One job the asking turn serves -> its sourceRef in One ('' when none): approvals for it are registered
+    under it, and its session's One calls send it (One matches Turtle's cards by exact sourceRef)."""
+    try:
+        if str(KIT / "core" / "runtime") not in sys.path:
+            sys.path.insert(0, str(KIT / "core" / "runtime"))
+        import one_jobs
+        return one_jobs.ref_for_turn(root, str(turn or ""))
+    except Exception:      # noqa: BLE001
+        return ""
+
+
+def _one_register(root: Path, keys: dict, tools: list, count: int, reason: str, ref: str) -> None:
+    """The same yes as an approval in One (core/one): One lets Turtle's teammate make exactly these changes."""
+    sys.path.insert(0, str(KIT / "core" / "one"))
+    import one as onemod
+    ws = str(onemod.state(root).get("workspace") or "")
+    if not ws:
+        raise PermissionError("Turtle is not connected to One any more")
+    onemod.register_in_one(str(keys.get("one_app") or ""), ws, list(tools), int(count), reason, ref)
 
 
 def turn_alive(root: Path, turn: str) -> bool:
+    """The turn runs now (it holds a browser key or a One key, core/one)."""
     now = time.time()
     return any(isinstance(v, dict) and v.get("turn") == turn and v.get("until", 0) > now
-               for v in _rj(_sd(root) / TOKENS, {}).values())
+               for f in (TOKENS, "one_tokens.json") for v in _rj(_sd(root) / f, {}).values())
 
 
-def _answer_locked(root: Path, ask_id: str, choice: str, owner_seal) -> dict:
+def _answer_locked(root: Path, ask_id: str, choice: str, owner_seal, keys: dict | None = None,
+                   held_in_one: str = "") -> dict:
     d = state(root)
     a = d["asks"].get(ask_id)
     if not a:
         raise LookupError("no such question (it may have expired)")
+    jref = held_in_one
+    if not jref and choice == "yes" and a.get("kind") in ("batch", "one"):    # the newest asking turn's live job
+        for t in reversed([a.get("turn")] + [x for x in (a.get("also_turns") or []) if isinstance(x, str)]):
+            jref = _job_ref(root, t)
+            if jref:
+                break
     if a["kind"] == "site":
         if choice == "always":
             d["sites"][a["site"]] = "always"
@@ -674,6 +1530,8 @@ def _answer_locked(root: Path, ask_id: str, choice: str, owner_seal) -> dict:
             d["sites"][a["site"]] = "never"
         else:
             raise ValueError("site answers: once | always | never")
+        if choice in ("once", "always"):
+            note_resume(d, a, ask_id)                      # the resumed session gets 'once' for itself
     elif a["kind"] == "batch":
         stp = a.get("step") or {}
         if a.get("answer"):
@@ -682,22 +1540,71 @@ def _answer_locked(root: Path, ask_id: str, choice: str, owner_seal) -> dict:
             spec = stp.get("batch") or {}
             key = spec_key(str(a.get("member") or ""), spec)
             old = d["batches"].get(key)
-            if not (batch_alive(root, old) and int(old.get("used", 0)) < int(old.get("count", 0))):   # a 2nd card
-                d["batches"][key] = {**spec, "used": 0, "at": time.time(), "member": a.get("member")}  # keeps the count
-            if turn_alive(root, a["turn"]):
-                d["batch_active"][a["turn"]] = key
-            for k2, a2 in d["asks"].items():               # other open cards of this same job: answered by this yes
+            if not (batch_alive(root, old) and has_room(old)):                    # a 2nd card keeps the count
+                if spec.get("one") and not held_in_one:    # One must hold the same approval (before it counts here)
+                    _one_register(root, keys or {}, spec["one"]["tools"], spec["one"]["count"], spec.get("what") or "",
+                                  jref or key)
+                d["batches"][key] = {**spec, "used": 0, "at": time.time(), "member": a.get("member")}
+                if spec.get("one"):
+                    d["batches"][key]["one_used"] = 0
+                    if jref:                               # a One job's card: its calls send the job's sourceRef
+                        d["batches"][key]["one_ref"] = jref
+                for k0, b0 in d["batches"].items():        # the same file's older approvals end here (never two live)
+                    o0 = b0.get("one") if isinstance(b0, dict) and isinstance(b0.get("one"), dict) else {}
+                    if k0 != key and batch_alive(root, b0) and same_job(b0, str(a.get("member") or ""), spec) and \
+                            set(o0.get("tools") or []) <= set((spec.get("one") or {}).get("tools") or []) and \
+                            set(b0.get("sites") or []) <= set(spec.get("sites") or []):
+                        b0["superseded_by"] = key
+                        nb, nk = d["batches"][key], (spec.get("one") or {}).get("kinds") or {}
+                        same_powers = set((spec.get("one") or {}).get("tools") or []) <= set(o0.get("tools") or []) \
+                            and set(nk.values()) <= set((o0.get("kinds") or {}).values()) \
+                            and set(spec.get("sites") or []) <= set(b0.get("sites") or [])
+                        for t0, k1 in list(d["batch_active"].items()):   # a session still on the older approval:
+                            if k1 != k0:                                  # goes on with the new one only when that
+                                continue                                  # adds nothing and it is the person's own
+                            g0 = (d.get("grants") or {}).get(str(a.get("member") or ""))  # session; else it lets go
+                            if same_powers and persons_turn(root, d, t0) and \
+                                    job_usable(nb, g0 if isinstance(g0, dict) else None, False):   # (f5c5096)
+                                d["batch_active"][t0] = key
+                            else:
+                                d["batch_active"].pop(t0, None)
+            for t in [a["turn"]] + [x for x in (a.get("also_turns") or []) if isinstance(x, str)]:
+                if turn_alive(root, t):
+                    d["batch_active"][t] = key
+            note_resume(d, a, ask_id, key)                 # the asking session goes on without another message
+            job = d["batches"].get(key) or {}
+            for k2, a2 in d["asks"].items():               # other open cards of this same job (or that it covers: the
+                s2 = (a2.get("step") or {}).get("batch") or {}       # same job asked in other words): this yes
                 if k2 != ask_id and a2.get("kind") == "batch" and not a2.get("answer") and \
-                        spec_key(str(a2.get("member") or ""), (a2.get("step") or {}).get("batch") or {}) == key:
+                        a2.get("member") == a.get("member") and \
+                        (spec_key(str(a2.get("member") or ""), s2) == key or      # in other words: only a card of
+                         job_covers(job, s2) and _same_work(d, str(a.get("turn")), str(a2.get("turn")))):  # same work
                     a2["answer"] = "yes (same job)"
-                    if turn_alive(root, a2["turn"]):
-                        d["batch_active"][a2["turn"]] = key
+                    note_resume(d, a2, k2, key)
+                    for t2 in [a2["turn"]] + [x for x in (a2.get("also_turns") or []) if isinstance(x, str)]:
+                        if turn_alive(root, t2):
+                            d["batch_active"][t2] = key
         elif choice != "no":
             raise ValueError("batch answers: yes | no")
+    elif a["kind"] == "one":                               # a change in One the broker asked about (core/one)
+        if a.get("answer"):
+            raise LookupError("this question was already answered")
+        if choice == "yes":                                # One must hold the same yes (count 1) before it is granted
+            one_call = (a.get("step") or {}).get("one") or {}
+            if not held_in_one:
+                _one_register(root, keys or {}, [str(one_call.get("tool") or "")], 1,
+                              "yes to: " + str(a.get("what") or "")[:200], jref or ("ask:" + ask_id))
+            owner_seal.grant(root, "browser_risky", risky_subject(a["site"], a["step"], a["url"], ""), ttl=BATCH_TTL)
+            note_resume(d, a, ask_id)                      # kept until the resumed session runs it (24 h, one use)
+        elif choice != "no":
+            raise ValueError("answers: yes | no")
     else:
+        if a.get("answer"):
+            raise LookupError("this question was already answered")
         if choice == "yes":
             owner_seal.grant(root, "browser_risky", risky_subject(a["site"], a["step"], a["url"],
-                                                                  a.get("fingerprint") or ""))
+                                                                  a.get("fingerprint") or ""), ttl=BATCH_TTL)
+            note_resume(d, a, ask_id)
         elif choice != "no":
             raise ValueError("risky answers: yes | no")
     a["answer"] = choice
@@ -868,6 +1775,7 @@ class Broker:
         self.tainted = tainted or (lambda member: False)
         self._locks: dict[str, threading.Lock] = {}
         self._locks_guard = threading.Lock()
+        self._pauses: dict[str, int] = {}          # pauses per session (the loop guard in _pause_words)
         try:            # 0.2 M4 browser sensors (core/turtle/immune.py BrowserSense): bursts, many new sites, orders
             import immune
             self.sense = immune.BrowserSense(self.root)
@@ -911,6 +1819,8 @@ class Broker:
     def release_turn(self, turn: str) -> None:
         """The turn ended: its key dies and Turtle lets go of Chrome (the debugging bar goes away; tabs stay)."""
         revoke_turn(self.root, turn)
+        with self._locks_guard:
+            self._pauses.pop(turn, None)
         if self.sense:
             self.sense.ended(turn)
         if self.link.connected():
@@ -946,11 +1856,11 @@ class Broker:
         if self.taint_mark:
             self.taint_mark(member, turn)
 
-    def _landed(self, member: str, turn: str, r: dict, tainted: bool) -> dict | None:
+    def _landed(self, member: str, turn: str, r: dict, tainted: bool, asked: bool = False) -> dict | None:
         """After a navigation: the tab must be on an allowed site, else nothing of the page is returned."""
         url = r.get("moved_to") or r.get("url") or ""
         try:
-            gate_site(self.root, member, turn, url, tainted)
+            gate_site(self.root, member, turn, url, tainted, asked)
         except Paused as p:
             return {"ok": False, "paused": {"why": p.why + " (the page went there)", "ask_id": p.ask_id}}
         except PermissionError as e:
@@ -964,12 +1874,30 @@ class Broker:
         with self._locks_guard:
             lk = self._locks.setdefault(w["turn"], threading.Lock())
         with lk:                                   # one call at a time per turn (review 020 r2 #2)
-            return self._handle(w, body)
+            out = self._handle(w, body)
+            if isinstance(out, dict) and out.get("paused"):
+                out["paused"]["next"] = self._pause_words(w["turn"])
+            return out
+
+    def _pause_words(self, turn: str) -> str:
+        """What the session is told when a call waits for the person (plain, so a small model stops instead of reasoning
+        about approvals). A second pause in the same session: stop now (loop guard, owner 2026-12-29)."""
+        with self._locks_guard:
+            n = self._pauses[turn] = self._pauses.get(turn, 0) + 1
+        if n >= 2:
+            return ("STOP NOW. This is the second step in this session that waits for the person's yes. Do not try "
+                    "again and do not look into how approvals work. End your session with one line saying what waits "
+                    "for their yes. Turtle shows them the card and runs you again after their yes.")
+        return ("Turtle asked the person (a card). Do not retry this step and do not look into how approvals work. "
+                "Finish other work if any, then end your session saying what waits for their yes; Turtle runs you "
+                "again by itself after their yes, already approved.")
 
     def _handle(self, w: dict, body: dict) -> dict:
         verb = body.get("verb")
         member, turn = w["member"], w["turn"]
         tainted = bool(self.tainted(member))
+        asked = verb in ("read", "step", "tabs") and asked_turn(self.root, member, turn)
+        gw = str((grant_for(self.root, member, turn) or {}).get("words") or "") if asked and tainted else ""
         if verb == "status":
             d = state(self.root)
             return {"ok": True, "enabled": enabled(self.root), "connected": self.link.connected(),
@@ -978,7 +1906,7 @@ class Broker:
                     "batch": (lambda b: b if batch_alive(self.root, b) else None)(d["batches"].get(bkey(self.root, turn)))}
         if verb == "batch":
             try:
-                b = batch_request(self.root, member, turn, body)
+                b = batch_request(self.root, member, turn, body, tainted=tainted)
             except Paused as p:
                 log(self.root, member=member, site="", action="batch ask", result="paused: " + p.why)
                 return {"ok": False, "paused": {"why": p.why, "ask_id": p.ask_id}}
@@ -1001,7 +1929,7 @@ class Broker:
                     d = state(self.root)
                     bb = d["batches"].get(bkey(self.root, turn))
                     bs = (bb.get("sites") or []) if batch_alive(self.root, bb) else []
-                    ok_site = lambda u: (d["sites"].get(site_of(u) or "") == "always" or
+                    ok_site = lambda u: (asked and bool(site_of(u)) or d["sites"].get(site_of(u) or "") == "always" or
                                          (site_of(u) or "") in bs or
                                          d["once"].get(site_of(u) or "") == turn)
                     r["tabs"] = [t if ok_site(t.get("url") or "") else {"tab": t.get("tab"), "url": "(not allowed)"}
@@ -1013,22 +1941,31 @@ class Broker:
             if verb == "read" or (isinstance(step, dict) and isinstance(step.get("goto"), str)):
                 url = body.get("url") if verb == "read" else step["goto"]
                 url = str(url or "")
-                why0 = classify_goto(url)                  # read opens the address too (review 020 r2 #4)
-                if tainted and urllib.parse.urlsplit(url).query:
+                why0 = action_address(url) if asked else classify_goto(url)   # read opens the address too (020 r2 #4)
+                # 0.2.5 (owner 2026-12-30 "still getting browser_risky for normal browsing during research"): in a
+                # turn the person asked for (their words, a One job) reading any address is part of the request, in
+                # or out of safe mode; only an address that acts by itself (action_address) asks. The 0.2.4 cards came
+                # from safe_mode_address on article addresses (a path part over 60 characters).
+                if tainted and not asked and urllib.parse.urlsplit(url).query:
                     why0 = why0 or "a helper in safe mode would send data in the address"
+                elif tainted and not asked:
+                    why0 = why0 or safe_mode_address(url, site_of(url) or "", gw)
+                elif tainted:
+                    why0 = why0 or asked_send_address(url, site_of(url) or "")
                 self._sensed("action", member, turn, site_of(url) or "", "open " + url[:150], why0)
-                site = gate_site(self.root, member, turn, url, tainted)
+                site = gate_site(self.root, member, turn, url, tainted, asked)
                 need_yes(self.root, member, turn, why0, site, step or {"read": url}, url, words=_addr_words(url),
-                         plain=_path_words(url))
+                         plain=_path_words(url), tainted=tainted, asked=asked)
                 if verb == "read":
                     r = self.link.call({"cmd": "read", "url": url, "site": site, "tab": body.get("tab"),
                                         "max_chars": max_chars})
                     if r.get("moved_to"):
-                        out = self._landed(member, turn, r, tainted)
+                        out = self._landed(member, turn, r, tainted, asked)
                         if out is None:                 # the new site is allowed too: read it there
-                            need_yes(self.root, member, turn, classify_goto(r["moved_to"]), site_of(r["moved_to"]),
-                                     {"read": r["moved_to"]}, r["moved_to"], words=_addr_words(r["moved_to"]),
-                                     plain=_path_words(r["moved_to"]))
+                            mv = r["moved_to"]
+                            need_yes(self.root, member, turn, action_address(mv) if asked else classify_goto(mv),
+                                     site_of(mv), {"read": mv}, mv, words=_addr_words(mv),
+                                     plain=_path_words(mv), tainted=tainted, asked=asked)
                             r = self.link.call({"cmd": "read", "url": r["moved_to"], "site": site_of(r["moved_to"]),
                                                 "tab": body.get("tab"), "max_chars": max_chars})
                         else:
@@ -1045,16 +1982,30 @@ class Broker:
                 if not here.get("ok"):
                     return here
                 url = here.get("url") or ""
-                site = gate_site(self.root, member, turn, url, tainted)
+                site = gate_site(self.root, member, turn, url, tainted, asked)
                 kind = next(k for k in step if k not in ("note", "optional"))
                 insp = self.link.call({"cmd": "inspect", "step": step, "site": site, "tab": body.get("tab")})
                 if insp.get("moved_to"):
-                    return self._landed(member, turn, insp, tainted) or {"ok": False, "error": "the page moved; try again"}
+                    return self._landed(member, turn, insp, tainted, asked) or {"ok": False,
+                                                                                "error": "the page moved; try again"}
                 el = insp.get("element") or {}
                 if not el.get("found") and kind not in ("press", "wait", "scroll"):
                     log(self.root, member=member, site=site, action="step " + _step_words(step), result="not found")
                     return {"ok": False, "error": el.get("why") or "not found on the page (names must match exactly)"}
                 why = classify(step, url) if kind == "press" else classify_element(kind, el, url, tainted)
+                if asked and why in ("it may confirm, save or send something", *BROWSING_WHYS[:2]) and \
+                        not acts_outside(el) and not re.search(ACCOUNT_PAGE, urllib.parse.urlsplit(url).path.lower()):
+                    why = None                      # Accept / OK / Continue / Next (cookie banners): browsing
+                if asked and why == "it sends a form" and str(el.get("form_method") or "get") == "get" and \
+                        not acts_outside(el) and not re.search(RISKY_PATH, str(el.get("form_action") or "").lower()) \
+                        and (el.get("form_search") or re.search(r"(search|find|results|query|filter)",
+                                                                 str(el.get("form_action") or "").lower())) and \
+                        True:
+                    why = None                      # a search form (GET): browsing in the person's request (0.2.5:
+                    # in safe mode too; the form's own address is checked for actions above)
+                if asked and why == BROWSING_WHYS[3] and kind != "press":
+                    why = None                      # 0.2.5: typing into a page inside the person's request is browsing;
+                    # what would send it (a button, a POST form, a password/code/card field) still asks
                 self._sensed("action", member, turn, site, _step_words(step), why)
                 need_yes(self.root, member, turn, why, site, step, url, str(el.get("fingerprint") or ""),
                          what=_what(el) if kind != "press" else f"press {step.get('press')}",
@@ -1063,11 +2014,12 @@ class Broker:
                                 + _addr_words(el.get("form_action"))) if kind != "press" else "",
                          plain=(_el_words(el) + " " + _path_words(el.get("href")) + " "
                                 + _path_words(el.get("form_action"))) if kind != "press" else "",
-                         visible=str(el.get("visible_text") or "") if kind != "press" else "")
+                         visible=str(el.get("visible_text") or "") if kind != "press" else "", tainted=tainted,
+                         asked=asked)
                 r = self.link.call({"cmd": "act", "step": step, "site": site, "fingerprint": el.get("fingerprint"),
                                     "tab": body.get("tab")})
             if r.get("ok") and r.get("landed") and r.get("landed") != site_of(url):
-                out = self._landed(member, turn, {"url": r.get("url")}, tainted)
+                out = self._landed(member, turn, {"url": r.get("url")}, tainted, asked)
                 if out is not None:
                     r = {**out, "did": r.get("did")}
         except Paused as p:
@@ -1102,8 +2054,8 @@ def app_state(root: Path) -> dict:
     fresh = time.time() - float(beat.get("at", 0) or 0) < 10
     now = time.time()
     asks = [{"id": k, **{x: str(v.get(x) or "")[:300] for x in ("kind", "site", "url", "why", "member", "what")},
-             "typed": str(v.get("typed") or "")[:2000 if v.get("kind") == "batch" else 400]}
-            for k, v in d["asks"].items() if not v.get("answer") and now - v.get("ts", 0) < ASK_TTL]
+             "typed": str(v.get("typed") or "")[:2000 if v.get("kind") in ("batch", "one") else 400]}
+            for k, v in d["asks"].items() if not v.get("answer") and now - v.get("ts", 0) < ask_ttl(v)]
     rows = []
     try:
         rows = [json.loads(x) for x in (_sd(root) / LOG).read_text().splitlines()[-30:]]
@@ -1138,17 +2090,26 @@ def owner_cli(argv: list[str]) -> int:
     try:
         if v == "app-state":
             out = {"ok": True, **app_state(root)}
-        elif v == "answer":
-            out = {"ok": True, "answer": answer(root, argv[1], argv[2])}
+        elif v == "answer":                       # --keys-stdin: {"keys": {"one_app": ...}} for a yes that reaches One
+            keys = {}
+            if "--keys-stdin" in argv[3:]:
+                try:
+                    keys = (json.loads(sys.stdin.readline(8192) or "{}") or {}).get("keys") or {}
+                except (ValueError, AttributeError):
+                    keys = {}
+            out = {"ok": True, "answer": answer(root, argv[1], argv[2], keys if isinstance(keys, dict) else {})}
         elif v == "stop":            # let go now and stay off until the person resumes (review 020 B8)
             with state_lock(root):
                 d = state(root)
                 d["stop_at"] = time.time()
                 d["stopped"] = True
                 d["once"] = {}
-                d["batches"] = {}                          # every approved batch job ends
-                d["batch_active"] = {}
-                d["asks"] = {}                             # and no open question can be approved later
+                # every approved batch job that uses the browser ends, and no open browser question can be approved
+                # later; One-only cards and One questions are not the browser's (One has its own switch, core/one)
+                d["batches"] = {k: b for k, b in d["batches"].items() if isinstance(b, dict) and not b.get("sites")}
+                d["batch_active"] = {t: k for t, k in d["batch_active"].items() if k in d["batches"]}
+                d["asks"] = {k: a for k, a in d["asks"].items() if a.get("kind") == "one" or (
+                    a.get("kind") == "batch" and not ((a.get("step") or {}).get("batch") or {}).get("sites"))}
                 _wj(_sd(root) / STATE, d)
                 _wj(_sd(root) / TOKENS, {})                # every running task loses its key at once
             log(root, member="you", site="", action="stop", result="asked")

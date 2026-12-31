@@ -141,7 +141,10 @@ const FIND = `(spec) => {
   return { found: true, tag, type, role: e.getAttribute("role") || "", text: label(e).slice(0, 200),
            name: (e.getAttribute("name") || "").toLowerCase(), id: (e.id || "").toLowerCase(),
            autocomplete: (e.getAttribute("autocomplete") || "").toLowerCase(), submits,
-           form_action: f ? (f.getAttribute("action") || "") : "", form_method: f ? (f.getAttribute("method") || "get").toLowerCase() : "",
+           form_action: f ? (e.getAttribute("formaction") || f.getAttribute("action") || "") : "",
+           form_method: f ? (e.getAttribute("formmethod") || f.getAttribute("method") || "get").toLowerCase() : "",
+           form_search: !!f && (f.getAttribute("role") === "search" || !!f.closest("[role=search]") ||
+             !!f.querySelector("input[type=search], input[name=q], input[name=query], input[name=search], input[name=s], input[name=keywords]")),
            href: a ? (a.getAttribute("href") || "") : "", editable: !!e.isContentEditable,
            visible_text: (e.innerText || e.value || "").trim().replace(/\\s+/g, " ").slice(0, 200).toLowerCase(),
            aria: (e.getAttribute("aria-label") || "").trim().toLowerCase().slice(0, 200),
