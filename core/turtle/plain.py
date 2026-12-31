@@ -15,6 +15,7 @@ shown is rewritten, at the moment it is shown."""
 from __future__ import annotations
 
 import re
+import sys
 
 # inside tokens: never in anything shown (tests/runtime/test_what_happened_024.py)
 INSIDE = re.compile(r"(?i)(?:\bHANDOFF\.md\b|\.swarms/|\bowner-requests/|\bbrowser_(?:risky|send)\b|"
@@ -48,7 +49,7 @@ KNOWN = [
      "{name} stopped near your spending limit. It goes on when you raise the limit, move the end date, or the "
      "period starts again."),
     (r"^after a machine restart, (?P<n>\d+) half-written message file\(s\) were moved.*",
-     "After your Mac restarted, {name} set aside {n} unfinished note(s) of its own. Nothing of yours was affected."),
+     "After your " + ("PC" if sys.platform == "win32" else "Mac") + " restarted, {name} set aside {n} unfinished note(s) of its own. Nothing of yours was affected."),
     (r"^(?P<m>[\w.-]+) could not be started \((?P<x>.*)\); it is held until fixed.*",
      "{who} could not start a session ({x}). It waits until this is fixed."),
     (r"^(?P<m>[\w.-]+) read something it did not make \((?P<x>.*?)\) and is held.*",

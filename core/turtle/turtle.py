@@ -2810,16 +2810,16 @@ class Loop:
                 if model_port and MODEL_PIDS and not mem_why and not stopping and _own_engine_port(root) == model_port:
                     g = memory_guard(guard)
                     if g:              # stop the engine now (the Mac comes back), lower its context, end the turn
-                        mem_why = f"this Mac ran short of memory ({g})"
+                        mem_why = f"this {MACHINE} ran short of memory ({g})"
                         cur["memory_guard"] = {"at": oc.utc_now(), "why": g}
                         release_model_on_pressure(root, force=g)
                         try:
                             lower = _modelmod().downshift(root, g)
                         except (Exception, SystemExit):      # noqa: BLE001
                             lower = None
-                        notice(root, (f"the model now starts with a {lower // 1024}k context so it fits this Mac's "
-                                      "memory" if lower else "the model is too big for this Mac's free memory even "
-                                      "with the smallest context: choose a smaller model"), "memory")
+                        notice(root, (f"the model now starts with a {lower // 1024}k context so it fits this {MACHINE}'s "
+                                      "memory" if lower else f"the model is too big for this {MACHINE}'s free memory "
+                                      "even with the smallest context: choose a smaller model"), "memory")
             if time.time() - last_live >= 10:
                 last_live = time.time()
                 cur["live"] = {"minutes": round(el / 60, 1), "steps": meter.steps, "usd": usd,
@@ -3573,6 +3573,7 @@ class Loop:
         notice(self.root, text, "held", turn=rec.get("turn_id"))
 
 
+MACHINE = "PC" if sys.platform == "win32" else "Mac"     # the person's computer in their words (check W025 M2)
 MODEL_SERVERS = {"llama-server", "llama-cpp-server", "ollama", "vllm", "sglang"}
 MODEL_PIDS: set[int] = set()
 TAP_PIDS: set[int] = set()          # the live view's tap of the running turn (lib/live_tap.py): never part of a turn
@@ -3587,11 +3588,7 @@ GUARD_SWAP_MB = 1024
 
 
 def swap_used_mb() -> float | None:
-    """macOS swap in use (sysctl vm.swapusage 'used = 123.45M'); on Windows the page-file estimate of lib/win
-    winproc.memory(); None elsewhere or when it cannot be read."""
-    if sys.platform == "win32" and not os.environ.get("ORGANISM_TEST_SWAPUSAGE"):
-        v = proc.memory().get("swap_used_mb")
-        return float(v) if v is not None else None
+    """macOS swap in use (sysctl vm.swapusage 'used = 123.45M'); None elsewhere or when it cannot be read."""
     if not sys.platform.startswith("darwin") and not os.environ.get("ORGANISM_TEST_SWAPUSAGE"):
         return None
     out = os.environ.get("ORGANISM_TEST_SWAPUSAGE")
@@ -3641,8 +3638,7 @@ def memory_guard(g: dict) -> str | None:
     if g["crit_since"] and now - g["crit_since"] >= GUARD_CRIT_SEC:
         return ("Windows reported critically low memory" if sys.platform == "win32" else "macOS memory pressure was critical")
     if g["warn_since"] and now - g["warn_since"] >= GUARD_WARN_SEC and grew:
-        return (f"the {'PC' if sys.platform == 'win32' else 'Mac'} swapped {sw - g['swap0']:.0f} MB to disk under "
-                "memory pressure")
+        return f"the Mac swapped {sw - g['swap0']:.0f} MB to disk under memory pressure"
     return None
 
 
@@ -3665,7 +3661,8 @@ def release_model_on_pressure(root: Path, force: str | None = None) -> list[int]
             _PRESSURE.get("warn_since") and time.time() - _PRESSURE["warn_since"] >= PRESSURE_WARN_SEC):
         return []
     _PRESSURE["warn_since"] = None
-    return _release_models(root, f"macOS memory pressure {pr}")
+    return _release_models(root, "Windows reported critically low memory" if sys.platform == "win32" else
+                          f"macOS memory pressure {pr}")
 
 
 def _release_models(root: Path, why: str) -> list[int]:

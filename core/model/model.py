@@ -99,6 +99,11 @@ GGUF_MAGIC = b"GGUF"
 
 
 # ------------------------------------------------------------------ places
+
+def _machine() -> str:
+    """The person's computer in their words (independent check W025 M2: Windows read 'this Mac')."""
+    return "PC" if sys.platform == "win32" else "Mac"
+
 def data_home() -> Path:
     d = os.environ.get("SEEDLING_DATA_HOME") or str(
         Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share") / "seedling")
@@ -1163,8 +1168,8 @@ def downshift(root: Path, why: str) -> int | None:
     lower = [s for s in fitmod.CTX_STEPS if s < cur and s >= fitmod.MIN_CTX]
     if not lower:
         set_engine_problem(root, model=ch.get("model"), engine=ch.get("engine"), kind="out_of_memory", fix="choose_model",
-                           line=f"this Mac ran short of memory with {ch.get('model')} loaded ({why}); a smaller model "
-                                "runs without slowing the Mac down")
+                           line=f"this {_machine()} ran short of memory with {ch.get('model')} loaded ({why}); a "
+                                f"smaller model runs without slowing the {_machine()} down")
         return None
     ch = dict(ch, context=lower[0], context_cap=lower[0], context_by="memory guard",
               downshifted_at=oc.utc_now(), downshift_why=why)
@@ -2152,7 +2157,8 @@ def engine_why(root: Path, probe: bool = True) -> dict | None:
     mem = proc.memory()
     if run.get("released_for_memory_at") and mem.get("pressure") in ("warn", "critical"):
         return {"state": "waiting_on_memory",
-                "text": f"Turtle stopped the model to give memory back (macOS memory pressure {mem.get('pressure')}); "
+                "text": "Turtle stopped the model to give memory back (" + ("Windows reported low memory"
+                        if sys.platform == "win32" else f"macOS memory pressure {mem.get('pressure')}") + "); "
                         "it starts again when memory is free"}
     # a crash only with the engine's own error line from this start (its log is rotated per start); an engine that
     # ended without one (a restart of the Mac, quit in Activity Monitor, stopped for another folder) is not running

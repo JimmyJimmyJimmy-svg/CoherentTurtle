@@ -16,6 +16,7 @@ import re
 import time
 import urllib.parse
 import zipfile
+import sys
 from pathlib import Path
 
 # Turtle's private state: only these (a new state file stays out until it is named here)
@@ -215,7 +216,7 @@ def _bundle(root: Path, state: Path, out_dir: Path, stories: list[dict] | None =
             readme = ["Coherent Turtle logs for support", f"made {time.strftime('%Y-%m-%d %H:%M:%S %z')}",
                       f"app {app_version or '?'}",
                       "Key files are not in this file. Keys Turtle knows (its own keys and tokens, your AI provider",
-                      "keys from the Keychain, the organism's .env) and anything shaped like a key or password are",
+                      "keys from the " + ("Credential Manager" if sys.platform == "win32" else "Keychain") + ", the organism's .env) and anything shaped like a key or password are",
                       "shown as [redacted]. Your recent tasks' text and the pages they read can be in the session",
                       "logs: look before you send it."]
             z.writestr("README.txt", "\n".join(readme) + "\n")
@@ -257,5 +258,29 @@ def opencode_log() -> Path | None:
     return fs[-1] if fs else None
 
 
+def _known_folder(guid_text: str) -> Path | None:
+    """A Windows known folder (SHGetKnownFolderPath), or None."""
+    import ctypes
+    import uuid
+    guid = (ctypes.c_byte * 16).from_buffer_copy(uuid.UUID(guid_text).bytes_le)
+    out = ctypes.c_wchar_p()
+    if ctypes.WinDLL("shell32").SHGetKnownFolderPath(ctypes.byref(guid), 0, None, ctypes.byref(out)) != 0:
+        return None
+    try:
+        return Path(out.value) if out.value else None
+    finally:
+        ctypes.WinDLL("ole32").CoTaskMemFree(out)
+
+
 def default_out() -> Path:
+    """The person's Downloads folder. On Windows the Downloads known folder, which may have been moved (e.g. to D:\\;
+    check W025 m8); a home other than the account's own profile (USERPROFILE set by a test) keeps ~/Downloads."""
+    if sys.platform == "win32":
+        try:
+            prof = _known_folder("5E6C858F-0E22-4760-9AFE-EA3317B67173")          # FOLDERID_Profile
+            dl = _known_folder("374DE290-123F-4565-9164-39C4925E467B")            # FOLDERID_Downloads
+            if dl and prof and os.path.normcase(str(prof)) == os.path.normcase(str(Path.home())):
+                return dl
+        except (OSError, AttributeError, ValueError):
+            pass
     return Path.home() / "Downloads"

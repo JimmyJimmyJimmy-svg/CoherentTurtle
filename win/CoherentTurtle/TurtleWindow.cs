@@ -1606,6 +1606,9 @@ internal sealed partial class TurtleWindow : Window
     {
         if (m.AbandonAsk is not AbandonAsk a || a.From != "panel" || abandonDialog != null || Content.XamlRoot == null || !Shown
             || meshUiField?.IsOpen == true) return;
+        // one ContentDialog at a time (WinUI throws on a second ShowAsync; check W025 m7): wait until the open one closes
+        if (storyDialog != null || artifactDialog != null
+            || VisualTreeHelper.GetOpenPopupsForXamlRoot(Content.XamlRoot).Any(p => p.Child is ContentDialog)) return;
         var name = m.TurtleName;
         abandonDialog = new ContentDialog
         {

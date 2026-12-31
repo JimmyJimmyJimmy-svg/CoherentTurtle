@@ -1,6 +1,7 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using TurtleCore;
 
@@ -51,7 +52,23 @@ internal sealed partial class TurtleWindow
     }
 
     /// The dialog's content, rebuilt only when what it shows changed (a poll must not reset an open part or focus).
+    /// Redraws the dialog's body; the control that had the keyboard focus gets it back by its AutomationId (check
+    /// W025 m6: pressing Save logs rebuilt the body and the focus jumped away).
     void RenderStory()
+    {
+        var fe = Content?.XamlRoot is XamlRoot xr0 ? FocusManager.GetFocusedElement(xr0) as FrameworkElement : null;
+        string? fid = null;
+        for (DependencyObject? q = fe; q != null; q = VisualTreeHelper.GetParent(q))
+            if (ReferenceEquals(q, storyBody)) { fid = AutomationProperties.GetAutomationId(fe); break; }
+        if (!RenderStoryBody() || string.IsNullOrEmpty(fid)) return;
+        var state = fe is Control fc && fc.FocusState != FocusState.Unfocused ? fc.FocusState : FocusState.Programmatic;
+        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+        {
+            if (FindId(storyBody, fid!) is Control c && c.IsEnabled) c.Focus(state);
+        });
+    }
+
+    bool RenderStoryBody()
     {
         var s = m.Story;
         var key = System.Text.Json.JsonSerializer.Serialize(new
@@ -59,14 +76,14 @@ internal sealed partial class TurtleWindow
             t = m.StoryTurn, m.StoryLoading, m.StoryNote, m.StoryBusy, storySteps, storySaid, storyNotes,
             s = s == null ? null : System.Text.Json.JsonSerializer.Serialize(s),
         });
-        if (key == storyKey) return;
+        if (key == storyKey) return false;
         storyKey = key;
         storyBody.Children.Clear();
         if (s == null)
         {
             if (m.StoryLoading)
                 storyBody.Children.Add(Row(6, new ProgressRing { IsActive = true, Width = 14, Height = 14 }, Text(StoryWords.Reading, 12, secondary: true)));
-            return;
+            return true;
         }
         string Shown(string? x, int max = 2000) => ArtifactText.ShownText(x, max) ?? "";
         UIElement Part(string head, string text, string id, string? detail = null)
@@ -108,6 +125,7 @@ internal sealed partial class TurtleWindow
             storyBody.Children.Add(n);
         }
         storyBody.Children.Add(StoryActions(s));
+        return true;
     }
 
     /// A part that opens and closes (the Mac's DisclosureGroup): a link with its state, then the text.

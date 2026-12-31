@@ -308,25 +308,15 @@ def rss_kb(pid: int):
 CreateMemNote = _fn(_k32, "CreateMemoryResourceNotification", [ctypes.c_int], H)
 QueryMemNote = _fn(_k32, "QueryMemoryResourceNotification", [H, ctypes.POINTER(wintypes.BOOL)])
 _LOW_NOTE: list = []                 # the system's low-memory notification handle, made once per process
-WARN_LOAD = 90                       # CONVENTIONAL (unmeasured on real Windows PCs): memory load % read as "warn"
 
 
-def pressure_level(load: int | None, low: bool | None) -> str | None:
-    """The macOS-style level the memory guard reads (core/turtle/turtle.py memory_guard), from what Windows says:
-    'critical' when Windows itself signals low memory (LowMemoryResourceNotification, the system's own threshold),
-    'warn' at a memory load of WARN_LOAD % or more, else 'normal'; None when nothing could be read."""
-    if low:
-        return "critical"
-    if load is None:
-        return None if low is None else "normal"
-    return "warn" if load >= WARN_LOAD else "normal"
-
-
-def paged_mb(total_phys: int, avail_phys: int, total_commit: int, avail_commit: int) -> float:
-    """What the guard compares as 'swap in use' (macOS vm.swapusage): the committed memory that does not fit in
-    physical memory in use, i.e. what can only live in the page file. An estimate (standby pages count as available);
-    the guard only reads its growth during one turn."""
-    return max(0.0, ((total_commit - avail_commit) - (total_phys - avail_phys)) / 2**20)
+def pressure_level(low: bool | None) -> str | None:
+    """The level the memory guard reads (core/turtle/turtle.py memory_guard, release_model_on_pressure): 'critical'
+    only when Windows itself signals low memory (LowMemoryResourceNotification, the system's own threshold); None
+    otherwise, as before, so min_free_mb still holds and nothing is released between turns at a merely high load
+    (independent check W025 M1: a CPU engine's model alone keeps a 16 GB PC near 90 %). No swap figure on Windows:
+    commit minus physical use is not page-file use (check m5), so the swap-growth rule stays macOS only."""
+    return "critical" if low else None
 
 
 def _low_memory() -> bool | None:
@@ -345,10 +335,8 @@ def memory() -> dict:
     m.dwLength = ctypes.sizeof(MSX)
     if not GlobalMemoryStatusEx(ctypes.byref(m)):
         return {"total_mb": None, "available_mb": None}
-    low = _low_memory()
     return {"total_mb": int(m.ullTotalPhys // 2**20), "available_mb": int(m.ullAvailPhys // 2**20),
-            "load_pct": int(m.dwMemoryLoad), "pressure": pressure_level(int(m.dwMemoryLoad), low),
-            "swap_used_mb": round(paged_mb(m.ullTotalPhys, m.ullAvailPhys, m.ullTotalPageFile, m.ullAvailPageFile), 1)}
+            "load_pct": int(m.dwMemoryLoad), "pressure": pressure_level(_low_memory())}
 
 
 def boot_id() -> str:
