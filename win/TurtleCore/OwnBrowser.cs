@@ -11,7 +11,8 @@ public sealed class OwnBrowserState
     public sealed class Ask
     {
         public string Id { get; init; } = "";
-        /// "site" | "risky" | "batch" (0.2.2: one yes for a whole batch job)
+        /// "site" | "risky" | "batch" (0.2.2: one yes for a whole batch job) | "one" (a change in One: Mac only, One is a
+        /// Mac app; worded here so a card that reaches Windows is still plain)
         public string? Kind { get; init; }
         public string? Site { get; init; }
         public string? Url { get; init; }
@@ -117,8 +118,10 @@ public static class OwnBrowser
         if (a.Kind == "batch")
         {
             var w = (a.What ?? "").Replace("do a batch job: ", "");
-            return $"{turtle} asks to do a batch job in your browser: {(w.Length == 0 ? "(no description)" : w)}";
+            var place = a.Site == "One" ? "in One" : "in your browser";
+            return $"{turtle} asks to do a batch job {place}: {(w.Length == 0 ? "(no description)" : w)}";
         }
+        if (a.Kind == "one") return $"{turtle} wants to make a change in One: {a.What ?? "a change"}.";
         var what = string.IsNullOrEmpty(a.What) ? "do something" : "use " + a.What;
         return $"{turtle} wants to {what} on {site}.";
     }
@@ -127,19 +130,41 @@ public static class OwnBrowser
     /// its scope (what is allowed beyond the usual comes first, then the sites, the count, the file, how long).
     public static string? TypedLine(OwnBrowserState.Ask a)
     {
-        if (a.Kind != "risky" && a.Kind != "batch") return null;
+        if (a.Kind is not ("risky" or "batch" or "one")) return null;
         var t = a.Typed?.Trim();
         return string.IsNullOrEmpty(t) ? null : t;
     }
 
     /// Approved batch jobs running now, one plain line each ("Batch: send the emails in leads.csv (3 of 24 done)").
+    /// A job without sites is One's (Mac only) and is not a browser line (0.2.4).
     public static List<string> BatchLines(OwnBrowserState? s) =>
-        (s?.Batches ?? new()).Select(b =>
+        (s?.Batches ?? new()).Where(b => (b.Sites ?? new()).Count > 0).Select(b =>
         {
             var sites = b.Sites ?? new();
             var w = sites.Count == 1 && sites[0] == "any" ? "any site" : string.Join(", ", sites);
             return $"Batch: {b.What ?? "a batch job"} on {(w.Length == 0 ? "-" : w)} ({b.Used ?? 0} of {b.Count ?? 0} done)";
         }).ToList();
+
+    /// Browser jobs still open, for Now's Approved jobs (0.2.4: they showed as grey lines above the tabs and read as
+    /// queued tasks; a finished one drops off).
+    public static List<string> OpenBatchLines(OwnBrowserState? s) =>
+        s == null ? new() : BatchLines(new OwnBrowserState { Batches = s.Batches.Where(b => (b.Used ?? 0) < (b.Count ?? 0)).ToList() });
+
+    /// Whether the app keeps the broker's state (bar, cards, Approved jobs): while it is on, and whenever a question
+    /// waits or an approved job is listed (the Mac's readOwnBrowser, 0.2.4).
+    public static bool Keep(OwnBrowserState? s) => s != null && (s.Enabled == true || s.Asks.Count > 0 || s.Batches.Count > 0);
+
+    /// Now's Approved jobs card: the open browser jobs, none after Stop (the Mac's ApprovedJobsCard without One's).
+    public static List<string> ApprovedJobs(OwnBrowserState? s) => s?.Stopped == true ? new() : OpenBatchLines(s);
+
+    /// What the waiting line names: One when every open question is about One, else the person's browser.
+    public static string? WaitingLine(OwnBrowserState? s, string turtle)
+    {
+        var asks = s?.Asks ?? new();
+        if (asks.Count == 0) return null;
+        bool one = asks.All(a => a.Kind == "one" || a.Site == "One");
+        return $"{turtle} is waiting for your answer about {(one ? "One" : "your browser")}";
+    }
 
     /// The line for the indicator while Turtle drives (null = nothing to show).
     public static string? DrivingLine(OwnBrowserState? s, string turtle) =>
@@ -150,8 +175,7 @@ public static class OwnBrowser
     public static string? BarLine(OwnBrowserState? s, string turtle)
     {
         if (s == null || s.Stopped == true) return null;
-        return DrivingLine(s, turtle) ?? BatchLines(s).FirstOrDefault()
-            ?? (s.Asks.Count == 0 ? null : $"{turtle} is waiting for your answer about your browser");
+        return DrivingLine(s, turtle) ?? BatchLines(s).FirstOrDefault() ?? WaitingLine(s, turtle);
     }
 
     public static string StoppedLine(string turtle) => $"{turtle} is not using your browser (you pressed Stop).";
@@ -163,6 +187,7 @@ public static class OwnBrowser
     public static List<(string Label, string Choice)> Buttons(OwnBrowserState.Ask a) => a.Kind switch
     {
         "batch" => new() { ("Approve the whole batch", "yes"), ("No", "no") },
+        "one" => new() { ("Yes, this change", "yes"), ("No", "no") },
         "site" => new() { ("Allow once", "once"), ("Always for this site", "always"), ("Never for this site", "never") },
         _ => new() { ("Yes, once", "yes"), ("No", "no") },
     };
@@ -195,6 +220,8 @@ public static class OwnBrowser
     {
         "site" => "Turtle opens pages only in its own Turtle tab group in your browser, signed in as you. It asks once per "
             + "site; you can change your answer later in Settings.",
+        "one" => "Turtle reads in One without asking. A change it makes there waits for your yes; this yes covers exactly "
+            + "the change shown, once, and One records it as made by Turtle.",
         "batch" => "One yes covers the whole job: sending, posting, submitting, deleting and cancelling on the sites "
             + "shown, up to the number shown; other buttons there run without asking and are not counted. Paying, "
             + "passwords, signing out and uploads still ask unless the card says otherwise. Every step is logged "

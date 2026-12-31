@@ -81,12 +81,33 @@ static class OwnBrowserTests
         check(OwnBrowser.SiteWord("always") == "allowed" && OwnBrowser.SiteWord("never") == "not allowed", "site words as the Mac");
         check(OwnBrowser.ActivityLine(new OwnBrowserState.Row { Ts = "t", Site = "s", Action = "a", Result = "r" }) == "t  s  a  r", "activity line as the Mac");
 
+        // ---- 0.2.3-0.2.5 (the Mac's 0.2.4 OwnBrowser): One's cards and jobs, Approved jobs, the waiting line, what is kept
+        var one = Ask("""{"id":"o1","kind":"one","site":"One","what":"add 3 people to the CRM","typed":"Ann, Bob, Dee"}""");
+        check(OwnBrowser.Question(one, "Shelly") == "Shelly wants to make a change in One: add 3 people to the CRM."
+              && OwnBrowser.TypedLine(one) == "Ann, Bob, Dee"
+              && OwnBrowser.Buttons(one).Select(b => (b.Label, b.Choice)).SequenceEqual(new[] { ("Yes, this change", "yes"), ("No", "no") })
+              && OwnBrowser.LearnMore(one).Contains("covers exactly the change shown", StringComparison.Ordinal),
+              "a One card (Mac only today) still reads plainly: question, what it changes, Yes, this change / No");
+        check(OwnBrowser.Question(Ask("""{"id":"b9","kind":"batch","site":"One","what":"do a batch job: research 5"}"""), "Shelly")
+              == "Shelly asks to do a batch job in One: research 5", "a batch in One says in One");
+        var jobs = OwnBrowserState.Parse("""{"enabled":true,"batches":[{"what":"a","sites":["x.example.com"],"count":3,"used":1},{"what":"b","sites":["any"],"count":2,"used":2},{"what":"One job","sites":[],"count":4,"used":0}]}""")!;
+        check(OwnBrowser.BatchLines(jobs).Count == 2 && OwnBrowser.OpenBatchLines(jobs).SequenceEqual(new[] { "Batch: a on x.example.com (1 of 3 done)" }),
+              "Approved jobs: One's jobs (no sites) are no browser line; a finished job drops off");
+        check(OwnBrowser.ApprovedJobs(OwnBrowserState.Parse("""{"stopped":true,"batches":[{"what":"a","sites":["any"],"count":3}]}""")).Count == 0
+              && OwnBrowser.ApprovedJobs(null).Count == 0, "Approved jobs: none after Stop");
+        check(OwnBrowser.WaitingLine(OwnBrowserState.Parse("""{"asks":[{"id":"1","kind":"one"},{"id":"2","site":"One"}]}"""), "Shelly") == "Shelly is waiting for your answer about One"
+              && OwnBrowser.WaitingLine(OwnBrowserState.Parse("""{"asks":[{"id":"1","kind":"one"},{"id":"2","kind":"site"}]}"""), "Shelly") == "Shelly is waiting for your answer about your browser"
+              && OwnBrowser.WaitingLine(OwnBrowserState.Parse("""{"asks":[]}"""), "Shelly") == null, "waiting line: One only when every question is about One");
+        check(OwnBrowser.Keep(OwnBrowserState.Parse("""{"enabled":true}""")) && OwnBrowser.Keep(OwnBrowserState.Parse("""{"enabled":false,"asks":[{"id":"a"}]}"""))
+              && OwnBrowser.Keep(OwnBrowserState.Parse("""{"batches":[{"what":"x"}]}""")) && !OwnBrowser.Keep(OwnBrowserState.Parse("""{"enabled":false}"""))
+              && !OwnBrowser.Keep(null), "kept while on, or while a question or approved job is open");
+
         // ---- damaged answers
         check(OwnBrowserState.Parse("not json") == null && OwnBrowserState.Parse("[]") == null, "app-state: not an object is null");
         var dmg = OwnBrowserState.Parse("""{"enabled":"yes","driving":"lots","asks":[{"kind":"site"},{"id":"ok","kind":3}, "x"],"sites":{"a.example.com":1,"b.example.com":"always"},"batches":[{"count":"x","sites":[1]}]}""")!;
         check(dmg.Enabled == null && dmg.Driving == null && dmg.Asks.Count == 1 && dmg.Asks[0].Kind == null && dmg.Sites.Count == 1
-              && OwnBrowser.BatchLines(dmg).SequenceEqual(new[] { "Batch: a batch job on - (0 of 0 done)" }),
-              "app-state: wrong-typed fields are null, rows without an id are left out");
+              && dmg.Batches.Count == 1 && OwnBrowser.BatchLines(dmg).Count == 0,
+              "app-state: wrong-typed fields are null, rows without an id are left out (a job without readable sites is no browser line)");
         bool threw = false;
         try { _ = OwnBrowserState.Parse("""{"enabled": true, "enabled": false}"""); } catch (Exception) { threw = true; }
         check(!threw, "app-state: a repeated key is not a crash");

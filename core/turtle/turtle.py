@@ -3587,7 +3587,11 @@ GUARD_SWAP_MB = 1024
 
 
 def swap_used_mb() -> float | None:
-    """macOS swap in use (sysctl vm.swapusage 'used = 123.45M'); None elsewhere or when it cannot be read."""
+    """macOS swap in use (sysctl vm.swapusage 'used = 123.45M'); on Windows the page-file estimate of lib/win
+    winproc.memory(); None elsewhere or when it cannot be read."""
+    if sys.platform == "win32" and not os.environ.get("ORGANISM_TEST_SWAPUSAGE"):
+        v = proc.memory().get("swap_used_mb")
+        return float(v) if v is not None else None
     if not sys.platform.startswith("darwin") and not os.environ.get("ORGANISM_TEST_SWAPUSAGE"):
         return None
     out = os.environ.get("ORGANISM_TEST_SWAPUSAGE")
@@ -3635,9 +3639,10 @@ def memory_guard(g: dict) -> str | None:
     g["warn_since"] = (g.get("warn_since") or now) if pr in ("warn", "critical") else None
     grew = sw is not None and g.get("swap0") is not None and sw - g["swap0"] >= GUARD_SWAP_MB
     if g["crit_since"] and now - g["crit_since"] >= GUARD_CRIT_SEC:
-        return "macOS memory pressure was critical"
+        return ("Windows reported critically low memory" if sys.platform == "win32" else "macOS memory pressure was critical")
     if g["warn_since"] and now - g["warn_since"] >= GUARD_WARN_SEC and grew:
-        return f"the Mac swapped {sw - g['swap0']:.0f} MB to disk under memory pressure"
+        return (f"the {'PC' if sys.platform == 'win32' else 'Mac'} swapped {sw - g['swap0']:.0f} MB to disk under "
+                "memory pressure")
     return None
 
 

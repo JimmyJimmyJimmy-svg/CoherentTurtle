@@ -305,9 +305,13 @@ public static class MeshMenu
     {
         var o = new List<MeshQuick>();
         if (l.State == "live") o.Add(MeshQuick.Ping);
-        if (CanMessage(l) || (l.Unread ?? 0) > 0) o.Add(MeshQuick.Message);
+        if (OffersMessage(l)) o.Add(MeshQuick.Message);
         return o;
     }
+
+    /// Message... is offered when a message can be sent, and also when unread ones wait (to read them); never on a
+    /// Jimmy-only connection, which carries no messages (Mac 0.2.3 MeshMenuMessages.offers).
+    public static bool OffersMessage(MeshLink l) => !l.JimmyOnly && (CanMessage(l) || (l.Unread ?? 0) > 0);
 
     public static bool CanMessage(MeshLink l) => l.State == "live" && l.ReadsMessages == true && !l.JimmyOnly;
 

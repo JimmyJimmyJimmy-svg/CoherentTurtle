@@ -304,6 +304,12 @@ public static class Presenter
             "abandon ", "give up on ", "forget about ", "never mind", "nevermind" }.Any(x => t.StartsWith(x, StringComparison.Ordinal));
     }
 
+    /// The plain why under a request you said no to, or one waiting for your yes on a card (owner 2026-12-28; the Mac's
+    /// RequestRow); null otherwise.
+    public static string? RequestWhy(AppState.Request r) =>
+        (r.State == "stopped" || (r.State == "waiting" && r.WaitingOn == "approval")) && !string.IsNullOrEmpty(r.Reason)
+            ? r.Reason : null;
+
     public static bool CanAbandon(AppState.Request r) =>
         r.Id != "pending" && new[] { "working", "waiting", "failed", "stopped" }.Contains(r.State ?? "");
 
@@ -327,6 +333,11 @@ public static class Presenter
             case "abandoned": parts.Add($"Abandoned: {name} will not go back to it"); break;
             case "failed": parts.Add("Did not finish"); break;
             default:
+                if (r.WaitingOn == "approval")        // its session asked you on a card; it goes on after your yes
+                {
+                    parts.Add("Waiting for your yes");
+                    break;
+                }
                 if (r.WaitingOn == "continue")
                 {
                     if (r.ContinueKind == "parts" && NonEmpty(r.Detail) is { } d) { parts.Add(d); break; }
@@ -398,6 +409,9 @@ public static class Presenter
             case "limit": case "rate_limited": case "quota": case "usage_limit": return "Stopped at a limit";
             case "auth": case "auth_error": case "no_credit": case "billing": return "Could not reach the AI";
             case "crash": case "unknown": return "Did not finish";
+            case "waiting_for_yes": return "Asked for your yes";     // that session ended on a card (0.2.4-test.2)
+            case "no_change": return "Nothing was changed";
+            case "continues_after_yes": return "Goes on after your yes";
             default:
                 if (outcome == null) return "Finished";
                 return Capitalized(outcome.Replace("_", " "));

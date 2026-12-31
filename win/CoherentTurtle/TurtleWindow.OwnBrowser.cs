@@ -10,7 +10,8 @@ namespace CoherentTurtle;
 /// "Use your own browser" in the Turtle window (W8; the Mac's OwnBrowserBar and OwnBrowserAskCard): under the mesh,
 /// above the safety line. Nothing while Turtle is not using the browser and asks nothing. Otherwise: one line (Turtle
 /// is using your browser / the batch running / waiting for your answer) with Stop, or "you pressed Stop" with Resume;
-/// the approved batch jobs; one card per question with its buttons. A batch job has ONE yes for the whole job.
+/// one card per question with its buttons (the approved jobs are in Now's Approved jobs card, Mac 0.2.4). A batch job
+/// has ONE yes for the whole job.
 internal sealed partial class TurtleWindow
 {
     /// The questions whose Learn more is open.
@@ -25,7 +26,7 @@ internal sealed partial class TurtleWindow
         AutomationProperties.SetAutomationId(box, "own-browser-bar");
         AutomationProperties.SetName(box, "Your browser");
 
-        Grid Line(string glyph, string brush, TextBlock words, Button action)
+        Grid Line(string glyph, string brush, TextBlock words, Button? action)
         {
             var g = new Grid { ColumnSpacing = 8 };
             g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -37,9 +38,12 @@ internal sealed partial class TurtleWindow
             words.VerticalAlignment = VerticalAlignment.Center;
             Grid.SetColumn(words, 1);
             g.Children.Add(words);
-            action.VerticalAlignment = VerticalAlignment.Center;
-            Grid.SetColumn(action, 2);
-            g.Children.Add(action);
+            if (action != null)
+            {
+                action.VerticalAlignment = VerticalAlignment.Center;
+                Grid.SetColumn(action, 2);
+                g.Children.Add(action);
+            }
             return g;
         }
 
@@ -53,18 +57,19 @@ internal sealed partial class TurtleWindow
         }
         else if (OwnBrowser.BarLine(s, name) is string line)
         {
-            var stop = Btn("Stop", "own-browser-stop", async () => await m.StopOwnBrowser(), help: OwnBrowser.StopHelp);
-            AutomationProperties.SetName(stop, "Stop using your browser");
-            stop.IsEnabled = true;            // Stop never waits for other browser work (W8 review M1)
+            // Stop is the browser's: shown while it is switched on (a question left after it was switched off has no
+            // browser to stop; Mac 0.2.4)
+            Button? stop = null;
+            if (s.Enabled == true)
+            {
+                stop = Btn("Stop", "own-browser-stop", async () => await m.StopOwnBrowser(), help: OwnBrowser.StopHelp);
+                AutomationProperties.SetName(stop, "Stop using your browser");
+                stop.IsEnabled = true;            // Stop never waits for other browser work (W8 review M1)
+            }
             var t = Text(OwnBrowser.Shown(line, 400), 13, id: "own-browser-line");
             box.Children.Add(Line("", "SystemFillColorSuccessBrush", t, stop));
         }
-        if (s.Stopped != true)
-        {
-            int i = 0;
-            foreach (var l in OwnBrowser.BatchLines(s))
-                box.Children.Add(Text(OwnBrowser.Shown(l, 400), 12, secondary: true, id: $"own-browser-batch-{i++}"));
-        }
+        // the approved jobs are listed in Now's Approved jobs card (TurtleWindow.RenderNow; Mac 0.2.4 ApprovedJobsCard)
         foreach (var a in s.Asks) box.Children.Add(AskCard(a, name));
         if (m.OwnBrowserNote is string note)
         {
@@ -83,7 +88,8 @@ internal sealed partial class TurtleWindow
         c.Children.Add(q);
         if (OwnBrowser.TypedLine(a) is string typed)
         {
-            var t = Text(OwnBrowser.Shown(typed), 12, id: "own-ask-typed-" + a.Id, maxLines: a.Kind == "batch" ? 0 : 8);
+            // a batch or a One change shows all it approves
+            var t = Text(OwnBrowser.Shown(typed), 12, id: "own-ask-typed-" + a.Id, maxLines: a.Kind is "batch" or "one" ? 0 : 8);
             t.FontFamily = new FontFamily("Cascadia Mono, Consolas");
             t.IsTextSelectionEnabled = true;
             c.Children.Add(t);
@@ -100,7 +106,7 @@ internal sealed partial class TurtleWindow
             foreach (var (label, choice) in all.Skip(i).Take(2))
             {
                 var b = Btn(label, $"own-ask-{choice}-{a.Id}", async () => await m.AnswerOwnBrowser(a.Id, choice),
-                    accent: i == 0 && a.Kind == "batch" && choice == "yes");
+                    accent: i == 0 && a.Kind is ("batch" or "one") && choice == "yes");
                 b.IsEnabled = !m.OwnBrowserBusy;
                 line.Children.Add(b);
             }

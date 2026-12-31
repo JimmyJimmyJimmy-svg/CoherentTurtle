@@ -128,6 +128,7 @@ internal sealed partial class TurtleWindow : Window
         root.Children.Add(bottom);
         Content = root;
         m.Changed += () => DispatcherQueue.TryEnqueue(Render);
+        m.StoryRequested += t => DispatcherQueue.TryEnqueue(() => OnStoryRequested(t));     // What happened (W025)
         m.NotYet += s => DispatcherQueue.TryEnqueue(() => { Announce(s, false); notYet.Message = s; notYet.IsOpen = true; notYet.Visibility = Visibility.Visible; FitSize(); });
         Render();
         if (m.Preview) _ = m.LoadMesh();                    // sample mode has no poll: the sample's mesh is read once
@@ -476,6 +477,7 @@ internal sealed partial class TurtleWindow : Window
             if (!string.IsNullOrEmpty(focusId) && focused != null) RestoreFocus(focused, focusId);
         }
         else if (pendingFocus != null) RestoreFocus(null, pendingFocus.Value.Id, pendingFocus.Value.State);
+        if (storyDialog != null) RenderStory();
         MaybeAskAbandon();
     }
 
@@ -674,6 +676,24 @@ internal sealed partial class TurtleWindow : Window
             }
             nowParts.Children.Add(Card(card, mood == Mood.Problem ? "SystemFillColorCriticalBrush" : mood == Mood.Waiting ? "SystemFillColorCautionBrush" : null, "status-card"));
         }
+        // approved browser jobs still open, with where each stands (the Mac's ApprovedJobsCard, 0.2.4-test.2: they showed
+        // as grey lines under the browser bar and read as queued tasks; a finished one drops off)
+        var jobs = OwnBrowser.ApprovedJobs(m.OwnBrowserNow);
+        if (jobs.Count > 0)
+        {
+            var card = Stack(4, Caption("Approved jobs"));
+            int i = 0;
+            foreach (var l in jobs)
+            {
+                var icon = new FontIcon { Glyph = "\uE823", FontSize = 13, Foreground = Res("TextFillColorSecondaryBrush"), VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 2, 0, 0) };
+                AutomationProperties.SetAccessibilityView(icon, AccessibilityView.Raw);
+                var t = Text(OwnBrowser.Shown(l, 400), 13, id: $"approved-job-{i++}");
+                var row = Row(6, icon, t);
+                t.MaxWidth = Width - 80;
+                card.Children.Add(row);
+            }
+            nowParts.Children.Add(Card(card, null, "approved-jobs"));
+        }
         // decisions waiting for the person
         if (s != null)
             foreach (var d in Presenter.OpenDecisions(s))
@@ -745,6 +765,13 @@ internal sealed partial class TurtleWindow : Window
             var line = Presenter.EngineLine(r.Reason) ?? Presenter.EngineIssueOf(m.State)?.Line;
             if ((r.Reason ?? (line != null ? Presenter.EngineReasonPrefix + line : null)) is string why) mid.Children.Add(Text(why, 12));
         }
+        else if (Presenter.RequestWhy(r) is string said)
+        {
+            // you said no to its card / it waits for your answer: the plain why (owner 2026-12-28, Mac 0.2.4)
+            var t = Text(ArtifactText.ShownText(said, 600) ?? "", 12, secondary: true, id: "request-why-" + r.Id);
+            t.IsTextSelectionEnabled = true;
+            mid.Children.Add(t);
+        }
         var right = Row(2);
         if (r.State == "working")
             right.Children.Add(IconBtn("", $"Watch {name} at work", "watch-" + r.Id,
@@ -770,7 +797,21 @@ internal sealed partial class TurtleWindow : Window
         if (!good && !(r.Title ?? "").StartsWith(word, StringComparison.Ordinal)) parts.Add(word);
         var ago = Presenter.Ago(r.EndedAt, DateTimeOffset.UtcNow);
         if (ago.Length > 0) parts.Add(ago);
-        var mid = Stack(2, Text(r.Title ?? r.Asked ?? "", 13, maxLines: 2), Text(string.Join(" · ", parts), 12, secondary: true));
+        var meta = Text(string.Join(" · ", parts), 12, secondary: true);
+        UIElement metaLine = meta;
+        if (r.Kind != "image")
+        {
+            // every task can say what happened in it (Mac 0.2.4-test.6): steps, how it ended and why, Copy details, Save logs
+            var title = Presenter.OneLine(r.Title ?? r.Asked ?? "", 60);
+            var story = new HyperlinkButton { Content = StoryWords.Title, FontSize = 12, Padding = new Thickness(0) };
+            AutomationProperties.SetAutomationId(story, "story-" + r.TurnId);
+            AutomationProperties.SetName(story, StoryWords.Title + ": " + title);
+            ToolTipService.SetToolTip(story, "What this task did, how it ended and why");
+            var turn = r.TurnId;
+            story.Click += async (_, _) => await m.ShowStory(turn);
+            metaLine = parts.Count > 0 ? (UIElement)Row(8, meta, story) : story;
+        }
+        var mid = Stack(2, Text(r.Title ?? r.Asked ?? "", 13, maxLines: 2), metaLine);
         if (r.Failed) mid.Children.Add(Failure("res-" + r.TurnId, r.Reason, r.Details, r.Log, r.Kind == "image" ? r.Asked : r.Again, Presenter.OneLine(r.Title ?? r.Asked ?? "", 60)));
         var right = Row(2);
         if (r.Open is string o)

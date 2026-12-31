@@ -169,7 +169,7 @@ internal sealed class MeshUi
             if (q == MeshQuick.Ping)
                 buttons.Children.Add(Btn("Ping", $"{prefix}-ping-{l.Id}", async () => await m.Ping(l), help: $"Check that {name} answers", spoken: "Ping " + name));
             else
-                buttons.Children.Add(Btn("Message...", $"{prefix}-message-{l.Id}", async () => { beforeDialog?.Invoke(); await ShowMessages(l); },
+                buttons.Children.Add(Btn("Message...", $"{prefix}-message-{l.Id}", async () => { beforeDialog?.Invoke(); await OpenMessages(l); },
                     accent: unread > 0, help: $"Read and write messages with {name}", spoken: "Message " + name + (unread > 0 ? ", " + MeshMenu.UnreadLine(unread) : "")));
         }
         var menu = new MenuFlyout();
@@ -212,7 +212,7 @@ internal sealed class MeshUi
     {
         switch (a)
         {
-            case MeshContactAction.SendMessage: await ShowMessages(l); break;
+            case MeshContactAction.SendMessage: await OpenMessages(l); break;
             case MeshContactAction.ShowShared: await ShowShared(l); break;
             case MeshContactAction.Remove:
                 if (await Confirm($"Remove {MeshMenu.Name(l)}?", "Your turtle forgets this contact. Your record keeps what happened.", "Remove", "mesh-remove-dialog"))
@@ -236,6 +236,20 @@ internal sealed class MeshUi
 
     /// What you both sent (newest last) and a box for a short message; new messages show within a few seconds while
     /// it is open. Opening it reads them, so the unread badge goes.
+    /// Message...: messages are new in 0.1.7, so when the one consent is out of date it is asked first, then the
+    /// messages open (Mac 0.2.3 MeshBar messageAfterConsent). Closing the consent without a yes opens nothing.
+    public async Task OpenMessages(MeshLink l)
+    {
+        if (m.Mesh is { On: true } s && !s.ConsentIsCurrent)
+        {
+            await ShowConnect(connect: false);
+            await m.LoadMesh();
+            if (m.Mesh?.ConsentIsCurrent != true) return;
+            l = m.Mesh?.Links.FirstOrDefault(x => x.Id == l.Id) ?? l;
+        }
+        await ShowMessages(l);
+    }
+
     public async Task ShowMessages(MeshLink l)
     {
         var name = MeshMenu.Name(l);

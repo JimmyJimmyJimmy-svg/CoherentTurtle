@@ -138,6 +138,8 @@ public sealed class AppState
         [JsonPropertyName("waiting_on")] public string? WaitingOn { get; set; }
         /// what Try Again sends: your own task's words; null for a step or a check
         [JsonPropertyName("again")] public string? Again { get; set; }
+        /// Background work (One's Research all on the Mac): listed, never a notification each (ONE_JOBS v0.4 B5).
+        [JsonPropertyName("quiet")] public bool? Quiet { get; set; }
         /// Did not finish (and the owner did not stop it): show why, the details and Try Again.
         [JsonIgnore] public bool Failed => Reason != null && StoppedByYou != true;
     }
@@ -167,6 +169,13 @@ public sealed class AppState
         [JsonPropertyName("ts")] public string? Ts { get; set; }
         [JsonPropertyName("kind")] public string? Kind { get; set; }
         [JsonPropertyName("text")] public string? Text { get; set; }
+        /// What the person reads (core/turtle/plain.py; null from a toolkit before 0.2.4-test.6): never a file or word
+        /// they cannot open in the app (owner bug test.5: "look at its HANDOFF.md and walls").
+        [JsonPropertyName("person")] public string? Person { get; set; }
+        /// The task it is about (its What happened).
+        [JsonPropertyName("turn")] public string? Turn { get; set; }
+        /// The words shown: the person's, else the organism's line (an older toolkit).
+        [JsonIgnore] public string? Shown => Person ?? Text;
     }
 
     public sealed class ModelInfo

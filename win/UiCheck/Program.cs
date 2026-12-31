@@ -426,6 +426,41 @@ if (openT3 != null)
         WaitRan(5, "(app)", "open", @"C:\Users\sample\Turtle\notes\summary.md"), "recorded");
 }
 
+// W025 (Mac 0.2.4-test.6): What happened for a task in Results (sample_story answers `turtle story <id> --json`): how it
+// ended, why, its steps; Try Again, Copy details, Save logs for support (a zip in Downloads, shown in File Explorer)
+{
+    var link = InView(tw, "story-t4");
+    Rec("What happened: every task in Results has the link, named for its task",
+        link != null && link.Nm() == "What happened: Tidy downloads" && Find(tw, "story-t5") != null, $"link \"{link?.Nm()}\"");
+    link?.Click(true);
+    var sd = Wait(() => Find(tw, "story-dialog"), 6);
+    var ended = sd == null ? null : Wait(() => sd.FindFirstDescendant(cf => cf.ByAutomationId("story-ended")), 5);
+    Rec("What happened: the link opens it with one `turtle story t4 --json`: how it ended, why, its steps, Try Again / Copy details / Save logs",
+        sd != null && WaitRan(3, "turtle", "story", "t4", "--json") && ended?.Nm() == "Did not finish · 8 min"
+        && sd.FindFirstDescendant(cf => cf.ByAutomationId("story-why")) != null && sd.FindFirstDescendant(cf => cf.ByAutomationId("story-steps")) != null
+        && sd.FindFirstDescendant(cf => cf.ByAutomationId("story-try-again")) != null && sd.FindFirstDescendant(cf => cf.ByAutomationId("story-copy")) != null
+        && sd.FindFirstDescendant(cf => cf.ByAutomationId("story-save-logs")) != null,
+        sd == null ? "no What happened dialog: " + Diag(app) : $"ended \"{ended?.Nm()}\"");
+    if (sd != null)
+    {
+        Thread.Sleep(400);
+        Shot(tw, "story");
+        sd.FindFirstDescendant(cf => cf.ByAutomationId("story-copy"))?.Click(true);
+        var copied = Wait(() => sd.FindFirstDescendant(cf => cf.ByAutomationId("story-note")) is { } n && n.Nm().StartsWith("Copied.", StringComparison.Ordinal) ? n : null, 4);
+        Rec("What happened: Copy details copies and says so", copied != null && WaitRan(3, "(app)", "copy", "story"), $"note \"{copied?.Nm()}\"");
+        sd.FindFirstDescendant(cf => cf.ByAutomationId("story-save-logs"))?.Click(true);
+        bool bundled = WaitTrue(() => Commands().Any(c => c.Length == 5 && c[0] == "turtle" && c[1] == "support-bundle" && c[2] == "--json" && c[3] == "--app-version"), 6);
+        bool shown = WaitRan(5, "(app)", "reveal", @"C:\Users\sample\Downloads\Coherent-Turtle-support.zip");
+        var saved = Wait(() => sd.FindFirstDescendant(cf => cf.ByAutomationId("story-note")) is { } n && n.Nm().StartsWith("Saved ", StringComparison.Ordinal) ? n : null, 4);
+        Rec("What happened: Save logs for support runs one `turtle support-bundle`, says where the zip is and shows it in File Explorer",
+            bundled && shown && saved?.Nm() == "Saved Coherent-Turtle-support.zip in Downloads. Send it to whoever helps you.",
+            $"ran {bundled}, revealed {shown}, note \"{saved?.Nm()}\"");
+        DialogButton(sd, "Close")?.Click(true);
+        Rec("What happened: Close closes it", WaitTrue(() => Find(tw, "story-dialog") == null, 4), "");
+    }
+    if (Find(tw, "story-dialog") != null) { Keyboard.Type(VirtualKeyShort.ESCAPE); Thread.Sleep(600); }
+}
+
 // the safety line's Open: Settings opens scrolled to Safety (owner 2026-12-27), with the alerts; the window keeps its tabs
 Shot(tw, "window-safety-alert-line");
 ById(tw, "safety-alert-open")?.Click(true);
@@ -1355,6 +1390,10 @@ if (!dark.HasExited) dark.Kill(true);
             approved && cardGone && batchLine?.Nm() == "Batch: send the 3 emails in leads.csv on mail.example.com (0 of 3 done)"
             && Commands().Count(c => c.Length > 3 && c[0] == "browser" && c[2] == "answer") == 1,
             $"ran {approved}, card gone {cardGone}, line \"{batchLine?.Nm()}\"");
+        var job = Wait(() => Find(obw, "approved-job-0"), 4);
+        Rec("own browser: the approved job is listed in Now's Approved jobs with where it stands (Mac 0.2.4), not as a grey line under the bar",
+            job?.Nm() == "Batch: send the 3 emails in leads.csv on mail.example.com (0 of 3 done)" && Find(obw, "own-browser-batch-0") == null,
+            $"\"{job?.Nm()}\"", critical: false);
         InView(obw, "own-ask-once-s1")?.Click(true);
         Rec("own browser: Allow once runs `browser own answer s1 once`", WaitRan(5, "browser", "own", "answer", "s1", "once"), "");
         InView(obw, "own-browser-stop")?.Click(true);

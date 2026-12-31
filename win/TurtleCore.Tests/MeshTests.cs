@@ -22,6 +22,19 @@ static class MeshTests
         check(MeshMenu.Quick(dee).Count == 0, "menu: a connection still waiting has neither");
         check(MeshMenu.Quick(paused).SequenceEqual(new[] { MeshQuick.Message }), "menu: unread messages can be read on a paused connection");
         check(MeshMenu.Quick(jimmy).SequenceEqual(new[] { MeshQuick.Ping }), "menu: the Jimmy connection carries no messages");
+        // the Mac's 0.2.3 MeshMenuMessages cases (offers, total, entry suffix) on the Windows menu
+        MeshLink L(string state, bool reads, bool jimmy, int unread) => new()
+        { Id = "x", State = state, ReadsMessages = reads, JoinedViaJimmy = jimmy, Unread = unread };
+        check(MeshMenu.OffersMessage(L("live", true, false, 0)) && !MeshMenu.OffersMessage(L("live", false, false, 0))
+              && MeshMenu.OffersMessage(L("live", false, false, 1)) && !MeshMenu.OffersMessage(L("waiting", true, false, 0))
+              && MeshMenu.OffersMessage(L("paused", true, false, 2)) && !MeshMenu.OffersMessage(L("live", true, true, 3)),
+              "menu: Message... when it can be sent or unread ones wait, never on a Jimmy-only connection (Mac 0.2.3)");
+        check(!MeshMenu.Quick(L("live", true, true, 3)).Contains(MeshQuick.Message), "menu: unread on a Jimmy-only connection offers no Message...");
+        var tot = new MeshStatus { On = true, Links = new() { L("live", true, false, 2), L("live", true, true, 5), L("live", true, false, 1), L("live", true, false, -1) } };
+        check(MeshMenu.UnreadTotal(tot) == 3 && MeshMenu.UnreadTotal(new MeshStatus { On = false, Links = tot.Links }) == 0,
+              "badge: unread of every connection that carries messages, only while the mesh runs");
+        check(MeshMenu.UnreadLine(0) == null && MeshMenu.UnreadLine(1) == "1 new message" && MeshMenu.UnreadLine(4) == "4 new messages",
+              "the connection's unread words (Mac entrySuffix)");
         check(MeshMenu.More(bob).SequenceEqual(new[] { MeshContactAction.SendMessage, MeshContactAction.ShowShared, MeshContactAction.Pause, MeshContactAction.Remove }),
               "menu: the ... menu is the Mac's without Invite to Project (projects come later on Windows)");
         check(MeshMenu.More(jimmy).SequenceEqual(new[] { MeshContactAction.ShowShared, MeshContactAction.Pause, MeshContactAction.Remove }),

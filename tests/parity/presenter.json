@@ -607,6 +607,36 @@
    "expect": "Waiting: Turtle can't start it yet"
   },
   {
+   "fn": "requestMeta",
+   "in": {
+    "request": {
+     "id": "r9",
+     "state": "waiting",
+     "waiting_on": "approval",
+     "at": "2026-12-26T11:50:00Z",
+     "reason": "Waiting for your yes: do a batch job: add the people to the CRM."
+    },
+    "now": "2026-12-26T12:00:00Z"
+   },
+   "expect": "Waiting for your yes · 10 min ago"
+  },
+  {
+   "fn": "requestMeta",
+   "in": {
+    "request": {
+     "id": "r9",
+     "state": "waiting",
+     "waiting_on": "approval",
+     "reason_kind": "model"
+    },
+    "waiting_on": {
+     "kind": "model"
+    },
+    "now": "2026-12-26T12:00:00Z"
+   },
+   "expect": "Waiting for your yes"
+  },
+  {
    "fn": "activityItems",
    "in": {
     "state": {
@@ -1682,6 +1712,27 @@
     "outcome": "e2e_fail"
    },
    "expect": "E2E Fail"
+  },
+  {
+   "fn": "outcomeText",
+   "in": {
+    "outcome": "waiting_for_yes"
+   },
+   "expect": "Asked for your yes"
+  },
+  {
+   "fn": "outcomeText",
+   "in": {
+    "outcome": "no_change"
+   },
+   "expect": "Nothing was changed"
+  },
+  {
+   "fn": "outcomeText",
+   "in": {
+    "outcome": "continues_after_yes"
+   },
+   "expect": "Goes on after your yes"
   },
   {
    "fn": "loopNext",

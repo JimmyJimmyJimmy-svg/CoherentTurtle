@@ -81,7 +81,7 @@ class Fixture:
             (r / rel).parent.mkdir(parents=True, exist_ok=True)
             (r / rel).write_bytes(data)
         for rel in ("win/tools/make_ico.py", "tests/windows/fetch_tools.py", "win/package/provenance.json",
-                    "docs/windows/TESTER_CHECKLIST_win-test.3.md", *mp.PLACED.values()):
+                    "docs/windows/TESTER_CHECKLIST_win-test.4.md", *mp.PLACED.values()):
             (r / rel).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(REPO / rel, r / rel)
         git(r, "init", "-q")

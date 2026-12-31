@@ -1,5 +1,5 @@
 COHERENT TURTLE FOR WINDOWS - TEST BUILD (BETA)
-Version 0.2.2-win-test.3
+Version 0.2.5-win-test.4
 ===============================================
 
 This is an early test build. It is a beta: it is not guaranteed to be stable, and things may break. Please use it on

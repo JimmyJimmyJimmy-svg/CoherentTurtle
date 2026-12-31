@@ -39,7 +39,7 @@ public sealed partial class AppModel
         return m.Length == 0 ? "Turtle didn't respond. Try again in a moment." : m;
     }
 
-    /// `browser own app-state`: kept only while it is switched on (the Mac's readOwnBrowser).
+    /// `browser own app-state`: kept while it is switched on or still has questions or approved jobs (OwnBrowser.Keep).
     public async Task ReadOwnBrowser()
     {
         if (!OwnReady) return;
@@ -54,7 +54,9 @@ public sealed partial class AppModel
                 OwnBrowserState? s = null;
                 if (r.Ok) foreach (var t in Toolkit.JsonCandidates(r.Out)) if ((s = OwnBrowserState.Parse(t)) != null) break;
                 if (!r.Ok && s == null && OwnBrowserNow != null) continue;   // a failed read keeps the last state (m6)
-                var keep = s?.Enabled == true ? s : null;
+                // shown while it is on, and whenever something still waits for an answer or an approved job is open
+                // (the Mac's readOwnBrowser, 0.2.4)
+                var keep = OwnBrowser.Keep(s) ? s : null;
                 if (keep?.Key() != OwnBrowserNow?.Key()) { OwnBrowserNow = keep; Fire(); }
             } while (ownBrowserAgain);
         }

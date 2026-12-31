@@ -362,6 +362,7 @@ SettingsTests.Run(Check, root);
 SetupTests.Run(Check, root);
 MeshTests.Run(Check, root);
 OwnBrowserTests.Run(Check, root);
+StoryTests.Run(Check, root);
 
 Console.WriteLine($"TurtleCore tests: {pass} passed, {fail} failed ({n} parity cases, {mn} mesh parity cases, {obn} own-browser parity cases)");
 return fail == 0 ? 0 : 1;

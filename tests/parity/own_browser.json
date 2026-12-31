@@ -1,5 +1,5 @@
 {
- "about": "Shared \"Use your own browser\" cases (W8). Run by the C# tests (win/TurtleCore.Tests/OwnBrowserParity.cs) and the Swift tests (mac/Tests/TurtleCoreTests/OwnBrowserParityTests.swift). Both must give each case's expect: the same toolkit arguments, the same question on a card, the same typed/scope line, the same batch and driving lines. browser_word: the Mac says \"your Chrome\" where Windows says \"your browser\" (Chrome or Edge); the driving line's \"(Chrome shows a bar\" is \"(it shows a bar\" on Windows.",
+ "about": "Shared \"Use your own browser\" cases (W8). Run by the C# tests (win/TurtleCore.Tests/OwnBrowserParity.cs) and the Swift tests (mac/Tests/TurtleCoreTests/OwnBrowserParityTests.swift). Both must give each case's expect: the same toolkit arguments, the same question on a card, the same typed/scope line, the same batch and driving lines. browser_word: the Mac says \"your Chrome\" where Windows says \"your browser\" (Chrome or Edge); the driving line's \"(Chrome shows a bar\" is \"(it shows a bar\" on Windows. 0.2.4 (W025): a job without sites is One's, not a browser line (batchLines leaves it out); kind \"one\" is a change in One.",
  "cases": [
   {
    "fn": "ownBrowserArgs",
@@ -470,6 +470,43 @@
    "expect": "Jimmy wants to use the link \"Delete\" on x.example.com."
   },
   {
+   "fn": "ownBrowserQuestion",
+   "in": {
+    "ask": {
+     "id": "o1",
+     "kind": "one",
+     "site": "One",
+     "what": "add 3 people to the CRM"
+    },
+    "turtle": "Shelly"
+   },
+   "expect": "Shelly wants to make a change in One: add 3 people to the CRM."
+  },
+  {
+   "fn": "ownBrowserQuestion",
+   "in": {
+    "ask": {
+     "id": "o2",
+     "kind": "one"
+    },
+    "turtle": "Jimmy"
+   },
+   "expect": "Jimmy wants to make a change in One: a change."
+  },
+  {
+   "fn": "ownBrowserQuestion",
+   "in": {
+    "ask": {
+     "id": "b9",
+     "kind": "batch",
+     "site": "One",
+     "what": "do a batch job: research 5 leads"
+    },
+    "turtle": "Shelly"
+   },
+   "expect": "Shelly asks to do a batch job in One: research 5 leads"
+  },
+  {
    "fn": "ownBrowserTypedLine",
    "in": {
     "ask": {
@@ -556,6 +593,27 @@
    "expect": null
   },
   {
+   "fn": "ownBrowserTypedLine",
+   "in": {
+    "ask": {
+     "id": "o1",
+     "kind": "one",
+     "typed": "  Ann, Bob, Dee\n"
+    }
+   },
+   "expect": "Ann, Bob, Dee"
+  },
+  {
+   "fn": "ownBrowserTypedLine",
+   "in": {
+    "ask": {
+     "id": "o2",
+     "kind": "one"
+    }
+   },
+   "expect": null
+  },
+  {
    "fn": "ownBrowserBatchLines",
    "in": {
     "state": {}
@@ -627,9 +685,7 @@
      ]
     }
    },
-   "expect": [
-    "Batch: a batch job on - (0 of 1 done)"
-   ]
+   "expect": []
   },
   {
    "fn": "ownBrowserBatchLines",
@@ -642,9 +698,7 @@
      ]
     }
    },
-   "expect": [
-    "Batch: x on - (0 of 0 done)"
-   ]
+   "expect": []
   },
   {
    "fn": "ownBrowserBatchLines",
@@ -694,6 +748,32 @@
    "expect": [
     "Batch: one on a.example.com (1 of 2 done)",
     "Batch: two on any site (9 of 9 done)"
+   ]
+  },
+  {
+   "fn": "ownBrowserBatchLines",
+   "in": {
+    "state": {
+     "batches": [
+      {
+       "what": "One job",
+       "sites": [],
+       "count": 4,
+       "used": 0
+      },
+      {
+       "what": "send",
+       "sites": [
+        "mail.example.com"
+       ],
+       "count": 3,
+       "used": 1
+      }
+     ]
+    }
+   },
+   "expect": [
+    "Batch: send on mail.example.com (1 of 3 done)"
    ]
   },
   {

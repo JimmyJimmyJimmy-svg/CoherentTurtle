@@ -1041,5 +1041,49 @@
    "extension_id": "abcdefghijklmnopabcdefghijklmnop",
    "extension_folder": "C:\\Users\\runneradmin\\AppData\\Local\\Coherent Turtle\\Chrome extension"
   }
+ },
+ "sample_story": {
+  "about": "W025: what `turtle story <id> --json` answers in sample mode (any task id): What happened for a task that did not finish.",
+  "ok": true,
+  "turn_id": "t4",
+  "asked": "tidy the downloads folder",
+  "detail": null,
+  "started_at": "2026-12-26T07:52:00Z",
+  "ended_at": "2026-12-26T08:00:00Z",
+  "minutes": 8.0,
+  "ended": "Did not finish",
+  "good": false,
+  "why": "Shelly wanted to use Downloads, which it may not use.",
+  "where": "Listed the files in Downloads",
+  "steps": [
+   "Read the task",
+   "Looked for the Downloads folder",
+   "Listed the files in Downloads"
+  ],
+  "more_steps": 0,
+  "result": null,
+  "said": "I could not open Downloads.",
+  "notes": null,
+  "next": [
+   {
+    "id": "try_again",
+    "label": "Try Again",
+    "again": "tidy the downloads folder"
+   },
+   {
+    "id": "allow_folder",
+    "label": "Allow the folder",
+    "folder": "C:\\Users\\sample\\Downloads"
+   },
+   {
+    "id": "copy",
+    "label": "Copy details"
+   },
+   {
+    "id": "save_logs",
+    "label": "Save logs for support"
+   }
+  ],
+  "text": "Task: tidy the downloads folder\nHow it ended: Did not finish (8.0 min)\nWhy: Shelly wanted to use Downloads, which it may not use."
  }
 }
