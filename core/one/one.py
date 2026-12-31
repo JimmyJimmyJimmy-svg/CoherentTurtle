@@ -612,8 +612,10 @@ class Broker:
                         key, note = akey, "your request, " + note2
             if not ok:
                 import owner_seal
-                if not owner_seal.require(self.root, "browser_risky", call_subject(ws, tool, inp)):
+                if not owner_seal.require(self.root, "browser_risky", call_subject(ws, tool, inp),
+                                          alert=False):
                     if len(typed_line(inp)) > TYPED_MAX:   # the person must see the whole input before a yes
+                        owner_seal._alert(self.root, "browser_risky", "no matching yes from you")    # refused
                         return {"ok": False, "error": "this input is too long to show the person for a yes; ask for "
                                                       "the change on a card: organism one batch --tools " + tool}
                     verb = {"write": "change something", "send": "send something", "delete": "delete something",

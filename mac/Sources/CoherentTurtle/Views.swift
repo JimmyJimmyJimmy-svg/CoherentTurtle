@@ -177,7 +177,7 @@ struct PanelView: View {
             taskBox
             current
             ApprovedJobsCard()
-            ForEach(m.state.map(Presenter.openDecisions) ?? []) { d in DecisionCard(d: d) }
+            decisions
             requests
             results
         case .loops:
@@ -330,19 +330,53 @@ struct PanelView: View {
                 ScrollView {
                     VStack(spacing: 2) { ForEach(rs) { r in ResultRow(r: r) } }
                 }
-                .frame(minHeight: min(CGFloat(rs.count) * 44, 260), maxHeight: 260)
+                .frame(minHeight: min(CGFloat(rs.count) * 44, Self.listCap(0.14, most: 260)),
+                       maxHeight: Self.listCap(0.14, most: 260))
             }
         }
     }
 
-    /// What you asked, newest first; stays here until it is done (a done one links to its result).
+    /// What you asked, newest first; stays here until it is done (a done one links to its result). 0.2.5-test.2 (owner
+    /// 2026-12-31): the list scrolls inside its own height, a share of the screen, so a long list (failed rows with
+    /// their reason and buttons are tall) never pushes the results and the footer off the bottom of the panel.
     @ViewBuilder var requests: some View {
         let rows = m.feed
         if !rows.isEmpty {
+            let cap = Self.listCap(0.28, most: 340)
+            let guess = rows.reduce(CGFloat(0)) { $0 + ($1.state == "failed" ? 92 : 48) }
             VStack(alignment: .leading, spacing: 4) {
                 Text("You asked").font(.caption).foregroundColor(.secondary).textCase(.uppercase)
-                ForEach(rows) { r in RequestRow(r: r) }
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 4) { ForEach(rows) { r in RequestRow(r: r) } }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(minHeight: min(guess, cap), maxHeight: cap)
             }
+        }
+    }
+
+    /// A list's height: this share of the screen the panel is on (its visible part), at most `most` points. The three
+    /// lists of the Now tab share 0.60 of the screen (open cards 0.18, You asked 0.28, Recent results 0.14), so with
+    /// all three full the task box above and the footer below still fit on a 13-inch screen.
+    static func listCap(_ share: CGFloat, most: CGFloat) -> CGFloat {
+        let screen = NSApp.windows.first(where: { $0.isVisible && $0.level.rawValue > NSWindow.Level.normal.rawValue })?
+            .screen ?? NSScreen.main
+        let h = screen?.visibleFrame.height ?? 800
+        return max(90, min(most, h * share))
+    }
+
+    /// Open questions for the person (0.2.5-test.2): one card shows as it is; more scroll in their own space, so a run
+    /// of cards never pushes "You asked" and the footer off the panel.
+    @ViewBuilder var decisions: some View {
+        let ds = m.state.map(Presenter.openDecisions) ?? []
+        if ds.count <= 1 {
+            ForEach(ds) { d in DecisionCard(d: d) }
+        } else {
+            let cap = Self.listCap(0.18, most: 300)
+            ScrollView {
+                VStack(spacing: 8) { ForEach(ds) { d in DecisionCard(d: d) } }
+            }
+            .frame(minHeight: min(CGFloat(ds.count) * 110, cap), maxHeight: cap)
         }
     }
 

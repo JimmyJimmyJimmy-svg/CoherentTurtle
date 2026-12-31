@@ -2394,21 +2394,7 @@ class Loop:
             return
         self.one_jobs = []
         try:      # the person's own words for this member are its grant; approvals they gave attach to this turn
-            words = person_words(root, c.get("refs") or [])
-            shas, others = grant_refs(root, c.get("refs") or [])
-            go_on = bool(continue_ref(root, c.get("refs") or []))
-            if words:      # new change words govern; a follow-up / "continue" / the rerun after a yes keeps the grant
-                _ownmod().follow_grant(root, mid, words, tid, mixed=others or bool(shas), go_on=go_on)
-            names = [Path(r).name for r in c.get("refs") or [] if isinstance(r, str) and r.startswith(sense.OWNER_REF)]
-            if go_on:      # "continue" goes on with the person's requests of this member that wait for their yes
-                names += [f.name for f in sense.owner_requests_dir(root).glob("*.json")
-                          if rj(f, {}).get("member") == mid and rj(f, {}).get("waiting_on") == "approval"]
-            if names:
-                _ownmod().note_turn_reqs(root, tid, names, mixed=others or bool(shas))
-            else:
-                rec_from = str(((st.get("members") or {}).get(mid) or {}).get("last_turn_id") or "") \
-                    if "recover" in (c.get("kinds") or []) else ""
-                _ownmod().activate_grant(root, mid, tid, shas, others, rec_from)
+            go_on, mixed_in = turn_grant(root, mid, tid, c, st)
             resumed_for(root, mid, tid)
             one_kinds = None
             if self.one and self.one.has_key():
@@ -2419,7 +2405,7 @@ class Loop:
                     return {k: t["kind"] for k, t in self.one.tools(ws, refresh=True).items()}
             self.one_jobs = _jobsmod().turn_start(root, mid, tid, c.get("refs") or [], one_kinds)
             if go_on:      # an approved job with room left goes on in this session
-                continue_batches(root, mid, tid, mixed=others or bool(shas))
+                continue_batches(root, mid, tid, mixed=mixed_in)
         except Exception as e:      # noqa: BLE001 -- without them the session asks, as before
             print(f"turtle: request grant / resume not set: {type(e).__name__}", file=sys.stderr, flush=True)
         ticket = secrets.token_hex(16)
@@ -3242,16 +3228,7 @@ class Loop:
                 if not gone and "background" not in (cur.get("kinds") or []):
                     # (a One background job goes on from its own request in its next session: no note that could
                     # share the person's own continuation note, re-check 7)
-                    nxt = enqueue(root, mid, "again", by="turtle", why=why,
-                                  extra={"turn": cur.get("turn_id"), "continuation": True,
-                                         **({"plan_join": True} if rec.get("plan_wait") else {})})
-                    try:      # the continuation holds the request's grant (the loop queued it, not a task)
-                        ex = {"turn": cur.get("turn_id"), "continuation": True,
-                              **({"plan_join": True} if rec.get("plan_wait") else {})}
-                        _ownmod().carry_grant(root, mid, str(cur.get("turn_id") or ""), nxt.name,
-                                              own_request(nxt, mid, why, ex))
-                    except Exception:      # noqa: BLE001 -- without it the continuation asks, as before
-                        pass
+                    queue_continuation(root, mid, str(cur.get("turn_id") or ""), why, bool(rec.get("plan_wait")))
             elif conts and not asked:      # a member's own chain reached CUT_MAX: its last note ends with the reason
                 for r in conts:
                     d = sense.ref_file(root, r)
@@ -3879,6 +3856,18 @@ def _sha_file(f: Path) -> str:
         return ""
 
 
+def queue_continuation(root: Path, mid: str, turn_id: str, why: str, plan_join: bool = False) -> Path:
+    """(the loop) A session ended before its work was done: queue its continuation; it holds the request's grant (the
+    loop queued it, not a task: carry_grant with the file's exact content)."""
+    ex = {"turn": turn_id, "continuation": True, **({"plan_join": True} if plan_join else {})}
+    nxt = enqueue(root, mid, "again", by="turtle", why=why, extra=ex)
+    try:
+        _ownmod().carry_grant(root, mid, turn_id, nxt.name, own_request(nxt, mid, why, ex))
+    except Exception:      # noqa: BLE001 -- without it the continuation asks, as before
+        pass
+    return nxt
+
+
 def own_request(f: Path, member: str, why: str, extra: dict) -> str:
     """A request the loop queued itself sits in the organism queue, which tasks can write (and pre-create under the same
     name). Make its content exactly the loop's, then return its hash: only that content carries a grant."""
@@ -3970,7 +3959,11 @@ def resume_after_yes(root: Path) -> list[str]:
                     r.update(state="queued", req=f.name)
             _wj_turns = [r.get("turn") for a2, r in (d.get("resume") or {}).items() if a2 in aids]
             g = (d.get("grants") or {}).get(mid)                # the resumed session holds the same request's grant
-            if isinstance(g, dict) and g.get("turn") in _wj_turns and sha:
+            # (0.2.5-test.2: also when the grant has moved on to a later session of the same request of the
+            # person's, e.g. a continuation that started before the yes; owner logs 2026-12-31 07:02)
+            if isinstance(g, dict) and sha and (g.get("turn") in _wj_turns or any(
+                    own.shared_request(d, str(t or ""), str(g.get("turn") or "")) and
+                    own.grant_serves_turn(d, g, str(t or "")) for t in _wj_turns)):
                 c = g.get("carry") if isinstance(g.get("carry"), dict) else {}
                 c[f.name] = sha
                 g["carry"] = dict(list(c.items())[-20:])
@@ -4230,6 +4223,36 @@ def _record_kinds(d: dict, r: dict) -> set[str]:
     k = own.job_kinds(b) if b else set()
     m = re.search(r"\((write|send|delete|money)\)\s*$", str(r.get("what") or ""))
     return k | ({m.group(1)} if m else set())
+
+
+def turn_grant(root: Path, mid: str, tid: str, c: dict, st: dict) -> tuple[bool, bool]:
+    """(the loop, at a turn's start) The person's own words for this member are its grant; the requests it serves are
+    noted for their cards. Returns (go_on: a "continue", mixed: the turn also serves input a task could have written).
+    The loop's own continuation / rerun files (carried with their content hash) are the same work, not such input
+    (0.2.5-test.2, owner logs 2026-12-31)."""
+    words = person_words(root, c.get("refs") or [])
+    shas, others = grant_refs(root, c.get("refs") or [])
+    go_on = bool(continue_ref(root, c.get("refs") or []))
+    names = [Path(r).name for r in c.get("refs") or [] if isinstance(r, str) and r.startswith(sense.OWNER_REF)]
+    # the loop's own continuation / rerun files are the same work, not task-written input (0.2.5-test.2); those of a
+    # mixed session keep it mixed on every path (they carry its handover)
+    carried = _ownmod().carried_refs(root, mid, shas) if words else set()
+    mixed_in = others or bool(set(shas) - carried) or (bool(carried) and _ownmod().grant_mixed(root, mid))
+    if words:      # new change words govern; a follow-up / "continue" / the rerun after a yes keeps the grant
+        typed = [n for n in names if not rj(sense.owner_requests_dir(root) / n, {}).get("one_job")]
+        g_ = _ownmod().follow_grant(root, mid, words, tid, mixed=mixed_in, go_on=go_on, carried=carried,
+                                    served=typed)
+        mixed_in = bool((g_ or {}).get("mixed")) if g_ else mixed_in
+    if go_on:      # "continue" goes on with the person's requests of this member that wait for their yes
+        names += [f.name for f in sense.owner_requests_dir(root).glob("*.json")
+                  if rj(f, {}).get("member") == mid and rj(f, {}).get("waiting_on") == "approval"]
+    if names:
+        _ownmod().note_turn_reqs(root, tid, names, mixed=mixed_in)
+    else:
+        rec_from = str(((st.get("members") or {}).get(mid) or {}).get("last_turn_id") or "") \
+            if "recover" in (c.get("kinds") or []) else ""
+        _ownmod().activate_grant(root, mid, tid, shas, others, rec_from)
+    return go_on, mixed_in
 
 
 def continue_batches(root: Path, mid: str, tid: str, mixed: bool = False) -> list[dict]:

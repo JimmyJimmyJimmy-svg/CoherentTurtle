@@ -254,9 +254,12 @@ def _alert(root: Path, kind: str, why: str) -> None:
         pass
 
 
-def require(root: Path, kind: str, subject: dict, now: float | None = None) -> bool:
+def require(root: Path, kind: str, subject: dict, now: float | None = None, alert: bool = True) -> bool:
     """Consume one use of the person's grant for exactly this action. False (and an alert) when there is none, it ran
-    out or expired, or the caller is a session (a task never speaks for the person). Never raises."""
+    out or expired, or the caller is a session (a task never speaks for the person). Never raises. alert=False: the
+    caller asks the person on a card when there is none (the brokers' look before a card), so a missing yes is not
+    an alarm (0.2.5-test.2, owner 2026-12-31: every card also posted "was attempted without your yes and was
+    refused", read as a failure without a reason); a call from inside a session always alerts."""
     t = time.time() if now is None else now
     if in_session():
         _alert(root, kind, "asked from inside a task")
@@ -276,6 +279,6 @@ def require(root: Path, kind: str, subject: dict, now: float | None = None) -> b
             _save_grants(base, d, t)
     except (OSError, ValueError):
         ok = False
-    if not ok:
+    if not ok and alert:
         _alert(root, kind, "no matching yes from you")
     return ok
