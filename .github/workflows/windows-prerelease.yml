@@ -1,6 +1,6 @@
 # windows-prerelease: a tag v<version>-win-test.<n> publishes the Windows TESTER zip as a GitHub PRE-RELEASE, never
 # the latest release (the Mac "Download" link and the update feed keep pointing at the Mac release).
-# The zip comes only from a GREEN windows run of the tag's own commit on win-022: win/tools/make_test_zip.py --commit
+# The zip comes only from a GREEN windows run of the tag's own commit on win-025 (win-022 before 0.2.5): win/tools/make_test_zip.py --commit
 # (app + baseline jobs green, the gate steps green, every file checked against PACKAGE.json). Actions' own token; no
 # personal token. Owner go: walls 2026-12-27T05-10-53Z / 05-21-23Z (one-oss).
 name: windows-prerelease

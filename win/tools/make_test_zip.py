@@ -6,7 +6,7 @@ GitHub (one read-only token) and writes two files into a folder on this machine.
   python3 -I win/tools/make_test_zip.py --unchecked --artifact-zip <downloaded windows-test-build.zip> --out DIR
   python win/tools/make_test_zip.py --unchecked --package-dir <install folder> --out DIR    (CI: unzip+install test)
 
-A tester zip comes only from a GREEN run (review M6): a completed `windows` run of a push to branch win-022 whose
+A tester zip comes only from a GREEN run (review M6): a completed `windows` run of a push to branch win-025 (win-022 before 0.2.5) whose
 `app` job (build, UI check, provenance gate, install test) AND `baseline` job succeeded for that same commit, with the
 baseline's "Windows gates" step (every tests/windows/test_*.py) and "W3 confine attack (gate)" step green. The artifact
 `windows-test-build` of that run is downloaded and unpacked into a new empty folder (nothing in it is run); every file
@@ -37,7 +37,7 @@ from pathlib import Path, PurePosixPath
 
 ARTIFACT = "windows-test-build"
 WORKFLOW = "windows"
-BRANCH = "win-022"                       # the Windows work branch (windows.yml: on push)
+BRANCH = "win-025"                       # the Windows work branch (windows.yml: on push)
 JOBS = ("app", "baseline")              # both must be green for the run's commit
 GATE_STEPS = {"baseline": ("Windows gates", "W3 confine attack (gate)")}    # step names start with these; must pass
 UNCHECKED = "-UNCHECKED"

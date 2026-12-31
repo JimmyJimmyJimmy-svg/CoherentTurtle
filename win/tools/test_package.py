@@ -356,12 +356,12 @@ class PackageTests(unittest.TestCase):
 
 
 class RunCheckTests(unittest.TestCase):
-    """make_test_zip.py: a tester zip only from a green push run of win-022 (review M6)."""
+    """make_test_zip.py: a tester zip only from a green push run of win-025 (review M6)."""
 
     SHA = "f" * 40
 
     def run_(self, **k):
-        r = {"id": 7, "name": "windows", "event": "push", "head_branch": "win-022", "status": "completed",
+        r = {"id": 7, "name": "windows", "event": "push", "head_branch": "win-025", "status": "completed",
              "conclusion": "success", "head_sha": self.SHA}
         r.update(k)
         return r
@@ -408,7 +408,7 @@ class RunCheckTests(unittest.TestCase):
         new_red = self.run_(id=2, created_at="2026-12-27T02:00:00Z")
         gh = GH([old, new_red], {1: self.jobs(), 2: self.jobs(gates="failure")})
         self.assertEqual(mz.find_run(gh, None, self.SHA)["id"], 1)
-        self.assertIn("branch=win-022&event=push", gh.asked[0])
+        self.assertIn("branch=win-025&event=push", gh.asked[0])
         with self.assertRaises(SystemExit) as c:
             mz.find_run(gh, "2", None)
         self.assertIn("Windows gates", str(c.exception))
